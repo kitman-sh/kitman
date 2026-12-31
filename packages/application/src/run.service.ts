@@ -475,6 +475,7 @@ export function questionFromRow(row: typeof questions.$inferSelect, viewerUserId
         }
       : undefined),
     ...(row.approvesChangeRequestId === null ? undefined : { changeRequestId: row.approvesChangeRequestId }),
+    ...(row.overturnsJson === null ? undefined : { overturns: row.overturnsJson }),
     ...(decision === undefined ? undefined : { decision }),
     ...(draftedOptions === undefined ? undefined : { draftedOptions }),
     acceptsDrafts: acceptsDrafts(row),

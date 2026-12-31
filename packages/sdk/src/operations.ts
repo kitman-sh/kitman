@@ -2338,6 +2338,14 @@ const operationSpecs: readonly OperationSpec[] = [
   },
   { name: 'getDecision', parameters: ['decisionId'], namespacePath: ['decisions', 'get'], tags: ['decisions'] },
   {
+    name: 'overturnDecision',
+    parameters: ['decisionId'],
+    namespacePath: ['decisions', 'overturn'],
+    tags: ['decisions'],
+    summary:
+      'Reopen an active PM-chosen Decision in the owning PM Run as a human-only overturn Question addressed to you, with the PM choice marked by `overturns`. Choosing another option supersedes the old Decision, records a replacing person Decision, triggers write-back, and for taste decisions proposes a Taste Memory.'
+  },
+  {
     name: 'getRun',
     parameters: ['runId'],
     namespacePath: ['runs', 'get'],

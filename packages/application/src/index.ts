@@ -233,6 +233,8 @@ export * from './feedback-forwarding'
 
 export { ConfirmedFeedbackFiler, type ConfirmedFeedbackFilerValue } from './confirmed-feedback-filer'
 
+export { TasteMemoryProposer, type TasteMemoryProposerValue } from './taste-memory-proposer'
+
 export { dontSendOption, openFeedbackConfirmQuestionIn, sendOption } from './feedback-confirm-questions'
 
 export { agentMaySendBugIn, feedbackFingerprint } from './feedback-bugs'

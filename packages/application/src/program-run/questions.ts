@@ -42,6 +42,7 @@ import {
   workUnits
 } from '@kitman/db'
 import { readableVision, teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
+import type { Notifications } from '@kitman/tasks/application'
 import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -85,6 +86,7 @@ import { pmReadsQuestionIn } from './pm-turn-reopen'
 import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, rootRunOf } from './shared'
 import { closeOpenQuestionsIn, closeQuestionsIn } from './close-questions'
 import { recordDecisionForQuestionIn } from './question-decisions'
+import { proposeTasteOverturnMemory, recordOverturnDecisionIn, type TasteOverturnToPropose } from './decision-overturns'
 import {
   acceptedTasteMemoriesIn,
   activeMissionDecisionsIn,
@@ -890,7 +892,7 @@ const applyDueUnansweredRules = ({ db, noticed }: Pick<StoreContext, 'db' | 'not
 /** Settles each open Question whose pending undoable answer is due by `now`; how many it settled. */
 const settleDuePendingAnswers = (storeContext: StoreContext, now: Date) =>
   Effect.gen(function* () {
-    const { db, noticed, feedbackFiler } = storeContext
+    const { db, noticed, feedbackFiler, tasteMemoryProposer } = storeContext
 
     const due = yield* db
       .select({ id: questions.id })
@@ -900,7 +902,7 @@ const settleDuePendingAnswers = (storeContext: StoreContext, now: Date) =>
         and(
           sql`${questions.status} = 'open'`,
           lte(questions.pendingAnswerSettlesAt, now),
-          isNull(runs.latestClosureJson)
+          or(isNull(runs.latestClosureJson), isNotNull(questions.overturnsJson))
         )
       )
       .orderBy(asc(questions.pendingAnswerSettlesAt), asc(questions.id))
@@ -909,7 +911,7 @@ const settleDuePendingAnswers = (storeContext: StoreContext, now: Date) =>
     let settled = 0
 
     for (const { id } of due) {
-      const answered = yield* db
+      const outcome = yield* db
         .transaction(tx => settlePendingAnswerIn(tx, id, now, feedbackFiler))
         .pipe(
           noticed,
@@ -932,7 +934,13 @@ const settleDuePendingAnswers = (storeContext: StoreContext, now: Date) =>
           )
         )
 
-      if (answered === undefined) continue
+      if (outcome === undefined) continue
+
+      const answered = outcome.question
+
+      yield* proposeTasteOverturnMemory(db, tasteMemoryProposer, outcome.tasteOverturn).pipe(
+        Effect.catch(error => Effect.logWarning('taste_overturn_memory_failed', { questionId: id, error }))
+      )
 
       yield* db.transaction(tx => announceQuestionApprovalIn(tx, answered)).pipe(noticed)
 
@@ -944,7 +952,13 @@ const settleDuePendingAnswers = (storeContext: StoreContext, now: Date) =>
     return settled
   })
 
-export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: StoreContext): QuestionsStore => ({
+export const questionsStore = ({
+  db,
+  noticed,
+  feedbackFiler,
+  tasteMemoryProposer,
+  ...context
+}: StoreContext): QuestionsStore => ({
   putQuestion: (lease, question) =>
     db
       .transaction(tx =>
@@ -1154,7 +1168,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
       .pipe(noticed),
   openQuestion: (lease, step, { timeoutMillis, ...question }) =>
     Effect.map(
-      questionsStore({ db, noticed, feedbackFiler, ...context }).putQuestion(lease, {
+      questionsStore({ db, noticed, feedbackFiler, tasteMemoryProposer, ...context }).putQuestion(lease, {
         ...question,
         step,
         deferredName: `open_question/${step}`,
@@ -1182,10 +1196,10 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
               const { question, run } = locked
 
-              if (question.deferredName === null && question.stepAttemptId === null)
+              if (question.deferredName === null && question.stepAttemptId === null && question.overturnsJson === null)
                 return yield* new ApplicationError('not_a_program_question', 'Question was not put by a program')
 
-              if (run !== undefined) yield* refuseClosed(run)
+              if (run !== undefined && question.overturnsJson === null) yield* refuseClosed(run)
 
               if (question.pendingAnswerJson !== null) {
                 if (
@@ -1200,11 +1214,11 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                 )
               }
 
-              if (question.status !== 'open')
-                return {
-                  question: yield* settleLockedIn(tx, locked, answer, feedbackFiler),
-                  settled: true as const
-                }
+              if (question.status !== 'open') {
+                const outcome = yield* settleLockedWithOverturnIn(tx, locked, answer, feedbackFiler)
+
+                return { ...outcome, settled: true as const }
+              }
 
               yield* validateAnswerForQuestion(question, answer)
 
@@ -1247,16 +1261,14 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                 return { question: questionFromRow(held, input.answeredByUserId), settled: false as const }
               }
 
-              return {
-                question: yield* settleLockedIn(tx, locked, answer, feedbackFiler),
-                settled: true as const
-              }
+              const outcome = yield* settleLockedWithOverturnIn(tx, locked, answer, feedbackFiler)
+
+              return { ...outcome, settled: true as const }
             }
 
-            return {
-              question: yield* answerIn(tx, input.questionId, answer, feedbackFiler),
-              settled: true as const
-            }
+            const outcome = yield* answerWithOverturnIn(tx, input.questionId, answer, feedbackFiler)
+
+            return { ...outcome, settled: true as const }
           })
         )
         .pipe(noticed)
@@ -1265,12 +1277,16 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
       const answered = result.question
 
+      yield* proposeTasteOverturnMemory(db, tasteMemoryProposer, result.tasteOverturn)
+
       // Its own transaction, after the answer's, in the order an Event's delivery takes its locks.
       yield* db.transaction(tx => announceQuestionApprovalIn(tx, answered)).pipe(noticed)
 
       // After the answer commits, so a retry with its idempotency key files what a failure here left unfiled.
       if (answered.split !== undefined)
-        yield* planTasksStore({ db, noticed, feedbackFiler, ...context }).fileApprovedSplit(answered.id)
+        yield* planTasksStore({ db, noticed, feedbackFiler, tasteMemoryProposer, ...context }).fileApprovedSplit(
+          answered.id
+        )
 
       return answered
     }),
@@ -1766,7 +1782,10 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
       const now = candidateNow ?? (yield* currentDate)
 
       // Pending answers due by `now` settle BEFORE unanswered rules or defaults, so a due rule waits for them.
-      const settledPending = yield* settleDuePendingAnswers({ db, noticed, feedbackFiler, ...context }, now)
+      const settledPending = yield* settleDuePendingAnswers(
+        { db, noticed, feedbackFiler, tasteMemoryProposer, ...context },
+        now
+      )
 
       // Before the lapsed turns end, so nobody is told of a Question its rule is about to settle.
       const applied = yield* applyDueUnansweredRules({ db, noticed }, now)
@@ -1949,7 +1968,8 @@ const lockToSettleIn = (tx: Transaction, questionId: string) =>
         approvesDeployId: questions.approvesDeployId,
         humanOnly: questions.humanOnly,
         stepAttemptId: questions.stepAttemptId,
-        refusedPush: questions.refusedPush
+        refusedPush: questions.refusedPush,
+        overturnsJson: questions.overturnsJson
       })
       .from(questions)
       .where(eq(questions.id, questionId))
@@ -1957,8 +1977,10 @@ const lockToSettleIn = (tx: Transaction, questionId: string) =>
 
     const stopsClockOf = asked?.humanOnly === true && asked.refusedPush !== 'working' ? asked.stepAttemptId : null
 
-    // Settling an openQuestion Question records question.settled, which takes Event waits before the Run.
-    if (asked?.settlesAsEvent === true) yield* lockEventWaits(tx, asked.workspaceId)
+    // Settling an openQuestion Question records question.settled, and settling an overturn Question may record
+    // decision.recorded; both take Event waits before the Run.
+    if (asked !== undefined && (asked.settlesAsEvent || asked.overturnsJson !== null))
+      yield* lockEventWaits(tx, asked.workspaceId)
 
     // A deploy a refusal ends is locked before its Run, the order a claim takes them in.
     if (asked !== undefined && asked.approvesDeployId !== null) yield* lockVerification(tx, asked.approvesDeployId)
@@ -1990,14 +2012,22 @@ const lockToSettleIn = (tx: Transaction, questionId: string) =>
 type LockedToSettle = NonNullable<Effect.Success<ReturnType<typeof lockToSettleIn>>>
 
 /** Answers the Question, resolving its deferred and offering its Run again. */
-const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackFiler?: ConfirmedFeedbackFilerValue) =>
+const answerWithOverturnIn = (
+  tx: Transaction,
+  questionId: string,
+  answer: Answer,
+  feedbackFiler?: ConfirmedFeedbackFilerValue
+) =>
   Effect.gen(function* () {
     const locked = yield* lockToSettleIn(tx, questionId)
 
     return locked === undefined
       ? yield* new ApplicationNotFoundError('Question not found')
-      : yield* settleLockedIn(tx, locked, answer, feedbackFiler)
+      : yield* settleLockedWithOverturnIn(tx, locked, answer, feedbackFiler)
   })
+
+const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackFiler?: ConfirmedFeedbackFilerValue) =>
+  Effect.map(answerWithOverturnIn(tx, questionId, answer, feedbackFiler), outcome => outcome.question)
 
 /**
  * Settles the Question with the option its unanswered rule applies, once it holds the Question's lock and still finds
@@ -2043,7 +2073,7 @@ const settlePendingAnswerIn = (
 
     const pending = locked.question.pendingAnswerJson
 
-    return yield* settleLockedIn(
+    return yield* settleLockedWithOverturnIn(
       tx,
       locked,
       {
@@ -2124,14 +2154,18 @@ const validateAnswerForQuestion = (question: QuestionRow, answer: Answer) =>
     return drafted
   })
 
-const settleLockedIn = (
+const settleLockedWithOverturnIn = (
   tx: Transaction,
   { question, run, stopsClockOf }: LockedToSettle,
   answer: Answer,
   feedbackFiler?: ConfirmedFeedbackFilerValue
-) =>
+): Effect.Effect<
+  { readonly question: Question; readonly tasteOverturn?: TasteOverturnToPropose | undefined },
+  Error,
+  Notifications
+> =>
   Effect.gen(function* () {
-    if (question.deferredName === null && question.stepAttemptId === null)
+    if (question.deferredName === null && question.stepAttemptId === null && question.overturnsJson === null)
       return yield* new ApplicationError('not_a_program_question', 'Question was not put by a program')
 
     // Sending a confirmed bug again returns the Feedback it was sent as, and sends nothing more.
@@ -2142,12 +2176,12 @@ const settleLockedIn = (
       question.answerJson?.value === sendOption &&
       question.answerJson.answeredByUserId === answer.answeredByUserId
     )
-      return questionFromRow(question)
+      return { question: questionFromRow(question) }
 
-    if (run !== undefined) yield* refuseClosed(run)
+    if (run !== undefined && question.overturnsJson === null) yield* refuseClosed(run)
 
     if (question.status !== 'open') {
-      if (question.answerJson?.idempotencyKey === answer.idempotencyKey) return questionFromRow(question)
+      if (question.answerJson?.idempotencyKey === answer.idempotencyKey) return { question: questionFromRow(question) }
 
       if (question.answerJson?.byDefault === true)
         return yield* new ApplicationError(
@@ -2175,7 +2209,7 @@ const settleLockedIn = (
         question.pendingAnswerJson.idempotencyKey === answer.idempotencyKey &&
         question.pendingAnswerJson.answeredByUserId === answer.answeredByUserId
       )
-        return questionFromRow(question, answer.answeredByUserId)
+        return { question: questionFromRow(question, answer.answeredByUserId) }
 
       return yield* new ApplicationError(
         'question_answer_pending',
@@ -2189,14 +2223,15 @@ const settleLockedIn = (
     const deploys = question.approvesDeployId
 
     // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy. So does one
-    // about held work: its Run waits on the verification that pushes it. Nothing waits on one about a host.
+    // about held work: its Run waits on the verification that pushes it. Nothing waits on one about a host or an overturn.
     const resumes =
       question.deferredName !== null &&
       !question.settlesAsEvent &&
       approves === null &&
       deploys === null &&
       question.heldVerificationId === null &&
-      question.networkHost === null
+      question.networkHost === null &&
+      question.overturnsJson === null
 
     if (approves !== null)
       yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)
@@ -2284,6 +2319,17 @@ const settleLockedIn = (
       now
     })
 
+    const tasteOverturn =
+      question.overturnsJson === null
+        ? undefined
+        : yield* recordOverturnDecisionIn(tx, {
+            question,
+            value: answer.value,
+            drafted,
+            answeredByUserId: answer.answeredByUserId,
+            now
+          })
+
     if (question.askerWriting) yield* announceQuestionWritingIn(tx, answered, 'ended')
     yield* recordRunDisplays(tx, [question.runId], now)
 
@@ -2312,5 +2358,12 @@ const settleLockedIn = (
         )
     } else if (resumes) yield* offerResume(tx, question.runId, now)
 
-    return questionFromRow(answered)
+    return { question: questionFromRow(answered), tasteOverturn }
   })
+
+const settleLockedIn = (
+  tx: Transaction,
+  locked: LockedToSettle,
+  answer: Answer,
+  feedbackFiler?: ConfirmedFeedbackFilerValue
+) => Effect.map(settleLockedWithOverturnIn(tx, locked, answer, feedbackFiler), outcome => outcome.question)

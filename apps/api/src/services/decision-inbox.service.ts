@@ -264,7 +264,11 @@ const readCandidates = (
               eq(questions.workspaceId, viewer.workspaceId),
               eq(runs.workspaceId, viewer.workspaceId),
               eq(questions.status, 'open'),
-              or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId)),
+              or(
+                isNotNull(questions.deferredName),
+                isNotNull(questions.stepAttemptId),
+                isNotNull(questions.overturnsJson)
+              ),
               or(isNull(questions.pmTurn), eq(questions.pmTurn, 'ended')),
               readableRun(viewer.reader),
               or(

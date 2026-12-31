@@ -12,7 +12,7 @@ import type {
   UnansweredRule
 } from '@kitman/core/decision-question'
 import type { DecisionRef } from '@kitman/core/decision-ref'
-import type { PmAnswerKind, PmLevel } from '@kitman/core/decision'
+import type { PmAnswerKind, PmLevel, QuestionOverturns } from '@kitman/core/decision'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { sql } from 'drizzle-orm'
@@ -3068,6 +3068,8 @@ export const questions = pgTable(
     approvesChangeRequestId: text('approves_change_request_id'),
     /** The head answering `Approve` approves; refused once the ChangeRequest has moved past it. */
     approvesHeadCommitSha: text('approves_head_commit_sha'),
+    /** Set on an overturn Question: the PM Decision it reopens, and the PM's chosen option id (when offered). */
+    overturnsJson: jsonb('overturns_json').$type<QuestionOverturns>(),
     /** Which contract it was asked in; a `decision` one fills the decision columns and none of the old contract's. */
     contract: text('contract').$type<QuestionContract>().default('legacy').notNull(),
     decisionOptionsJson: jsonb('decision_options_json').$type<readonly DecisionOption[]>(),
@@ -3168,6 +3170,9 @@ export const questions = pgTable(
     uniqueIndex('questions_open_held_verification_uidx')
       .on(table.heldVerificationId)
       .where(sql`${table.status} = 'open' AND ${table.heldVerificationId} IS NOT NULL`),
+    uniqueIndex('questions_open_overturns_decision_uidx')
+      .on(sql`(${table.overturnsJson}->>'decisionId')`)
+      .where(sql`${table.status} = 'open' AND ${table.overturnsJson} IS NOT NULL`),
     uniqueIndex('questions_run_deferred_uidx')
       .on(table.runId, table.deferredName)
       .where(sql`${table.deferredName} IS NOT NULL`),

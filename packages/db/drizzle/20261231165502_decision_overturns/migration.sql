@@ -1,0 +1,2 @@
+ALTER TABLE "questions" ADD COLUMN "overturns_json" jsonb;--> statement-breakpoint
+CREATE UNIQUE INDEX "questions_open_overturns_decision_uidx" ON "questions" (("overturns_json"->>'decisionId')) WHERE "status" = 'open' AND "overturns_json" IS NOT NULL;

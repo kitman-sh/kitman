@@ -37,6 +37,7 @@ import { targetDateStore, type TargetDateStore } from './program-run/target-date
 import { missionStandingStore, type MissionStandingStore } from './program-run/mission-standing'
 import { pmNonconvergenceStore, type PmNonconvergenceStore } from './program-run/pm-nonconvergence'
 import { decisionWriteBackStore, type DecisionWriteBackStore } from './program-run/decision-write-back'
+import { decisionOverturnsStore, type DecisionOverturnsStore } from './program-run/decision-overturns'
 import { kitmanFaultsStore, type KitmanFaultsStore } from './program-run/kitman-faults'
 import { releaseBacklogStore, type ReleaseBacklogStore } from './program-run/release-backlog'
 import { missionActivityStore, type MissionActivityStore } from './mission-event-feed'
@@ -175,6 +176,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   MissionStandingStore &
   PmNonconvergenceStore &
   DecisionWriteBackStore &
+  DecisionOverturnsStore &
   KitmanFaultsStore &
   ReleaseBacklogStore &
   PmStore &
@@ -226,6 +228,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...missionStandingStore(context),
       ...pmNonconvergenceStore(context),
       ...decisionWriteBackStore(context),
+      ...decisionOverturnsStore(context),
       ...kitmanFaultsStore(context),
       ...releaseBacklogStore(context),
       ...pmStore(context),
