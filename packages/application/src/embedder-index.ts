@@ -83,8 +83,8 @@ export const embedderIndexName = (embedderId: string): string => {
   return slug.length > 0 ? `${IndexPrefix}${slug}_${hash}` : `${IndexPrefix}${hash}`
 }
 
-/** Exact pattern produced by `embedderIndexName(embedderId)`. */
-export const embedderIndexNamePattern = /^context_embeddings_hnsw_(?:[a-z0-9]+(?:_[a-z0-9]+)*_)?[a-f0-9]{16}$/u
+/** Pattern matching identifiers produced by `embedderIndexName(embedderId)`, including a slug truncated at `_`. */
+export const embedderIndexNamePattern = /^context_embeddings_hnsw_(?:[a-z0-9][a-z0-9_]{0,21}_)?[a-f0-9]{16}$/u
 
 /** Returns true only for identifiers matching `embedderIndexName`'s exact format and 63-byte PostgreSQL limit. */
 export const isEmbedderIndexName = (indexName: string): boolean =>
@@ -238,9 +238,9 @@ export const makeEmbedderIndex = (client: SqlClient.SqlClient): EmbedderIndexVal
            WHERE n.nspname = current_schema()
              AND i.indrelid = to_regclass(format('%I.context_embeddings', current_schema()))
              AND am.amname = 'hnsw'
-             AND c.relname LIKE $1
+             AND c.relname LIKE $1 ESCAPE '\\'
            ORDER BY c.relname`,
-          [`${IndexPrefix}%`],
+          [`${IndexPrefix.replaceAll('_', '\\_')}%`],
           undefined
         )
 

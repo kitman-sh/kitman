@@ -25,7 +25,13 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import { KitmanDb, KitmanDbLive } from './db'
-import { EmbedderIndex, EmbedderIndexLive, embedderIndexName, quoteSqlLiteral } from './embedder-index'
+import {
+  EmbedderIndex,
+  EmbedderIndexLive,
+  embedderIndexName,
+  isEmbedderIndexName,
+  quoteSqlLiteral
+} from './embedder-index'
 import { EmbeddingStore, EmbeddingStoreLive, type EmbeddingCursor } from './embedding-store'
 import { ApplicationError } from './errors'
 import { Owners, OwnersLive, type OwnerActor } from './owner'
@@ -168,6 +174,22 @@ contract('EmbeddingStore and EmbedderIndex on real Postgres', () => {
 
       expect(name.length).toBeLessThanOrEqual(63)
       expect(name).toMatch(/^context_embeddings_hnsw_[a-z0-9_]+$/)
+      expect(isEmbedderIndexName(name)).toBe(true)
+
+      const truncated = `${'a'.repeat(21)}-b`
+      const truncatedName = embedderIndexName(truncated)
+
+      expect(truncatedName.length).toBe(63)
+      expect(truncatedName).toMatch(/^context_embeddings_hnsw_a{21}__[a-f0-9]{16}$/)
+      expect(isEmbedderIndexName(truncatedName)).toBe(true)
+      expect(isEmbedderIndexName(embedderIndexName('!!!---'))).toBe(true)
+
+      expect(isEmbedderIndexName('context_embeddings_pkey')).toBe(false)
+      expect(isEmbedderIndexName('embedding_sources_workspace_source_idx')).toBe(false)
+      expect(isEmbedderIndexName('context_embeddings_hnsw_custom_keep')).toBe(false)
+      expect(isEmbedderIndexName('context_embeddings_hnsw_UPPER_0123456789abcdef')).toBe(false)
+      expect(isEmbedderIndexName('context_embeddings_hnsw_bad_0123456789abcdeg')).toBe(false)
+      expect(isEmbedderIndexName(`context_embeddings_hnsw_${'a'.repeat(23)}_0123456789abcdef`)).toBe(false)
 
       const badDim = yield* run(
         Effect.exit(EmbedderIndex.use(index => index.ensure({ embedderId: emb3Id, dimensions: 4001 })))

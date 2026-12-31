@@ -1877,7 +1877,12 @@ export const DataLifecycleServiceLive = Layer.effect(
           recordedOmissions.push(omission)
         }
 
-        if (!hasEmbeddingsDerivedOmission) recordedOmissions.push({ category: 'embeddings', reason: 'derived' })
+        if (!hasEmbeddingsDerivedOmission) {
+          if (recordedOmissions.length >= 1_000)
+            return yield* new BadRequestError('Lifecycle export cannot exceed 1,000 omissions')
+
+          recordedOmissions.push({ category: 'embeddings', reason: 'derived' })
+        }
 
         const initial = yield* findCase(input.caseId)
         yield* requireWorkspaceOwnerOrAdminForActor(workspaceAccess, actor, initial.workspaceId)

@@ -1,3 +1,6 @@
+CREATE INDEX "context_embeddings_parent_idx" ON "context_embeddings" ("parent_type","parent_id");--> statement-breakpoint
+CREATE INDEX "embedding_sources_parent_idx" ON "embedding_sources" ("parent_type","parent_id");
+--> statement-breakpoint
 -- Deleting a source row deletes its stored vectors and tracking rows by (parent_type, parent_id).
 CREATE OR REPLACE FUNCTION kitman_delete_parent_embeddings() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

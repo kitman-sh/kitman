@@ -20,15 +20,34 @@ contract('the embedding_parent_delete_triggers migration', () => {
 
           yield* (yield* Migrations).apply(migration)
 
+          const parentIndexes = yield* sql<{ readonly indexname: string }>`
+            SELECT indexname
+            FROM pg_indexes
+            WHERE schemaname = current_schema()
+              AND indexname IN ('context_embeddings_parent_idx', 'embedding_sources_parent_idx')
+            ORDER BY indexname
+          `
+
+          expect(parentIndexes.map(row => row.indexname)).toEqual([
+            'context_embeddings_parent_idx',
+            'embedding_sources_parent_idx'
+          ])
+
           yield* sql`INSERT INTO organizations (id, name, slug, created_at) VALUES ('ws-1', 'WS 1', 'ws-1', ${now})`
           yield* sql`INSERT INTO teams (id, organization_id, name, created_at) VALUES ('team-1', 'ws-1', 'Team 1', ${now}), ('team-2', 'ws-1', 'Team 2', ${now})`
           yield* sql`
             INSERT INTO task_teams (team_id, workspace_id, key, default_state_id)
             VALUES ('team-1', 'ws-1', 'ONE', 'state-1')
           `
-          const [{ id: defaultTypeId }] = yield* sql<{ readonly id: string }>`
+
+          const [defaultType] = yield* sql<{ readonly id: string }>`
             SELECT id FROM task_types WHERE workspace_id = 'ws-1' AND is_default = true LIMIT 1
           `
+
+          if (!defaultType) throw new Error('Expected default task_type for ws-1')
+
+          const defaultTypeId = defaultType.id
+
           yield* sql`
             INSERT INTO workflow_states (id, team_id, name, category, position, color, created_at, updated_at)
             VALUES ('state-1', 'team-1', 'Open', 'unstarted', 0, '#94a3b8', ${now}, ${now})
