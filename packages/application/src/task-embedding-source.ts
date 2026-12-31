@@ -42,7 +42,7 @@ export const computeTaskContentHash = (
   )
 
 /** Splits Markdown text into heading sections if any heading exists outside code fences, else paragraphs. */
-const splitDescriptionSections = (rawDescription: string): readonly string[] => {
+export const splitMarkdownSections = (rawDescription: string): readonly string[] => {
   const normalized = rawDescription.replaceAll('\r\n', '\n').replaceAll('\r', '\n').trim()
 
   if (normalized.length === 0) return []
@@ -147,7 +147,7 @@ export const sliceTaskContent = (input: TaskSliceInput, slicerVersion: string = 
   }
 
   if (input.description !== undefined && input.description !== null) {
-    const sections = splitDescriptionSections(input.description)
+    const sections = splitMarkdownSections(input.description)
 
     for (const [index, section] of sections.entries()) {
       const sliceId = `description:${index}`
