@@ -12,10 +12,10 @@ import {
   type SimilarMatchedBy
 } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { relationSuggestions, taskTeams, teams, workflowStates } from '@kitman/db'
+import { relationSuggestions, taskRelations, taskTeams, teams, workflowStates } from '@kitman/db'
 import type { TaskCommands, TaskQueries, TaskRepository } from '@kitman/tasks/application'
 import { TaskId, type Actor, type TaskChangeCause } from '@kitman/tasks/domain'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -227,6 +227,43 @@ export const makeRelationSuggestionsService = (
     return Effect.succeed(actor)
   }
 
+  const dismissExisting = (
+    existing: SuggestionRow,
+    decider: Exclude<RelationSuggestionActor, { readonly actorType: 'agent' }>
+  ): Effect.Effect<RelationSuggestionRecord, Error> =>
+    Effect.gen(function* () {
+      if (existing.state === 'dismissed') return toRecord(existing)
+
+      if (existing.state === 'accepted') {
+        return yield* new ApplicationError(
+          'relation_suggestion_already_decided',
+          'An accepted suggestion cannot be dismissed.'
+        )
+      }
+
+      const now = toDate(wallClockMillis())
+
+      const [updated] = yield* db
+        .update(relationSuggestions)
+        .set({
+          state: 'dismissed',
+          decidedBy: decidedByOf(decider),
+          decidedAt: now,
+          updatedAt: now
+        })
+        .where(and(eq(relationSuggestions.id, existing.id), eq(relationSuggestions.state, 'open')))
+        .returning()
+
+      if (updated === undefined) {
+        return yield* new ApplicationError(
+          'relation_suggestion_already_decided',
+          'This suggestion was already decided.'
+        )
+      }
+
+      return toRecord(updated)
+    })
+
   return RelationSuggestionsService.of({
     upsert: input =>
       Effect.gen(function* () {
@@ -308,17 +345,41 @@ export const makeRelationSuggestionsService = (
         const taskId = yield* resolveTaskId(input.workspaceId, input.taskRef)
         const task = yield* readTaskOrNotFound(input.workspaceId, taskId)
 
-        const storedRows = yield* db
-          .select()
-          .from(relationSuggestions)
-          .where(and(eq(relationSuggestions.workspaceId, input.workspaceId), eq(relationSuggestions.taskId, task.id)))
+        const [storedRows, existingRelationRows] = yield* Effect.all(
+          [
+            db
+              .select()
+              .from(relationSuggestions)
+              .where(
+                and(eq(relationSuggestions.workspaceId, input.workspaceId), eq(relationSuggestions.taskId, task.id))
+              ),
+            db
+              .select({
+                taskId: taskRelations.taskId,
+                relatedTaskId: taskRelations.relatedTaskId
+              })
+              .from(taskRelations)
+              .where(
+                and(
+                  eq(taskRelations.workspaceId, input.workspaceId),
+                  inArray(taskRelations.kind, ['duplicate', 'related']),
+                  or(eq(taskRelations.taskId, task.id), eq(taskRelations.relatedTaskId, task.id))
+                )
+              )
+          ],
+          { concurrency: 'unbounded' }
+        )
 
-        const decidedIds = new Set<string>()
+        const excludedIds = new Set<string>()
         const openByCandidate = new Map<string, SuggestionRow>()
 
         for (const row of storedRows) {
-          if (row.state === 'accepted' || row.state === 'dismissed') decidedIds.add(row.candidateTaskId)
+          if (row.state === 'accepted' || row.state === 'dismissed') excludedIds.add(row.candidateTaskId)
           else openByCandidate.set(row.candidateTaskId, row)
+        }
+
+        for (const rel of existingRelationRows) {
+          excludedIds.add(rel.taskId === task.id ? rel.relatedTaskId : rel.taskId)
         }
 
         const similarResult = yield* similar.find({
@@ -347,7 +408,7 @@ export const makeRelationSuggestionsService = (
         const drafts = new Map<string, CandidateDraft>()
 
         for (const [candidateTaskId, row] of openByCandidate) {
-          if (candidateTaskId === task.id || decidedIds.has(candidateTaskId)) continue
+          if (candidateTaskId === task.id || excludedIds.has(candidateTaskId)) continue
 
           drafts.set(candidateTaskId, {
             candidateTaskId,
@@ -360,7 +421,7 @@ export const makeRelationSuggestionsService = (
         }
 
         for (const item of similarResult.items) {
-          if (item.kind !== 'task' || item.id === task.id || decidedIds.has(item.id)) continue
+          if (item.kind !== 'task' || item.id === task.id || excludedIds.has(item.id)) continue
 
           const existing = drafts.get(item.id)
 
@@ -482,9 +543,11 @@ export const makeRelationSuggestionsService = (
           return compareText(left.candidateTaskId, right.candidateTaskId)
         })
 
+        const cappedItems = items.slice(0, limit)
+
         return similarResult.mode === 'hybrid'
-          ? { items, mode: 'hybrid' }
-          : { items, mode: 'lexical_only', lexicalReason: similarResult.lexicalReason }
+          ? { items: cappedItems, mode: 'hybrid' }
+          : { items: cappedItems, mode: 'lexical_only', lexicalReason: similarResult.lexicalReason }
       }),
 
     accept: input =>
@@ -562,9 +625,34 @@ export const makeRelationSuggestionsService = (
                   createdAt: now,
                   updatedAt: now
                 })
+                .onConflictDoNothing({ target: [relationSuggestions.taskId, relationSuggestions.candidateTaskId] })
                 .returning()
 
-              stored = inserted
+              if (inserted !== undefined) {
+                stored = inserted
+              } else {
+                const raced = yield* readSuggestionRow(input.workspaceId, task.id, candidate.id)
+
+                if (raced === undefined || raced.state !== 'open') {
+                  return yield* new ApplicationError(
+                    'relation_suggestion_already_decided',
+                    'This suggestion was already decided.'
+                  )
+                }
+
+                const [updated] = yield* db
+                  .update(relationSuggestions)
+                  .set({
+                    state: 'accepted',
+                    decidedBy,
+                    decidedAt: now,
+                    updatedAt: now
+                  })
+                  .where(and(eq(relationSuggestions.id, raced.id), eq(relationSuggestions.state, 'open')))
+                  .returning()
+
+                stored = updated
+              }
             }
 
             if (stored === undefined) {
@@ -608,38 +696,7 @@ export const makeRelationSuggestionsService = (
           Effect.gen(function* () {
             const existing = yield* readSuggestionRow(input.workspaceId, task.id, candidate.id)
 
-            if (existing !== undefined) {
-              if (existing.state === 'dismissed') return toRecord(existing)
-
-              if (existing.state === 'accepted') {
-                return yield* new ApplicationError(
-                  'relation_suggestion_already_decided',
-                  'An accepted suggestion cannot be dismissed.'
-                )
-              }
-
-              const now = toDate(wallClockMillis())
-
-              const [updated] = yield* db
-                .update(relationSuggestions)
-                .set({
-                  state: 'dismissed',
-                  decidedBy: decidedByOf(decider),
-                  decidedAt: now,
-                  updatedAt: now
-                })
-                .where(and(eq(relationSuggestions.id, existing.id), eq(relationSuggestions.state, 'open')))
-                .returning()
-
-              if (updated === undefined) {
-                return yield* new ApplicationError(
-                  'relation_suggestion_already_decided',
-                  'This suggestion was already decided.'
-                )
-              }
-
-              return toRecord(updated)
-            }
+            if (existing !== undefined) return yield* dismissExisting(existing, decider)
 
             const now = toDate(wallClockMillis())
 
@@ -661,16 +718,21 @@ export const makeRelationSuggestionsService = (
                 createdAt: now,
                 updatedAt: now
               })
+              .onConflictDoNothing({ target: [relationSuggestions.taskId, relationSuggestions.candidateTaskId] })
               .returning()
 
-            if (inserted === undefined) {
+            if (inserted !== undefined) return toRecord(inserted)
+
+            const raced = yield* readSuggestionRow(input.workspaceId, task.id, candidate.id)
+
+            if (raced === undefined) {
               return yield* new ApplicationError(
                 'invalid_relation_suggestion',
                 'Could not dismiss relation suggestion.'
               )
             }
 
-            return toRecord(inserted)
+            return yield* dismissExisting(raced, decider)
           })
         )
       })

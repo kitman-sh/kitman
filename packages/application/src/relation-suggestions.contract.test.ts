@@ -568,4 +568,176 @@ contract('RelationSuggestionsService on real Postgres (KIT-885)', () => {
       })
     )
   )
+
+  it.effect('caps merged list items to limit and excludes candidates with existing duplicate/related edges', () =>
+    run(
+      Effect.gen(function* () {
+        const fx = yield* makeFixture('list-cap-edges')
+        const service = yield* makeService()
+        const taskCommands = yield* TaskCommands
+
+        const source = yield* fx.createTask('Queue retry storm', 'Retry storm on gateway timeout')
+        const candA = yield* fx.createTask('Queue retry timeout A', 'Gateway timeout causes retry storm')
+        const candB = yield* fx.createTask('Queue retry timeout B', 'Gateway timeout causes retry storm')
+        const candC = yield* fx.createTask('Queue retry timeout C', 'Gateway timeout causes retry storm')
+        const linkedOut = yield* fx.createTask('Queue retry already linked out', 'Gateway timeout retry storm')
+        const linkedIn = yield* fx.createTask('Queue retry already linked in', 'Gateway timeout retry storm')
+
+        for (const cand of [candA, candB, candC, linkedOut, linkedIn]) {
+          yield* service.upsert({
+            workspaceId: fx.workspaceId,
+            taskId: source.id,
+            candidateTaskId: cand.id,
+            source: 'run',
+            step: 'judge',
+            verdict: 'duplicate_of',
+            reason: 'Matches queue retry storm.'
+          })
+        }
+
+        // Create duplicate/related edges outside suggestions in both directions.
+        yield* taskCommands
+          .addRelation({
+            workspaceId: fx.workspaceId,
+            taskId: source.id,
+            relatedTaskId: linkedOut.id,
+            kind: 'duplicate',
+            actor: fx.ownerActor,
+            cause: { kind: 'person', userId: UserId.make(fx.ownerId) }
+          })
+          .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+
+        yield* taskCommands
+          .addRelation({
+            workspaceId: fx.workspaceId,
+            taskId: linkedIn.id,
+            relatedTaskId: source.id,
+            kind: 'related',
+            actor: fx.ownerActor,
+            cause: { kind: 'person', userId: UserId.make(fx.ownerId) }
+          })
+          .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+
+        const listed = yield* service
+          .list({
+            workspaceId: fx.workspaceId,
+            taskRef: source.id,
+            limit: 2,
+            actor: humanActor(fx.viewerId)
+          })
+          .pipe(Effect.provideService(TeamReader, asPerson(fx.viewerId)))
+
+        expect(listed.items).toHaveLength(2)
+
+        const allListed = yield* service
+          .list({
+            workspaceId: fx.workspaceId,
+            taskRef: source.id,
+            limit: 10,
+            actor: humanActor(fx.viewerId)
+          })
+          .pipe(Effect.provideService(TeamReader, asPerson(fx.viewerId)))
+
+        const returnedIds = new Set(allListed.items.map(item => item.candidateTaskId))
+
+        expect(returnedIds.has(linkedOut.id)).toBe(false)
+        expect(returnedIds.has(linkedIn.id)).toBe(false)
+        expect(returnedIds.has(candA.id)).toBe(true)
+        expect(returnedIds.has(candB.id)).toBe(true)
+        expect(returnedIds.has(candC.id)).toBe(true)
+      })
+    )
+  )
+
+  it.effect('handles concurrent dismiss/dismiss and accept/dismiss without surfacing 23505', () =>
+    run(
+      Effect.gen(function* () {
+        const fx = yield* makeFixture('concurrent-insert')
+        const service = yield* makeService()
+
+        const source = yield* fx.createTask('Concurrent seed task', 'Seed for race condition check')
+        const dismissCand = yield* fx.createTask('Concurrent dismiss cand', 'No row yet before double dismiss')
+        const acceptDismissCand = yield* fx.createTask('Concurrent accept dismiss cand', 'No row yet before race')
+
+        const [d1, d2] = yield* Effect.all(
+          [
+            service
+              .dismiss({
+                workspaceId: fx.workspaceId,
+                taskRef: source.id,
+                candidateRef: dismissCand.id,
+                actor: humanActor(fx.viewerId)
+              })
+              .pipe(Effect.provideService(TeamReader, asPerson(fx.viewerId))),
+            service
+              .dismiss({
+                workspaceId: fx.workspaceId,
+                taskRef: source.id,
+                candidateRef: dismissCand.id,
+                actor: humanActor(fx.viewerId)
+              })
+              .pipe(Effect.provideService(TeamReader, asPerson(fx.viewerId)))
+          ],
+          { concurrency: 'unbounded' }
+        )
+
+        expect(d1.state).toBe('dismissed')
+        expect(d2.state).toBe('dismissed')
+        expect(d1.id).toBe(d2.id)
+
+        const [acceptExit, dismissExit] = yield* Effect.all(
+          [
+            Effect.exit(
+              service
+                .accept({
+                  workspaceId: fx.workspaceId,
+                  taskRef: source.id,
+                  candidateRef: acceptDismissCand.id,
+                  kind: 'related',
+                  actor: humanActor(fx.viewerId)
+                })
+                .pipe(Effect.provideService(TeamReader, asPerson(fx.viewerId)))
+            ),
+            Effect.exit(
+              service
+                .dismiss({
+                  workspaceId: fx.workspaceId,
+                  taskRef: source.id,
+                  candidateRef: acceptDismissCand.id,
+                  actor: humanActor(fx.viewerId)
+                })
+                .pipe(Effect.provideService(TeamReader, asPerson(fx.viewerId)))
+            )
+          ],
+          { concurrency: 'unbounded' }
+        )
+
+        // Exactly one wins and the other fails with ApplicationError('relation_suggestion_already_decided').
+        const successes = [Exit.isSuccess(acceptExit), Exit.isSuccess(dismissExit)].filter(Boolean)
+
+        expect(successes).toHaveLength(1)
+
+        const loserCause = Exit.isFailure(acceptExit)
+          ? acceptExit.cause
+          : Exit.isFailure(dismissExit)
+            ? dismissExit.cause
+            : undefined
+
+        expect(loserCause).toBeDefined()
+
+        if (loserCause !== undefined) {
+          const err = Cause.findError(loserCause)
+
+          expect(Result.isSuccess(err)).toBe(true)
+
+          if (Result.isSuccess(err)) {
+            expect(err.success).toBeInstanceOf(ApplicationError)
+            expect(err.success instanceof ApplicationError ? err.success.code : undefined).toBe(
+              'relation_suggestion_already_decided'
+            )
+          }
+        }
+      })
+    )
+  )
 })

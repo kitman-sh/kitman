@@ -13,6 +13,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
+import { personDeciding } from '../auth/person-deciding'
 import { BadRequestError, ForbiddenError, HttpError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
@@ -121,6 +122,11 @@ export const RelationSuggestionRoutes = new Elysia({ tags: ['Tasks'] })
           const suggestions = yield* RelationSuggestionsService
 
           yield* workspaceAccess.requireWorkspaceMember(actor, params.workspaceId)
+          yield* personDeciding(
+            actor,
+            body.personsWords,
+            new ForbiddenError('Only a person or their own agent with personsWords can accept a relation suggestion.')
+          )
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
           return (yield* suggestions.accept({
@@ -141,7 +147,7 @@ export const RelationSuggestionRoutes = new Elysia({ tags: ['Tasks'] })
   )
   .post(
     '/workspaces/:workspaceId/tasks/:taskId/suggestions/:candidateTaskId/dismiss',
-    ({ params, ...context }) => {
+    ({ params, body, ...context }) => {
       const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
       const { actor, run } = parseRouteContext(actorCandidate, runCandidate)
 
@@ -151,6 +157,11 @@ export const RelationSuggestionRoutes = new Elysia({ tags: ['Tasks'] })
           const suggestions = yield* RelationSuggestionsService
 
           yield* workspaceAccess.requireWorkspaceMember(actor, params.workspaceId)
+          yield* personDeciding(
+            actor,
+            body?.personsWords,
+            new ForbiddenError('Only a person or their own agent with personsWords can dismiss a relation suggestion.')
+          )
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
           return (yield* suggestions.dismiss({

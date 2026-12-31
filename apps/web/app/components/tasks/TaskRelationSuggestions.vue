@@ -29,7 +29,12 @@ const accept = useAtomSet(() => acceptTaskSuggestionAtom, { mode: 'promiseExit' 
 
 const dismiss = useAtomSet(() => dismissTaskSuggestionAtom, { mode: 'promiseExit' })
 
-const pendingId = ref<string>()
+type PendingAction = {
+  readonly candidateTaskId: string
+  readonly kind: 'duplicate' | 'related' | 'dismiss'
+}
+
+const pendingAction = ref<PendingAction>()
 
 const toast = useToast()
 
@@ -39,9 +44,9 @@ const reportFailure = (title: string) => (exit: Exit.Exit<unknown, KitmanClientE
 }
 
 const decideAccept = async (item: RelationSuggestionItem, kind: 'duplicate' | 'related') => {
-  if (pendingId.value !== undefined) return
+  if (pendingAction.value !== undefined) return
 
-  pendingId.value = item.candidateTaskId
+  pendingAction.value = { candidateTaskId: item.candidateTaskId, kind }
 
   try {
     const exit = await accept({
@@ -63,14 +68,14 @@ const decideAccept = async (item: RelationSuggestionItem, kind: 'duplicate' | 'r
         icon: kind === 'duplicate' ? 'i-lucide-copy' : 'i-lucide-link-2'
       })
   } finally {
-    pendingId.value = undefined
+    pendingAction.value = undefined
   }
 }
 
 const decideDismiss = async (item: RelationSuggestionItem) => {
-  if (pendingId.value !== undefined) return
+  if (pendingAction.value !== undefined) return
 
-  pendingId.value = item.candidateTaskId
+  pendingAction.value = { candidateTaskId: item.candidateTaskId, kind: 'dismiss' }
 
   try {
     const exit = await dismiss({
@@ -81,7 +86,7 @@ const decideDismiss = async (item: RelationSuggestionItem) => {
 
     reportFailure('The suggestion could not be dismissed')(exit)
   } finally {
-    pendingId.value = undefined
+    pendingAction.value = undefined
   }
 }
 </script>
@@ -139,8 +144,9 @@ const decideDismiss = async (item: RelationSuggestionItem) => {
             size="xs"
             color="neutral"
             variant="outline"
-            :loading="pendingId === item.candidateTaskId"
-            :disabled="pendingId === item.candidateTaskId"
+            :loading="pendingAction?.candidateTaskId === item.candidateTaskId && pendingAction?.kind === 'duplicate'"
+            :disabled="pendingAction !== undefined"
+            :title="pendingAction !== undefined ? 'Wait until the current action finishes' : undefined"
             @click="decideAccept(item, 'duplicate')"
           />
           <UButton
@@ -149,8 +155,9 @@ const decideDismiss = async (item: RelationSuggestionItem) => {
             size="xs"
             color="neutral"
             variant="outline"
-            :disabled="pendingId !== undefined"
-            :title="pendingId !== undefined ? 'Wait until the current action finishes' : undefined"
+            :loading="pendingAction?.candidateTaskId === item.candidateTaskId && pendingAction?.kind === 'related'"
+            :disabled="pendingAction !== undefined"
+            :title="pendingAction !== undefined ? 'Wait until the current action finishes' : undefined"
             @click="decideAccept(item, 'related')"
           />
           <UButton
@@ -159,8 +166,9 @@ const decideDismiss = async (item: RelationSuggestionItem) => {
             size="xs"
             color="neutral"
             variant="ghost"
-            :disabled="pendingId !== undefined"
-            :title="pendingId !== undefined ? 'Wait until the current action finishes' : undefined"
+            :loading="pendingAction?.candidateTaskId === item.candidateTaskId && pendingAction?.kind === 'dismiss'"
+            :disabled="pendingAction !== undefined"
+            :title="pendingAction !== undefined ? 'Wait until the current action finishes' : undefined"
             @click="decideDismiss(item)"
           />
         </div>
