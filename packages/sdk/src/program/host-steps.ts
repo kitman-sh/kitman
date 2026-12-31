@@ -28,6 +28,8 @@ export {
   HandOnStep,
   PassTurnStep,
   PmQuestionGroundsStep,
+  DecisionWriteBackGroundsStep,
+  ApplyDecisionWriteBacksStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
   ProposalGroundsStep,

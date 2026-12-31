@@ -30,6 +30,8 @@ type Make = Parameters<ProgramRunStoreValue['propose']>[2]
 
 type MakeLesson = Parameters<ProgramRunStoreValue['proposeLesson']>[2]
 
+type MakeTasteMemory = Parameters<ProgramRunStoreValue['applyDecisionWriteBacks']>[2]
+
 const human = (userId: string): ActorContext => ({ actorType: 'human', actorId: userId, userId })
 
 /**
@@ -73,6 +75,21 @@ export const programProposals = (services: {
             : { status: 'proposed' as const, memoryId: memory.id }
         )
       )) satisfies MakeLesson,
+  proposeTasteMemory: (({ runId, workspaceId, actsFor, subject, decisionId, content }, record) =>
+    services.memories
+      .propose(
+        loopActor({ id: runId, actsFor }),
+        workspaceId,
+        { ...subject, kind: 'taste', content, sourceType: 'decision', sourceId: decisionId },
+        (tx, memory) => record(tx, { kind: 'memory', id: memory.id })
+      )
+      .pipe(
+        Effect.map(memory =>
+          memory.status === 'already_proposed'
+            ? { status: memory.status }
+            : { status: 'proposed' as const, memoryId: memory.id }
+        )
+      )) satisfies MakeTasteMemory,
   make:
     (proposal: ProposeInput): Make =>
     (run, cite) =>

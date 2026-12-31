@@ -28,6 +28,8 @@ import {
   HandOnStep,
   PassTurnStep,
   PmQuestionGroundsStep,
+  DecisionWriteBackGroundsStep,
+  ApplyDecisionWriteBacksStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
   WithdrawMissionProposalStep,
@@ -502,6 +504,18 @@ export const hostStepHandlersFor = ({
       Effect.flatMap(checked(PmQuestionGroundsStep.request, request), of =>
         journal(options.clientId, lease, store => store.pmQuestionGrounds(lease, of))
       ),
+    decisionWriteBackGrounds: (request, { lease, options }) =>
+      Effect.flatMap(checked(DecisionWriteBackGroundsStep.request, request), of =>
+        journal(options.clientId, lease, store => store.decisionWriteBackGrounds(lease, of))
+      ),
+    applyDecisionWriteBacks: (request, { lease, step, options }) =>
+      Effect.gen(function* () {
+        const writeBacks = yield* checked(ApplyDecisionWriteBacksStep.request, request)
+        const program = yield* programCaller(options.clientId)
+        const applyDecisionWriteBacks = yield* required(runners.applyDecisionWriteBacks)
+
+        return yield* call(applyDecisionWriteBacks(program.as, program.runnerId, lease, { step, ...writeBacks }))
+      }),
     missionCatchUp: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.missionCatchUp(lease, request)),
     failureStanding: (request, { lease, options }) =>

@@ -1,11 +1,16 @@
 import { DeliveryMode, WorkDomain } from '@kitman/core'
 import {
+  DecisionChoice,
+  DecisionKind,
   MissionPrecedentPart,
   MissionPrecedentParts,
+  MissionScope,
   PmAnswerKind,
   PmAnswerKinds,
   PmLevel,
-  Precedent
+  Precedent,
+  RecordedWriteBack,
+  WriteBackItem
 } from '@kitman/core/decision'
 import { DraftedAnswer, PmQuestionKind, PmQuestionKinds } from '@kitman/core/decision-question'
 import {
@@ -2384,6 +2389,131 @@ export const PmQuestionGroundsStep = defineStep({
     })
 })
 
+export { MissionScope, RecordedWriteBack, WriteBackItem }
+
+/** What the owning PM writes back a person's Decision from. */
+export const DecisionWriteBackGrounds = Schema.Struct({
+  decision: Schema.Struct({
+    id: Schema.String,
+    scopeType: Schema.Literals(['mission', 'vision']),
+    scopeId: Schema.String,
+    title: Schema.String,
+    decision: Schema.String,
+    rationale: Schema.String,
+    choice: Schema.optionalKey(DecisionChoice),
+    kind: Schema.optionalKey(DecisionKind),
+    questionId: Schema.optionalKey(Schema.String),
+    noPm: Schema.Boolean
+  }),
+  question: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      prompt: Schema.String,
+      options: Schema.optionalKey(Schema.Array(Schema.String)),
+      optionDetails: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String, consequence: Schema.String }))
+      ),
+      blocks: Schema.optionalKey(Schema.Array(Schema.Json))
+    })
+  ),
+  conversation: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        by: Schema.Literals(['person', 'asker']),
+        words: Schema.String,
+        drafted: Schema.optionalKey(DraftedAnswer)
+      })
+    )
+  ),
+  mission: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      problem: Schema.optionalKey(Schema.String),
+      promise: Schema.optionalKey(Schema.String),
+      scope: Schema.optionalKey(MissionScope),
+      tasks: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          key: Schema.String,
+          title: Schema.String,
+          description: Schema.optionalKey(Schema.String),
+          promise: Schema.optionalKey(Schema.String),
+          acceptanceCriteria: Schema.Array(Schema.String),
+          outOfScope: Schema.Array(Schema.String),
+          domain: Schema.optionalKey(WorkDomain),
+          stateCategory: Schema.String,
+          stateName: Schema.String
+        })
+      )
+    })
+  ),
+  vision: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      description: Schema.optionalKey(Schema.String)
+    })
+  ),
+  tasteMemories: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      content: Schema.String,
+      scopeType: Schema.String,
+      scopeId: Schema.String,
+      scopeLabel: Schema.String
+    })
+  )
+})
+
+export type DecisionWriteBackGrounds = typeof DecisionWriteBackGrounds.Type
+
+export const DecisionWriteBackGroundsStep = defineStep({
+  id: 'decisionWriteBackGrounds',
+  kind: 'decision_write_back_grounds',
+  capability: undefined,
+  request: Schema.Struct({ decisionId: Schema.String }),
+  result: DecisionWriteBackGrounds,
+  double: request =>
+    Effect.succeed({
+      decision: {
+        id: request.decisionId,
+        scopeType: 'mission' as const,
+        scopeId: 'mission',
+        title: request.decisionId,
+        decision: request.decisionId,
+        rationale: 'Answered by a person.',
+        noPm: false
+      },
+      tasteMemories: []
+    })
+})
+
+export const ApplyDecisionWriteBacksRequest = Schema.Struct({
+  decisionId: Schema.String,
+  items: Schema.Array(WriteBackItem),
+  reason: Schema.optionalKey(Schema.String)
+})
+
+export type ApplyDecisionWriteBacksRequest = typeof ApplyDecisionWriteBacksRequest.Type
+
+export const ApplyDecisionWriteBacksStep = defineStep({
+  id: 'applyDecisionWriteBacks',
+  kind: 'apply_decision_write_backs',
+  capability: undefined,
+  request: ApplyDecisionWriteBacksRequest,
+  result: Schema.Array(RecordedWriteBack),
+  double: request =>
+    Effect.succeed(
+      request.items.map(item => ({
+        kind: item.kind,
+        status: 'applied' as const,
+        ids: [],
+        at: '2026-12-31T00:00:00.000Z'
+      }))
+    )
+})
+
 export const StartGateRequest = Schema.Struct({ missionId: Schema.String })
 
 /** `Started`: the gate moved to its Team's pickup state; `Left`: it was past Backlog and Triage already. */
@@ -2694,6 +2824,8 @@ export const hostSteps = [
   HandOnStep,
   PassTurnStep,
   PmQuestionGroundsStep,
+  DecisionWriteBackGroundsStep,
+  ApplyDecisionWriteBacksStep,
   MissionCatchUpStep,
   FailureStandingStep,
   ProposalGroundsStep,
@@ -3155,6 +3287,14 @@ export const passTurn = (name: string, questionId: string, reason: string) =>
  * Mission's Promise. The same authority as `pmAnswer`; a Question it may not decide fails with `not_the_pm`.
  */
 export const pmQuestionGrounds = (name: string, questionId: string) => PmQuestionGroundsStep.step(name, { questionId })
+
+/** Reads a person's Decision, its Question, conversation, Mission Tasks, Vision, and visible accepted Taste Memories. */
+export const decisionWriteBackGrounds = (name: string, decisionId: string) =>
+  DecisionWriteBackGroundsStep.step(name, { decisionId })
+
+/** Applies the owning PM's write-backs for a person's Decision, recording applied and refused entries on it. */
+export const applyDecisionWriteBacks = (name: string, request: ApplyDecisionWriteBacksRequest) =>
+  ApplyDecisionWriteBacksStep.step(name, request)
 
 /**
  * What of the Mission waits on its PM: each of its Tasks' latest Run that is failed, and each open Question in a Run

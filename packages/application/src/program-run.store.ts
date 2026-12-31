@@ -36,6 +36,7 @@ import { parkTaskStore, type ParkTaskStore } from './program-run/park-task'
 import { targetDateStore, type TargetDateStore } from './program-run/target-date'
 import { missionStandingStore, type MissionStandingStore } from './program-run/mission-standing'
 import { pmNonconvergenceStore, type PmNonconvergenceStore } from './program-run/pm-nonconvergence'
+import { decisionWriteBackStore, type DecisionWriteBackStore } from './program-run/decision-write-back'
 import { kitmanFaultsStore, type KitmanFaultsStore } from './program-run/kitman-faults'
 import { releaseBacklogStore, type ReleaseBacklogStore } from './program-run/release-backlog'
 import { missionActivityStore, type MissionActivityStore } from './mission-event-feed'
@@ -95,6 +96,14 @@ export type {
   PurposedRun,
   TaskNarrowed
 } from './program-run/pm-nonconvergence'
+
+export type {
+  DecisionWriteBackGrounds,
+  TasteMemoryDraft,
+  TasteMemoryProposalResult,
+  WriteBackTasteMemory,
+  WriteBackTaskSummary
+} from './program-run/decision-write-back'
 
 export type { BlockedOnFeedback, KitmanBugFiled, KitmanBugSending, TasksUnparked } from './program-run/kitman-faults'
 
@@ -165,6 +174,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   ParkTaskStore &
   MissionStandingStore &
   PmNonconvergenceStore &
+  DecisionWriteBackStore &
   KitmanFaultsStore &
   ReleaseBacklogStore &
   PmStore &
@@ -215,6 +225,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...parkTaskStore(context),
       ...missionStandingStore(context),
       ...pmNonconvergenceStore(context),
+      ...decisionWriteBackStore(context),
       ...kitmanFaultsStore(context),
       ...releaseBacklogStore(context),
       ...pmStore(context),

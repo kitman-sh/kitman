@@ -53,6 +53,7 @@ import {
   waitForVersion
 } from './pm-mission-restart'
 import { standingOf } from './pm-standing'
+import { writeBackDecision } from './pm-write-back'
 
 const Input = Schema.Struct({
   visionId: Schema.optional(Schema.String).annotate({ description: 'The Vision whose Missions the PM drives.' }),
@@ -90,7 +91,8 @@ export const pmEventTypes = [
   'run.question_asked',
   questionSettledEvent,
   proposalRepliedEvent,
-  runSettledEvent
+  runSettledEvent,
+  'decision.recorded'
 ] as const
 
 /** A Mission's Child Run, while it drives it. */
@@ -1353,6 +1355,18 @@ export default defineLoop({
               if (text(data.visionId) !== undefined && text(data.visionId) !== visionId) return
 
               return yield* decideVisionQuestion(event, decided)
+            }
+
+            case 'decision.recorded': {
+              if (visionId === undefined || text(data.scopeType) !== 'vision') return
+
+              if (text(data.visionId) !== undefined && text(data.visionId) !== visionId) return
+
+              const decisionId = text(data.decisionId)
+
+              if (decisionId !== undefined) yield* writeBackDecision(decisionId, 'vision', event.occurredAt)
+
+              return
             }
 
             // Its Child Runs record each failed Run not retried; across the Missions it drives, the PM asks about them.

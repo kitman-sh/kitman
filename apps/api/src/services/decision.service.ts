@@ -108,6 +108,7 @@ function toDecision(row: DecisionRow): Decision {
     ...(row.kind === null ? undefined : { kind: row.kind }),
     ...(row.precedentJson === null ? undefined : { precedent: row.precedentJson }),
     writeBacks: row.writeBacksJson,
+    ...(row.noPm ? { noPm: true as const } : undefined),
     approvedByActorType:
       row.approvedByActorType === 'human' ||
       row.approvedByActorType === 'delegated_agent' ||

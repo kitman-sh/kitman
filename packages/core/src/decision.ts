@@ -1,6 +1,20 @@
 import * as Schema from 'effect/Schema'
 import { ActorType, Id, Timestamp } from './common'
 import { PmQuestionKinds, type PmQuestionKind } from './decision-question'
+import type { WorkDomain } from './model-routing'
+
+/** Local mirror of `WorkDomains` to avoid a cycle through `model-routing -> loop-layers -> proposal -> decision`. */
+const WriteBackDomains = ['frontend', 'design', 'backend', 'devops', 'performance', 'general'] as const
+
+const WriteBackDomain = Schema.Literals(WriteBackDomains)
+
+const _writeBackDomainMatches: (typeof WriteBackDomain)['Type'] extends WorkDomain
+  ? WorkDomain extends (typeof WriteBackDomain)['Type']
+    ? true
+    : never
+  : never = true
+
+void _writeBackDomainMatches
 
 export const DecisionStatuses = ['active', 'superseded', 'deprecated'] as const
 
@@ -65,7 +79,65 @@ export const DecisionChosenBy = Schema.Union([
   Schema.Struct({ auto: Schema.Literal(true) })
 ])
 
-export const WriteBack = Schema.Record(Schema.String, Schema.Json)
+export const WriteBackKinds = ['mission', 'vision', 'task_replanned', 'task_filed', 'taste_memory_proposed'] as const
+
+export const WriteBackKind = Schema.Literals(WriteBackKinds)
+
+/** A Mission's in/out scope statements, stored on the Mission when written back or inherited from its Proposal. */
+export const MissionScope = Schema.Struct({
+  in: Schema.Array(Schema.String),
+  out: Schema.Array(Schema.String)
+})
+
+/** One write-back proposed by the owning PM after a person's Decision settles. */
+export const WriteBackItem = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('mission'),
+    /** Only used when a Vision PM targets a specific Mission for `problem`; `promise` and `scope` still require a Decision on that Mission. */
+    missionId: Schema.optionalKey(Id),
+    problem: Schema.optionalKey(Schema.String),
+    scope: Schema.optionalKey(MissionScope),
+    promise: Schema.optionalKey(Schema.String)
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('vision'),
+    description: Schema.String
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('task_replanned'),
+    taskId: Id,
+    description: Schema.optionalKey(Schema.String),
+    acceptanceCriteria: Schema.optionalKey(Schema.Array(Schema.String)),
+    toBacklog: Schema.optionalKey(Schema.Boolean)
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('task_filed'),
+    /** Only used when a Vision PM chooses which Mission's Backlog receives the Task. */
+    missionId: Schema.optionalKey(Id),
+    title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+    promise: Schema.String.check(Schema.isMinLength(1)),
+    outOfScope: Schema.Array(Schema.String),
+    acceptanceCriteria: Schema.Array(Schema.String),
+    domain: WriteBackDomain
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('taste_memory_proposed'),
+    content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))
+  })
+])
+
+/** One write-back attempt recorded on a Decision: applied with touched ids, or refused with why. */
+export const RecordedWriteBack = Schema.Struct({
+  kind: WriteBackKind,
+  status: Schema.Literals(['applied', 'refused']),
+  ids: Schema.Array(Schema.String),
+  fields: Schema.optionalKey(Schema.Array(Schema.String)),
+  code: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String),
+  at: Timestamp
+})
+
+export const WriteBack = RecordedWriteBack
 
 /** Whether settling this Question records a Decision automatically; `overturn` extends this to skip overturning Questions. */
 export const recordsDecision = (question: { readonly id?: string; readonly overturns?: unknown }): boolean =>
@@ -106,6 +178,8 @@ export const Decision = Schema.Struct({
   kind: Schema.optionalKey(DecisionKind),
   precedent: Schema.optionalKey(Precedent),
   writeBacks: Schema.optionalKey(Schema.Array(WriteBack)),
+  /** Set when no owning PM was running to write back a person's Decision. */
+  noPm: Schema.optionalKey(Schema.Literal(true)),
   approvedByActorType: ActorType,
   approvedByActorId: Id,
   createdAt: Timestamp,
@@ -138,6 +212,14 @@ export type PmLevel = (typeof PmLevel)['Type']
 export type DecisionChoice = (typeof DecisionChoice)['Type']
 
 export type DecisionChosenBy = (typeof DecisionChosenBy)['Type']
+
+export type WriteBackKind = (typeof WriteBackKind)['Type']
+
+export type MissionScope = (typeof MissionScope)['Type']
+
+export type WriteBackItem = (typeof WriteBackItem)['Type']
+
+export type RecordedWriteBack = (typeof RecordedWriteBack)['Type']
 
 export type WriteBack = (typeof WriteBack)['Type']
 

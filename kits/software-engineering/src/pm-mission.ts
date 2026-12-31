@@ -67,6 +67,7 @@ import { earliest, type ReportCause, reportHealth, type Reporting, standingToRep
 import conductor from './conductor'
 import release from './release'
 import { stuckLandings } from './pm-stuck-landing'
+import { writeBackDecision } from './pm-write-back'
 import {
   conductorLoop,
   pmConductorAgainPurpose,
@@ -96,7 +97,8 @@ export const missionEventTypes = [
   'run.idle',
   'run.partial',
   'run.question_asked',
-  questionSettledEvent
+  questionSettledEvent,
+  'decision.recorded'
 ] as const
 
 /** The reason the PM recovers an idle Run with; a Run whose record holds it was already recovered once. */
@@ -2427,6 +2429,12 @@ export default defineLoop({
           if (event.type === 'mission.land_merged') yield* releaseLanded(missionId, event, releasedRevisions)
 
           if (event.type === 'run.question_asked') yield* decideWorkQuestion(event, decided)
+
+          if (event.type === 'decision.recorded' && text(event.data.scopeType) === 'mission') {
+            const decisionId = text(event.data.decisionId)
+
+            if (decisionId !== undefined) yield* writeBackDecision(decisionId, 'mission', event.occurredAt)
+          }
 
           if (event.type === 'mission.gate_ready' || (event.type === 'mission.lead_changed' && gate === 'refused'))
             gate = yield* startReadyGate(`gate:${event.sequence}`, missionId, event.occurredAt)
