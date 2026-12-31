@@ -1,8 +1,9 @@
+import { SimilarKinds } from '@kitman/core'
 import { missionNoun } from './mission-noun'
 
 /** What `kitman --help` prints. */
 export const Usage = [
-  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|profile|embedder|deploy|validate|verify|secret|registry|policy|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
+  'Usage: kitman <init|pair|docs|similar|run|inbox|loop|agent|routing|profile|embedder|deploy|validate|verify|secret|registry|policy|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
   '',
   'Set up, in a repository (run it again to repair what is missing):',
   '  kitman init [--yes] [--api-url <url>]',
@@ -24,6 +25,10 @@ export const Usage = [
   "Kitman's docs, as this version ships them and offline: Kits, Agents and their layers, Loops, Runners and the CLI:",
   '  kitman docs search "<query>" [--limit <n>] [--json]',
   "  kitman docs read <path> [--json]   (a path search printed; a guide's own path reads the whole guide)",
+  '',
+  `Find related work by Task key, source, or text (kinds: ${SimilarKinds.join(', ')}):`,
+  '  kitman similar <task-key|kind:id> [--kinds <kind,...>] [--team <team>] [--limit <n>] [--json]',
+  '  kitman similar --text "<words>" [--kinds <kind,...>] [--team <team>] [--limit <n>] [--json]',
   '',
   'Runs:',
   '  kitman run start <loop> "<words>" [--input <json>|--input <field>=<value>...] [--team <team>|--no-team] [--type <task type>] [--constraint <text>]... [--fresh] [--sandbox vm|current] [--override-blockers]',
@@ -206,7 +211,7 @@ export const Usage = [
   '  kitman kit unpin <name> [--team <team>|--me]',
   '  kitman kit remove <name> [--team <team>|--me] [--yes]   (a deployed Kit prints the plan; it is removed only with --yes)',
   '',
-  'Every docs, run, loop, agent, validate, verify, secret, registry, policy, claim, deploy, dev and kit command takes --json.'
+  'Every docs, similar, run, loop, agent, validate, verify, secret, registry, policy, claim, deploy, dev and kit command takes --json.'
 ].join('\n')
 
 /** Usage lines `kitman --help` leaves out, under the heading `kitman <command> --help` prints them with. */
@@ -359,6 +364,8 @@ const examples: readonly string[] = [
   'kitman runner start --credential-file ./runner.json',
   'kitman docs search "override an agent harness for a team" --limit 5',
   'kitman docs read loop-operations#agents-and-effort',
+  'kitman similar KIT-42 --kinds task,decision --limit 10',
+  'kitman similar --text "runner sandbox timeout" --team platform',
   'kitman runner settings my-runner --compute-concurrency 2 --sandbox srt',
   'kitman runner settings my-runner --harness-version codex=previous',
   'kitman runner settings history my-runner',

@@ -243,6 +243,7 @@ import {
 import { cliSessionChecker, cliSessionExpired } from './cli-session'
 import { createSdkClient, refreshSession, shouldRefresh } from './client'
 import { formatWorkspaceModelRouting, parseRoutingArgs } from './routing-command'
+import { formatSimilarResult, parseSimilarArgs, type SimilarTarget } from './similar-command'
 import { commandHelp, Usage } from './command-help'
 import {
   createHerdrRunnerClient,
@@ -724,6 +725,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'workspace') return yield* workspaceCommand(args)
 
     if (command === 'routing') return yield* routingCommand(rest)
+
+    if (command === 'similar') return yield* similarCommand(rest)
 
     if (command === 'profile') return yield* profileCommand(args)
 
@@ -1848,6 +1851,59 @@ function routingCommand(args: readonly string[]) {
     if (json) return yield* printJson(routing)
 
     return yield* Console.log(formatWorkspaceModelRouting(routing))
+  })
+}
+
+function resolveSimilarTarget(client: KitmanEffectClient, flags: CommandFlags, target: SimilarTarget) {
+  return Effect.gen(function* () {
+    if (target.kind === 'text') return { text: target.text }
+
+    if (target.kind === 'source') return { kind: target.sourceKind, id: target.id }
+
+    const task = yield* teamTaskIn(client, flags, target.key)
+
+    if (task === undefined) return yield* new CliError({ message: `Task not found: ${target.key}` })
+
+    return { kind: 'task' as const, id: task.id }
+  })
+}
+
+function similarCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const parsed = parseSimilarArgs(args)
+
+    if (!parsed.ok) return yield* new CliError({ message: parsed.message })
+
+    const { target, kinds, team: teamRef, limit, json, apiUrl: apiUrlFlag, workspace } = parsed.options
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const flags: CommandFlags = {
+      ...(apiUrlFlag === undefined ? undefined : { apiUrl: apiUrlFlag }),
+      ...(workspace === undefined ? undefined : { workspace })
+    }
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(flags)
+    const to = yield* resolveSimilarTarget(client, flags, target)
+
+    const team = teamRef === undefined ? undefined : yield* teamNamed(client, workspaceId, teamRef)
+    const scope = team === undefined ? ('workspace' as const) : { teamId: team.id }
+    const teamKeys = team === undefined ? undefined : new Map([[team.id, team.key]])
+
+    const result = yield* client.findSimilar(workspaceId, {
+      scope,
+      to,
+      kinds,
+      ...(limit === undefined ? undefined : { limit })
+    })
+
+    if (json) return yield* printJson(result)
+
+    return yield* Console.log(formatSimilarResult(result, teamKeys))
   })
 }
 
