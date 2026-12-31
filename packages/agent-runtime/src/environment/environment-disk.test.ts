@@ -9,6 +9,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import type * as Scope from 'effect/Scope'
 import * as TestClock from 'effect/testing/TestClock'
+import { makeCheckEnvironments } from '../check-environments'
 import { makeMemoryFiles } from '../memory-files.test-support'
 import { Engine, EnvironmentImage, type EnvironmentWork, GiB } from './engine'
 import { engineFiles } from './engine-files'
@@ -16,6 +17,7 @@ import { pausableEngine } from './engine-pause'
 import { environmentDiskBudget, environmentDiskHost, makeEnvironmentDisk } from './environment-disk'
 import { pinnedHarnesses } from './harness-releases'
 import { makeInMemoryEngine } from './in-memory-engine.test-support'
+import { parkedStep } from './parked-step'
 
 const gib = 1024 ** 3
 
@@ -433,5 +435,142 @@ describe('the disk budget of Environments', () => {
       yield* looked
       expect(memory.removed).toEqual([snapshotOf('repo-1')])
     })
+  )
+
+  it.effect(
+    'deletes paused Environments longest paused first before any snapshot, and a deleted parked Step falls back',
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(start)
+        const memory = makeMemoryFiles()
+        const fake = makeInMemoryEngine()
+        const inMemory = Context.get(yield* Layer.build(fake.layer), Engine)
+        const vmPaths = new Map<string, string>()
+
+        const rawEngine = {
+          ...inMemory,
+          remove: (id: string) =>
+            Effect.andThen(
+              inMemory.remove(id),
+              Effect.sync(() => {
+                const path = vmPaths.get(id)
+
+                if (path !== undefined) {
+                  vmPaths.delete(id)
+                  memory.forget(path)
+                }
+              })
+            )
+        }
+
+        const engine = pausableEngine(rawEngine)
+        const environments = makeCheckEnvironments({ engine: engine.engine, runnerId: 'runner-1', noteKey: 'note-key' })
+
+        const disk = yield* makeEnvironmentDisk({
+          files,
+          engine,
+          settings: () => ({ environmentDiskGib: 20, concurrency: 1 }),
+          mayDelete: () => true,
+          versionInUse: Effect.succeed('1.45.0'),
+          withheldSpare: Effect.void,
+          paused: {
+            pausedAt: environments.pausedAt,
+            remove: environments.removePaused
+          },
+          host: {
+            space: Effect.sync(() => ({
+              paths: [files.directory],
+              size: 900 * gib,
+              available: 900 * gib - memory.bytesIn(files.directory)
+            })),
+            use: Effect.sync(() => ({
+              snapshots: memory.bytesIn(files.snapshots),
+              images: memory.bytesIn(files.images),
+              harnesses: memory.bytesIn(files.harnesses),
+              versions: memory.bytesIn(files.versions),
+              state: memory.bytesIn(files.state)
+            })),
+            flush: Effect.void,
+            pruneUnpacked: () => Effect.void
+          }
+        }).pipe(Effect.provideService(FileSystem.FileSystem, memory.fs))
+
+        // Old snapshot on disk (10 GiB, older mtime than the paused Environments).
+        const snap = snapshotOf('repo-snap')
+        memory.put(`${snap}/snapshot`, 10 * gib, start - 10 * hour, snap)
+        memory.put(`${snap}/about.json`, 0, start - 10 * hour, snap)
+
+        // Parked Step paused first (T = start - 2h, 8 GiB on disk).
+        yield* TestClock.setTime(start - 2 * hour)
+
+        const older = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const env = yield* environments.using(
+              { workUnitId: 'step-parked', kind: 'agent' },
+              Effect.flatMap(
+                engine.engine.create({
+                  runnerId: 'runner-1',
+                  work: { kind: 'agent', runId: 'run-1', workUnitId: 'step-parked', repoBindingId: 'repo-1' },
+                  image,
+                  cpus: 1,
+                  memory: GiB.make(4)
+                }),
+                created => Effect.as(engine.engine.start(created.id), created.id)
+              )
+            )
+
+            yield* environments.park(env)
+            const path = `${files.state}/.cache/smolvm/vms/${env}/mem`
+            vmPaths.set(env, path)
+            memory.put(path, 8 * gib, start - 2 * hour)
+
+            return env
+          })
+        )
+
+        // Idle Run Environment paused later (T = start - 1h, 8 GiB on disk).
+        yield* TestClock.setTime(start - hour)
+
+        const newer = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const env = yield* environments.using(
+              { workUnitId: 'step-idle', kind: 'agent' },
+              Effect.flatMap(
+                engine.engine.create({
+                  runnerId: 'runner-1',
+                  work: { kind: 'agent', runId: 'run-2', workUnitId: 'step-idle', repoBindingId: 'repo-2' },
+                  image,
+                  cpus: 1,
+                  memory: GiB.make(4)
+                }),
+                created => Effect.as(engine.engine.start(created.id), created.id)
+              )
+            )
+
+            yield* environments.tryClaimForRun('run-2', env)
+            yield* environments.idleForRun(env, { runId: 'run-2', repoBindingId: 'repo-2', hasLogin: false })
+            const path = `${files.state}/.cache/smolvm/vms/${env}/mem`
+            vmPaths.set(env, path)
+            memory.put(path, 8 * gib, start - hour)
+
+            return env
+          })
+        )
+
+        yield* TestClock.setTime(start)
+        yield* environments.pauseNextIdle(new Set())
+
+        // Total is 26 GiB > 20 GiB budget. Deleting `older` (8 GiB) drops it to 18 GiB <= 20 GiB.
+        yield* disk.check
+        expect(disk.report()).toEqual({ hasRoom: true, problem: undefined })
+        expect(memory.has(snap)).toBe(true)
+        expect(memory.removed).toEqual([])
+        expect(yield* engine.engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: newer, state: 'paused' }])
+        // Its parked Environment is gone, so the Run's next Step sees no parked Environment and starts from the checkpoint.
+        expect(
+          yield* Effect.scoped(parkedStep({ engine: engine.engine, environments, files }, 'step-parked'))
+        ).toBeUndefined()
+        expect(older).not.toBe(newer)
+      })
   )
 })

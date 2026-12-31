@@ -31,10 +31,13 @@ const answerTime = '2 seconds'
 const answerExpectedFor = roomRecheck
 
 /** Work whose Environment no claim counted memory for. A `command` has a claim, so its Environment is not reported. */
-type ReservedWork = Omit<UnclaimedWork, 'kind'> & {
-  readonly kind: UnclaimedWork['kind'] | 'command'
+type ReservedWork = Omit<UnclaimedWork, 'kind' | 'repoBindingId'> & {
+  readonly kind: UnclaimedWork['kind'] | 'command' | 'agent'
+  readonly repoBindingId?: string | undefined
   /** The memory it is given, when that is more than expected, as after it ran out of memory. */
   readonly memoryMib?: number
+  /** True when resuming a paused Environment, whose memory is not held while paused. */
+  readonly isResume?: boolean
 }
 
 type Served = Pick<EnvironmentWork, 'kind' | 'workUnitId' | 'repoBindingId'>
@@ -42,7 +45,7 @@ type Served = Pick<EnvironmentWork, 'kind' | 'workUnitId' | 'repoBindingId'>
 /** What an Environment is for, the same for each one its work starts. */
 const servedKey = ({ kind, workUnitId, repoBindingId }: Served) => workUnitId ?? `${kind} ${repoBindingId ?? ''}`
 
-type Expected = { readonly key: string; readonly memoryMib: number }
+type Expected = { readonly key: string; readonly memoryMib: number; readonly resuming?: true }
 
 type Asker = {
   readonly pool: ResourcePool | undefined
@@ -123,9 +126,15 @@ export const makeEnvironmentRoom = (options: {
   readonly claimAgain: Effect.Effect<void>
   /** Deletes the spare Environment, and says whether there was one; without it the Runner keeps none. */
   readonly withdrawSpare?: Effect.Effect<boolean>
+  /**
+   * Pauses the longest-idle unused Run Environment that is not in `tried`, adding each attempted id to `tried`.
+   * Returns the id paused, or undefined when none could be paused.
+   */
+  readonly pauseIdle?: (tried: Set<string>) => Effect.Effect<string | undefined>
 }) =>
   Effect.gen(function* () {
-    const { engine, runnerId, withdrawSpare = Effect.succeed(false) } = options
+    const { engine, runnerId, withdrawSpare = Effect.succeed(false), pauseIdle = () => Effect.undefined } = options
+
     const scope = yield* Effect.scope
     const inTurn = makeTurns()
     /** By lease: a late answer may lease again a Work Unit that already runs under a newer one. */
@@ -223,13 +232,18 @@ export const makeEnvironmentRoom = (options: {
 
       for (const { key, memoryMib } of claimed.values()) known.set(key, Math.max(memoryMib, known.get(key) ?? 0))
 
-      for (const { key, memoryMib } of unclaimed.values()) known.set(key, memoryMib + (known.get(key) ?? 0))
+      for (const { key, memoryMib, resuming } of unclaimed.values())
+        known.set(key, resuming === true ? Math.max(memoryMib, known.get(key) ?? 0) : memoryMib + (known.get(key) ?? 0))
 
       for (const key of found.keys()) if (!byKey.has(key)) found.delete(key)
 
-      // A paused Environment holds no memory and takes none.
+      const resumingKeys = new Set(
+        [...unclaimed.values()].flatMap(({ key, resuming }) => (resuming === true ? [key] : []))
+      )
+
+      // A paused Environment holds no memory and takes none, unless it is resuming now.
       const running = [...new Set([...known.keys(), ...byKey.keys()])].filter(
-        key => byKey.get(key)?.every(({ state }) => state === 'paused') !== true
+        key => resumingKeys.has(key) || byKey.get(key)?.every(({ state }) => state === 'paused') !== true
       )
 
       const stillToTake = yield* Effect.forEach(
@@ -358,12 +372,25 @@ export const makeEnvironmentRoom = (options: {
           : `it is expected to need ${inGib(memoryMib)} of memory, and ${inGib(most)} is free for it`
       })
 
-    /** `waitsFor`, asked again without the spare before it holds work back. */
-    const waitsWithoutSpare = (...work: Parameters<typeof waitsFor>) =>
+    /** `waitsFor`, pausing idle Run Environments (longest idle first) and withdrawing the spare before holding work back. */
+    const waitsWithoutSpare = (tried: Set<string>, ...work: Parameters<typeof waitsFor>) =>
       Effect.gen(function* () {
-        const reason = yield* waitsFor(...work)
+        let withdrew = false
 
-        return reason !== undefined && (yield* withdrawSpare) ? yield* waitsFor(...work) : reason
+        while (true) {
+          const reason = yield* waitsFor(...work)
+
+          if (reason === undefined || reason === 'claimed work waits for memory before it') return reason
+
+          if ((yield* pauseIdle(tried)) !== undefined) continue
+
+          if (!withdrew && (yield* withdrawSpare)) {
+            withdrew = true
+            continue
+          }
+
+          return reason
+        }
       })
 
     return {
@@ -393,9 +420,31 @@ export const makeEnvironmentRoom = (options: {
                 })
 
                 const first = yield* ask
-                const isFreed = first.answer.heldBack !== undefined && (yield* withdrawSpare)
-                // One that brought other work has its slot filled, so another slot asks.
-                const asked = isFreed && first.answer.workUnit === undefined ? yield* ask : first
+                let asked = first
+                let isFreed = false
+                let withdrew = false
+                const tried = new Set<string>()
+
+                while (asked.answer.heldBack !== undefined && asked.answer.workUnit === undefined) {
+                  if ((yield* pauseIdle(tried)) !== undefined) {
+                    isFreed = true
+                    asked = yield* ask
+                    continue
+                  }
+
+                  if (!withdrew && (yield* withdrawSpare)) {
+                    withdrew = true
+                    isFreed = true
+                    asked = yield* ask
+                    continue
+                  }
+
+                  break
+                }
+
+                if (asked.answer.heldBack !== undefined && asked.answer.workUnit !== undefined)
+                  isFreed = (yield* pauseIdle(tried)) !== undefined || (yield* withdrawSpare)
+
                 yield* holds(pool, asked)
 
                 if (isFreed && asked === first) yield* options.claimAgain
@@ -420,7 +469,7 @@ export const makeEnvironmentRoom = (options: {
        * preparation also waits while a claim is held back. Work whose claim was given room needs only what it is given
        * beyond that, and starts whatever is free once all other work waits too.
        */
-      reserve: ({ kind, memoryMib: given, ...work }: ReservedWork) =>
+      reserve: ({ kind, memoryMib: given, isResume, ...work }: ReservedWork) =>
         Effect.gen(function* () {
           const { workUnitId } = work
 
@@ -430,7 +479,7 @@ export const makeEnvironmentRoom = (options: {
 
           const claimedMib = ofClaim.length === 0 ? undefined : Math.max(...ofClaim)
 
-          if (claimedMib !== undefined && (given === undefined || given <= claimedMib)) return
+          if (isResume !== true && claimedMib !== undefined && (given === undefined || given <= claimedMib)) return
           reservations += 1
           const reservation = `reservation ${reservations}`
 
@@ -443,17 +492,23 @@ export const makeEnvironmentRoom = (options: {
           )
 
           const memoryMib =
-            claimedMib !== undefined && given !== undefined
-              ? given - claimedMib
-              : Math.max((yield* asked({ kind }, work.repoBindingId)) ?? defaultSizeOf({ kind }).memoryMib, given ?? 0)
+            isResume === true && given !== undefined
+              ? given
+              : isResume !== true && claimedMib !== undefined && given !== undefined
+                ? given - claimedMib
+                : Math.max(
+                    (yield* asked({ kind }, work.repoBindingId)) ?? defaultSizeOf({ kind }).memoryMib,
+                    given ?? 0
+                  )
 
           let logged = false
 
           const reserved = Effect.gen(function* () {
-            const hasClaim = claimedMib !== undefined
+            const hasClaim = isResume !== true && claimedMib !== undefined
+            const tried = new Set<string>()
 
             if (hasClaim) waiting.set(reservation, workUnitId)
-            const reason = yield* waitsWithoutSpare(reservation, kind, memoryMib, hasClaim)
+            const reason = yield* waitsWithoutSpare(tried, reservation, kind, memoryMib, hasClaim)
 
             if (reason !== undefined) {
               if (!hasClaim) waiting.set(reservation, undefined)
@@ -465,7 +520,11 @@ export const makeEnvironmentRoom = (options: {
             }
 
             waiting.delete(reservation)
-            unclaimed.set(reservation, { key: servedKey({ kind, ...work }), memoryMib })
+            unclaimed.set(reservation, {
+              key: servedKey({ kind, ...work }),
+              memoryMib,
+              ...(isResume === true ? { resuming: true as const } : undefined)
+            })
 
             return true
           })
