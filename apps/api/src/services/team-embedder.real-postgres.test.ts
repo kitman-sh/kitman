@@ -56,6 +56,7 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Schema from 'effect/Schema'
 import { tmpdir } from 'node:os'
 import { createApp } from '../app'
+import { ForbiddenError } from '../http-error'
 import { AppConfig, AppConfigLive } from '../infra/config'
 import { Db } from '../infra/db'
 import { AppLayer } from '../layer'
@@ -520,11 +521,12 @@ contract('KIT-876 team embedder disclosure and Private Team opt-out (real Postgr
             const runnerView = yield* teamEmbedderForActor(deps, runnerActor, workspaceId, privateTeamId)
             expect(runnerView.canChangeOptOut).toBe(false)
 
-            const runnerPutExit = yield* Effect.exit(
+            const runnerPutError = yield* Effect.flip(
               setTeamEmbedderForActor(deps, runnerActor, workspaceId, privateTeamId, { optedOut: true })
             )
 
-            expect(runnerPutExit._tag).toBe('Failure')
+            expect(runnerPutError).toBeInstanceOf(ForbiddenError)
+            expect(runnerPutError).toMatchObject({ status: 403 })
 
             const [teamAfter] = yield* db
               .select({ embeddingOptedOut: teams.embeddingOptedOut })

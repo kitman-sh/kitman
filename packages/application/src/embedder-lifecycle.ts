@@ -86,7 +86,7 @@ export type EnumerateEmbedderKindPageResult =
 
 /**
  * Enumerates one page of a source kind for a single non-retired Embedder inside an existing transaction.
- * Lock order: `embedders` (`FOR SHARE`) -> `embedder_kind_enumerations` (`FOR UPDATE SKIP LOCKED`) -> `embedding_sources`.
+ * Lock order: `embedders` (`FOR SHARE`) -> `embedder_kind_enumerations` (`FOR UPDATE SKIP LOCKED`) -> `teams` (`FOR SHARE SKIP LOCKED`) -> `embedding_sources`.
  */
 export const enumerateEmbedderKindPageIn = (
   tx: Transaction,
@@ -155,7 +155,11 @@ export const enumerateEmbedderKindPageIn = (
       })
     }
 
-    yield* upsertEmbeddingSourcesForEmbedderIn(tx, input.embedderId, enqueueInputs)
+    const upsertResult = yield* upsertEmbeddingSourcesForEmbedderIn(tx, input.embedderId, enqueueInputs, {
+      skipLocked: true
+    })
+
+    if (upsertResult.status === 'locked') return { status: 'locked' as const }
 
     const completed = page.nextAfter === undefined
 

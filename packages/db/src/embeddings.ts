@@ -185,15 +185,25 @@ export const lockTeamForEmbeddingIn = (
   })
 }
 
-const filterOptedOutInputsIn = (db: EmbeddingDb, inputs: readonly EnqueueEmbeddingSourceInput[]) =>
+type FilterOptedOutInputsResult =
+  | { readonly status: 'ok'; readonly eligible: readonly EnqueueEmbeddingSourceInput[] }
+  | { readonly status: 'locked' }
+
+const filterOptedOutInputsIn = (
+  db: EmbeddingDb,
+  inputs: readonly EnqueueEmbeddingSourceInput[],
+  options?: { readonly skipLocked?: boolean }
+): Effect.Effect<FilterOptedOutInputsResult, Error> =>
   Effect.gen(function* () {
-    const teamIds = [...new Set(inputs.flatMap(input => (input.ownerTeamId === null ? [] : [input.ownerTeamId])))]
+    const teamIds = [
+      ...new Set(inputs.flatMap(input => (input.ownerTeamId === null ? [] : [input.ownerTeamId])))
+    ].sort()
 
-    if (teamIds.length === 0) return inputs
+    if (teamIds.length === 0) return { status: 'ok' as const, eligible: inputs }
 
-    const workspaceIds = [...new Set(inputs.map(input => input.workspaceId))]
+    const workspaceIds = [...new Set(inputs.map(input => input.workspaceId))].sort()
 
-    const teamRows = yield* db
+    const baseQuery = db
       .select({
         id: teams.id,
         workspaceId: teams.organizationId,
@@ -203,7 +213,37 @@ const filterOptedOutInputsIn = (db: EmbeddingDb, inputs: readonly EnqueueEmbeddi
       .from(teams)
       .where(and(inArray(teams.id, teamIds), inArray(teams.organizationId, workspaceIds)))
       .orderBy(asc(teams.id))
-      .for('share')
+
+    const teamRows = yield* options?.skipLocked ? baseQuery.for('share', { skipLocked: true }) : baseQuery.for('share')
+
+    if (options?.skipLocked) {
+      const lockedKeys = new Set(teamRows.map(row => `${row.workspaceId}\0${row.id}`))
+      const missingPairs = new Map<string, { readonly workspaceId: string; readonly teamId: string }>()
+
+      for (const input of inputs) {
+        if (input.ownerTeamId === null) continue
+
+        const key = `${input.workspaceId}\0${input.ownerTeamId}`
+
+        if (!lockedKeys.has(key)) {
+          missingPairs.set(key, { workspaceId: input.workspaceId, teamId: input.ownerTeamId })
+        }
+      }
+
+      if (missingPairs.size > 0) {
+        const missingTeamIds = [...new Set([...missingPairs.values()].map(pair => pair.teamId))]
+        const missingWorkspaceIds = [...new Set([...missingPairs.values()].map(pair => pair.workspaceId))]
+
+        const existingRows = yield* db
+          .select({ id: teams.id, workspaceId: teams.organizationId })
+          .from(teams)
+          .where(and(inArray(teams.id, missingTeamIds), inArray(teams.organizationId, missingWorkspaceIds)))
+
+        if (existingRows.some(row => missingPairs.has(`${row.workspaceId}\0${row.id}`))) {
+          return { status: 'locked' as const }
+        }
+      }
+    }
 
     const allowed = new Set(
       teamRows
@@ -211,28 +251,41 @@ const filterOptedOutInputsIn = (db: EmbeddingDb, inputs: readonly EnqueueEmbeddi
         .map(row => `${row.workspaceId}\0${row.id}`)
     )
 
-    return inputs.filter(
-      input => input.ownerTeamId === null || allowed.has(`${input.workspaceId}\0${input.ownerTeamId}`)
-    )
+    return {
+      status: 'ok' as const,
+      eligible: inputs.filter(
+        input => input.ownerTeamId === null || allowed.has(`${input.workspaceId}\0${input.ownerTeamId}`)
+      )
+    }
   })
+
+export type UpsertEmbeddingSourcesForEmbedderResult = { readonly status: 'upserted' } | { readonly status: 'locked' }
 
 /**
  * Upserts `embedding_sources` for a batch of sources belonging to one Embedder, using the same coalescing rules as
  * `enqueueEmbeddingSourceIn` (`pending` vs `stale`, `generation + 1`, keeps `enqueued_at` when already queued).
- * Filters out any input belonging to an opted-out Private Team.
+ * Filters out any input belonging to an opted-out Private Team (and fails closed for missing / cross-Workspace Teams).
  * Callers must already hold a `FOR SHARE` lock on the non-retired `embedders` row inside the same transaction.
+ * When `options.skipLocked` is true, locks `teams` with `FOR SHARE SKIP LOCKED` and returns `{ status: 'locked' }`
+ * without upserting if any referenced existing Team row is currently locked (preserving the global lock order and
+ * preventing `embedders -> teams` vs `teams -> embedders` deadlocks).
  */
 export const upsertEmbeddingSourcesForEmbedderIn = (
   db: EmbeddingDb,
   embedderId: string,
-  inputs: readonly EnqueueEmbeddingSourceInput[]
-) =>
+  inputs: readonly EnqueueEmbeddingSourceInput[],
+  options?: { readonly skipLocked?: boolean }
+): Effect.Effect<UpsertEmbeddingSourcesForEmbedderResult, Error> =>
   Effect.gen(function* () {
-    if (inputs.length === 0) return
+    if (inputs.length === 0) return { status: 'upserted' as const }
 
-    const eligible = yield* filterOptedOutInputsIn(db, inputs)
+    const filtered = yield* filterOptedOutInputsIn(db, inputs, options)
 
-    if (eligible.length === 0) return
+    if (filtered.status === 'locked') return { status: 'locked' as const }
+
+    const eligible = filtered.eligible
+
+    if (eligible.length === 0) return { status: 'upserted' as const }
 
     const deduped = new Map<string, EnqueueEmbeddingSourceInput>()
 
@@ -260,6 +313,8 @@ export const upsertEmbeddingSourcesForEmbedderIn = (
           set: embeddingSourceConflictSet
         })
     }
+
+    return { status: 'upserted' as const }
   })
 
 /**
