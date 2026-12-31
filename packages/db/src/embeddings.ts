@@ -1091,7 +1091,13 @@ const retargetSourceSet = {
   generation: sql`CASE WHEN ${embeddingSources.leaseWorkUnitId} IS NOT NULL THEN ${embeddingSources.generation} + 1 ELSE ${embeddingSources.generation} END`
 }
 
-const deleteAndCancelSourcesIn = (
+/**
+ * Cancels leased embedding `work_units`, deletes matching `embedding_sources`, and deletes matching
+ * `context_embeddings` in the global `work_units` -> `embedding_sources` -> `context_embeddings` lock order.
+ * Any racing lease acquired after the initial scan is canceled with `SKIP LOCKED` to avoid AB-BA deadlocks with
+ * `completeEmbeddingIn`.
+ */
+export const deleteAndCancelSourcesIn = (
   db: EmbeddingDb,
   sourceFilter: SQL | undefined,
   vectorFilter: SQL | undefined,

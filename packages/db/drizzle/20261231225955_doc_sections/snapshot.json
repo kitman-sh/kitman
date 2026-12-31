@@ -1,0 +1,842 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "67a5dc14-f23b-4854-8358-8f570d74911a",
+  "prevIds": [
+    "382414da-9892-41c0-938d-fe3d7c58afc3"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_sections"
+      ],
+      "writes": [
+        "s|tbl|public.doc_sections",
+        "n|tbl|public.doc_sections",
+        "e|tbl|public.doc_sections",
+        "n|rel|public.doc_sections",
+        "n|type|public.doc_sections",
+        "n|rel|public.doc_sections_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_sections",
+        "doc_sections_workspace_source_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.doc_sections_workspace_source_key_uidx",
+        "n|idx|public.doc_sections_workspace_source_key_uidx",
+        "e|idx|public.doc_sections_workspace_source_key_uidx",
+        "n|rel|public.doc_sections_workspace_source_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_sections",
+        "n|sch|public",
+        "n|col|public.doc_sections.workspace_id",
+        "n|col|public.doc_sections.source_kind",
+        "n|col|public.doc_sections.doc_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_sections",
+        "doc_sections_workspace_owner_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_sections_workspace_owner_idx",
+        "n|idx|public.doc_sections_workspace_owner_idx",
+        "e|idx|public.doc_sections_workspace_owner_idx",
+        "n|rel|public.doc_sections_workspace_owner_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_sections",
+        "n|sch|public",
+        "n|col|public.doc_sections.workspace_id",
+        "n|col|public.doc_sections.owner_team_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_sections",
+        "doc_sections_kit_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_sections_kit_idx",
+        "n|idx|public.doc_sections_kit_idx",
+        "e|idx|public.doc_sections_kit_idx",
+        "n|rel|public.doc_sections_kit_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_sections",
+        "n|sch|public",
+        "n|col|public.doc_sections.kit_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_sections",
+        "doc_sections_kit_version_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_sections_kit_version_idx",
+        "n|idx|public.doc_sections_kit_version_idx",
+        "e|idx|public.doc_sections_kit_version_idx",
+        "n|rel|public.doc_sections_kit_version_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_sections",
+        "n|sch|public",
+        "n|col|public.doc_sections.kit_version_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_sections",
+        "doc_sections_parent_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_sections_parent_idx",
+        "n|idx|public.doc_sections_parent_idx",
+        "e|idx|public.doc_sections_parent_idx",
+        "n|rel|public.doc_sections_parent_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_sections",
+        "n|sch|public",
+        "n|col|public.doc_sections.parent_type",
+        "n|col|public.doc_sections.parent_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_sections",
+        "doc_sections_search_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_sections_search_idx",
+        "n|idx|public.doc_sections_search_idx",
+        "e|idx|public.doc_sections_search_idx",
+        "n|rel|public.doc_sections_search_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_sections",
+        "n|sch|public",
+        "n|col|public.doc_sections.search"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_sections"
+      ],
+      "writes": [
+        "s|fk|public.doc_sections.doc_sections_workspace_id_organizations_id_fkey",
+        "n|fk|public.doc_sections.doc_sections_workspace_id_organizations_id_fkey",
+        "e|fk|public.doc_sections.doc_sections_workspace_id_organizations_id_fkey",
+        "n|con|public.doc_sections.doc_sections_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_sections",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.doc_sections.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_sections"
+      ],
+      "writes": [
+        "s|fk|public.doc_sections.doc_sections_owner_team_id_teams_id_fkey",
+        "n|fk|public.doc_sections.doc_sections_owner_team_id_teams_id_fkey",
+        "e|fk|public.doc_sections.doc_sections_owner_team_id_teams_id_fkey",
+        "n|con|public.doc_sections.doc_sections_owner_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_sections",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.doc_sections.owner_team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_sections"
+      ],
+      "writes": [
+        "s|fk|public.doc_sections.doc_sections_kit_id_kits_id_fkey",
+        "n|fk|public.doc_sections.doc_sections_kit_id_kits_id_fkey",
+        "e|fk|public.doc_sections.doc_sections_kit_id_kits_id_fkey",
+        "n|con|public.doc_sections.doc_sections_kit_id_kits_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_sections",
+        "n|sch|public",
+        "n|tbl|public.kits",
+        "n|sch|public",
+        "n|col|public.doc_sections.kit_id",
+        "n|col|public.kits.id",
+        "e|uniqueness|public.kits.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_sections"
+      ],
+      "writes": [
+        "s|fk|public.doc_sections.doc_sections_kit_version_id_kit_versions_id_fkey",
+        "n|fk|public.doc_sections.doc_sections_kit_version_id_kit_versions_id_fkey",
+        "e|fk|public.doc_sections.doc_sections_kit_version_id_kit_versions_id_fkey",
+        "n|con|public.doc_sections.doc_sections_kit_version_id_kit_versions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_sections",
+        "n|sch|public",
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "n|col|public.doc_sections.kit_version_id",
+        "n|col|public.kit_versions.id",
+        "e|uniqueness|public.kit_versions.id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "similar_clicks"
+      ],
+      "writes": [
+        "s|ck|public.similar_clicks.similar_clicks_ref_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.similar_clicks",
+        "n|sch|public",
+        "n|col|public.similar_clicks.ref_kind",
+        "e|col|public.similar_clicks.ref_kind"
+      ],
+      "sqlHash": "1de373c2652773f1"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "doc_sections",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "owner_team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "source_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "parent_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "parent_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "kit_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "kit_version_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "kitman_version",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "link",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "body",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "content_hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "slicer_version",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "search",
+        "type": "tsvector",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": {
+          "as": "setweight(to_tsvector('english', \"doc_sections\".\"title\"), 'A') || to_tsvector('english', \"doc_sections\".\"body\")",
+          "type": "stored"
+        },
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_workspace_source_key_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "source_kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "doc_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_workspace_owner_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "owner_team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_kit_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kit_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_kit_version_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kit_version_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_parent_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "parent_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "parent_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_search_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "search",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_owner_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "owner_team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_kit_id_kits_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "kit_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "kits",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_kit_version_id_kit_versions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "kit_version_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "kit_versions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_source_kind_check",
+        "value": "\"source_kind\" IN ('guide', 'kit')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_sections",
+        "name": "doc_sections_source_owner_check",
+        "value": "(\"source_kind\" = 'guide' AND \"owner_team_id\" IS NULL AND \"kit_id\" IS NULL AND \"kit_version_id\" IS NULL) OR (\"source_kind\" = 'kit' AND \"kit_id\" IS NOT NULL AND \"kit_version_id\" IS NOT NULL)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"similar_clicks\",\"similar_clicks_ref_kind_check\"]",
+      "set": {
+        "value": "\"ref_kind\" IN ('task', 'memory', 'decision', 'run_output', 'review_finding', 'kitman_feedback', 'doc')"
+      }
+    }
+  ]
+}

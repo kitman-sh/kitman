@@ -43,3 +43,5 @@ export * from './agent-rule'
 export * from './classifier'
 
 export * from './similar'
+
+export * from './doc'

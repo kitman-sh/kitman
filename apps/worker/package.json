@@ -17,6 +17,7 @@
     "@kitman/application": "workspace:*",
     "@kitman/core": "workspace:*",
     "@kitman/db": "workspace:*",
+    "@kitman/mcp": "workspace:*",
     "@kitman/tasks": "workspace:*",
     "effect": "4.1.2",
     "pg": "^8.23.1"
