@@ -250,6 +250,7 @@ const forge = (seen: Effect.Effect<void, Error>) => {
     parents: () => Effect.succeed([]),
     contains: () => Effect.succeed(false),
     changedFiles: unused,
+    diffStat: unused,
     filesAt: unused,
     textAt: unused,
     describe: unused,

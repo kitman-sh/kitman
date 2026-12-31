@@ -8,6 +8,7 @@ import {
   type ReleaseShippedCommits,
   type RepositoryReleaseCommand,
   type RequestDigestInput,
+  type RunDiffStatListing,
   runActorId,
   tagVersion
 } from '@kitman/core'
@@ -155,6 +156,11 @@ export type RunChangeRequests = {
   }) => Effect.Effect<{ readonly status: 'closed' | 'not_open' | 'moved'; readonly head?: string }, Error>
   /** The files `head` changes since it forked off `base`, under both names when renamed. */
   readonly changedFiles: GateReader['changedFiles']
+  /** The changed files and line counts between the merge base of `base` and `head` and `head`; undefined where unsupported. */
+  readonly diffStat: (input: {
+    readonly base: string
+    readonly head: string
+  }) => Effect.Effect<RunDiffStatListing | undefined, Error>
   /** Every file of the repository at `ref`, a branch or a revision. */
   readonly filesAt: GateReader['filesAt']
   /** A text file at `ref`, a branch or a revision; undefined when there is none. */

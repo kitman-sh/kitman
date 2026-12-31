@@ -57,6 +57,7 @@ import {
   TranscriptStoreLive,
   ReleaseTriggersLive,
   BranchSyncsLive,
+  RunDiffStatsLive,
   ReleaseRecordsLive,
   DeliveryTargetsLive,
   decisionEmbeddingSource,
@@ -527,6 +528,8 @@ const HostEffectsAppLive = HostEffectsLive.pipe(
 
 const BranchSyncsAppLive = BranchSyncsLive.pipe(Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive)))
 
+const RunDiffStatsAppLive = RunDiffStatsLive.pipe(Layer.provide(ApplicationDbLive))
+
 const ReleaseRecordsAppLive = ReleaseRecordsLive.pipe(
   Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive, ReleaseHistoriesAppLive))
 )
@@ -685,6 +688,7 @@ const AppServices = Layer.mergeAll(
   TranscriptStoreAppLive,
   ReleaseTriggersLive.pipe(Layer.provide(ApplicationDbLive)),
   BranchSyncsAppLive,
+  RunDiffStatsAppLive,
   ReleaseRecordsAppLive,
   MissionReleasesLive.pipe(Layer.provide(NotifyingDbLive)),
   DeliveryTargetsLive.pipe(Layer.provide(ApplicationDbLive)),
