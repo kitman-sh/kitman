@@ -301,6 +301,7 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
+  ResolvedProgramAgent,
   SecretDeployTarget,
   SecretList,
   NetworkHostList,
@@ -3960,6 +3961,20 @@ export class KitmanEffectClient {
     )
   }
 
+  /** One Agent as it resolves for an Owner (and optional Loop), with per-field source provenance. */
+  resolvedAgent(
+    workspaceId: string,
+    options: ResolvedAgentOptions
+  ): Effect.Effect<ResolvedProgramAgent, KitmanClientError> {
+    return this.request(
+      'resolvedAgent',
+      `/workspaces/${segment(workspaceId)}/agents/resolved${resolvedAgentQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
   /** Per-Agent performance report over `[since, until]` grouped by `by`. */
   reportAgents(workspaceId: string, options: AgentReportOptions): Effect.Effect<AgentReport, KitmanClientError> {
     return this.request(
@@ -5653,6 +5668,22 @@ function programAgentListQuery(options: ProgramAgentListOptions): string {
   const query = params.toString()
 
   return query === '' ? '' : `?${query}`
+}
+
+export type ResolvedAgentOptions = {
+  readonly teamId?: string
+  readonly agent: string
+  readonly loop?: string
+}
+
+function resolvedAgentQuery(options: ResolvedAgentOptions): string {
+  const params = new URLSearchParams({ agent: options.agent })
+
+  if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+  if (options.loop !== undefined) params.set('loop', options.loop)
+
+  return `?${params.toString()}`
 }
 
 export type AgentReportOptions = {

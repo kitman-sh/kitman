@@ -109,6 +109,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/workspaces/{}/agent-rules/{}": {"operation":"agentRules.show","readOnly":true},
   "GET /v1/workspaces/{}/agent-rules/{}/history": {"operation":"agentRules.history","readOnly":true},
   "GET /v1/workspaces/{}/agents/report": {"operation":"agents.report","readOnly":true},
+  "GET /v1/workspaces/{}/agents/resolved": {"operation":"agents.resolved","readOnly":true},
   "GET /v1/workspaces/{}/checks/test-failures": {"operation":"runs.testFailures","readOnly":true},
   "GET /v1/workspaces/{}/claims": {"operation":"claims.list","readOnly":true},
   "GET /v1/workspaces/{}/delivery-target": {"operation":"workspaces.deliveryTarget.get","readOnly":true},

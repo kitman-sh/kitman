@@ -419,6 +419,8 @@ export interface ResolvedRuleCandidate {
   readonly source:
     | { readonly kind: 'agent_rule'; readonly ruleId: string; readonly revision: number }
     | { readonly kind: 'profile'; readonly profileId: string; readonly revision: number }
+  /** Where `choice.effort` came from when present. */
+  readonly effortSource?: 'candidate' | 'effort_rule' | 'base'
 }
 
 export interface AgentRuleResolution {
@@ -597,6 +599,15 @@ export const resolveAgentRules = (input: {
       const effort =
         profile.effort ?? (antigravityRejectsEffort(profile.harness, profile.model) ? undefined : effectiveEffort)
 
+      const effortSource =
+        profile.effort !== undefined
+          ? ('candidate' as const)
+          : effort === undefined
+            ? undefined
+            : winningEffort !== undefined
+              ? ('effort_rule' as const)
+              : ('base' as const)
+
       candidates.push({
         choice: {
           harness: profile.harness,
@@ -607,11 +618,21 @@ export const resolveAgentRules = (input: {
           kind: 'profile',
           profileId: profile.id,
           revision: profile.revision
-        }
+        },
+        ...(effortSource === undefined ? undefined : { effortSource })
       })
     } else {
       const effort =
         entry.effort ?? (antigravityRejectsEffort(entry.harness, entry.model) ? undefined : effectiveEffort)
+
+      const effortSource =
+        entry.effort !== undefined
+          ? ('candidate' as const)
+          : effort === undefined
+            ? undefined
+            : winningEffort !== undefined
+              ? ('effort_rule' as const)
+              : ('base' as const)
 
       candidates.push({
         choice: {
@@ -623,7 +644,8 @@ export const resolveAgentRules = (input: {
           kind: 'agent_rule',
           ruleId: candidatesRule.ruleId,
           revision: candidatesRule.revision
-        }
+        },
+        ...(effortSource === undefined ? undefined : { effortSource })
       })
     }
   }

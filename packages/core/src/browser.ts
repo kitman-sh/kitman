@@ -37,6 +37,8 @@ export { AgentEfforts } from './loop-layers'
 
 export { antigravityRejectsEffort } from './model-profile'
 
+export { AgentRuleInstructionModes, formatAgentRuleFlag, formatAgentRuleMatch } from './agent-rule'
+
 export type { ReleaseChannel } from './release-channel'
 
 export type { RunnerFlightDeck, RunnerFlightDeckInput, RunnerOperationsOverview } from './runner'

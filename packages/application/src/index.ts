@@ -132,6 +132,7 @@ export {
   programAgents,
   programLoopDetail,
   programLoops,
+  resolvedAgent,
   resolveProgramAgent,
   resolveProgramLoop,
   type LoopScope

@@ -432,4 +432,141 @@ contract("A Team's Agents over the API", () => {
       })
     )
   )
+
+  it.live('returns resolved fields and per-field sources from agents.resolved for an Agent and Loop', () =>
+    inApp(
+      Effect.gen(function* () {
+        const team = yield* asAda.createTeam(workspaceId, { name: 'Resolved Team', key: 'RSLV' })
+
+        yield* deployKit(`${id}-resolved-kit`, {
+          loops: [
+            {
+              id: 'resolved-loop',
+              title: 'Resolved Loop',
+              input: {},
+              output: {},
+              agents: { reviewer: 'resolved-reviewer' },
+              checkout: 'read',
+              when: [],
+              offers: [],
+              capabilities: []
+            }
+          ],
+          agents: {
+            'resolved-reviewer': {
+              harness: 'claude',
+              model: 'claude-sonnet-4',
+              effort: 'medium',
+              instructions: 'Base intro.\n\n## Review\n\nCheck diffs.'
+            }
+          }
+        })
+
+        const profile = yield* KitmanDb.use(db =>
+          createModelProfile(
+            db,
+            { workspaceId },
+            { name: 'review-opus', harness: 'claude', model: 'claude-opus-4-6', effort: 'high', userId: ada }
+          )
+        )
+
+        const wsRule = yield* KitmanDb.use(db =>
+          createAgentRule(
+            db,
+            { workspaceId },
+            {
+              match: { agent: 'resolved-reviewer' },
+              set: { candidates: ['review-opus'] },
+              userId: ada
+            }
+          )
+        )
+
+        const loopRule = yield* KitmanDb.use(db =>
+          createAgentRule(
+            db,
+            { workspaceId, teamId: team.id },
+            {
+              match: { agent: 'resolved-reviewer', loop: 'resolved-loop', role: 'reviewer' },
+              set: { instructions: [{ section: '## Review', mode: 'append', text: 'Check sources.' }] },
+              userId: ada
+            }
+          )
+        )
+
+        const withoutLoop = yield* asAda.resolvedAgent(workspaceId, {
+          teamId: team.id,
+          agent: 'resolved-reviewer'
+        })
+
+        expect(withoutLoop).toMatchObject({
+          id: 'resolved-reviewer',
+          harness: 'claude',
+          model: 'claude-opus-4-6',
+          effort: 'high',
+          sources: {
+            harness: {
+              kind: 'profile',
+              name: 'review-opus',
+              profileId: profile.profile.id,
+              revision: 1,
+              ruleId: wsRule.id,
+              ruleRevision: 1
+            },
+            model: {
+              kind: 'profile',
+              name: 'review-opus',
+              profileId: profile.profile.id,
+              revision: 1,
+              ruleId: wsRule.id,
+              ruleRevision: 1
+            },
+            effort: {
+              kind: 'profile',
+              name: 'review-opus',
+              profileId: profile.profile.id,
+              revision: 1,
+              ruleId: wsRule.id,
+              ruleRevision: 1
+            },
+            instructions: { kind: 'layer', layer: 'workspace' }
+          }
+        })
+
+        const withLoop = yield* asAda.resolvedAgent(workspaceId, {
+          teamId: team.id,
+          agent: 'resolved-reviewer',
+          loop: 'resolved-loop'
+        })
+
+        expect(withLoop).toMatchObject({
+          id: 'resolved-reviewer',
+          loop: 'resolved-loop',
+          role: 'reviewer',
+          harness: 'claude',
+          model: 'claude-opus-4-6',
+          effort: 'high',
+          instructions: 'Base intro.\n\n## Review\n\nCheck diffs.\n\nCheck sources.',
+          sources: {
+            harness: { kind: 'profile', name: 'review-opus', ruleId: wsRule.id },
+            instructions: {
+              kind: 'agent_rule',
+              ruleId: loopRule.id,
+              revision: 1,
+              owner: { workspaceId, teamId: team.id }
+            }
+          }
+        })
+
+        expect(yield* Effect.flip(asAda.resolvedAgent(workspaceId, { agent: 'does-not-exist' }))).toMatchObject({
+          status: 404
+        })
+        expect(
+          yield* Effect.flip(asAda.resolvedAgent(workspaceId, { agent: 'resolved-reviewer', loop: 'missing-loop' }))
+        ).toMatchObject({
+          status: 404
+        })
+      })
+    )
+  )
 })

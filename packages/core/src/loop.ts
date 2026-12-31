@@ -2172,6 +2172,56 @@ export const ProgramAgentList = Schema.Struct({ items: Schema.Array(ProgramAgent
 
 export type ProgramAgentList = (typeof ProgramAgentList)['Type']
 
+/** Provenance for one resolved field on an Agent: a Kit layer, an Agent Rule, or a Model Profile expanded by a rule. */
+export const AgentFieldSource = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('layer'),
+    layer: Schema.Literals(LoopLayers)
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('agent_rule'),
+    ruleId: Schema.String,
+    revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    owner: ProgramAgentOwner
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('profile'),
+    name: Schema.String,
+    profileId: Schema.String,
+    revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    owner: ProgramAgentOwner,
+    ruleId: Schema.String,
+    ruleRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    ruleOwner: ProgramAgentOwner
+  })
+])
+
+export type AgentFieldSource = (typeof AgentFieldSource)['Type']
+
+/** Per-field provenance for a resolved Agent, naming the layer, Agent Rule, or Model Profile that set each field. */
+export const ResolvedProgramAgentSources = Schema.Struct({
+  instructions: Schema.optionalKey(AgentFieldSource),
+  harness: Schema.optionalKey(AgentFieldSource),
+  model: Schema.optionalKey(AgentFieldSource),
+  effort: Schema.optionalKey(AgentFieldSource),
+  fallbacks: Schema.optionalKey(AgentFieldSource),
+  tools: Schema.optionalKey(AgentFieldSource),
+  skills: Schema.optionalKey(AgentFieldSource),
+  network: Schema.optionalKey(AgentFieldSource),
+  sandbox: Schema.optionalKey(AgentFieldSource),
+  webSearch: Schema.optionalKey(AgentFieldSource)
+})
+
+export type ResolvedProgramAgentSources = (typeof ResolvedProgramAgentSources)['Type']
+
+/** One Agent as it resolves for an Owner (and optional Loop), with explicit provenance for every resolved field. */
+export const ResolvedProgramAgent = Schema.Struct({
+  ...ProgramAgent.fields,
+  sources: ResolvedProgramAgentSources
+})
+
+export type ResolvedProgramAgent = (typeof ResolvedProgramAgent)['Type']
+
 /** A top-level Run as a list row shows it (ADR-0072). */
 export const RunListItem = Schema.Struct({
   run: Run,

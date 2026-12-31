@@ -2456,6 +2456,16 @@ const operationSpecs: readonly OperationSpec[] = [
       'Each Agent as it resolves in the Workspace or `teamId` (or each role of `loop`), merged with the Agent it extends and patched by matching Agent Rules.'
   },
   {
+    name: 'resolvedAgent',
+    parameters: ['workspaceId', 'options'],
+    namespacePath: ['agents', 'resolved'],
+    tags: ['agents'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'One Agent as it resolves in the Workspace or `options.teamId` (optionally within `options.loop`), with explicit sources naming the layer, Agent Rule, or Model Profile that set each field.'
+  },
+  {
     name: 'reportAgents',
     parameters: ['workspaceId', 'options'],
     namespacePath: ['agents', 'report'],

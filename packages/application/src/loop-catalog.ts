@@ -12,6 +12,7 @@ import {
   RoutingRoles,
   WorkDomains,
   type AgentFallback,
+  type AgentFieldSource,
   type AgentListing,
   type AgentRule,
   type AgentRuleResolution,
@@ -25,6 +26,8 @@ import {
   type ProgramAgentScopedRule,
   type ProgramLoop,
   type ProgramLoopListing,
+  type ResolvedProgramAgent,
+  type ResolvedProgramAgentSources,
   type ResolvedAgentWithProvenance
 } from '@kitman/core'
 import { CarriedKit, formerWhenClauseName, whenClauseName } from '@kitman/core/kit-declarations'
@@ -702,16 +705,122 @@ const toScopedRuleSummary = (rule: AgentRule): ProgramAgentScopedRule => {
   }
 }
 
-/**
- * Each Agent as it resolves for a Workspace and Team, merged with the chain it extends and
- * patched by unconditional Agent Rules (with Model Profiles expanded).
- *
- * - Without `loop`: applies rules with no `loop` or `role` key; lists scoped rules under `scopedRules`.
- * - With `loop`: resolves each role declared by that Loop with every rule matching that Loop and role.
- */
-export const programAgents = (db: Reader, scope: LoopScope & { readonly loop?: string | undefined }) =>
+const buildResolvedAgentSources = (
+  merged: ResolvedAgentWithProvenance,
+  ruleResolution: AgentRuleResolution
+): ResolvedProgramAgentSources => {
+  const layerSource = (layer: LoopLayer | undefined): AgentFieldSource | undefined =>
+    layer === undefined ? undefined : { kind: 'layer', layer }
+
+  const ruleSourceOf = (ref: {
+    readonly ruleId: string
+    readonly revision: number
+    readonly owner: { readonly workspaceId: string; readonly teamId?: string }
+  }): AgentFieldSource => ({
+    kind: 'agent_rule',
+    ruleId: ref.ruleId,
+    revision: ref.revision,
+    owner: ref.owner
+  })
+
+  const lastRuleWithField = (field: 'skills' | 'instructions') => {
+    for (let index = ruleResolution.rules.length - 1; index >= 0; index -= 1) {
+      const rule = ruleResolution.rules[index]
+
+      if (rule?.fields.includes(field)) return rule
+    }
+
+    return undefined
+  }
+
+  let harness = layerSource(merged.fieldLayers.harness)
+  let model = layerSource(merged.fieldLayers.model)
+  let effort = layerSource(merged.fieldLayers.effort)
+  let fallbacks = layerSource(merged.fieldLayers.fallbacks)
+  let skills = layerSource(merged.fieldLayers.skills)
+  let instructions = layerSource(merged.fieldLayers.instructions)
+  const tools = layerSource(merged.fieldLayers.tools)
+  const network = layerSource(merged.fieldLayers.network)
+  const sandbox = layerSource(merged.fieldLayers.sandbox)
+  const webSearch = layerSource(merged.fieldLayers.webSearch)
+
+  if (
+    ruleResolution.candidatesRule !== undefined &&
+    ruleResolution.candidates !== undefined &&
+    ruleResolution.candidates.length > 0
+  ) {
+    const candidatesRule = ruleResolution.candidatesRule
+    const [primary, ...rest] = ruleResolution.candidates
+
+    if (primary !== undefined) {
+      const primarySourceRef = primary.source
+
+      const expandedProfile =
+        primarySourceRef.kind === 'profile'
+          ? ruleResolution.profiles.find(profile => profile.profileId === primarySourceRef.profileId)
+          : undefined
+
+      const primarySource: AgentFieldSource =
+        expandedProfile !== undefined
+          ? {
+              kind: 'profile',
+              name: expandedProfile.name,
+              profileId: expandedProfile.profileId,
+              revision: expandedProfile.revision,
+              owner: expandedProfile.owner,
+              ruleId: candidatesRule.ruleId,
+              ruleRevision: candidatesRule.revision,
+              ruleOwner: candidatesRule.owner
+            }
+          : ruleSourceOf(candidatesRule)
+
+      harness = primarySource
+      model = primary.choice.model === undefined ? undefined : primarySource
+
+      if (primary.effortSource === 'candidate') effort = primarySource
+      else if (primary.effortSource === 'effort_rule' && ruleResolution.effortRule !== undefined)
+        effort = ruleSourceOf(ruleResolution.effortRule)
+      else if (primary.effortSource === 'base') effort = layerSource(merged.fieldLayers.effort)
+      else effort = undefined
+    }
+
+    fallbacks = rest.length > 0 ? ruleSourceOf(candidatesRule) : undefined
+  } else if (
+    ruleResolution.effortRule !== undefined &&
+    ruleResolution.effort !== undefined &&
+    !antigravityRejectsEffort(merged.agent.harness, merged.agent.model)
+  ) {
+    effort = ruleSourceOf(ruleResolution.effortRule)
+  }
+
+  if (ruleResolution.skills !== undefined) {
+    const skillsRule = lastRuleWithField('skills')
+
+    if (skillsRule !== undefined) skills = ruleSourceOf(skillsRule)
+  }
+
+  if (ruleResolution.instructions !== undefined) {
+    const instructionsRule = lastRuleWithField('instructions')
+
+    if (instructionsRule !== undefined) instructions = ruleSourceOf(instructionsRule)
+  }
+
+  return {
+    ...(instructions === undefined ? undefined : { instructions }),
+    ...(harness === undefined ? undefined : { harness }),
+    ...(model === undefined ? undefined : { model }),
+    ...(effort === undefined ? undefined : { effort }),
+    ...(fallbacks === undefined ? undefined : { fallbacks }),
+    ...(tools === undefined ? undefined : { tools }),
+    ...(skills === undefined ? undefined : { skills }),
+    ...(network === undefined ? undefined : { network }),
+    ...(sandbox === undefined ? undefined : { sandbox }),
+    ...(webSearch === undefined ? undefined : { webSearch })
+  }
+}
+
+const loadAgentRuleContext = (db: Reader, scope: LoopScope) =>
   Effect.gen(function* () {
-    const listings = yield* agentListings(db, scope)
     const workspaceRules = (yield* listAgentRules(db, { workspaceId: scope.workspaceId })).items
 
     const teamRules =
@@ -737,6 +846,115 @@ export const programAgents = (db: Reader, scope: LoopScope & { readonly loop?: s
           })
         )
       : undefined
+
+    return { workspaceRules, teamRules, profiles, providedSkills }
+  })
+
+/**
+ * Resolves one Agent for a Workspace and optional Team (and optional Loop), returning the same
+ * fields as `programAgents` plus explicit per-field `sources` naming the layer, Agent Rule, or
+ * Model Profile that set each field.
+ */
+export const resolvedAgent = (
+  db: Reader,
+  scope: LoopScope & { readonly agent: string; readonly loop?: string | undefined }
+): Effect.Effect<ResolvedProgramAgent, Error> =>
+  Effect.gen(function* () {
+    const listings = yield* agentListings(db, scope)
+    const { workspaceRules, teamRules, profiles, providedSkills } = yield* loadAgentRuleContext(db, scope)
+
+    const merged = yield* Effect.try({
+      try: () => resolveAgentWithProvenance(scope.agent, listings),
+      catch: error => new ApplicationError('agent_unresolved', error instanceof Error ? error.message : String(error))
+    })
+
+    const entry = resolveLayered(scope.agent, listings)?.entry
+
+    if (merged === undefined || entry === undefined)
+      return yield* new ApplicationNotFoundError(`Agent "${scope.agent}" not found`)
+
+    if (scope.loop !== undefined) {
+      const requestedLoop = scope.loop
+      const loopListing = yield* loopListings(db, scope)
+      const resolvedLoop = resolveLayered(requestedLoop, loopListing)
+
+      if (resolvedLoop === undefined) return yield* new ApplicationNotFoundError(`Loop "${requestedLoop}" not found`)
+
+      const { loop } = programLoop(requestedLoop, resolvedLoop)
+
+      const matchingRoles = Object.entries(loop.agents ?? {})
+        .filter(([, id]) => id === scope.agent)
+        .map(([role]) => role)
+        .toSorted((left, right) => left.localeCompare(right))
+
+      const role = matchingRoles[0]
+
+      const ruleResolution = resolveAgentRules({
+        target: {
+          agent: { id: scope.agent, extendsChain: merged.extendsChain },
+          ...(role === undefined ? undefined : { role }),
+          loop: requestedLoop
+        },
+        workspaceRules,
+        teamRules,
+        profiles,
+        baseEffort: merged.agent.effort,
+        baseSkills: merged.agent.skills,
+        baseInstructions: merged.agent.instructions,
+        ...(providedSkills === undefined ? undefined : { providedSkills })
+      })
+
+      return {
+        ...buildProgramAgent(merged, entry, ruleResolution, {
+          ...(role === undefined ? undefined : { role }),
+          loop: requestedLoop
+        }),
+        sources: buildResolvedAgentSources(merged, ruleResolution)
+      }
+    }
+
+    const unscopedWorkspaceRules = workspaceRules.filter(
+      rule => rule.match.loop === undefined && rule.match.role === undefined
+    )
+
+    const unscopedTeamRules = teamRules.filter(rule => rule.match.loop === undefined && rule.match.role === undefined)
+    const allRules = [...workspaceRules, ...teamRules]
+
+    const ruleResolution = resolveAgentRules({
+      target: {
+        agent: { id: scope.agent, extendsChain: merged.extendsChain }
+      },
+      workspaceRules: unscopedWorkspaceRules,
+      teamRules: unscopedTeamRules,
+      profiles,
+      baseEffort: merged.agent.effort,
+      baseSkills: merged.agent.skills,
+      baseInstructions: merged.agent.instructions,
+      ...(providedSkills === undefined ? undefined : { providedSkills })
+    })
+
+    const scopedRules = scopedAgentRulesForAgent(allRules, {
+      id: scope.agent,
+      extendsChain: merged.extendsChain
+    }).map(toScopedRuleSummary)
+
+    return {
+      ...buildProgramAgent(merged, entry, ruleResolution, { scopedRules }),
+      sources: buildResolvedAgentSources(merged, ruleResolution)
+    }
+  })
+
+/**
+ * Each Agent as it resolves for a Workspace and Team, merged with the chain it extends and
+ * patched by unconditional Agent Rules (with Model Profiles expanded).
+ *
+ * - Without `loop`: applies rules with no `loop` or `role` key; lists scoped rules under `scopedRules`.
+ * - With `loop`: resolves each role declared by that Loop with every rule matching that Loop and role.
+ */
+export const programAgents = (db: Reader, scope: LoopScope & { readonly loop?: string | undefined }) =>
+  Effect.gen(function* () {
+    const listings = yield* agentListings(db, scope)
+    const { workspaceRules, teamRules, profiles, providedSkills } = yield* loadAgentRuleContext(db, scope)
 
     if (scope.loop !== undefined) {
       const requestedLoop = scope.loop

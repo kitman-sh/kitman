@@ -88,6 +88,11 @@ describe('public SDK operation descriptors', () => {
       readOnly: true,
       idempotent: true
     })
+    expect(publicOperationDescriptors.find(item => item.name === 'resolvedAgent')).toMatchObject({
+      namespacePath: ['agents', 'resolved'],
+      readOnly: true,
+      idempotent: true
+    })
     expect(reportAgents?.inputSchema).toMatchObject({
       properties: {
         options: {
