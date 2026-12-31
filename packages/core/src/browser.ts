@@ -8,6 +8,7 @@
 export {
   copyRunnerSetting,
   DetectedHarnessIds,
+  environmentWorkOf,
   matchRunnerToLoopStep,
   RunnerSettingNames,
   sameRunnerSetting,
