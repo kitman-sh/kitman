@@ -20,6 +20,7 @@ import {
 } from '~/utils/task-atoms'
 import { branchName, currentTaskPath } from '~/utils/task-view'
 import RelatedWork from '~/components/RelatedWork.vue'
+import FeedbackSimilar from './FeedbackSimilar.vue'
 import TaskAcceptanceCriteria from './TaskAcceptanceCriteria.vue'
 import TaskDelivery from './TaskDelivery.vue'
 import TaskLabelChips from './TaskLabelChips.vue'
@@ -413,6 +414,11 @@ onBeforeUnmount(() => {
         <TaskOutOfScope :task="view.value" :change="changeFrom" />
         <TaskSubTasks :workspace-id="workspaceId" :task="view.value" />
         <TaskRelationSuggestions :workspace-id="workspaceId" :task="view.value" />
+        <FeedbackSimilar
+          v-if="view.value.creator.type === 'system' && view.value.creator.id === 'kitman_feedback'"
+          :workspace-id="workspaceId"
+          :task="view.value"
+        />
         <RelatedWork :workspace-id="workspaceId" kind="task" :id="view.value.id" />
       </div>
       <details class="kitman-task-side" :open="(wide && !inPane) || undefined">

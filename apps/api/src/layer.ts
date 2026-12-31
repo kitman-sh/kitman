@@ -34,6 +34,8 @@ import {
   RelationSuggestionsService,
   makeRelationSuggestionsService,
   makeDecisionSimilarHandler,
+  makeKitmanFeedbackEmbeddingSource,
+  makeKitmanFeedbackSimilarHandler,
   makeMemorySimilarHandler,
   makeReviewFindingSimilarHandler,
   makeRunOutputSimilarHandler,
@@ -177,17 +179,23 @@ const DataLifecycleServiceAppLive = DataLifecycleServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive))
 )
 
-const ApiEmbeddingSourceRegistryLive = EmbeddingSourceRegistryLive([
-  taskEmbeddingSource,
-  memoryEmbeddingSource,
-  decisionEmbeddingSource,
-  runOutputEmbeddingSource,
-  reviewFindingEmbeddingSource
-])
+const ApiEmbeddingSourceRegistryLive = Layer.unwrap(
+  Effect.map(AppConfig, config =>
+    EmbeddingSourceRegistryLive([
+      taskEmbeddingSource,
+      memoryEmbeddingSource,
+      decisionEmbeddingSource,
+      runOutputEmbeddingSource,
+      reviewFindingEmbeddingSource,
+      makeKitmanFeedbackEmbeddingSource({ destination: config.feedback })
+    ])
+  )
+).pipe(Layer.provide(AppConfigLive))
 
 const ApiSimilarKindRegistryLive = Layer.effect(
   SimilarKindRegistry,
   Effect.gen(function* () {
+    const config = yield* AppConfig
     const db = yield* KitmanDb
     const tasks = yield* TaskRepository
 
@@ -196,10 +204,11 @@ const ApiSimilarKindRegistryLive = Layer.effect(
       makeMemorySimilarHandler({ db }),
       makeDecisionSimilarHandler({ db }),
       makeRunOutputSimilarHandler({ db }),
-      makeReviewFindingSimilarHandler({ db })
+      makeReviewFindingSimilarHandler({ db }),
+      makeKitmanFeedbackSimilarHandler({ db, destination: config.feedback })
     ])
   })
-).pipe(Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive)))
+).pipe(Layer.provide(Layer.mergeAll(AppConfigLive, ApplicationDbLive, TasksAppLive)))
 
 const WorkspaceServiceAppLive = WorkspaceServiceLive.pipe(
   Layer.provide(

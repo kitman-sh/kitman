@@ -36155,7 +36155,8 @@ true
 "memory",
 "decision",
 "run_output",
-"review_finding"
+"review_finding",
+"kitman_feedback"
 ]
 },
 "id": {
@@ -36195,11 +36196,12 @@ true
 "memory",
 "decision",
 "run_output",
-"review_finding"
+"review_finding",
+"kitman_feedback"
 ]
 },
 "minItems": 1,
-"maxItems": 5,
+"maxItems": 6,
 "uniqueItems": true
 },
 "filter": {
@@ -36253,7 +36255,8 @@ true
 "memory",
 "decision",
 "run_output",
-"review_finding"
+"review_finding",
+"kitman_feedback"
 ]
 },
 "id": {
@@ -36418,7 +36421,8 @@ true
 "memory",
 "decision",
 "run_output",
-"review_finding"
+"review_finding",
+"kitman_feedback"
 ]
 },
 "id": {

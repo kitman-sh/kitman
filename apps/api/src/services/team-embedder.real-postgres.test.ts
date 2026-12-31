@@ -441,7 +441,14 @@ contract('KIT-876 team embedder disclosure and Private Team opt-out (real Postgr
         expect(wsRes.status).toBe(200)
         const ws = yield* decodeWorkspaceEmbedder(wsRes.json)
 
-        expect(ws.disclosure.sourceKinds).toEqual(['decision', 'memory', 'review_finding', 'run_output', 'task'])
+        expect(ws.disclosure.sourceKinds).toEqual([
+          'decision',
+          'kitman_feedback',
+          'memory',
+          'review_finding',
+          'run_output',
+          'task'
+        ])
         expect(ws.disclosure.searchQueriesSent).toBe(true)
         expect(ws.disclosure.optOutNote).toBe(EmbedderOptOutDisclosure)
         expect(ws.disclosure.runners.map(runner => runner.runnerName)).toEqual([
@@ -461,7 +468,14 @@ contract('KIT-876 team embedder disclosure and Private Team opt-out (real Postgr
         expect(secret.visibility).toBe('private')
         expect(secret.optedOut).toBe(false)
         expect(secret.canChangeOptOut).toBe(true)
-        expect(secret.disclosure.sourceKinds).toEqual(['decision', 'memory', 'review_finding', 'run_output', 'task'])
+        expect(secret.disclosure.sourceKinds).toEqual([
+          'decision',
+          'kitman_feedback',
+          'memory',
+          'review_finding',
+          'run_output',
+          'task'
+        ])
         expect(secret.disclosure.searchQueriesSent).toBe(true)
         expect(secret.disclosure.optOutNote).toBe(EmbedderOptOutDisclosure)
         expect(secret.disclosure.runners.map(runner => runner.runnerName)).toEqual([

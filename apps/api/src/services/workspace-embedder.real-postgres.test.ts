@@ -312,7 +312,7 @@ contract('workspace embedder selection (real Postgres)', () => {
         selected: null,
         spaces: [],
         disclosure: {
-          sourceKinds: ['decision', 'memory', 'review_finding', 'run_output', 'task'],
+          sourceKinds: ['decision', 'kitman_feedback', 'memory', 'review_finding', 'run_output', 'task'],
           searchQueriesSent: false,
           runners: [],
           optOutNote:

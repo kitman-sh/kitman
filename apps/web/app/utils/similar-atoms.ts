@@ -26,3 +26,27 @@ export const similarAtom = Atom.family((workspaceId: string) =>
     )
   })
 )
+
+export const taskFeedbackAtom = Atom.family((taskId: string) =>
+  kitmanRuntime.atom(withApi(api => api.getTaskFeedback(taskId)))
+)
+
+export function feedbackSimilarKey(feedbackId: string, destinationTeamId: string): string {
+  return `${feedbackId}\0${destinationTeamId}`
+}
+
+export const feedbackSimilarAtom = Atom.family((workspaceId: string) =>
+  innerFamily((key: string) => {
+    const [feedbackId = '', destinationTeamId = ''] = key.split('\0')
+
+    return kitmanRuntime.atom(
+      withApi(api =>
+        api.findSimilar(workspaceId, {
+          scope: { teamId: destinationTeamId },
+          to: { kind: 'kitman_feedback', id: feedbackId },
+          kinds: ['kitman_feedback', 'task']
+        })
+      )
+    )
+  })
+)

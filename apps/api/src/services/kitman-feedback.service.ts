@@ -1,11 +1,14 @@
 import {
   agentMaySendBugIn,
   type ConfirmedFeedbackFilerValue,
+  extractFeedbackPersonText,
   feedbackFingerprint,
   FeedbackForwarder,
+  KITMAN_FEEDBACK_SOURCE_TYPE,
   openFeedbackConfirmQuestionIn,
   feedbackSenderKey,
   KitmanDb,
+  readableKitmanFeedbackSql,
   reconcileCommittedFeedback,
   type FeedbackFixScope,
   settledFeedbackStatuses
@@ -36,6 +39,7 @@ import {
   type SentFeedback,
   type SentFeedbackList,
   type SentFeedbackListQuery,
+  type TaskFeedbackRef,
   canonicalFailure,
   cataloguedPayload,
   feedbackStatus,
@@ -70,10 +74,11 @@ import {
 } from '@kitman/db'
 import { versionContains } from '@kitman/core/release'
 import { isUtcCursorInstant, utcCursorInstantOf } from '@kitman/db/cursor-instant'
+import { enqueueEmbeddingSourceIn } from '@kitman/db/embeddings'
 import { readableRun, readableTeam } from '@kitman/db/team-reader'
 import { Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 import { TaskId, TeamId, UserId } from '@kitman/tasks/domain'
-import { and, desc, eq, gt, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -86,6 +91,7 @@ import { BadRequestError, ForbiddenError, HttpError, NotFoundError, OperationalH
 import { AppConfig } from '../infra/config'
 import { fixedWindowLimit } from '../infra/fixed-window-limit'
 import { releasedKitmanVersion, runReadableBy, senderBugEvidence } from './bug-evidence'
+import { sharedMembership } from './request-access-memo'
 import { requireTeamContentAccessForActor, WorkspaceAccessService } from './workspace-access.service'
 
 export type FeedbackSender =
@@ -417,6 +423,8 @@ interface KitmanFeedbackServiceValue {
     taskId: string,
     input: FeedbackResolve
   ) => Effect.Effect<FeedbackResolution, Error>
+  /** Returns the person-text Feedback reference filed as `taskId`, for a triager or linked-Task reader only. */
+  readonly taskFeedback: (actor: ActorContext, taskId: string) => Effect.Effect<TaskFeedbackRef | undefined, Error>
   /**
    * Links the Task as a blocker of its Mission on one of this Workspace's Feedback, or on an idea draft until it is sent;
    * anyone who may edit the Task. Records feedback.fixed at once when the fix already runs here.
@@ -734,6 +742,17 @@ export const KitmanFeedbackServiceLive = Layer.effect(
 
             if (fingerprint === undefined) yield* fileAs(tx, to, feedback, id)
             else yield* fileByFingerprint(tx, to, feedback, id, fingerprint)
+
+            if (extractFeedbackPersonText(feedback.payload) !== undefined) {
+              yield* enqueueEmbeddingSourceIn(tx, {
+                workspaceId: to.workspaceId,
+                sourceType: KITMAN_FEEDBACK_SOURCE_TYPE,
+                sourceId: id,
+                parentType: KITMAN_FEEDBACK_SOURCE_TYPE,
+                parentId: id,
+                ownerTeamId: to.teamId
+              })
+            }
 
             return { id }
           })
@@ -1309,6 +1328,49 @@ export const KitmanFeedbackServiceLive = Layer.effect(
         return yield* refuse('not_feedback_task')
       }).pipe(Effect.mapError(error => asHttp(toError(error))))
 
+    const taskFeedback = (actor: ActorContext, taskId: string) =>
+      Effect.gen(function* () {
+        if (destination === undefined) return undefined
+
+        const person = isPerson(actor)
+          ? actor.userId
+          : actor.actorType === 'delegated_agent'
+            ? actor.delegatedByUserId
+            : undefined
+
+        if (person === undefined) return undefined
+
+        const isMember = yield* sharedMembership(
+          actor,
+          destination.workspaceId,
+          access.requireWorkspaceMember(actor, destination.workspaceId)
+        ).pipe(
+          Effect.as(true),
+          Effect.catchIf(
+            error => error instanceof ForbiddenError || error instanceof NotFoundError,
+            () => Effect.succeed(false)
+          )
+        )
+
+        if (!isMember) return undefined
+
+        const [row] = yield* db
+          .select({ id: kitmanFeedback.id, kind: kitmanFeedback.kind })
+          .from(kitmanFeedback)
+          .where(
+            and(
+              eq(kitmanFeedback.taskId, taskId),
+              sql`jsonb_typeof(${kitmanFeedback.payload}->'text') = 'string'`,
+              sql`btrim(${kitmanFeedback.payload}->>'text') <> ''`,
+              readableKitmanFeedbackSql(destination, { person })
+            )
+          )
+          .orderBy(asc(kitmanFeedback.createdAt), asc(kitmanFeedback.id))
+          .limit(1)
+
+        return row === undefined ? undefined : { id: row.id, kind: row.kind, teamId: destination.teamId }
+      }).pipe(Effect.mapError(toError))
+
     const reconcileFixes = (scope: FeedbackFixScope) =>
       reconcileCommittedFeedback(config.build?.version, scope).pipe(
         Effect.provideService(KitmanDb, db),
@@ -1512,6 +1574,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       confirmQuestion,
       confirmedFiler,
       resolve,
+      taskFeedback,
       block,
       intake,
       intakeStatus,

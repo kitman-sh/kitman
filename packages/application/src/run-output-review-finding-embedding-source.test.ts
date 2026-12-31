@@ -283,7 +283,8 @@ describe('every embedding source writer excludes Transcript entries and Run file
         'memoryEmbeddingSource',
         'decisionEmbeddingSource',
         'runOutputEmbeddingSource',
-        'reviewFindingEmbeddingSource'
+        'reviewFindingEmbeddingSource',
+        'makeKitmanFeedbackEmbeddingSource'
       ])
 
       for (const layerPath of [
@@ -299,6 +300,11 @@ describe('every embedding source writer excludes Transcript entries and Run file
           .split(',')
           .map(item => item.trim())
           .filter(item => item.length > 0)
+          .map(item =>
+            /^makeKitmanFeedbackEmbeddingSource\(\{ destination: [^,{}]+ \}\)$/.test(item)
+              ? 'makeKitmanFeedbackEmbeddingSource'
+              : item
+          )
 
         expect(new Set(registered)).toEqual(allowedHandlerNames)
       }

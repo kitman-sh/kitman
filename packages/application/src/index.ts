@@ -195,6 +195,8 @@ export * from './similar-run-output'
 
 export * from './similar-review-finding'
 
+export * from './similar-kitman-feedback'
+
 export * from './task-embedding-source'
 
 export * from './memory-embedding-source'
@@ -204,6 +206,8 @@ export * from './decision-embedding-source'
 export * from './run-output-embedding-source'
 
 export * from './review-finding-embedding-source'
+
+export * from './kitman-feedback-embedding-source'
 
 export * from './embedder-failed'
 

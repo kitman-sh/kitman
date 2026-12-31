@@ -8533,7 +8533,7 @@
                 "properties": {
                   "kind": {
                     "type": "string",
-                    "enum": ["task", "memory", "decision", "run_output", "review_finding"]
+                    "enum": ["task", "memory", "decision", "run_output", "review_finding", "kitman_feedback"]
                   },
                   "id": {
                     "type": "string",
@@ -8562,10 +8562,10 @@
             "type": "array",
             "items": {
               "type": "string",
-              "enum": ["task", "memory", "decision", "run_output", "review_finding"]
+              "enum": ["task", "memory", "decision", "run_output", "review_finding", "kitman_feedback"]
             },
             "minItems": 1,
-            "maxItems": 5,
+            "maxItems": 6,
             "uniqueItems": true
           },
           "filter": {
@@ -8612,7 +8612,7 @@
                   "properties": {
                     "kind": {
                       "type": "string",
-                      "enum": ["task", "memory", "decision", "run_output", "review_finding"]
+                      "enum": ["task", "memory", "decision", "run_output", "review_finding", "kitman_feedback"]
                     },
                     "id": {
                       "type": "string",
@@ -8733,7 +8733,7 @@
                   "properties": {
                     "kind": {
                       "type": "string",
-                      "enum": ["task", "memory", "decision", "run_output", "review_finding"]
+                      "enum": ["task", "memory", "decision", "run_output", "review_finding", "kitman_feedback"]
                     },
                     "id": {
                       "type": "string",
