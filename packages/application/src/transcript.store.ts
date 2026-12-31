@@ -44,6 +44,12 @@ export interface TranscriptStoreValue {
     readonly stepAttemptId: string
     readonly entries: readonly TranscriptAppendEntry[]
   }) => Effect.Effect<void, Error>
+  /** Appends one server-recorded entry at the next sequence number for `stepAttemptId`, returning that sequence. */
+  readonly appendNext: (input: {
+    readonly stepAttemptId: string
+    readonly event: AgentEvent
+    readonly authorUserId?: string
+  }) => Effect.Effect<number, Error>
   /** A StepAttempt's entries after `after`, or the newest before `before`, oldest first. */
   readonly page: (input: {
     readonly runId: string
@@ -266,6 +272,54 @@ export const TranscriptStoreLive = Layer.effect(
                 .returning({ sequence: transcriptEntries.sequence })
 
               if (stored.length > 0) yield* announce(attempt, Math.max(...stored.map(row => row.sequence)), createdAt)
+            })
+          )
+        }),
+      appendNext: input =>
+        Effect.gen(function* () {
+          const [attempt] = yield* db
+            .select({
+              id: stepAttempts.id,
+              runId: stepAttempts.runId,
+              workspaceId: stepAttempts.workspaceId,
+              teamId: stepAttempts.teamId,
+              taskId: stepAttempts.taskId
+            })
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, input.stepAttemptId))
+            .limit(1)
+
+          if (attempt === undefined) return yield* new ApplicationNotFoundError('StepAttempt not found')
+
+          const redact = yield* secretStore.redactor(attempt.runId)
+          const createdAt = yield* currentDate
+
+          return yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`transcript:${attempt.id}`}, 0))`)
+
+              const [latest] = yield* tx
+                .select({ sequence: transcriptEntries.sequence })
+                .from(transcriptEntries)
+                .where(eq(transcriptEntries.stepAttemptId, attempt.id))
+                .orderBy(desc(transcriptEntries.sequence))
+                .limit(1)
+
+              const sequence = (latest?.sequence ?? 0) + 1
+
+              yield* tx.insert(transcriptEntries).values({
+                stepAttemptId: attempt.id,
+                sequence,
+                runId: attempt.runId,
+                workspaceId: attempt.workspaceId,
+                eventJson: redact(input.event),
+                authorUserId: input.authorUserId ?? null,
+                createdAt
+              })
+
+              yield* announce(attempt, sequence, createdAt)
+
+              return sequence
             })
           )
         }),

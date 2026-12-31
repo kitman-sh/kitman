@@ -65,7 +65,7 @@ export { noWebSearchLine } from './policy'
 
 export { commandOutOfMemoryLine } from './run-queue'
 
-export { loginRemovedLine } from './transcript'
+export { loginRemovedLine, terminalOpenedLine } from './transcript'
 
 export {
   loginOnlyProvidersIgnoredLine,

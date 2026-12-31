@@ -587,6 +587,11 @@ export interface RunnerServiceValue {
     runnerId: string,
     harness: string
   ) => Effect.Effect<RunnerLoginRemoveResult, Error>
+  /** Confirms a human may open a terminal or attach on `runnerId` (owner for personal, Workspace owner/admin for shared). */
+  readonly authorizeTerminal?: (
+    actor: ActorContext,
+    runnerId: string
+  ) => Effect.Effect<{ readonly runnerId: string; readonly userId: string }, Error>
   /** Attaches a personal Runner to another Workspace its owner is a member of: its owner only. */
   readonly attachWorkspace?: (
     actor: ActorContext,
@@ -4794,6 +4799,31 @@ export const RunnerServiceLive = Layer.effect(
               return { removed: deleted.length > 0 }
             })
           )
+        }),
+      authorizeTerminal: (actor, runnerId) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+
+          if (actor.actorType !== 'human' || actor.userId === undefined)
+            return yield* new ForbiddenError(`Only a person may open a terminal on ${runner.name}.`)
+
+          const ownership = runnerOwnershipFromStorage(runner)
+
+          if (ownership.kind === 'personal') {
+            if (actor.userId !== ownership.ownerUserId)
+              return yield* new ForbiddenError(`Only ${runner.name}'s owner may open a terminal on it.`)
+
+            return { runnerId: runner.id, userId: actor.userId }
+          }
+
+          const { userId, snapshot } = yield* requireWorkspaceOperatorAccess(actor, runner.workspaceId)
+
+          if (!isWorkspaceOwnerOrAdminRole(snapshot.workspaceRole))
+            return yield* new ForbiddenError(
+              `Only a Workspace owner or admin may open a terminal on shared Runner ${runner.name}.`
+            )
+
+          return { runnerId: runner.id, userId }
         }),
       listTeamGrants: (actor, runnerId) =>
         Effect.gen(function* () {

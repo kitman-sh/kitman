@@ -261,6 +261,10 @@ const fileVerb = { read: 'Read', changed: 'Changed' } as const
               <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
               <span>{{ row.text }}</span>
             </p>
+            <p v-else-if="row.kind === 'terminal_opened'" class="kitman-transcript-steer">
+              <UIcon name="i-lucide-terminal" class="size-3.5" aria-hidden="true" />
+              <span>{{ row.text }}</span>
+            </p>
             <div v-else-if="row.kind === 'harness_error'" class="text-error">
               <p><strong>The Harness said of its error:</strong></p>
               <pre>{{ row.text }}</pre>

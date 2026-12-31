@@ -192,6 +192,7 @@ const entryText = (limit: number) => {
     when 'open_network_ignored' then concat('open network ignored by ', ${event} ->> 'sandbox')
     when 'login_removed' then 'the Runner''s subscription login was removed'
     when 'login_only_providers_ignored' then concat('login-only providers left out for ', ${event} ->> 'harness')
+    when 'terminal_opened' then concat('terminal opened (', ${event} ->> 'mode', ')')
     end, ''), ${limit})`
 }
 

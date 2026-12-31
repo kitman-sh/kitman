@@ -323,6 +323,7 @@ export interface KitmanSdkNamespaces {
     readonly action: ClientMethod<'takeRunAction'>
     readonly resume: ClientMethod<'resumeRun'>
     readonly recover: ClientMethod<'recoverRun'>
+    readonly openTerminal: ClientMethod<'openRunTerminal'>
     readonly converse: {
       readonly open: ClientMethod<'openRunConversation'>
       readonly claim: ClientMethod<'claimRunConversation'>

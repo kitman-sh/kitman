@@ -32,6 +32,7 @@ import { DeployRoutes } from './routes/deploys'
 import { ReviewSubmissionRoutes } from './routes/review-submissions'
 import { MarketplaceRoutes } from './routes/marketplace'
 import { TranscriptRoutes } from './routes/transcripts'
+import { RunTerminalRoutes } from './routes/run-terminal'
 import { RunFileRoutes } from './routes/run-files'
 import { WorkspaceStorageRoutes } from './routes/workspace-storage'
 import { WorkspaceRoutes } from './routes/workspaces'
@@ -102,6 +103,7 @@ export const KitmanApiRoutes = new Elysia()
   .use(ChoiceRoutes)
   .use(ReviewSubmissionRoutes)
   .use(TranscriptRoutes)
+  .use(RunTerminalRoutes)
   .use(MarketplaceRoutes)
   .use(RunFileRoutes)
   .use(WorkspaceStorageRoutes)

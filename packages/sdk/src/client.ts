@@ -309,6 +309,8 @@ import type {
   RunRecoverInput,
   RunConversation,
   RunConversationClaimInput,
+  RunTerminalOpenInput,
+  RunTerminalOpenResult,
   RunConversationCompleteInput,
   RunConversationEndInput,
   RunConversationLease,
@@ -1781,6 +1783,10 @@ export class KitmanClient {
 
   openRunConversation(runId: string): Promise<RunConversation> {
     return this.run(this.effectClient.openRunConversation(runId))
+  }
+
+  openRunTerminal(runId: string, input: RunTerminalOpenInput): Promise<RunTerminalOpenResult> {
+    return this.run(this.effectClient.openRunTerminal(runId, input))
   }
 
   claimRunConversation(runId: string, input: RunConversationClaimInput): Promise<RunConversationLease> {

@@ -90129,6 +90129,69 @@ false
 ],
 "additionalProperties": false
 },
+"openRunTerminal.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"runId",
+"input"
+],
+"properties": {
+"runId": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"mode": {
+"type": "string",
+"enum": [
+"shell",
+"attach"
+]
+},
+"runnerId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"mode"
+],
+"additionalProperties": false
+}
+}
+},
+"openRunTerminal.output": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"runnerId": {
+"type": "string",
+"minLength": 1
+},
+"stepAttemptId": {
+"type": "string",
+"minLength": 1
+},
+"mode": {
+"type": "string",
+"enum": [
+"shell",
+"attach"
+]
+}
+},
+"required": [
+"runId",
+"runnerId",
+"mode"
+],
+"additionalProperties": false
+},
 "pauseRun.input": {
 "type": "object",
 "additionalProperties": false,
@@ -98103,6 +98166,34 @@ null
 "kind",
 "harness",
 "providers"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"terminal_opened"
+]
+},
+"mode": {
+"type": "string",
+"enum": [
+"shell",
+"attach"
+]
+},
+"runnerId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"mode",
+"runnerId"
 ],
 "additionalProperties": false
 },

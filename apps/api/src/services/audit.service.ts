@@ -67,6 +67,7 @@ export type AuditAction =
   | 'runner_harness_hold_cleared'
   | 'runner_login_added'
   | 'runner_login_removed'
+  | 'run_terminal_opened'
   | 'runner_workspace_attached'
   | 'runner_workspace_detached'
   | 'runner_setting_changed'
