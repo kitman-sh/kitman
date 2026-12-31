@@ -143,7 +143,7 @@ export const AgentRuleRoutes = new Elysia({ tags: ['Agent rules'] })
     },
     {
       params: workspaceParams,
-      body: standard(AgentRuleCreate),
+      body: standard(AgentRuleCreate, { onExcessProperty: 'error' }),
       response: { 200: standardResponse(AgentRule) },
       detail: {
         description:
@@ -242,11 +242,11 @@ export const AgentRuleRoutes = new Elysia({ tags: ['Agent rules'] })
     },
     {
       params: idParams,
-      body: standard(AgentRuleUpdate),
+      body: standard(AgentRuleUpdate, { onExcessProperty: 'error' }),
       response: { 200: standardResponse(AgentRule) },
       detail: {
         description:
-          'Updates an active Agent Rule and writes a new immutable revision. Omitted set fields stay unchanged; pass null to clear candidates or effort.'
+          'Updates an active Agent Rule and writes a new immutable revision. Omitted set fields stay unchanged; pass null to clear candidates, effort, skills, or instructions.'
       }
     }
   )

@@ -30,9 +30,10 @@ import {
 import { CarriedKit, formerWhenClauseName, whenClauseName } from '@kitman/core/kit-declarations'
 import { LoopOutline } from '@kitman/core/loop-outline'
 import type { RunKitPin } from '@kitman/core/kit-setup'
+import { SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
-import { kits, kitVersions, runs } from '@kitman/db'
+import { kitBundles, kits, kitVersions, runs } from '@kitman/db'
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -451,6 +452,32 @@ export const ownerChainKits = (db: Reader, scope: KitChainScope) =>
     )
   )
 
+const decodeSetupArchive = Schema.decodeUnknownOption(Schema.fromJsonString(SetupArchive))
+
+/** Sorted unique skill names provided by the Kits in the Owner's chain (Workspace, plus Team when given). */
+export const ownerKitSkillNames = (db: Reader, scope: LoopScope): Effect.Effect<readonly string[], Error> =>
+  Effect.gen(function* () {
+    const pins = yield* kitPins(db, scope)
+    const digests = [...new Set(pins.map(pin => pin.setupDigest))]
+
+    if (digests.length === 0) return []
+
+    const stored = yield* db
+      .select({ bundle: kitBundles.bundle })
+      .from(kitBundles)
+      .where(inArray(kitBundles.digest, digests))
+
+    const names = new Set<string>()
+
+    for (const row of stored) {
+      const archive = Option.getOrUndefined(decodeSetupArchive(new TextDecoder().decode(row.bundle)))
+
+      for (const skill of archive?.setup.skills ?? []) names.add(skill.name)
+    }
+
+    return [...names].toSorted((a, b) => a.localeCompare(b))
+  })
+
 const chainKitPins = (db: Reader, scope: KitChainScope & { readonly devVersionId?: string | undefined }) =>
   Effect.gen(function* () {
     const rows = (yield* currentVersions(db, scope, 'carried'))
@@ -580,6 +607,24 @@ const buildProgramAgent = (
 
   const profiles = ruleResolution.profiles.length === 0 ? undefined : [...ruleResolution.profiles]
 
+  const skillsPatched = ruleResolution.skills !== undefined
+  const instructionsPatched = ruleResolution.instructions !== undefined
+
+  const contentOverrides = {
+    ...(skillsPatched ? { skills: ruleResolution.skills } : undefined),
+    ...(instructionsPatched ? { instructions: ruleResolution.instructions } : undefined)
+  }
+
+  const stripPatchedLayers = (layers: typeof merged.fieldLayers) => {
+    const { skills: _sl, instructions: _il, ...rest } = layers
+
+    return {
+      ...rest,
+      ...(skillsPatched || layers.skills === undefined ? undefined : { skills: layers.skills }),
+      ...(instructionsPatched || layers.instructions === undefined ? undefined : { instructions: layers.instructions })
+    }
+  }
+
   if (ruleResolution.candidates !== undefined && ruleResolution.candidates.length > 0) {
     const [primary, ...rest] = ruleResolution.candidates
 
@@ -589,6 +634,7 @@ const buildProgramAgent = (
 
     return {
       ...restAgent,
+      ...contentOverrides,
       ...(primary === undefined
         ? undefined
         : {
@@ -598,7 +644,7 @@ const buildProgramAgent = (
           }),
       ...(rest.length === 0 ? undefined : { fallbacks: rest.map(candidate => candidate.choice) }),
       ...baseMeta,
-      fieldLayers: restFieldLayers,
+      fieldLayers: stripPatchedLayers(restFieldLayers),
       rules,
       ...(profiles === undefined ? undefined : { profiles })
     }
@@ -617,28 +663,34 @@ const buildProgramAgent = (
 
     return {
       ...merged.agent,
+      ...contentOverrides,
       ...(primaryRejectsEffort ? undefined : { effort }),
       ...(fallbacks === undefined ? undefined : { fallbacks }),
       ...baseMeta,
-      fieldLayers: primaryRejectsEffort ? merged.fieldLayers : restFieldLayers,
+      fieldLayers: stripPatchedLayers(primaryRejectsEffort ? merged.fieldLayers : restFieldLayers),
       rules
     }
   }
 
   return {
     ...merged.agent,
+    ...contentOverrides,
     ...baseMeta,
-    fieldLayers: merged.fieldLayers,
+    fieldLayers: stripPatchedLayers(merged.fieldLayers),
     rules
   }
 }
 
 const toScopedRuleSummary = (rule: AgentRule): ProgramAgentScopedRule => {
-  const fields: ('candidates' | 'effort')[] = []
+  const fields: ('candidates' | 'effort' | 'skills' | 'instructions')[] = []
 
   if (rule.set.candidates !== undefined) fields.push('candidates')
 
   if (rule.set.effort !== undefined) fields.push('effort')
+
+  if (rule.set.skills !== undefined) fields.push('skills')
+
+  if (rule.set.instructions !== undefined) fields.push('instructions')
 
   return {
     ruleId: rule.id,
@@ -703,7 +755,9 @@ export const programAgents = (db: Reader, scope: LoopScope & { readonly loop?: s
               workspaceRules,
               teamRules,
               profiles,
-              baseEffort: merged.agent.effort
+              baseEffort: merged.agent.effort,
+              baseSkills: merged.agent.skills,
+              baseInstructions: merged.agent.instructions
             })
 
             return buildProgramAgent(merged, entry, ruleResolution, { role, loop: requestedLoop })
@@ -737,7 +791,9 @@ export const programAgents = (db: Reader, scope: LoopScope & { readonly loop?: s
             workspaceRules: unscopedWorkspaceRules,
             teamRules: unscopedTeamRules,
             profiles,
-            baseEffort: merged.agent.effort
+            baseEffort: merged.agent.effort,
+            baseSkills: merged.agent.skills,
+            baseInstructions: merged.agent.instructions
           })
 
           const scopedRules = scopedAgentRulesForAgent(allRules, {

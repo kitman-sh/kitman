@@ -156,7 +156,7 @@ export const ChoiceRecordClaim = Schema.Struct({
 
 export type ChoiceRecordClaim = (typeof ChoiceRecordClaim)['Type']
 
-export const ChoiceRecordRuleField = Schema.Literals(['candidates', 'effort'])
+export const ChoiceRecordRuleField = Schema.Literals(['candidates', 'effort', 'skills', 'instructions'])
 
 export type ChoiceRecordRuleField = (typeof ChoiceRecordRuleField)['Type']
 

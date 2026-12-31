@@ -2084,7 +2084,7 @@ const ProgramAgentOwner = Schema.Struct({
   teamId: Schema.optionalKey(Id)
 })
 
-const ProgramAgentRuleField = Schema.Literals(['candidates', 'effort'])
+const ProgramAgentRuleField = Schema.Literals(['candidates', 'effort', 'skills', 'instructions'])
 
 /** A rule applied to a resolved Agent shown by `kitman agent list`. */
 export const ProgramAgentRule = Schema.Struct({

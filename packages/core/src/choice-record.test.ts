@@ -122,7 +122,7 @@ describe('ChoiceRecord codec (version 1)', () => {
           ruleId: 'rule-123',
           revision: 4,
           owner: { workspaceId: 'ws-1', teamId: 'team-1' },
-          fields: ['candidates', 'effort']
+          fields: ['candidates', 'effort', 'skills', 'instructions']
         }
       ],
       profiles: [

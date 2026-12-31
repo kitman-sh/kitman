@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import * as Schema from 'effect/Schema'
 import {
+  AgentRuleCreate,
   agentRuleMatches,
   agentRuleProfileNames,
+  agentRuleSkillNames,
+  AgentRuleUpdate,
   canonicalAgentRuleMatch,
   formatAgentRuleMatch,
   normalizeAgentRuleMatch,
@@ -10,6 +14,7 @@ import {
   type AgentRule,
   type ModelProfile
 } from './index'
+import { guard } from './schema'
 
 describe('agent-rule core helpers', () => {
   it('matches agents using agent-family semantics and treats omitted agent as wildcard', () => {
@@ -320,5 +325,204 @@ describe('agent-rule core helpers', () => {
         extendsChain: ['planned-implementer', 'implementer']
       }).map(rule => rule.id)
     ).toEqual(['scoped-match', 'scoped-wildcard'])
+  })
+
+  it('extracts unique referenced skill names from set.skills', () => {
+    expect(agentRuleSkillNames({ skills: { add: ['tdd', 'research'], remove: ['research', 'legacy'] } })).toEqual([
+      'tdd',
+      'research',
+      'legacy'
+    ])
+    expect(agentRuleSkillNames({ effort: 'high' })).toEqual([])
+  })
+
+  it('applies skills add/remove in resolution order and lists skills in fields only when changed', () => {
+    const wsOwner = { workspaceId: 'ws-1' }
+    const teamOwner = { workspaceId: 'ws-1', teamId: 'team-1' }
+
+    const makeRule = (
+      overrides: Partial<AgentRule> & Pick<AgentRule, 'id' | 'owner' | 'match' | 'set'>
+    ): AgentRule => ({
+      position: 0,
+      revision: 1,
+      createdBy: 'u-1',
+      createdAt: '2026-12-31T00:00:00.000Z',
+      ...overrides
+    })
+
+    const resolved = resolveAgentRules({
+      target: { agent: { id: 'coder', extendsChain: ['coder'] } },
+      workspaceRules: [
+        makeRule({
+          id: 'ws-noop-add',
+          owner: wsOwner,
+          position: 0,
+          match: {},
+          set: { skills: { add: ['base'] } }
+        }),
+        makeRule({
+          id: 'ws-add-remove',
+          owner: wsOwner,
+          position: 1,
+          match: {},
+          set: { skills: { add: ['ws-skill'], remove: ['old'] } }
+        }),
+        makeRule({
+          id: 'ws-dup-add',
+          owner: wsOwner,
+          position: 2,
+          match: {},
+          set: { effort: 'high', skills: { add: ['ws-skill'] } }
+        })
+      ],
+      teamRules: [
+        makeRule({
+          id: 'team-override',
+          owner: teamOwner,
+          position: 0,
+          match: {},
+          set: { skills: { add: ['team-skill'], remove: ['base'] } }
+        })
+      ],
+      profiles: [],
+      baseSkills: ['base', 'old']
+    })
+
+    expect(resolved.skills).toEqual(['ws-skill', 'team-skill'])
+    expect(resolved.rules).toEqual([
+      { ruleId: 'ws-add-remove', revision: 1, owner: wsOwner, fields: ['skills'] },
+      { ruleId: 'ws-dup-add', revision: 1, owner: wsOwner, fields: ['effort'] },
+      { ruleId: 'team-override', revision: 1, owner: teamOwner, fields: ['skills'] }
+    ])
+
+    const emptyRemove = resolveAgentRules({
+      target: { agent: { id: 'coder', extendsChain: ['coder'] } },
+      workspaceRules: [
+        makeRule({
+          id: 'ws-remove-absent',
+          owner: wsOwner,
+          match: {},
+          set: { skills: { remove: ['missing'] } }
+        })
+      ],
+      teamRules: [],
+      profiles: []
+    })
+
+    expect(emptyRemove.skills).toBeUndefined()
+    expect(emptyRemove.rules).toEqual([])
+  })
+
+  it('applies instruction patches in rule and list order across append and replace modes', () => {
+    const wsOwner = { workspaceId: 'ws-1' }
+    const teamOwner = { workspaceId: 'ws-1', teamId: 'team-1' }
+
+    const makeRule = (
+      overrides: Partial<AgentRule> & Pick<AgentRule, 'id' | 'owner' | 'match' | 'set'>
+    ): AgentRule => ({
+      position: 0,
+      revision: 1,
+      createdBy: 'u-1',
+      createdAt: '2026-12-31T00:00:00.000Z',
+      ...overrides
+    })
+
+    const resolved = resolveAgentRules({
+      target: { agent: { id: 'reviewer', extendsChain: ['reviewer'] } },
+      workspaceRules: [
+        makeRule({
+          id: 'ws-1',
+          owner: wsOwner,
+          position: 0,
+          match: {},
+          set: {
+            instructions: [
+              { section: '## Findings', mode: 'append', text: 'WS finding rule 1.' },
+              { section: '## Style', mode: 'append', text: 'Prefer clarity.' }
+            ]
+          }
+        }),
+        makeRule({
+          id: 'ws-2',
+          owner: wsOwner,
+          position: 1,
+          match: {},
+          set: {
+            instructions: [
+              { section: '## Findings', mode: 'append', text: 'WS finding rule 2.' },
+              { section: '## Notes', mode: 'replace', text: 'Initial notes.' }
+            ]
+          }
+        })
+      ],
+      teamRules: [
+        makeRule({
+          id: 'team-replace-findings',
+          owner: teamOwner,
+          position: 0,
+          match: {},
+          set: {
+            instructions: [
+              { section: '## Findings', mode: 'replace', text: 'Team replaces all findings.' },
+              { section: '## Findings', mode: 'append', text: 'Team adds after replace.' }
+            ]
+          }
+        }),
+        makeRule({
+          id: 'team-noop',
+          owner: teamOwner,
+          position: 1,
+          match: {},
+          set: {
+            instructions: [{ section: '## Style', mode: 'replace', text: 'Prefer clarity.' }]
+          }
+        })
+      ],
+      profiles: [],
+      baseInstructions: 'Base intro.\n\n## Findings\n\nBase finding.'
+    })
+
+    expect(resolved.instructions).toBe(
+      [
+        'Base intro.',
+        '## Findings\n\nTeam replaces all findings.\n\nTeam adds after replace.',
+        '## Style\n\nPrefer clarity.',
+        '## Notes\n\nInitial notes.'
+      ].join('\n\n')
+    )
+    expect(resolved.rules).toEqual([
+      { ruleId: 'ws-1', revision: 1, owner: wsOwner, fields: ['instructions'] },
+      { ruleId: 'ws-2', revision: 1, owner: wsOwner, fields: ['instructions'] },
+      { ruleId: 'team-replace-findings', revision: 1, owner: teamOwner, fields: ['instructions'] }
+    ])
+  })
+
+  it('refuses security fields (network, sandbox, tools) in AgentRuleCreate and AgentRuleUpdate schemas', () => {
+    const isCreate = guard(AgentRuleCreate)
+    const isUpdate = guard(AgentRuleUpdate)
+
+    expect(isCreate({ match: { agent: 'coder' }, set: { network: 'open' } })).toBe(false)
+    expect(isCreate({ match: { agent: 'coder' }, set: { sandbox: 'docker' } })).toBe(false)
+    expect(isCreate({ match: { agent: 'coder' }, set: { tools: ['web'] } })).toBe(false)
+    expect(isUpdate({ set: { network: 'open' } })).toBe(false)
+    expect(isUpdate({ set: { sandbox: null } })).toBe(false)
+    expect(isUpdate({ set: { tools: [] } })).toBe(false)
+
+    expect(
+      Schema.decodeUnknownExit(AgentRuleCreate)(
+        { match: { agent: 'coder' }, set: { network: 'open' } },
+        { onExcessProperty: 'error' }
+      )._tag
+    ).toBe('Failure')
+
+    expect(
+      isCreate({
+        match: { agent: 'coder' },
+        set: {
+          skills: { add: ['tdd'], remove: ['legacy'] },
+          instructions: [{ section: '## House rules', mode: 'append', text: 'Keep changes small.' }]
+        }
+      })
+    ).toBe(true)
   })
 })

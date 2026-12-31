@@ -3,6 +3,7 @@ import {
   agentChoices,
   choiceLaunch,
   launchChoices,
+  mergeAgentInstructions,
   resolveAgent,
   resolveLayered,
   type AgentListing,
@@ -227,6 +228,38 @@ describe('resolveAgent', () => {
 
       expect(resolved?.agent.instructions).toBe(
         'You review our changes.\n\n## Findings\n\nGive each a file and line.\n\n## Rebuttals\n\nJudge on merits.'
+      )
+    })
+
+    it('supports append mode while keeping replace as the default', () => {
+      const appended = mergeAgentInstructions(parent.instructions, '## Findings\n\nAlso note severity.', 'append')
+
+      expect(appended).toBe(
+        'You review changes.\n\n## Findings\n\nGive each a file and line.\n\nAlso note severity.\n\n## Rebuttals\n\nJudge on merits.'
+      )
+
+      const appendedTwice = mergeAgentInstructions(appended, '## Findings\n\nCheck tests too.', 'append')
+
+      expect(appendedTwice).toBe(
+        'You review changes.\n\n## Findings\n\nGive each a file and line.\n\nAlso note severity.\n\nCheck tests too.\n\n## Rebuttals\n\nJudge on merits.'
+      )
+
+      const replacedAfterAppend = mergeAgentInstructions(appendedTwice, '## Findings\n\nOnly blockers.', 'replace')
+
+      expect(replacedAfterAppend).toBe(
+        'You review changes.\n\n## Findings\n\nOnly blockers.\n\n## Rebuttals\n\nJudge on merits.'
+      )
+
+      expect(mergeAgentInstructions(parent.instructions, '## House rules\n\nNo new deps.', 'append')).toBe(
+        'You review changes.\n\n## Findings\n\nGive each a file and line.\n\n## Rebuttals\n\nJudge on merits.\n\n## House rules\n\nNo new deps.'
+      )
+
+      expect(mergeAgentInstructions(parent.instructions, 'Extra intro.', 'append')).toBe(
+        'You review changes.\n\nExtra intro.\n\n## Findings\n\nGive each a file and line.\n\n## Rebuttals\n\nJudge on merits.'
+      )
+
+      expect(mergeAgentInstructions(parent.instructions, '## Findings\n\nOnly blockers.')).toBe(
+        'You review changes.\n\n## Findings\n\nOnly blockers.\n\n## Rebuttals\n\nJudge on merits.'
       )
     })
   })

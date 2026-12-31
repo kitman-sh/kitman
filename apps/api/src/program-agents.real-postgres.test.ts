@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb, KitStore, createAgentRule, createModelProfile, type KitActor } from '@kitman/application'
 import { createId, type KitDeployRequest } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { members, organizations, users } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
@@ -286,5 +287,149 @@ contract("A Team's Agents over the API", () => {
           status: 404
         })
       })
+  )
+
+  it.live('applies Agent Rule skills and instruction patches in programAgents (with and without loop)', () =>
+    inApp(
+      Effect.gen(function* () {
+        const team = yield* asAda.createTeam(workspaceId, { name: 'Skills Team', key: 'SKLS' })
+        const skillNames = ['base-skill', 'ws-extra', 'team-extra']
+
+        const setupArchive = new TextEncoder().encode(
+          encodeJsonStringSync({
+            setup: {
+              skills: skillNames.map(skill => ({
+                name: skill,
+                policy: 'recommended',
+                source: { kind: 'local_path', path: `skills/${skill}` }
+              }))
+            },
+            files: Object.fromEntries(skillNames.map(skill => [`skills/${skill}/SKILL.md`, { utf8: skill }]))
+          })
+        )
+
+        const setupDigest = digestSha256(setupArchive, 'hex')
+
+        yield* KitStore.use(store =>
+          Effect.gen(function* () {
+            const bundle = crypto.getRandomValues(new Uint8Array(64))
+            const digest = digestSha256(bundle, 'hex')
+
+            yield* store.uploadBundle({ bundle: setupArchive, digest: setupDigest })
+            yield* store.uploadBundle({ bundle, digest })
+            yield* store.deploy({
+              workspaceId,
+              name: `${id}-skills-kit`,
+              digest,
+              declarations: {
+                loops: [
+                  {
+                    id: 'skills-loop',
+                    title: 'Skills Loop',
+                    input: {},
+                    output: {},
+                    agents: { coder: 'skills-coder' },
+                    checkout: 'write',
+                    when: [],
+                    offers: [],
+                    capabilities: []
+                  }
+                ],
+                agents: {
+                  'skills-coder': {
+                    harness: 'claude',
+                    model: 'sonnet',
+                    effort: 'medium',
+                    skills: ['base-skill'],
+                    instructions: 'Intro.\n\n## Rules\n\nBase rule.'
+                  }
+                },
+                carried: [
+                  {
+                    name: `${id}-skills-kit`,
+                    version: '1.0.0',
+                    setup: setupDigest,
+                    loops: ['skills-loop'],
+                    agents: ['skills-coder']
+                  }
+                ]
+              },
+              protocolVersion: 1,
+              provenance: { repository: 'git@example.com:a/b.git', commit: 'abc', clean: true },
+              expectedVersion: null,
+              actor: owner
+            })
+          })
+        )
+
+        const wsRule = yield* KitmanDb.use(db =>
+          createAgentRule(
+            db,
+            { workspaceId },
+            {
+              match: { agent: 'skills-coder' },
+              set: {
+                skills: { add: ['ws-extra'] },
+                instructions: [{ section: '## Rules', mode: 'append', text: 'WS rule.' }]
+              },
+              userId: ada
+            }
+          )
+        )
+
+        const teamRule = yield* KitmanDb.use(db =>
+          createAgentRule(
+            db,
+            { workspaceId, teamId: team.id },
+            {
+              match: { agent: 'skills-coder', loop: 'skills-loop', role: 'coder' },
+              set: {
+                skills: { add: ['team-extra'], remove: ['base-skill'] },
+                instructions: [{ section: '## Rules', mode: 'replace', text: 'Team replaces rules.' }]
+              },
+              userId: ada
+            }
+          )
+        )
+
+        const listed = yield* asAda.listProgramAgents(workspaceId, { teamId: team.id })
+        const unscoped = listed.items.find(agent => agent.id === 'skills-coder')
+
+        expect(unscoped).toMatchObject({
+          skills: ['base-skill', 'ws-extra'],
+          instructions: 'Intro.\n\n## Rules\n\nBase rule.\n\nWS rule.',
+          rules: [{ ruleId: wsRule.id, revision: 1, owner: { workspaceId }, fields: ['skills', 'instructions'] }],
+          scopedRules: [
+            {
+              ruleId: teamRule.id,
+              revision: 1,
+              owner: { workspaceId, teamId: team.id },
+              loop: 'skills-loop',
+              role: 'coder',
+              fields: ['skills', 'instructions']
+            }
+          ]
+        })
+        expect(unscoped?.fieldLayers?.skills).toBeUndefined()
+        expect(unscoped?.fieldLayers?.instructions).toBeUndefined()
+
+        const inLoop = yield* asAda.listProgramAgents(workspaceId, { teamId: team.id, loop: 'skills-loop' })
+        const coder = inLoop.items.find(agent => agent.role === 'coder')
+
+        expect(coder).toMatchObject({
+          skills: ['ws-extra', 'team-extra'],
+          instructions: 'Intro.\n\n## Rules\n\nTeam replaces rules.',
+          rules: [
+            { ruleId: wsRule.id, revision: 1, owner: { workspaceId }, fields: ['skills', 'instructions'] },
+            {
+              ruleId: teamRule.id,
+              revision: 1,
+              owner: { workspaceId, teamId: team.id },
+              fields: ['skills', 'instructions']
+            }
+          ]
+        })
+      })
+    )
   )
 })

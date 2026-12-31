@@ -166,19 +166,49 @@ const instructionSections = (instructions: string) => {
   }
 }
 
+export type InstructionMergeMode = 'replace' | 'append'
+
+const appendSectionText = (existing: string, incoming: string): string => {
+  const heading = existing.split('\n', 1)[0]?.trim() ?? ''
+  const existingBody = existing.slice(heading.length).trim()
+  const incomingHeading = incoming.split('\n', 1)[0]?.trim() ?? ''
+  const incomingBody = incoming.slice(incomingHeading.length).trim()
+  const body = [existingBody, incomingBody].filter(part => part !== '').join('\n\n')
+
+  return body === '' ? heading : `${heading}\n\n${body}`
+}
+
 /**
- * Merges an extending Agent's instructions into its parent's by `## ` heading: a named section replaces the parent's,
- * a new one is appended, and text before the first heading replaces the parent's.
+ * Merges instructions into `parent` by `## ` heading.
+ * - `replace` (default): a named section replaces the parent's, a new one is appended, and text before the first heading replaces the parent's.
+ * - `append`: a named section's body is appended to the parent's matching section (or added at the end when absent), and preamble text is appended to the parent's preamble.
  */
-export const mergeAgentInstructions = (parent: string, child: string): string => {
+export const mergeAgentInstructions = (
+  parent: string,
+  child: string,
+  mode: InstructionMergeMode = 'replace'
+): string => {
   const base = instructionSections(parent)
   const own = instructionSections(child)
   const named = new Map(own.sections.map(section => [section.heading, section.text]))
   const inherited = new Set(base.sections.map(section => section.heading))
 
+  const preamble =
+    mode === 'append'
+      ? [base.preamble, own.preamble].filter(part => part !== '').join('\n\n')
+      : own.preamble === ''
+        ? base.preamble
+        : own.preamble
+
   return [
-    own.preamble === '' ? base.preamble : own.preamble,
-    ...base.sections.map(section => named.get(section.heading) ?? section.text),
+    preamble,
+    ...base.sections.map(section => {
+      const incoming = named.get(section.heading)
+
+      if (incoming === undefined) return section.text
+
+      return mode === 'append' ? appendSectionText(section.text, incoming) : incoming
+    }),
     ...own.sections.filter(section => !inherited.has(section.heading)).map(section => section.text)
   ]
     .filter(part => part !== '')

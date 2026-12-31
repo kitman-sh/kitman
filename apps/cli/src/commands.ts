@@ -571,8 +571,18 @@ export type CommandFlags = {
   role?: RunnerRole
   /** `agent set`/`agent unset`: the Loop's own name for the Agent (the Step's role). */
   agentRole?: string
-  /** `agent set`: fields to remove from an existing rule (`candidates`, `effort`). */
+  /** `agent set`: fields to remove from an existing rule (`candidates`, `effort`, `skills`, `instructions`). */
   clearFields?: string[]
+  /** `agent set`: skill names to add to the rule's `skills.add`. */
+  addSkills?: string[]
+  /** `agent set`: skill names to add to the rule's `skills.remove`. */
+  removeSkills?: string[]
+  /** `agent set`: `## Heading` section name for `--instructions-file`. */
+  instructionsSection?: string
+  /** `agent set`: file path holding the instruction section body for `--instructions-section`. */
+  instructionsFile?: string
+  /** `agent set`: merge mode for `--instructions-section` (`append` or `replace`). */
+  instructionsMode?: 'append' | 'replace'
   /** `release targets`: the Runners a Deploy Target names from now on; empty for `none`. */
   runners?: string[]
   /** `runner deploys accept`: what each `--allow` names. */
@@ -920,15 +930,47 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     } else if (group === 'agent' && action === 'set' && arg === '--clear') {
       const value = args[++index]
 
-      if (!value || value.startsWith('--')) throw new Error('--clear requires candidates or effort')
+      if (!value || value.startsWith('--'))
+        throw new Error('--clear requires candidates, effort, skills, or instructions')
 
       const fields = value
         .split(',')
         .map(part => part.trim())
         .filter(part => part !== '')
 
-      if (fields.length === 0) throw new Error('--clear requires candidates or effort')
+      if (fields.length === 0) throw new Error('--clear requires candidates, effort, skills, or instructions')
       flags.clearFields = [...(flags.clearFields ?? []), ...fields]
+    } else if (group === 'agent' && action === 'set' && (arg === '--add-skill' || arg === '--remove-skill')) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a skill name`)
+
+      const names = value
+        .split(',')
+        .map(part => part.trim())
+        .filter(part => part !== '')
+
+      if (names.length === 0) throw new Error(`${arg} requires a skill name`)
+
+      if (arg === '--add-skill') flags.addSkills = [...(flags.addSkills ?? []), ...names]
+      else flags.removeSkills = [...(flags.removeSkills ?? []), ...names]
+    } else if (
+      group === 'agent' &&
+      action === 'set' &&
+      (arg === '--instructions-section' || arg === '--instructions-file')
+    ) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--instructions-section') flags.instructionsSection = value
+      else flags.instructionsFile = value
+    } else if (group === 'agent' && action === 'set' && (arg === '--append' || arg === '--replace')) {
+      const mode = arg === '--append' ? 'append' : 'replace'
+
+      if (flags.instructionsMode !== undefined && flags.instructionsMode !== mode)
+        throw new Error('Cannot pass both --append and --replace')
+      flags.instructionsMode = mode
     } else if (
       group === missionNoun.command &&
       action === 'release' &&
@@ -8096,6 +8138,12 @@ const agentRulesOptions = new Set(['--team', '--json', '--api-url', '--workspace
 const agentSetOptions = new Set([
   '--profile',
   '--effort',
+  '--add-skill',
+  '--remove-skill',
+  '--instructions-section',
+  '--instructions-file',
+  '--append',
+  '--replace',
   '--loop',
   '--role',
   '--clear',
@@ -8133,6 +8181,18 @@ const formatAgentRuleSet = (set: AgentRule['set']): string => {
   }
 
   if (set.effort !== undefined) parts.push(`effort=${set.effort}`)
+
+  if (set.skills !== undefined) {
+    const skillParts = [
+      ...(set.skills.add ?? []).map(name => `+${name}`),
+      ...(set.skills.remove ?? []).map(name => `-${name}`)
+    ]
+
+    if (skillParts.length > 0) parts.push(`skills=${skillParts.join(',')}`)
+  }
+
+  if (set.instructions !== undefined && set.instructions.length > 0)
+    parts.push(`instructions=${set.instructions.map(patch => `${patch.section} (${patch.mode})`).join(', ')}`)
 
   return parts.length === 0 ? '(none)' : parts.join(' ')
 }
@@ -8435,7 +8495,7 @@ function agentCommand(args: readonly string[]): CliEffect {
 
     if (command.action === 'set') {
       const takes =
-        'it takes <agent>[,<agent>...] [--profile <p>[,<p>...]] [--effort <e>] [--loop <loop>] [--role <role>] [--clear candidates|effort] [--team <team>] [--json]'
+        'it takes <agent>[,<agent>...] [--profile <p>[,<p>...]] [--effort <e>] [--add-skill <s>] [--remove-skill <s>] [--instructions-section "<heading>" --instructions-file <path> [--append|--replace]] [--loop <loop>] [--role <role>] [--clear candidates|effort|skills|instructions] [--team <team>] [--json]'
 
       const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentSetOptions.has(arg))
 
@@ -8475,11 +8535,35 @@ function agentCommand(args: readonly string[]): CliEffect {
           message: `Invalid --effort "${command.flags.effort}". Expected low, medium, high, or xhigh.`
         })
 
+      const addSkills = command.flags.addSkills
+      const removeSkills = command.flags.removeSkills
+      const hasSkillPatch = addSkills !== undefined || removeSkills !== undefined
+      const instructionsSection = command.flags.instructionsSection?.trim()
+      const instructionsFile = command.flags.instructionsFile
+      const instructionsMode = command.flags.instructionsMode
+
+      if ((instructionsSection === undefined) !== (instructionsFile === undefined))
+        return yield* new CliError({
+          message: '--instructions-section and --instructions-file must be passed together.'
+        })
+
+      if (instructionsMode !== undefined && instructionsSection === undefined)
+        return yield* new CliError({
+          message: '--append and --replace require --instructions-section and --instructions-file.'
+        })
+
+      if (instructionsSection !== undefined && !/^## \S[^\r\n]*$/u.test(instructionsSection))
+        return yield* new CliError({
+          message: `Invalid --instructions-section "${instructionsSection}". Expected a "## Heading".`
+        })
+
       const clearSet = new Set<string>()
 
       for (const field of command.flags.clearFields ?? []) {
-        if (field !== 'candidates' && field !== 'effort')
-          return yield* new CliError({ message: `Invalid --clear field "${field}". Expected candidates or effort.` })
+        if (field !== 'candidates' && field !== 'effort' && field !== 'skills' && field !== 'instructions')
+          return yield* new CliError({
+            message: `Invalid --clear field "${field}". Expected candidates, effort, skills, or instructions.`
+          })
         clearSet.add(field)
       }
 
@@ -8488,6 +8572,26 @@ function agentCommand(args: readonly string[]): CliEffect {
 
       if (typedEffort !== undefined && clearSet.has('effort'))
         return yield* new CliError({ message: 'Cannot pass both --effort and --clear effort.' })
+
+      if (hasSkillPatch && clearSet.has('skills'))
+        return yield* new CliError({ message: 'Cannot pass --add-skill/--remove-skill with --clear skills.' })
+
+      if (instructionsSection !== undefined && clearSet.has('instructions'))
+        return yield* new CliError({
+          message: 'Cannot pass --instructions-section/--instructions-file with --clear instructions.'
+        })
+
+      const instructionText =
+        instructionsFile === undefined
+          ? undefined
+          : yield* (yield* FileSystem.FileSystem).readFileString(instructionsFile).pipe(
+              Effect.mapError(
+                error =>
+                  new CliError({
+                    message: `Cannot read --instructions-file "${instructionsFile}": ${error.message}`
+                  })
+              )
+            )
 
       const targetMatch: AgentRuleMatch = {
         agent: agentIds.length === 1 ? firstAgent : agentIds,
@@ -8506,6 +8610,54 @@ function agentCommand(args: readonly string[]): CliEffect {
       const canonical = canonicalAgentRuleMatch(targetMatch)
       const existing = list.items.findLast(rule => canonicalAgentRuleMatch(rule.match) === canonical)
 
+      const nextSkills = !hasSkillPatch
+        ? undefined
+        : (() => {
+            const add = [...(existing?.set.skills?.add ?? [])]
+            const remove = [...(existing?.set.skills?.remove ?? [])]
+
+            const removeFrom = (target: string[], name: string) => {
+              const at = target.indexOf(name)
+
+              if (at !== -1) target.splice(at, 1)
+            }
+
+            for (const name of addSkills ?? []) {
+              removeFrom(remove, name)
+
+              if (!add.includes(name)) add.push(name)
+            }
+
+            for (const name of removeSkills ?? []) {
+              removeFrom(add, name)
+
+              if (!remove.includes(name)) remove.push(name)
+            }
+
+            return {
+              ...(add.length === 0 ? undefined : { add }),
+              ...(remove.length === 0 ? undefined : { remove })
+            }
+          })()
+
+      const nextInstructions =
+        instructionsSection === undefined || instructionText === undefined
+          ? undefined
+          : (() => {
+              const incoming = {
+                section: instructionsSection,
+                mode: instructionsMode ?? ('append' as const),
+                text: instructionText
+              }
+
+              const current = existing?.set.instructions ?? []
+              const at = current.findIndex(entry => entry.section.trim() === instructionsSection)
+
+              if (at === -1) return [...current, incoming]
+
+              return current.map((entry, index) => (index === at ? incoming : entry))
+            })()
+
       const saved =
         existing === undefined
           ? yield* authed.createAgentRule(workspaceId, {
@@ -8513,7 +8665,9 @@ function agentCommand(args: readonly string[]): CliEffect {
               match: targetMatch,
               set: {
                 ...(profiles === undefined ? undefined : { candidates: profiles }),
-                ...(typedEffort === undefined ? undefined : { effort: typedEffort })
+                ...(typedEffort === undefined ? undefined : { effort: typedEffort }),
+                ...(nextSkills === undefined ? undefined : { skills: nextSkills }),
+                ...(nextInstructions === undefined ? undefined : { instructions: nextInstructions })
               }
             })
           : yield* authed.updateAgentRule(workspaceId, existing.id, {
@@ -8528,7 +8682,17 @@ function agentCommand(args: readonly string[]): CliEffect {
                   ? { effort: null }
                   : typedEffort === undefined
                     ? undefined
-                    : { effort: typedEffort })
+                    : { effort: typedEffort }),
+                ...(clearSet.has('skills')
+                  ? { skills: null }
+                  : nextSkills === undefined
+                    ? undefined
+                    : { skills: nextSkills }),
+                ...(clearSet.has('instructions')
+                  ? { instructions: null }
+                  : nextInstructions === undefined
+                    ? undefined
+                    : { instructions: nextInstructions })
               }
             })
 
