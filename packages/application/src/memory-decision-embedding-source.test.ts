@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it } from 'vitest'
 import { computeDecisionContentHash, DECISION_SLICER_VERSION, sliceDecisionContent } from './decision-embedding-source'
 import { computeMemoryContentHash, MEMORY_SLICER_VERSION, sliceMemoryContent } from './memory-embedding-source'
 
