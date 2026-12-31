@@ -1849,10 +1849,35 @@ export const DataLifecycleServiceLive = Layer.effect(
 
           if (
             !RuntimeType.isString(reason) ||
-            !['authorization', 'redaction', 'retention', 'legal_hold', 'raw_local', 'provider_owned'].includes(reason)
+            ![
+              'authorization',
+              'redaction',
+              'retention',
+              'legal_hold',
+              'raw_local',
+              'provider_owned',
+              'derived'
+            ].includes(reason)
           )
             return yield* new BadRequestError('Lifecycle export omission reason is invalid')
         }
+
+        // Vectors are recomputed from their sources and omitted from every export.
+        const recordedOmissions: Record<string, string>[] = []
+        let hasEmbeddingsDerivedOmission = false
+
+        for (const omission of input.omissions) {
+          const category = omission.category ?? 'omitted'
+
+          if (category === 'embeddings' && omission.reason === 'derived') {
+            if (hasEmbeddingsDerivedOmission) continue
+            hasEmbeddingsDerivedOmission = true
+          }
+
+          recordedOmissions.push(omission)
+        }
+
+        if (!hasEmbeddingsDerivedOmission) recordedOmissions.push({ category: 'embeddings', reason: 'derived' })
 
         const initial = yield* findCase(input.caseId)
         yield* requireWorkspaceOwnerOrAdminForActor(workspaceAccess, actor, initial.workspaceId)
@@ -1922,7 +1947,7 @@ export const DataLifecycleServiceLive = Layer.effect(
               workspaceId: row.workspaceId,
               policyDigest: row.policyDigest,
               memberDigests: input.memberDigests,
-              omissions: input.omissions
+              omissions: recordedOmissions
             })
 
             const [manifest] = yield* tx
@@ -1935,7 +1960,7 @@ export const DataLifecycleServiceLive = Layer.effect(
                 workspaceId: row.workspaceId,
                 policyDigest: row.policyDigest,
                 memberDigestsJson: input.memberDigests,
-                omissionsJson: input.omissions,
+                omissionsJson: recordedOmissions,
                 manifestDigest,
                 idempotencyKey: input.idempotencyKey,
                 requestDigest,

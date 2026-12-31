@@ -11,6 +11,7 @@ import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Redacted from 'effect/Redacted'
 import {
+  EmbedderIndexLive,
   EventServiceLive,
   FeedbackForwarderFromConfig,
   HeldEventsLive,
@@ -117,6 +118,7 @@ export const WorkerObjectStorageLive = Layer.effect(
  * push notifications and forwards Kitman Feedback to the public intake; Runs execute only on Runners.
  */
 export const WorkerServicesLive = Layer.mergeAll(
+  EmbedderIndexLive.pipe(Layer.provide(PgClientLive)),
   StorageDisposerLive.pipe(Layer.provide(Layer.merge(WorkerDatabaseLive, WorkerObjectStorageLive))),
   WorkerDatabaseLive,
   KitStoreLive.pipe(Layer.provide(WorkerDatabaseLive)),

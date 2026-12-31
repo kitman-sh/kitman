@@ -324,7 +324,7 @@ contract('DataLifecycle residue for stored objects', () => {
   const client = kitmanPgClientLayer({ url: Redacted.make(postgresUrl ?? 'postgres://unused') })
   const runtime = ManagedRuntime.make(KitmanDbLive.pipe(Layer.provide(client)))
   const id = `object-residue-${createId()}`
-  const workspaceIds = [`${id}-workspace`, `${id}-task-workspace`]
+  const workspaceIds = [`${id}-workspace`, `${id}-task-workspace`, `${id}-export-workspace`]
 
   const run = <A, E>(effect: Effect.Effect<A, E, KitmanDb>) => Effect.promise(() => runtime.runPromise(effect))
 
@@ -333,7 +333,7 @@ contract('DataLifecycle residue for stored objects', () => {
       .runPromise(
         KitmanDb.use(db =>
           Effect.gen(function* () {
-            const caseIds = [`${id}-workspace-case`, `${id}-task-case`]
+            const caseIds = [`${id}-workspace-case`, `${id}-task-case`, `${id}-queued-case`, `${id}-export-case`]
             yield* db.delete(lifecycleTombstones).where(inArray(lifecycleTombstones.caseId, caseIds))
             yield* db.delete(lifecycleErasures).where(inArray(lifecycleErasures.caseId, caseIds))
             yield* db.delete(lifecycleExportManifests).where(inArray(lifecycleExportManifests.caseId, caseIds))
@@ -479,6 +479,8 @@ contract('DataLifecycle residue for stored objects', () => {
         idempotencyKey: `${caseId}-export`
       })
 
+      expect(exported.manifest.omissions).toEqual([{ category: 'embeddings', reason: 'derived' }])
+
       const erased = yield* service.erase(actor, {
         caseId,
         expectedResourceVersion: exported.case.resourceVersion,
@@ -513,6 +515,51 @@ contract('DataLifecycle residue for stored objects', () => {
       workspaceId: `${id}-queued-workspace`,
       subject: taskId => ({ subjectKind: 'task', subjectId: taskId }),
       deletedBefore: true
+    })
+  )
+
+  it.live('records the derived embeddings omission exactly once when caller already lists it', () =>
+    Effect.gen(function* () {
+      const db = yield* Effect.promise(() => runtime.runPromise(KitmanDb))
+      const now = yield* currentDate
+      const wsId = `${id}-export-workspace`
+      const caseId = `${id}-export-case`
+
+      yield* run(
+        Effect.gen(function* () {
+          yield* db.insert(organizations).values({ id: wsId, name: wsId, slug: wsId, createdAt: now })
+          yield* db.insert(lifecycleCases).values({
+            ...lifecycleCase(caseId, 'workspace', wsId, now),
+            state: 'draining',
+            workspaceId: wsId,
+            subjectId: wsId,
+            requestIdempotencyKey: `${caseId}-request`,
+            requestDigest: 'f'.repeat(64)
+          })
+        })
+      )
+
+      const service = yield* DataLifecycleService.pipe(
+        Effect.provide(DataLifecycleServiceLive),
+        Effect.provide(serviceContext(db))
+      )
+
+      const exported = yield* service.createExport(actor, {
+        caseId,
+        expectedResourceVersion: 1,
+        memberDigests: [],
+        omissions: [
+          { category: 'embeddings', reason: 'derived' },
+          { category: 'logs', reason: 'retention' },
+          { category: 'embeddings', reason: 'derived' }
+        ],
+        idempotencyKey: `${caseId}-export`
+      })
+
+      expect(exported.manifest.omissions).toEqual([
+        { category: 'embeddings', reason: 'derived' },
+        { category: 'logs', reason: 'retention' }
+      ])
     })
   )
 })

@@ -4,6 +4,7 @@ import { currentDate, toDate } from '@kitman/core/time'
 import { liveEvents, runnerReplicas } from '@kitman/db'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import {
+  EmbedderIndex,
   FeedbackForwarder,
   type FeedbackFixScope,
   reconcileFeedbackFixes,
@@ -287,6 +288,19 @@ export const reapStaleRunnerReplicas = reapStaleRunnerReplicasPass().pipe(
   logDefect('runner_replica_reap_failed')
 )
 
+/** Orphaned per-Embedder HNSW indexes are dropped after erasure or interrupted activation. */
+export const embedderIndexReconcileIntervalMs = 60 * 60_000
+
+export const reconcileEmbedderIndexes = EmbedderIndex.use(index => index.reconcileOrphaned).pipe(
+  Effect.tap(result =>
+    result.dropped.length > 0
+      ? Effect.logInfo('embedder_indexes.reconciled').pipe(Effect.annotateLogs({ dropped: result.dropped }))
+      : Effect.void
+  ),
+  Effect.catch(error => Effect.logWarning('embedder_index_reconcile_failed', error.message)),
+  logDefect('embedder_index_reconcile_failed')
+)
+
 /** A failed delete waits at least 30 seconds before its next attempt, so a minute between passes keeps up. */
 export const storageDisposalIntervalMs = 60_000
 
@@ -363,6 +377,7 @@ export const workerReady = Effect.gen(function* () {
 
 export function runWorker<Error>(
   services: Layer.Layer<
+    | EmbedderIndex
     | ScheduleHost
     | HeldEvents
     | ProgramRunStore
@@ -421,6 +436,9 @@ export function runWorker<Error>(
       )
       yield* Effect.forkScoped(
         Effect.forever(Effect.andThen(disposeStoredObjects, Effect.sleep(storageDisposalIntervalMs)))
+      )
+      yield* Effect.forkScoped(
+        Effect.forever(Effect.andThen(reconcileEmbedderIndexes, Effect.sleep(embedderIndexReconcileIntervalMs)))
       )
       yield* Effect.forkScoped(
         Effect.forever(Effect.andThen(followKitReleases, Effect.sleep(kitReleaseFollowIntervalMs)))

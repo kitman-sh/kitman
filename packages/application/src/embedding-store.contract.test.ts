@@ -1,7 +1,7 @@
 import type { PgClient } from '@effect/sql-pg'
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
-import { toDate, wallClockMillis } from '@kitman/core/time'
+import { currentDate, toDate, wallClockMillis } from '@kitman/core/time'
 import {
   contextEmbeddings,
   decisions,
@@ -18,7 +18,7 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TaskCommands, TeamCommands } from '@kitman/tasks/application'
 import { TaskId, TeamId, TeamKey, UserId, type Actor } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -690,6 +690,94 @@ contract('EmbeddingStore and EmbedderIndex on real Postgres', () => {
         )
 
         expect(gone.rows[0]?.exists).toBe(false)
+      })
+    )
+  )
+
+  it.live('reconcileOrphaned drops only orphaned per-Embedder HNSW indexes', () =>
+    run(
+      Effect.gen(function* () {
+        const index = yield* EmbedderIndex
+        const db = yield* KitmanDb
+        const now = yield* currentDate
+
+        const liveEmbId = `${id}-reconcile-live`
+        const orphanEmbId = `${id}-reconcile-orphan`
+        const symbolOrphanEmbId = '!!!---'
+
+        yield* db.insert(embedders).values([
+          {
+            id: liveEmbId,
+            workspaceId,
+            spaceKey: 'e'.repeat(64),
+            model: 'reconcile-live',
+            revision: 'v1',
+            dimensions: 3,
+            state: 'active',
+            createdBy: 'test',
+            createdAt: now,
+            updatedAt: now
+          },
+          {
+            id: orphanEmbId,
+            workspaceId,
+            spaceKey: 'f'.repeat(64),
+            model: 'reconcile-orphan',
+            revision: 'v1',
+            dimensions: 3,
+            state: 'retired',
+            createdBy: 'test',
+            createdAt: now,
+            updatedAt: now
+          },
+          {
+            id: symbolOrphanEmbId,
+            workspaceId,
+            spaceKey: '0'.repeat(64),
+            model: 'reconcile-symbol',
+            revision: 'v1',
+            dimensions: 3,
+            state: 'retired',
+            createdBy: 'test',
+            createdAt: now,
+            updatedAt: now
+          }
+        ])
+
+        const liveIndex = (yield* index.ensure({ embedderId: liveEmbId, dimensions: 3 })).indexName
+        const orphanIndex = (yield* index.ensure({ embedderId: orphanEmbId, dimensions: 3 })).indexName
+        const symbolOrphanIndex = (yield* index.ensure({ embedderId: symbolOrphanEmbId, dimensions: 3 })).indexName
+
+        // Simulate a custom HNSW index with the same prefix that does not match embedderIndexName's pattern.
+        const customIndex = 'context_embeddings_hnsw_custom_keep'
+        yield* db.execute(
+          sql.raw(
+            `CREATE INDEX "${customIndex}" ON "context_embeddings" USING hnsw ((("embedding"::halfvec(3))) halfvec_cosine_ops) WHERE "embedder_id" = '${liveEmbId}'`
+          )
+        )
+
+        // Drop the orphaned Embedder rows without dropping their indexes (simulating erasure or crash mid-activation).
+        yield* db.delete(embedders).where(inArray(embedders.id, [orphanEmbId, symbolOrphanEmbId]))
+
+        const result = yield* index.reconcileOrphaned
+        expect(result.dropped).toEqual([orphanIndex, symbolOrphanIndex].sort())
+
+        const remaining = yield* db.execute<{ readonly indexname: string }>(
+          sql`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'context_embeddings' ORDER BY indexname`
+        )
+
+        const names = remaining.rows.map(row => row.indexname)
+        expect(names).toContain(liveIndex)
+        expect(names).toContain(customIndex)
+        expect(names).toContain('context_embeddings_pkey')
+        expect(names).toContain('context_embeddings_embedder_source_slice_uidx')
+        expect(names).toContain('context_embeddings_workspace_source_idx')
+        expect(names).not.toContain(orphanIndex)
+        expect(names).not.toContain(symbolOrphanIndex)
+
+        // Cleanup indexes created by this test.
+        yield* db.execute(sql.raw(`DROP INDEX IF EXISTS "${customIndex}"`))
+        yield* index.drop({ embedderId: liveEmbId })
       })
     )
   )
