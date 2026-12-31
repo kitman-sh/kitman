@@ -4004,25 +4004,48 @@ describe('CLI commands', () => {
           createdAt: string
         }> = []
 
-        const current = {
+        type ProfileState = {
+          id: string
+          owner: { workspaceId: string }
+          name: string
+          harness: string
+          model: string
+          effort: string | undefined
+          revision: number
+          createdBy: string
+          createdAt: string
+        }
+
+        const current: ProfileState = {
           id: 'mp-1',
           owner: { workspaceId: 'ws-2' },
           name: 'neon',
           harness: 'antigravity',
           model: 'gemini-4-neon',
-          effort: 'medium' as string | undefined,
+          effort: 'medium',
           revision: 0,
           createdBy: 'u-1',
           createdAt: '2026-12-31T12:00:00.000Z'
         }
 
+        const decodeProfileBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(
+            Schema.Struct({
+              harness: Schema.optionalKey(Schema.String),
+              model: Schema.optionalKey(Schema.String),
+              effort: Schema.optionalKey(Schema.NullOr(Schema.String)),
+              revision: Schema.optionalKey(Schema.Finite)
+            })
+          )
+        )
+
         const fetch = fakeFetch((input, init) => {
           const url = new URL(input.toString())
           const method = init?.method ?? 'GET'
-          const body =
-            init?.body !== undefined && typeof init.body === 'string'
-              ? (decodeJsonStringSync(init.body) as Record<string, unknown>)
-              : undefined
+
+          const body = RuntimeType.isString(init?.body)
+            ? Option.getOrUndefined(decodeProfileBody(init.body))
+            : undefined
 
           if (url.pathname === '/v1/workspaces/ws-2/model-profiles' && method === 'POST') {
             if (current.revision > 0)
@@ -4032,9 +4055,9 @@ describe('CLI commands', () => {
               )
 
             current.revision = 1
-            current.harness = String(body?.harness)
-            current.model = String(body?.model)
-            current.effort = body?.effort === undefined ? undefined : String(body.effort)
+            current.harness = body?.harness ?? ''
+            current.model = body?.model ?? ''
+            current.effort = body?.effort ?? undefined
             revisions.push({
               id: `rev-${current.revision}`,
               profileId: current.id,
@@ -4054,9 +4077,9 @@ describe('CLI commands', () => {
 
           if (url.pathname === '/v1/workspaces/ws-2/model-profiles/neon' && method === 'PATCH') {
             current.revision += 1
-            current.harness = String(body?.harness ?? current.harness)
-            current.model = String(body?.model ?? current.model)
-            current.effort = body?.effort === null ? undefined : String(body?.effort ?? current.effort)
+            current.harness = body?.harness ?? current.harness
+            current.model = body?.model ?? current.model
+            current.effort = body?.effort === null ? undefined : (body?.effort ?? current.effort)
             revisions.push({
               id: `rev-${current.revision}`,
               profileId: current.id,
