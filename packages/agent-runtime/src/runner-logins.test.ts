@@ -5,11 +5,15 @@ import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
+import * as Result from 'effect/Result'
 import {
   claudeLoginKind,
+  codexLoginIn,
   RunnerLoginInvalid,
   keepClaudeLogin,
+  keepCodexLogin,
   readClaudeLogin,
+  readCodexLogin,
   removeRunnerLogin,
   runnerLoginFile,
   runnerLoginTexts,
@@ -20,6 +24,18 @@ const runner = Effect.map(
   Effect.flatMap(FileSystem.FileSystem, fs => fs.makeTempDirectoryScoped()),
   dataDir => ({ dataDir, runnerId: 'runner-1' })
 )
+
+const sampleCodexLogin = {
+  auth_mode: 'chatgpt' as const,
+  OPENAI_API_KEY: null,
+  tokens: {
+    id_token: 'fake-id-token-0123456789abcdef',
+    access_token: 'fake-access-token-0123456789abcdef',
+    refresh_token: 'fake-refresh-token-0123456789abcdef',
+    account_id: 'fake-account'
+  },
+  last_refresh: '2026-12-01T00:00:00Z'
+}
 
 describe("the texts of a Runner's logins", () => {
   it.effect('are each token of the login it has, and none without one', () =>
@@ -47,6 +63,46 @@ describe("the texts of a Runner's logins", () => {
       expect(claudeLoginKind(yield* readClaudeLogin(runnerLoginFile({ ...kept, harness: 'claude' })))).toBe('normal')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.effect('includes Codex tokens from an isolated directory, and removes the empty directory', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const kept = yield* runner
+      const claudeFile = runnerLoginFile({ ...kept, harness: 'claude' })
+      const codexFile = runnerLoginFile({ ...kept, harness: 'codex' })
+
+      expect(path.dirname(codexFile)).not.toBe(path.dirname(claudeFile))
+
+      yield* keepCodexLogin(kept, sampleCodexLogin, Effect.void)
+      expect(yield* readCodexLogin(codexFile)).toEqual(sampleCodexLogin)
+      expect(yield* runnerLoginTexts(kept)).toEqual([
+        sampleCodexLogin.tokens.access_token,
+        sampleCodexLogin.tokens.refresh_token,
+        sampleCodexLogin.tokens.id_token
+      ])
+
+      expect(yield* removeRunnerLogin({ ...kept, harness: 'codex' })).toBe(true)
+      expect(yield* fs.exists(codexFile)).toBe(false)
+      expect(yield* fs.exists(path.dirname(codexFile))).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it('rejects Codex API-key files and invalid JSON without quoting them', () => {
+    const apiKeyFile = encodeJsonStringSync({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-proj-planted-secret' })
+    const rejected = codexLoginIn(apiKeyFile)
+
+    expect(Result.isFailure(rejected)).toBe(true)
+    const apiKeyMessage = Result.isFailure(rejected) ? rejected.failure.message : ''
+    expect(apiKeyMessage).toContain('API key')
+    expect(apiKeyMessage).not.toContain('planted-secret')
+
+    const broken = codexLoginIn('planted-not-json')
+
+    expect(Result.isFailure(broken)).toBe(true)
+    const brokenMessage = Result.isFailure(broken) ? broken.failure.message : ''
+    expect(brokenMessage).not.toContain('planted-not-json')
+  })
 
   it.effect.each(['', '{"kind":"setup_token"}'])('fail for a file that has none to look for: %j', content =>
     Effect.gen(function* () {
@@ -90,7 +146,16 @@ describe('the ways in a Runner has for vm', () => {
       expect(yield* own.pipe(withCodexKey)).toEqual({ claude: ['subscription'], codex: ['api_key'] })
       expect(yield* runnerWaysInVm({ dataDir, runnerId: 'runner-2', personal: true }).pipe(withoutKey)).toEqual({})
 
+      yield* keepCodexLogin(kept, sampleCodexLogin, Effect.void)
+
+      expect(yield* own.pipe(withoutKey)).toEqual({ claude: ['subscription'], codex: ['subscription'] })
+      expect(yield* own.pipe(withCodexKey)).toEqual({ claude: ['subscription'], codex: ['api_key', 'subscription'] })
+      expect(yield* shared.pipe(withCodexKey)).toEqual({ codex: ['api_key'] })
+
       yield* removeRunnerLogin({ ...kept, harness: 'claude' })
+      expect(yield* own.pipe(withoutKey)).toEqual({ codex: ['subscription'] })
+
+      yield* removeRunnerLogin({ ...kept, harness: 'codex' })
       expect(yield* own.pipe(withoutKey)).toEqual({})
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

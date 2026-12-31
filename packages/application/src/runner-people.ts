@@ -59,8 +59,8 @@ export const tellOfRefusedLogin = (
     if (runner === undefined) return
 
     const fix =
-      refused.wayIn === 'subscription' && refused.harness === 'claude'
-        ? `Check or replace the login with \`kitman runner login add claude ${runner.id}\` on its machine, or remove it with \`kitman runner login remove claude ${runner.id}\`.`
+      refused.wayIn === 'subscription' && (refused.harness === 'claude' || refused.harness === 'codex')
+        ? `Check or replace the login with \`kitman runner login add ${refused.harness} ${runner.id}\` on its machine, or remove it with \`kitman runner login remove ${refused.harness} ${runner.id}\`.`
         : `Sign in to ${refused.harness} again on this Runner's machine, or check its API key.`
 
     yield* notifyRunnerPeople(tx, runner, {

@@ -72,6 +72,8 @@ describe('an Environment for a Step', () => {
       worktree = '/nowhere/worktree',
       configDir = '/nowhere/config',
       login,
+      codexLogin,
+      onCodexLoginWait,
       snapshots,
       workspaceId,
       repoBindingId,
@@ -85,6 +87,8 @@ describe('an Environment for a Step', () => {
       readonly configDir?: string
       readonly environments?: StepEnvironments['environments']
       readonly login?: StepEnvironments['login']
+      readonly codexLogin?: StepEnvironments['codexLogin']
+      readonly onCodexLoginWait?: StepEnvironments['onCodexLoginWait']
       readonly snapshots?: StepEnvironments['snapshots']
       readonly workspaceId?: string
       readonly repoBindingId?: string
@@ -104,6 +108,8 @@ describe('an Environment for a Step', () => {
             budget: () => Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
             image: kitmanTestImage,
             ...(login === undefined ? undefined : { login }),
+            ...(codexLogin === undefined ? undefined : { codexLogin }),
+            ...(onCodexLoginWait === undefined ? undefined : { onCodexLoginWait }),
             ...(snapshots === undefined ? undefined : { snapshots })
           },
           {
@@ -329,6 +335,94 @@ describe('an Environment for a Step', () => {
       )
 
       expect(memory.ran.some(({ command }) => command.join(' ').includes('.claude/.credentials.json'))).toBe(true)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('mounts a Codex login directory writable, symlinks ~/.codex/auth.json, and serializes turns', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      const loginDir = yield* temporaryDirectory
+      const configDir = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      yield* fs.writeFileString(
+        `${loginDir}/auth.json`,
+        encodeJsonStringSync({
+          auth_mode: 'chatgpt',
+          tokens: { access_token: 'fake-access-token', refresh_token: 'fake-refresh-token' }
+        })
+      )
+
+      const codexHarnesses: StepEnvironments['harnesses'] = () =>
+        Effect.succeed({
+          mounts: [{ source: '/harnesses', target: '/opt/kitman' }],
+          env: {},
+          harnesses: { codex: { version: '0.180.0', program: '/opt/kitman/codex/codex' } },
+          kitman: '/opt/kitman/kitman/kitman'
+        })
+
+      const waited: string[] = []
+      const order: string[] = []
+      const firstEntered = yield* Deferred.make<void>()
+      const secondWaited = yield* Deferred.make<void>()
+      const releaseFirst = yield* Deferred.make<void>()
+
+      const openOne = (name: string) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const opened = yield* opening(engine, {
+              harnesses: codexHarnesses,
+              worktree: configDir,
+              configDir,
+              codexLogin: { directory: loginDir, file: 'auth.json' },
+              onCodexLoginWait: attemptId =>
+                Effect.sync(() => {
+                  waited.push(`${name}:${attemptId}`)
+                }).pipe(Effect.andThen(Deferred.succeed(secondWaited, undefined))),
+              launch: {
+                wayIn: 'subscription',
+                brief: { stepAttemptId: 'attempt-1', harness: 'codex', prompt: 'Do it.', outputSchema: {} }
+              }
+            }).pipe(
+              Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+            )
+
+            order.push(`entered:${name}`)
+            const [environment] = yield* engine.list({})
+            const mounted = environment?.mounts?.find(({ source }) => source === loginDir)
+            expect(mounted?.writable).toBe(true)
+            expect(opened.subscription).toEqual({ kind: 'normal', file: `${mounted?.target}/auth.json` })
+            expect(opened.launch.loginFile).toBe(`${mounted?.target}/auth.json`)
+
+            yield* opened.bringConfig.pipe(
+              Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+            )
+
+            if (name === 'first') {
+              yield* Deferred.succeed(firstEntered, undefined)
+              yield* Deferred.await(releaseFirst)
+            }
+
+            order.push(`leaving:${name}`)
+          })
+        )
+
+      const first = yield* Effect.forkChild(openOne('first'))
+      yield* Deferred.await(firstEntered)
+      const second = yield* Effect.forkChild(openOne('second'))
+      yield* Deferred.await(secondWaited)
+
+      expect(order).toEqual(['entered:first'])
+      expect(waited).toEqual(['second:attempt-1'])
+
+      yield* Deferred.succeed(releaseFirst, undefined)
+      yield* Fiber.join(first)
+      yield* Fiber.join(second)
+
+      expect(order).toEqual(['entered:first', 'leaving:first', 'entered:second', 'leaving:second'])
+      expect(memory.ran.some(({ command }) => command.join(' ').includes('.codex/auth.json'))).toBe(true)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

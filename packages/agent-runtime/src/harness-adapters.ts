@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import type { AgentCapability, AgentEffort } from '@kitman/core'
+import type { AgentCapability, AgentEffort, HarnessWayIn } from '@kitman/core'
 import type * as Duration from 'effect/Duration'
 import { claudeSubscriptionVariable } from './env'
 import { tomlInline, type MaterializedKitSetup } from './kit-setup-materializer'
@@ -99,6 +99,8 @@ export type HarnessAdapter = {
   readonly requiredArgs?: readonly string[]
   /** Arguments appended only in `vm`, after the adapter's normal launch arguments. */
   readonly vmArgs?: readonly string[]
+  /** Arguments appended in `vm` when signing in with a subscription login instead of `vmArgs`. */
+  readonly vmSubscriptionArgs?: readonly string[]
   /** A flag passed where the binary's `--help` lists it. It is read at launch, so inside a sandbox it is the sandbox's binary. */
   readonly flagWhereListed?: string
   /** A setting added last to a comma-separated variable at launch, where it wins over the operator's own before it. */
@@ -460,6 +462,8 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
       '-c',
       'model_providers.kitman.supports_websockets=false'
     ],
+    // With a ChatGPT login in `vm`, Codex uses its built-in `openai` provider and reads `~/.codex/auth.json`.
+    vmSubscriptionArgs: ['-c', 'cli_auth_credentials_store="file"'],
     // https://learn.chatgpt.com/docs/config-file/config-reference
     webSearchOff: { args: ['-c', 'web_search="disabled"'] },
     // A login in the OS keyring could be another than the `auth.json` whose key Kitman read.
@@ -782,6 +786,7 @@ export type HarnessLaunch = {
   readonly sandboxed?: {
     readonly env: Readonly<Record<string, string>>
     readonly vmArgs?: readonly string[]
+    readonly vmSubscriptionArgs?: readonly string[]
     readonly login?: RenewedLogin
     readonly homeDirectory?: string
     readonly globalConfig?: GlobalConfigCopy
@@ -950,13 +955,19 @@ function ownHomeLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch
  * The launch as a sandbox runs it. Only srt carries the operator's files, so only it moves the global config to its
  * copy; the HOME of a container or VM is attempt-local, so its harness keeps its config there.
  */
-export const sandboxedLaunch = (launch: HarnessLaunch, backend: 'srt' | 'docker' | 'vm'): HarnessLaunch => {
+export const sandboxedLaunch = (
+  launch: HarnessLaunch,
+  backend: 'srt' | 'docker' | 'vm',
+  options?: { readonly wayIn?: HarnessWayIn }
+): HarnessLaunch => {
   const sandboxed = launch.sandboxed
 
   if (sandboxed === undefined) return launch
   const srt = backend === 'srt'
   const config = srt ? sandboxed.globalConfig : undefined
-  const vmArgs = backend === 'vm' ? sandboxed.vmArgs : undefined
+
+  const vmArgs =
+    backend === 'vm' ? (options?.wayIn === 'subscription' ? sandboxed.vmSubscriptionArgs : sandboxed.vmArgs) : undefined
 
   if (
     vmArgs === undefined &&
@@ -984,16 +995,21 @@ export const sandboxedLaunch = (launch: HarnessLaunch, backend: 'srt' | 'docker'
 }
 
 function vmArgsLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
-  const { vmArgs } = input.adapter
+  const { vmArgs, vmSubscriptionArgs } = input.adapter
 
-  if (vmArgs === undefined || vmArgs.length === 0) return launch
+  if (
+    (vmArgs === undefined || vmArgs.length === 0) &&
+    (vmSubscriptionArgs === undefined || vmSubscriptionArgs.length === 0)
+  )
+    return launch
 
   return {
     ...launch,
     sandboxed: {
       env: {},
       ...launch.sandboxed,
-      vmArgs
+      ...(vmArgs === undefined || vmArgs.length === 0 ? undefined : { vmArgs }),
+      ...(vmSubscriptionArgs === undefined || vmSubscriptionArgs.length === 0 ? undefined : { vmSubscriptionArgs })
     }
   }
 }

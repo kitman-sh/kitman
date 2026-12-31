@@ -252,8 +252,9 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
       '  kitman runner holds <runner>   (the Harnesses it launches no Step on, why, and until when)',
       '  kitman runner holds clear <runner> --harness <harness>   (once the Harness is logged in again, or its quota reset)',
       '  kitman runner login add claude [<runner>] [--login-file <path>]   (puts your own Claude subscription login on your personal Runner, on its machine, once you accept what that risks; best is the token of `claude setup-token`; Kitman never gets the login)',
+      '  kitman runner login add codex [<runner>]   (runs Codex sign-in in a throwaway Environment and keeps the login on your personal Runner, strictly one Step at a time; never copies ~/.codex/auth.json)',
       '  kitman runner login list [<runner>]   (the kind of each login it has, and when you accepted it)',
-      '  kitman runner login remove claude [<runner>]   (deletes the login from its machine, and says how to revoke it)',
+      '  kitman runner login remove claude|codex [<runner>]   (deletes the login from its machine, and says how to revoke it)',
       '  kitman runner attach|detach <workspace> --runner <runner>   (your personal Runner, in another Workspace you are a member of)',
       '  kitman runner attachments <runner>',
       '  kitman runner bootstrap|install --local [--profile <profile>]   (prepares this machine; creates nothing in Kitman)'
@@ -371,6 +372,7 @@ const examples: readonly string[] = [
   'kitman runner holds my-runner',
   'kitman runner holds clear my-runner --harness antigravity',
   'kitman runner login add claude my-runner',
+  'kitman runner login add codex my-runner',
   'kitman runner login list my-runner',
   'kitman runner login remove claude my-runner',
   'kitman runner attach 01a1ea66-7081-7da2-8adb-bf5e8e7d3c44 --runner my-runner',

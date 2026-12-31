@@ -10,6 +10,7 @@ import * as Option from 'effect/Option'
 import type * as Path from 'effect/Path'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
+import * as Semaphore from 'effect/Semaphore'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
 import type { ChildProcessSpawner } from 'effect/process'
 import {
@@ -32,7 +33,7 @@ import { RunningPostgres, type EnvironmentSnapshots, type Snapshot, type Snapsho
 import { harnessAdapter, type HarnessLaunch } from '../harness-adapters'
 import { herdrCoreThrough } from '../herdr-core-connection'
 import type { ContainerResourceBudget } from '../resource-budget'
-import { claudeLoginKind, readClaudeLogin } from '../runner-logins'
+import { claudeLoginKind, readClaudeLogin, readCodexLogin } from '../runner-logins'
 import { runnerSecretOwner } from '../step-secrets'
 import {
   type EngineError,
@@ -77,10 +78,18 @@ export type StepEnvironments = {
   /** The snapshots of a repository that a Step may start from; none are made for it. */
   readonly snapshots?: (owner: SnapshotOwner) => OfferedSnapshots | undefined
   /**
-   * The Runner's subscription login: `file` in `directory`. A setup token is mounted read-only; a normal login is
-   * mounted writable so Claude Code itself can renew it. Kitman never copies, swaps or renews either.
+   * The Runner's Claude subscription login: `file` in `directory`. A setup token is mounted read-only; a normal login
+   * is mounted writable so Claude Code itself can renew it. Kitman never copies, swaps or renews either.
    */
   readonly login?: { readonly directory: string; readonly file: string }
+  /**
+   * The Runner's Codex ChatGPT login: `file` in `directory` (isolated from Claude's login). The whole directory is
+   * mounted writable so Codex can write a sibling temp file and rename it when renewing. Steps using it run strictly
+   * one at a time. Kitman never copies, swaps or renews it.
+   */
+  readonly codexLogin?: { readonly directory: string; readonly file: string }
+  /** Called when a Codex Step on the shared login must wait for the previous Step to finish. */
+  readonly onCodexLoginWait?: (attemptId: string) => Effect.Effect<void>
 }
 
 /** Adapts kept snapshots for agent Steps: owner-scoped reuse across sizes, preserving warm dependencies, zero builds. */
@@ -337,6 +346,85 @@ fi
 chown -h "$(stat -c %u:%g "$1")" "$1/.claude"
 mount --bind "$2" "$1/.claude/.credentials.json"`
 
+/** Symlinks the Runner's Codex login $2 into $1/.codex/auth.json so Codex writes its sibling temp file in the mount. */
+const linkCodexLogin = `set -e
+if [ -L "$1/.codex" ]; then
+  echo "refusing symlink at $1/.codex" >&2
+  exit 1
+fi
+mkdir -p "$1/.codex"
+rm -f "$1/.codex/auth.json"
+ln -sfn "$2" "$1/.codex/auth.json"
+chown -h "$(stat -c %u:%g "$1")" "$1/.codex" "$1/.codex/auth.json"`
+
+type LoginTurn = { readonly semaphore: Semaphore.Semaphore; waiting: number; active: boolean }
+
+const codexLoginTurns = new Map<string, LoginTurn>()
+
+const codexLoginTurnFor = (directory: string) => {
+  let turn = codexLoginTurns.get(directory)
+
+  if (turn === undefined) {
+    turn = { semaphore: Semaphore.makeUnsafe(1), waiting: 0, active: false }
+    codexLoginTurns.set(directory, turn)
+  }
+
+  return turn
+}
+
+/**
+ * Serializes Codex Steps sharing one login directory strictly one at a time, and says so when a Step must wait.
+ * Registered before `environments.using`, so Effect's LIFO scope releases the permit only after the VM stops.
+ */
+const acquireCodexLoginTurn = (
+  directory: string,
+  attemptId: string,
+  onWait?: (attemptId: string) => Effect.Effect<void>
+) => {
+  const turn = codexLoginTurnFor(directory)
+
+  return Effect.acquireRelease(
+    Effect.uninterruptibleMask(restore =>
+      Effect.gen(function* () {
+        if (turn.active || turn.waiting > 0) {
+          turn.waiting += 1
+
+          const message =
+            'Waiting for the previous Codex Step to finish: this Runner shares one ChatGPT login and runs Codex Steps on it strictly one at a time.'
+
+          yield* Effect.logInfo('codex_login_waiting_turn', { attemptId, message })
+
+          if (onWait !== undefined)
+            yield* restore(onWait(attemptId)).pipe(
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  turn.waiting -= 1
+                })
+              )
+            )
+
+          yield* restore(turn.semaphore.take(1)).pipe(
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                turn.waiting -= 1
+              })
+            )
+          )
+          turn.waiting -= 1
+        } else {
+          yield* restore(turn.semaphore.take(1))
+        }
+
+        turn.active = true
+      })
+    ),
+    () =>
+      Effect.sync(() => {
+        turn.active = false
+      }).pipe(Effect.andThen(turn.semaphore.release(1)))
+  )
+}
+
 const isCommand = 'p=$(command -v -- "$1") && [ -f "$p" ] && [ -x "$p" ]'
 
 /** A failure of this machine's own, such as of git, loses no Environment, and would recur each time the Step is given back. */
@@ -358,7 +446,19 @@ const underAny = (directories: readonly string[], value: string) =>
  * Engine cannot start it, or it ends, that is a `CheckEnvironmentLost`.
  */
 export const openStepEnvironment = (
-  { engine, files, environments, certificate, harnesses, budget, image, snapshots, login }: StepEnvironments,
+  {
+    engine,
+    files,
+    environments,
+    certificate,
+    harnesses,
+    budget,
+    image,
+    snapshots,
+    login,
+    codexLogin,
+    onCodexLoginWait
+  }: StepEnvironments,
   step: {
     readonly runnerId: string
     readonly attemptId: string
@@ -388,29 +488,47 @@ export const openStepEnvironment = (
     const harnessId: PinnedHarnessId = step.launch.brief.harness === 'codex' ? 'codex' : 'claude'
     const sessionsRoot = harnessAdapter(harnessId)?.session?.location.root ?? sessions
 
-    const subscription =
-      step.launch.wayIn === 'subscription'
-        ? harnessId !== 'claude'
-          ? yield* new AgentStepFailure({
-              reason: 'harness_unsupported_in_sandbox',
-              summary: `${harnessId} cannot use a subscription login in vm.`
-            })
-          : login === undefined
-            ? yield* new AgentStepFailure({
-                reason: 'harness_launch_failed',
-                summary: 'This Runner has no Claude subscription login to mount for this Step.'
-              })
-            : {
-                directory: login.directory,
-                file: login.file,
-                kind: yield* readClaudeLogin(`${login.directory}/${login.file}`).pipe(
-                  Effect.map(claudeLoginKind),
-                  Effect.mapError(
-                    error => new AgentStepFailure({ reason: 'harness_launch_failed', summary: error.message })
-                  )
-                )
-              }
-        : undefined
+    const subscription = yield* Effect.gen(function* () {
+      if (step.launch.wayIn !== 'subscription') return undefined
+
+      if (harnessId === 'codex') {
+        if (codexLogin === undefined)
+          return yield* new AgentStepFailure({
+            reason: 'harness_launch_failed',
+            summary: 'This Runner has no Codex ChatGPT login to mount for this Step.'
+          })
+
+        // Acquire before reading and before creating/resuming the VM so turns never overlap across a renewal.
+        yield* acquireCodexLoginTurn(codexLogin.directory, step.attemptId, onCodexLoginWait)
+
+        yield* readCodexLogin(`${codexLogin.directory}/${codexLogin.file}`).pipe(
+          Effect.mapError(error => new AgentStepFailure({ reason: 'harness_launch_failed', summary: error.message }))
+        )
+
+        return {
+          harness: 'codex' as const,
+          directory: codexLogin.directory,
+          file: codexLogin.file,
+          kind: 'normal' as const
+        }
+      }
+
+      if (login === undefined)
+        return yield* new AgentStepFailure({
+          reason: 'harness_launch_failed',
+          summary: 'This Runner has no Claude subscription login to mount for this Step.'
+        })
+
+      return {
+        harness: 'claude' as const,
+        directory: login.directory,
+        file: login.file,
+        kind: yield* readClaudeLogin(`${login.directory}/${login.file}`).pipe(
+          Effect.map(claudeLoginKind),
+          Effect.mapError(error => new AgentStepFailure({ reason: 'harness_launch_failed', summary: error.message }))
+        )
+      }
+    })
 
     const shell = environmentShell(engine)
     const { own, bringDirectory, executed, egressStart, unlessEgressStoppedSince } = shell
@@ -976,7 +1094,14 @@ export const openStepEnvironment = (
 
         if (subscription?.kind === 'normal')
           yield* executed(environment, {
-            command: ['sh', '-c', mountLogin, 'sh', guestHome, `${guestLogin}/${subscription.file}`],
+            command: [
+              'sh',
+              '-c',
+              subscription.harness === 'codex' ? linkCodexLogin : mountLogin,
+              'sh',
+              guestHome,
+              `${guestLogin}/${subscription.file}`
+            ],
             user: '0'
           }).pipe(
             Effect.filterOrFail(
