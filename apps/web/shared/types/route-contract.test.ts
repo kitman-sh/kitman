@@ -1,7 +1,15 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { settingsSection } from '../../app/utils/settings-sections'
-import { appDefaultPath, movedDestination, navigationFor, publicSitePath, sectionTabsAt } from './route-contract'
+import {
+  agentDetailTabs,
+  agentListTabs,
+  appDefaultPath,
+  movedDestination,
+  navigationFor,
+  publicSitePath,
+  sectionTabsAt
+} from './route-contract'
 
 const page = (path: string) => existsSync(new URL(`../../app/pages/${path}`, import.meta.url))
 
@@ -243,6 +251,14 @@ describe('section tabs', () => {
 
   test('keeps Agents off the paths of Loops, where any slug can be a Loop', () => {
     expect(page('loops/agents')).toBe(false)
+  })
+
+  test('exports the Agents list and detail tab contracts', () => {
+    expect(agentListTabs).toEqual([{ value: 'agents', label: 'Agents' }])
+    expect(agentDetailTabs).toEqual([
+      { value: 'overview', label: 'Overview' },
+      { value: 'report', label: 'Report' }
+    ])
   })
 
   test('opens Knowledge on Memory, with Decisions, Proposals and Transcripts beside it', () => {

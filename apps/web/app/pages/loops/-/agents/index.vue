@@ -1,10 +1,27 @@
 <script setup lang="ts">
 import AgentCatalog from '~/components/loops/AgentCatalog.vue'
 import TeamScopeSelect from '~/components/shell/TeamScopeSelect.vue'
+import { agentListTab } from '~/utils/agent-catalog'
+import { routeTeamKey, routeTeamQuery } from '~/utils/route-team'
+import { agentListTabs, type AgentListTab } from '~~/shared/types/route-contract'
+
+const route = useRoute()
+
+const router = useRouter()
 
 const workspaceId = useSelectedWorkspaceId()
 
 const routeTeam = useRouteTeam(workspaceId)
+
+const tab = computed({
+  get: () => agentListTab(route.query),
+  set: (value: AgentListTab) =>
+    router.replace({
+      query: routeTeamQuery({ tab: value === 'agents' ? undefined : value }, routeTeamKey(route.query))
+    })
+})
+
+const tabItems = computed(() => agentListTabs.map(item => ({ label: item.label, value: item.value, slot: item.value })))
 
 useSeoMeta({ title: 'Agents' })
 
@@ -22,8 +39,9 @@ definePageMeta({ layout: 'dashboard' })
           </div>
         </header>
         <ShellSectionTabs />
+        <CommonPageTabs v-if="tabItems.length > 1" v-model="tab" label="Agents views" :items="tabItems" />
         <div v-if="routeTeam.pending.value" class="space-y-2" aria-busy="true"><USkeleton v-for="index in 3" :key="index" class="h-16" /></div>
-        <AgentCatalog v-else :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" />
+        <AgentCatalog v-else-if="tab === 'agents'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" />
       </main>
     </template>
   </UDashboardPanel>
