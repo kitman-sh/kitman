@@ -27,6 +27,7 @@ const fields = {
   title: 'Ship it',
   acceptanceCriteria: [],
   outOfScope: [],
+  plannedPaths: [],
   typeId: TaskTypeId.make('feature'),
   stateId: WorkflowStateId.make('s2'),
   stateCategory: 'unstarted',

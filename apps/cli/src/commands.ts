@@ -7794,10 +7794,33 @@ function taskCommand(args: readonly string[]) {
       const task = yield* client.getTask(teamTask?.id ?? taskRef)
       const { waitingOn } = teamTask ?? (yield* client.getTeamTask(task.workspaceId, task.id))
 
-      return yield* printRows(
-        [{ ...taskRow(task), ...(waitingOn === undefined ? undefined : { waitingOn: waitingOnWords(waitingOn) }) }],
-        command.flags.json
-      )
+      const row = {
+        ...taskRow(task),
+        ...(waitingOn === undefined ? undefined : { waitingOn: waitingOnWords(waitingOn) })
+      }
+
+      if (command.flags.json)
+        return yield* printJson({
+          items: [
+            {
+              ...row,
+              ...(task.plannedPaths === undefined || task.plannedPaths.length === 0
+                ? undefined
+                : { plannedPaths: task.plannedPaths })
+            }
+          ]
+        })
+
+      yield* printRows([row], false)
+
+      if (task.plannedPaths !== undefined && task.plannedPaths.length > 0) {
+        yield* Console.log('')
+        yield* Console.log('Planned paths:')
+
+        for (const path of task.plannedPaths) yield* Console.log(`  - ${terminalText(path)}`)
+      }
+
+      return
     }
 
     if (command.action === 'thread') {

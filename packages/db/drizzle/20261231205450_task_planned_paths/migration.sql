@@ -1,0 +1,1 @@
+ALTER TABLE "tasks" ADD COLUMN "planned_paths_json" jsonb DEFAULT '[]' NOT NULL;

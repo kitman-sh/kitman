@@ -89,6 +89,12 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -1753,6 +1759,12 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -7614,6 +7626,12 @@ false
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -8631,6 +8649,12 @@ false
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -10088,6 +10112,12 @@ false
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -24714,6 +24744,12 @@ false
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -25494,6 +25530,12 @@ false
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -28795,6 +28837,12 @@ false
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -33624,6 +33672,12 @@ null
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -34501,6 +34555,12 @@ true
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -48859,6 +48919,13 @@ null
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+},
+"maxItems": 100
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -51480,6 +51547,12 @@ null
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -52953,6 +53026,12 @@ null
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -69076,6 +69155,12 @@ false
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -70277,6 +70362,12 @@ false
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -70992,6 +71083,12 @@ false
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -71702,6 +71799,12 @@ false
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -86029,6 +86132,13 @@ true
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+},
+"maxItems": 100
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -86649,6 +86759,12 @@ true
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -88149,6 +88265,12 @@ true
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -88932,6 +89054,12 @@ true
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -91906,6 +92034,12 @@ false
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -93258,6 +93392,12 @@ false
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -95838,6 +95978,12 @@ false
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -110723,6 +110869,12 @@ true
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -112466,6 +112618,12 @@ true
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -122558,6 +122716,12 @@ false
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -130154,6 +130318,12 @@ null
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -130868,6 +131038,12 @@ null
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -131567,6 +131743,12 @@ null
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -132274,6 +132456,12 @@ null
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -132990,6 +133178,12 @@ null
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"
@@ -150469,6 +150663,12 @@ false
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -155798,6 +155998,12 @@ false
 "type": "string"
 }
 },
+"plannedPaths": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "domain": {
 "type": "string",
 "enum": [
@@ -156969,6 +157175,12 @@ true
 "type": "string"
 },
 "outOfScope": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"plannedPaths": {
 "type": "array",
 "items": {
 "type": "string"

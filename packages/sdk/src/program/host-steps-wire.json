@@ -599,6 +599,20 @@
                     }
                   ]
                 },
+                "paths": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 100
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "priority": {
                   "anyOf": [
                     {

@@ -233,6 +233,7 @@ type NewTask = {
   readonly acceptanceCriteria?: readonly string[]
   readonly promise?: string
   readonly outOfScope?: readonly string[]
+  readonly plannedPaths?: readonly string[]
   readonly domain?: TaskDomain
   /** The Team's default state when left out. */
   readonly stateId?: WorkflowStateId

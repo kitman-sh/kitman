@@ -15,6 +15,41 @@ export const TaskStateCategories = [
 
 export const TaskPriorities = ['none', 'urgent', 'high', 'medium', 'low'] as const
 
+export const MaxPlannedPaths = 100
+
+/** Why `path` is not a valid literal repository-relative file path, or `undefined` when it is. */
+export const plannedPathProblem = (path: string): string | undefined => {
+  if (path.length === 0) return 'Planned path must not be empty'
+
+  if (path.startsWith('/')) return `Planned path "${path}" must be repository-relative, not absolute`
+
+  if (path.endsWith('/')) return `Planned path "${path}" must be a file path, not a directory (no trailing "/")`
+
+  if (path.split('/').includes('..')) return `Planned path "${path}" must not contain a ".." segment`
+
+  if (/[*?[\]{}]/.test(path))
+    return `Planned path "${path}" must be a literal file path with no glob characters (* ? [ ] { })`
+
+  return undefined
+}
+
+/** A single literal repository-relative file path a ticket expects to change or create. */
+export const PlannedPath = Schema.String.check(
+  Schema.makeFilter(path => plannedPathProblem(path) ?? true, {
+    expected: 'a literal repository-relative file path'
+  })
+)
+
+export type PlannedPath = (typeof PlannedPath)['Type']
+
+/**
+ * Literal repository-relative file paths a plan ticket expects to change or create.
+ * At most 100; no absolute paths, `..` segments, trailing `/`, or glob characters (`* ? [ ] { }`).
+ */
+export const PlannedPaths = Schema.Array(PlannedPath).check(Schema.isMaxLength(MaxPlannedPaths))
+
+export type PlannedPaths = (typeof PlannedPaths)['Type']
+
 export const TaskOrigin = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('manual') }),
   Schema.Struct({
@@ -61,6 +96,7 @@ export const Task = Schema.Struct({
   acceptanceCriteria: Schema.Array(Schema.String),
   promise: Schema.optionalKey(Schema.String),
   outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+  plannedPaths: Schema.optionalKey(PlannedPaths),
   domain: Schema.optionalKey(WorkDomain),
   state: TaskState,
   priority: Schema.Literals(TaskPriorities),

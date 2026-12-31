@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "35c14dab-96c9-4dba-a3f4-87efbcc65fd4",
+  "prevIds": [
+    "4d486b78-b32e-41b4-829f-398896a5010a"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "planned_paths_json"
+      ],
+      "writes": [
+        "s|col|public.tasks.planned_paths_json",
+        "n|col|public.tasks.planned_paths_json",
+        "e|col|public.tasks.planned_paths_json"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "planned_paths_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

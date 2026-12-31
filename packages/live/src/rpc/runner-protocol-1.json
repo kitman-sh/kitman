@@ -2109,6 +2109,13 @@
                     "type": "string"
                   }
                 },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 100
+                },
                 "blockedBy": {
                   "type": "array",
                   "items": {
