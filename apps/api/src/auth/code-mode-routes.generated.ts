@@ -61,6 +61,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/runners/{}/harness-holds": {"operation":"runners.listHarnessHolds","readOnly":true},
   "GET /v1/runners/{}/logins": {"operation":"runners.listLogins","readOnly":true},
   "GET /v1/runners/{}/replicas": {"operation":"runnerReplicas.list","readOnly":true},
+  "GET /v1/runners/{}/room": {"operation":"runners.room","readOnly":true},
   "GET /v1/runners/{}/settings/history": {"operation":"runners.settingsHistory","readOnly":true},
   "GET /v1/runners/{}/sizes": {"operation":"runners.sizes","readOnly":true},
   "GET /v1/runners/{}/state": {"operation":"runners.get","readOnly":true},

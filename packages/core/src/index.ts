@@ -70,6 +70,8 @@ export * from './runner-environment'
 
 export * from './runner-size'
 
+export * from './runner-room'
+
 export * from './release-channel'
 
 export * from './runner-routing'
