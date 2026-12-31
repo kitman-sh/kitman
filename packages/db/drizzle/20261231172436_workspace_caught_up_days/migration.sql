@@ -1,0 +1,2 @@
+ALTER TABLE "organizations" ADD COLUMN "caught_up_days" integer DEFAULT 14 NOT NULL;--> statement-breakpoint
+ALTER TABLE "organizations" ADD CONSTRAINT "organizations_caught_up_days_check" CHECK ("caught_up_days" BETWEEN 1 AND 365);

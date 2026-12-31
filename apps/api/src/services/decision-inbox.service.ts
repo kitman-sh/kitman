@@ -12,8 +12,10 @@ import {
 } from '@kitman/application'
 import {
   answerLabel,
+  defaultCaughtUpDays,
   firstSentence,
   proposalDecision,
+  TimeZone,
   type DecisionChoice,
   type DecisionChosenBy,
   type DecisionInboxAskedBy,
@@ -29,6 +31,9 @@ import {
   type DecisionInboxNeedsYou,
   type DecisionInboxPrecedent,
   type DecisionInboxRow,
+  type DecisionInboxShipped,
+  type DecisionInboxShippedDay,
+  type DecisionInboxShippedMission,
   type DecisionRef,
   type PmQuestionKind,
   type Precedent,
@@ -40,11 +45,14 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import {
+  changeRequests,
+  changeRequestTasks,
   decisions,
   members,
   memories,
   missions,
   missionUpdates,
+  organizations,
   proposalApplications,
   proposalRevisions,
   proposals,
@@ -53,6 +61,7 @@ import {
   runs,
   stepAttempts,
   tasks,
+  users,
   visions
 } from '@kitman/db'
 import { readableMission, readableRun, readableTeam, readableVision, TeamReader } from '@kitman/db/team-reader'
@@ -1955,4 +1964,181 @@ export const readDecisionInboxClosed = (
             })
           })
     }
+  })
+
+const isTimeZone = Schema.is(TimeZone)
+
+const shiftIsoDate = (isoDate: string, deltaDays: number): string => {
+  const [year = 1970, month = 1, day = 1] = isoDate.split('-').map(Number)
+
+  return toDate(Date.UTC(year, month - 1, day + deltaDays))
+    .toISOString()
+    .slice(0, 10)
+}
+
+/**
+ * Reads merged Tasks per day by visible Mission across the Workspace's `caughtUpDays` window in the viewer's time zone,
+ * marking days on which the viewer settled a decision.
+ */
+export const readDecisionInboxShipped = (viewer: DecisionInboxViewer): Effect.Effect<DecisionInboxShipped, Error, Db> =>
+  Effect.gen(function* () {
+    const db = yield* Db
+    const now = yield* currentDate
+
+    const { orgRow, userRow } = yield* Effect.all(
+      {
+        orgRow: db
+          .select({ caughtUpDays: organizations.caughtUpDays })
+          .from(organizations)
+          .where(eq(organizations.id, viewer.workspaceId))
+          .limit(1)
+          .pipe(Effect.map(([row]) => row)),
+        userRow: db
+          .select({ timezone: users.timezone })
+          .from(users)
+          .where(eq(users.id, viewer.userId))
+          .limit(1)
+          .pipe(Effect.map(([row]) => row))
+      },
+      { concurrency: 'unbounded' }
+    )
+
+    const daysCount = orgRow?.caughtUpDays ?? defaultCaughtUpDays
+    const tz = userRow?.timezone != null && isTimeZone(userRow.timezone) ? userRow.timezone : 'UTC'
+
+    const todayResult = yield* db.execute<{ today: string }>(
+      sql`SELECT to_char((${now.toISOString()}::timestamptz AT TIME ZONE ${tz})::date, 'YYYY-MM-DD') AS today`
+    )
+
+    const today = todayResult.rows[0]?.today ?? now.toISOString().slice(0, 10)
+    const startDate = shiftIsoDate(today, -(daysCount - 1))
+    const endDateExclusive = shiftIsoDate(today, 1)
+    const dates = Array.from({ length: daysCount }, (_, index) => shiftIsoDate(startDate, index))
+
+    const windowStartUtc = sql`((${startDate}::timestamp AT TIME ZONE ${tz}) AT TIME ZONE 'UTC')`
+    const windowEndUtc = sql`((${endDateExclusive}::timestamp AT TIME ZONE ${tz}) AT TIME ZONE 'UTC')`
+
+    const mergedRows = db.execute<{ day: string; mission_id: string; mission_name: string; merged: number }>(sql`
+      SELECT
+        bucket.day,
+        bucket.mission_id,
+        bucket.mission_name,
+        count(DISTINCT bucket.task_id)::int AS merged
+      FROM (
+        SELECT
+          to_char((${changeRequests.mergedAt} AT TIME ZONE 'UTC' AT TIME ZONE ${tz})::date, 'YYYY-MM-DD') AS day,
+          ${missions.id} AS mission_id,
+          ${missions.name} AS mission_name,
+          ${tasks.id} AS task_id
+        FROM ${changeRequests}
+        INNER JOIN ${changeRequestTasks}
+          ON ${changeRequestTasks.changeRequestId} = ${changeRequests.id}
+          AND ${changeRequestTasks.unlinkedAt} IS NULL
+        INNER JOIN ${tasks}
+          ON ${tasks.id} = ${changeRequestTasks.taskId}
+          AND ${tasks.workspaceId} = ${viewer.workspaceId}
+        INNER JOIN ${missions}
+          ON ${missions.id} = ${tasks.missionId}
+          AND ${missions.workspaceId} = ${viewer.workspaceId}
+        WHERE ${changeRequests.workspaceId} = ${viewer.workspaceId}
+          AND ${changeRequests.status} = 'merged'
+          AND ${changeRequests.mergedAt} IS NOT NULL
+          AND ${changeRequests.revertedAt} IS NULL
+          AND ${changeRequests.mergedAt} >= ${windowStartUtc}
+          AND ${changeRequests.mergedAt} < ${windowEndUtc}
+          AND ${readableTeam(tasks.teamId, viewer.reader)}
+          AND ${readableMission(missions.id, viewer.reader)}
+      ) AS bucket
+      GROUP BY bucket.day, bucket.mission_id, bucket.mission_name
+      ORDER BY bucket.day ASC, bucket.mission_name ASC, bucket.mission_id ASC
+    `)
+
+    const decidedDecisionDays = db
+      .selectDistinct({
+        day: sql<string>`to_char((${decisions.createdAt} AT TIME ZONE 'UTC' AT TIME ZONE ${tz})::date, 'YYYY-MM-DD')`
+      })
+      .from(decisions)
+      .where(
+        and(
+          eq(decisions.workspaceId, viewer.workspaceId),
+          sql`${decisions.createdAt} >= ${windowStartUtc}`,
+          sql`${decisions.createdAt} < ${windowEndUtc}`,
+          or(
+            sql`${decisions.chosenByJson}->>'person' = ${viewer.userId}`,
+            and(eq(decisions.approvedByActorType, 'human'), eq(decisions.approvedByActorId, viewer.userId))
+          )
+        )
+      )
+
+    const decidedQuestionDays = db
+      .selectDistinct({
+        day: sql<string>`to_char((${questions.resolvedAt} AT TIME ZONE 'UTC' AT TIME ZONE ${tz})::date, 'YYYY-MM-DD')`
+      })
+      .from(questions)
+      .where(
+        and(
+          eq(questions.workspaceId, viewer.workspaceId),
+          eq(questions.status, 'answered'),
+          isNotNull(questions.resolvedAt),
+          sql`${questions.resolvedAt} >= ${windowStartUtc}`,
+          sql`${questions.resolvedAt} < ${windowEndUtc}`,
+          sql`${questions.answerJson}->>'answeredByUserId' = ${viewer.userId}`,
+          sql`COALESCE((${questions.answerJson}->>'byAuto')::boolean, false) = false`,
+          sql`COALESCE((${questions.answerJson}->>'byDefault')::boolean, false) = false`,
+          sql`COALESCE(${questions.answerJson}->>'settledBy', '') <> 'unanswered'`
+        )
+      )
+
+    const decidedProposalDays = db
+      .selectDistinct({
+        day: sql<string>`to_char((${proposalApplications.createdAt} AT TIME ZONE 'UTC' AT TIME ZONE ${tz})::date, 'YYYY-MM-DD')`
+      })
+      .from(proposalApplications)
+      .innerJoin(proposals, eq(proposals.id, proposalApplications.proposalId))
+      .where(
+        and(
+          eq(proposals.workspaceId, viewer.workspaceId),
+          eq(proposalApplications.actorType, 'human'),
+          eq(proposalApplications.actorId, viewer.userId),
+          inArray(proposalApplications.action, ['applied', 'rejected']),
+          sql`${proposalApplications.createdAt} >= ${windowStartUtc}`,
+          sql`${proposalApplications.createdAt} < ${windowEndUtc}`
+        )
+      )
+
+    const results = yield* Effect.all(
+      {
+        merged: mergedRows,
+        decisions: decidedDecisionDays,
+        questions: decidedQuestionDays,
+        proposals: decidedProposalDays
+      },
+      { concurrency: 'unbounded' }
+    )
+
+    const missionsByDay = new Map<string, DecisionInboxShippedMission[]>()
+
+    for (const row of results.merged.rows) {
+      const list = missionsByDay.get(row.day)
+      const entry: DecisionInboxShippedMission = { id: row.mission_id, name: row.mission_name, merged: row.merged }
+
+      if (list === undefined) missionsByDay.set(row.day, [entry])
+      else list.push(entry)
+    }
+
+    const decidedDays = new Set<string>()
+
+    for (const row of results.decisions) decidedDays.add(row.day)
+
+    for (const row of results.questions) decidedDays.add(row.day)
+
+    for (const row of results.proposals) decidedDays.add(row.day)
+
+    const days: DecisionInboxShippedDay[] = dates.map(date => ({
+      date,
+      missions: missionsByDay.get(date) ?? [],
+      decided: decidedDays.has(date)
+    }))
+
+    return { days }
   })

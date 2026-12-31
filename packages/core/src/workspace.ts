@@ -35,6 +35,20 @@ export const DefaultKitmanHosting: KitmanHosting = 'self_hosted'
 
 export const AgentFeedbackBugs = Schema.Literals(['on', 'off'])
 
+/** Default number of days shown on the Decision Inbox caught-up chart. */
+export const defaultCaughtUpDays = 14
+
+/** Maximum number of days shown on the Decision Inbox caught-up chart. */
+export const maxCaughtUpDays = 365
+
+/** Number of days shown on the Decision Inbox caught-up chart. */
+export const CaughtUpDays = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+  Schema.isLessThanOrEqualTo(maxCaughtUpDays)
+)
+
+export type CaughtUpDays = (typeof CaughtUpDays)['Type']
+
 export const Workspace = Schema.Struct({
   id: Id,
   name: Schema.String.check(Schema.isMinLength(1)),
@@ -52,6 +66,8 @@ export const Workspace = Schema.Struct({
   hosting: Schema.optionalKey(KitmanHosting),
   /** An owner's or admin's choice whether its agents send Kitman Feedback bugs; left out while unset. */
   agentFeedbackBugs: Schema.optionalKey(AgentFeedbackBugs),
+  /** Days shown in the Decision Inbox caught-up chart; the API always sends it, defaulting to 14. */
+  caughtUpDays: Schema.optionalKey(CaughtUpDays),
   createdByUserId: Schema.optionalKey(Id),
   createdAt: Timestamp,
   updatedAt: Timestamp
@@ -71,7 +87,9 @@ export const WorkspaceUpdate = Schema.Struct({
   releaseChannel: Schema.optionalKey(ReleaseChannel),
   modelRouting: Schema.optionalKey(WorkspaceModelRoutingPolicy),
   /** The limits it names change; the others stay. */
-  decisionLimits: Schema.optionalKey(DecisionLimitsUpdate)
+  decisionLimits: Schema.optionalKey(DecisionLimitsUpdate),
+  /** Days shown in the Decision Inbox caught-up chart (1–365). */
+  caughtUpDays: Schema.optionalKey(CaughtUpDays)
 })
 
 /** Whether a Workspace's agents send Kitman Feedback bugs: `stored` is what an owner or admin chose, null while unset. */
