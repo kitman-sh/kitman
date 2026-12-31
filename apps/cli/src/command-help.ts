@@ -78,7 +78,7 @@ export const Usage = [
   "  kitman routing [--domain <domain>] [--json]   (the Workspace's live model routing table and fleet supply)",
   '  kitman profile list [--team <team>] [--json]   (active Model Profiles; Team Profiles shadow Workspace Profiles)',
   '  kitman profile show <name> [--team <team>] [--json]',
-  '  kitman profile set <name> --harness <h> --model <m> [--effort <e>] [--context-window <n>] [--team <team>] [--json]   (creates or updates a Profile, writes an immutable revision, and prints any Runner validation warning)',
+  '  kitman profile set <name> --harness <h> --model <m> [--effort <e>] [--context-window <n>] [--team <team>] [--json]   (declaratively creates or updates a Profile, clearing omitted --effort or --context-window, writes an immutable revision, and prints any Runner validation warning)',
   '  kitman profile delete <name> [--team <team>] [--json]   (writes a deleted revision; prior revisions stay readable)',
   '  kitman profile history <name> [--team <team>] [--json]   (every revision with who and when)',
   '  kitman profile restore <name> --revision <n> [--team <team>] [--json]   (restores a prior revision as a new revision)',

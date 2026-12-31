@@ -2840,6 +2840,8 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', 'name', ['options', false]],
     namespacePath: ['profiles', 'show'],
     tags: ['profiles'],
+    readOnly: true,
+    idempotent: true,
     summary: 'Show an active Model Profile by name. With `options.teamId`, a Team Profile shadows a Workspace Profile.'
   },
   {
@@ -2870,6 +2872,8 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', 'name', ['options', false]],
     namespacePath: ['profiles', 'history'],
     tags: ['profiles'],
+    readOnly: true,
+    idempotent: true,
     summary: 'List all immutable revisions of an Owner Model Profile, including deleted Profiles.'
   },
   {

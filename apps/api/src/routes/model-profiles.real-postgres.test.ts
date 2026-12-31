@@ -39,6 +39,8 @@ const teamOpen = `${prefix}-team-open`
 
 const teamPrivate = `${prefix}-team-priv`
 
+const teamOtherWorkspace = `${prefix}-team-other-ws`
+
 const ownerUser = `${prefix}-owner`
 
 const memberUser = `${prefix}-member`
@@ -85,6 +87,9 @@ const teamLayer = Layer.succeed(
       if (teamId === teamOpen) return Effect.succeed({ id: teamOpen, workspaceId: workspaceA })
 
       if (teamId === teamPrivate) return Effect.succeed({ id: teamPrivate, workspaceId: workspaceA })
+
+      if (teamId === teamOtherWorkspace)
+        return Effect.succeed({ id: teamOtherWorkspace, workspaceId: `${prefix}-ws-other` })
 
       return Effect.fail(new NotFoundError('Team not found'))
     }
@@ -455,6 +460,223 @@ contract('model-profiles API real-postgres contract', () => {
       )
 
       expect(outsiderReadHistory.status).toBe(404)
+
+      const outsiderCreate = yield* req(memberApp, 'POST', `/v1/workspaces/${workspaceA}/model-profiles`, {
+        teamId: teamPrivate,
+        name: 'secret-profile-2',
+        harness: 'codex',
+        model: 'gpt-5-codex'
+      })
+
+      expect(outsiderCreate.status).toBe(404)
+
+      const outsiderUpdate = yield* req(
+        memberApp,
+        'PATCH',
+        `/v1/workspaces/${workspaceA}/model-profiles/secret-profile`,
+        { teamId: teamPrivate, model: 'gpt-5-codex-mini' }
+      )
+
+      expect(outsiderUpdate.status).toBe(404)
+
+      const outsiderDelete = yield* req(
+        memberApp,
+        'DELETE',
+        `/v1/workspaces/${workspaceA}/model-profiles/secret-profile?teamId=${teamPrivate}`
+      )
+
+      expect(outsiderDelete.status).toBe(404)
+
+      const outsiderRestore = yield* req(
+        memberApp,
+        'POST',
+        `/v1/workspaces/${workspaceA}/model-profiles/secret-profile/restore`,
+        { teamId: teamPrivate, revision: 1 }
+      )
+
+      expect(outsiderRestore.status).toBe(404)
+
+      const crossWsRead = yield* req(
+        ownerApp,
+        'GET',
+        `/v1/workspaces/${workspaceA}/model-profiles?teamId=${teamOtherWorkspace}`
+      )
+
+      expect(crossWsRead.status).toBe(404)
+
+      const crossWsCreate = yield* req(ownerApp, 'POST', `/v1/workspaces/${workspaceA}/model-profiles`, {
+        teamId: teamOtherWorkspace,
+        name: 'cross-ws',
+        harness: 'codex',
+        model: 'gpt-5-codex'
+      })
+
+      expect(crossWsCreate.status).toBe(404)
+    })
+  )
+
+  it.live(
+    'refuses restoring a deleted revision and recreates a deleted profile with same id and monotonic revision',
+    () =>
+      Effect.gen(function* () {
+        const createRes = yield* req(ownerApp, 'POST', `/v1/workspaces/${workspaceA}/model-profiles`, {
+          name: 'lifecycle',
+          harness: 'codex',
+          model: 'gpt-5-codex',
+          effort: 'low'
+        })
+
+        expect(createRes.status).toBe(200)
+        const created = yield* readJson(ModelProfileSaved, createRes)
+
+        const deleteRes = yield* req(ownerApp, 'DELETE', `/v1/workspaces/${workspaceA}/model-profiles/lifecycle`)
+
+        expect(deleteRes.status).toBe(200)
+        const deleted = yield* readJson(ModelProfileDeleted, deleteRes)
+
+        expect(deleted.revision).toBe(2)
+
+        const restoreDeletedRes = yield* req(
+          ownerApp,
+          'POST',
+          `/v1/workspaces/${workspaceA}/model-profiles/lifecycle/restore`,
+          { revision: 2 }
+        )
+
+        expect(restoreDeletedRes.status).toBe(400)
+        const restoreDeletedErr = yield* Effect.promise(() => restoreDeletedRes.json())
+
+        expect(restoreDeletedErr).toMatchObject({ error: { code: 'model_profile_revision_deleted' } })
+
+        const recreateRes = yield* req(ownerApp, 'POST', `/v1/workspaces/${workspaceA}/model-profiles`, {
+          name: 'lifecycle',
+          harness: 'antigravity',
+          model: 'gemini-4-neon',
+          effort: 'high'
+        })
+
+        expect(recreateRes.status).toBe(200)
+        const recreated = yield* readJson(ModelProfileSaved, recreateRes)
+
+        expect(recreated.profile.id).toBe(created.profile.id)
+        expect(recreated.profile.revision).toBe(3)
+        expect(recreated.profile.harness).toBe('antigravity')
+        expect(recreated.warnings).toEqual([])
+
+        const historyRes = yield* req(ownerApp, 'GET', `/v1/workspaces/${workspaceA}/model-profiles/lifecycle/history`)
+
+        expect(historyRes.status).toBe(200)
+        const history = yield* readJson(ModelProfileHistory, historyRes)
+
+        expect(history.profileId).toBe(created.profile.id)
+        expect(history.deleted).toBe(false)
+        expect(history.items.map(item => [item.revision, item.action])).toEqual([
+          [1, 'created'],
+          [2, 'deleted'],
+          [3, 'created']
+        ])
+      })
+  )
+
+  it.live('serializes concurrent creates, updates, recreates, and restores without 500 or raw 23505', () =>
+    Effect.gen(function* () {
+      const wsCreateResponses = yield* Effect.all(
+        Array.from({ length: 5 }, (_, idx) =>
+          req(ownerApp, 'POST', `/v1/workspaces/${workspaceA}/model-profiles`, {
+            name: 'race-ws',
+            harness: 'codex',
+            model: `gpt-5-codex-${idx}`
+          })
+        ),
+        { concurrency: 'unbounded' }
+      )
+
+      const wsCreateStatuses = wsCreateResponses.map(r => r.status).sort((a, b) => a - b)
+
+      expect(wsCreateStatuses).toEqual([200, 409, 409, 409, 409])
+
+      for (const r of wsCreateResponses.filter(res => res.status === 409)) {
+        const body = yield* Effect.promise(() => r.json())
+
+        expect(body).toMatchObject({ error: { code: 'model_profile_name_taken' } })
+      }
+
+      const teamCreateResponses = yield* Effect.all(
+        Array.from({ length: 3 }, () =>
+          req(ownerApp, 'POST', `/v1/workspaces/${workspaceA}/model-profiles`, {
+            teamId: teamOpen,
+            name: 'race-team',
+            harness: 'codex',
+            model: 'gpt-5-codex'
+          })
+        ),
+        { concurrency: 'unbounded' }
+      )
+
+      expect(teamCreateResponses.map(r => r.status).sort((a, b) => a - b)).toEqual([200, 409, 409])
+
+      const updateResponses = yield* Effect.all(
+        Array.from({ length: 5 }, (_, idx) =>
+          req(ownerApp, 'PATCH', `/v1/workspaces/${workspaceA}/model-profiles/race-ws`, {
+            model: `gpt-5-codex-u${idx}`
+          })
+        ),
+        { concurrency: 'unbounded' }
+      )
+
+      expect(updateResponses.map(r => r.status)).toEqual([200, 200, 200, 200, 200])
+
+      const updatedRevisions = (yield* Effect.forEach(updateResponses, r => readJson(ModelProfileSaved, r)))
+        .map(saved => saved.profile.revision)
+        .sort((a, b) => a - b)
+
+      expect(updatedRevisions).toEqual([2, 3, 4, 5, 6])
+
+      const deleteRes = yield* req(ownerApp, 'DELETE', `/v1/workspaces/${workspaceA}/model-profiles/race-ws`)
+
+      expect(deleteRes.status).toBe(200)
+      const deleted = yield* readJson(ModelProfileDeleted, deleteRes)
+
+      expect(deleted.revision).toBe(7)
+
+      const recreateResponses = yield* Effect.all(
+        Array.from({ length: 3 }, () =>
+          req(ownerApp, 'POST', `/v1/workspaces/${workspaceA}/model-profiles`, {
+            name: 'race-ws',
+            harness: 'codex',
+            model: 'gpt-5-codex-reborn'
+          })
+        ),
+        { concurrency: 'unbounded' }
+      )
+
+      expect(recreateResponses.map(r => r.status).sort((a, b) => a - b)).toEqual([200, 409, 409])
+      const wonRecreate = recreateResponses.find(r => r.status === 200)
+
+      expect(wonRecreate).toBeDefined()
+
+      if (wonRecreate === undefined) throw new Error('expected one recreate to succeed')
+      const recreated = yield* readJson(ModelProfileSaved, wonRecreate)
+
+      expect(recreated.profile.id).toBe(deleted.id)
+      expect(recreated.profile.revision).toBe(8)
+
+      const restoreResponses = yield* Effect.all(
+        Array.from({ length: 3 }, () =>
+          req(ownerApp, 'POST', `/v1/workspaces/${workspaceA}/model-profiles/race-ws/restore`, {
+            revision: 1
+          })
+        ),
+        { concurrency: 'unbounded' }
+      )
+
+      expect(restoreResponses.map(r => r.status)).toEqual([200, 200, 200])
+
+      const restoredRevisions = (yield* Effect.forEach(restoreResponses, r => readJson(ModelProfileSaved, r)))
+        .map(saved => saved.profile.revision)
+        .sort((a, b) => a - b)
+
+      expect(restoredRevisions).toEqual([9, 10, 11])
     })
   )
 })

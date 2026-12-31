@@ -215,64 +215,87 @@ export const createModelProfile = (
 
     const saved = yield* db.transaction(tx =>
       Effect.gen(function* () {
-        const [existing] = yield* tx
+        let existing = (yield* tx
           .select()
           .from(modelProfiles)
           .where(and(ownerWhere(owner), eq(modelProfiles.name, input.name)))
           .limit(1)
+          .for('update'))[0]
 
-        if (existing !== undefined && existing.deletedAt === null)
-          return yield* new ApplicationError(
-            'model_profile_name_taken',
-            `Model Profile "${input.name}" already exists for this Owner.`
-          )
+        let row: typeof modelProfiles.$inferSelect | undefined
 
-        const profileId = existing?.id ?? createId()
-        const revision = existing === undefined ? 1 : existing.revision + 1
+        if (existing === undefined) {
+          const [inserted] = yield* tx
+            .insert(modelProfiles)
+            .values({
+              id: createId(),
+              workspaceId: owner.workspaceId,
+              teamId: owner.teamId ?? null,
+              name: input.name,
+              harness,
+              model: input.model,
+              effort: input.effort ?? null,
+              contextWindow: input.contextWindow ?? null,
+              revision: 1,
+              createdBy: input.userId,
+              createdAt: now,
+              deletedAt: null
+            })
+            .onConflictDoNothing({
+              target: [modelProfiles.workspaceId, modelProfiles.teamId, modelProfiles.name]
+            })
+            .returning()
 
-        const row =
-          existing === undefined
-            ? (yield* tx
-                .insert(modelProfiles)
-                .values({
-                  id: profileId,
-                  workspaceId: owner.workspaceId,
-                  teamId: owner.teamId ?? null,
-                  name: input.name,
-                  harness,
-                  model: input.model,
-                  effort: input.effort ?? null,
-                  contextWindow: input.contextWindow ?? null,
-                  revision,
-                  createdBy: input.userId,
-                  createdAt: now,
-                  deletedAt: null
-                })
-                .returning())[0]
-            : (yield* tx
-                .update(modelProfiles)
-                .set({
-                  harness,
-                  model: input.model,
-                  effort: input.effort ?? null,
-                  contextWindow: input.contextWindow ?? null,
-                  revision,
-                  createdBy: input.userId,
-                  createdAt: now,
-                  deletedAt: null
-                })
-                .where(eq(modelProfiles.id, profileId))
-                .returning())[0]
+          if (inserted !== undefined) row = inserted
+          else {
+            existing = (yield* tx
+              .select()
+              .from(modelProfiles)
+              .where(and(ownerWhere(owner), eq(modelProfiles.name, input.name)))
+              .limit(1)
+              .for('update'))[0]
+
+            if (existing === undefined)
+              return yield* new ApplicationError('internal', 'Failed to persist Model Profile')
+          }
+        }
+
+        if (row === undefined) {
+          if (existing === undefined) return yield* new ApplicationError('internal', 'Failed to persist Model Profile')
+
+          if (existing.deletedAt === null)
+            return yield* new ApplicationError(
+              'model_profile_name_taken',
+              `Model Profile "${input.name}" already exists for this Owner.`
+            )
+
+          const [updated] = yield* tx
+            .update(modelProfiles)
+            .set({
+              harness,
+              model: input.model,
+              effort: input.effort ?? null,
+              contextWindow: input.contextWindow ?? null,
+              revision: existing.revision + 1,
+              createdBy: input.userId,
+              createdAt: now,
+              deletedAt: null
+            })
+            .where(eq(modelProfiles.id, existing.id))
+            .returning()
+
+          row = updated
+        }
 
         if (row === undefined) return yield* new ApplicationError('internal', 'Failed to persist Model Profile')
 
         yield* tx.insert(modelProfileRevisions).values({
           id: createId(),
-          profileId,
+          profileId: row.id,
           workspaceId: owner.workspaceId,
           teamId: owner.teamId ?? null,
           name: input.name,
-          revision,
+          revision: row.revision,
           action: 'created',
           harness,
           model: input.model,
@@ -323,6 +346,7 @@ export const updateModelProfile = (
           .from(modelProfiles)
           .where(and(ownerWhere(owner), eq(modelProfiles.name, name), isNull(modelProfiles.deletedAt)))
           .limit(1)
+          .for('update')
 
         if (current === undefined) return yield* new ApplicationNotFoundError(`Model Profile "${name}" not found`)
 
@@ -398,6 +422,7 @@ export const deleteModelProfile = (
           .from(modelProfiles)
           .where(and(ownerWhere(owner), eq(modelProfiles.name, name), isNull(modelProfiles.deletedAt)))
           .limit(1)
+          .for('update')
 
         if (current === undefined) return yield* new ApplicationNotFoundError(`Model Profile "${name}" not found`)
 
@@ -492,6 +517,7 @@ export const restoreModelProfile = (
           .from(modelProfiles)
           .where(and(ownerWhere(owner), eq(modelProfiles.name, name)))
           .limit(1)
+          .for('update')
 
         if (current === undefined) return yield* new ApplicationNotFoundError(`Model Profile "${name}" not found`)
 

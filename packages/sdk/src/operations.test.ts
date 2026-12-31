@@ -280,6 +280,7 @@ describe('public SDK operation descriptors', () => {
       detachRunnerWorkspace: 'authority',
       provisionRunnerCredential: 'authority',
       deleteTaskAsset: 'destructive',
+      deleteModelProfile: 'destructive',
       approveMemory: 'governance',
       rejectMemory: 'governance',
       deprecateMemory: 'destructive'
