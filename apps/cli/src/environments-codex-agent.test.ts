@@ -103,6 +103,7 @@ const claimedCodexStep = Effect.fnUntraced(function* (
   )
 
   const work = agentWork(origin, {
+    runId: `run-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`,
     brief: {
       stepAttemptId: 'ignored',
       harness: 'codex',
@@ -167,7 +168,7 @@ const claimedCodexStep = Effect.fnUntraced(function* (
           key,
           tls: signedFor(authority, codexModelHost),
           before: call =>
-            engine.list({ runnerId, kind: 'agent' }).pipe(
+            engine.list({ runnerId, kind: 'agent', workUnitId: work.id }).pipe(
               Effect.orDie,
               Effect.flatMap(([environment]) => before(call, environment?.id ?? ''))
             )
@@ -229,12 +230,26 @@ const claimedCodexStep = Effect.fnUntraced(function* (
           )
         )
 
+        const checkEnvironments = makeCheckEnvironments({ engine, runnerId, noteKey: 'test' })
+
         const completion = yield* Effect.raceFirst(
           Deferred.await(completed),
           Effect.flatMap(Effect.exit(Fiber.join(runner)), ended => Effect.die(`the Runner ended: ${String(ended)}`))
-        ).pipe(Effect.timeout('8 minutes'))
+        ).pipe(
+          Effect.timeout('8 minutes'),
+          Effect.ensuring(
+            Fiber.interrupt(runner).pipe(
+              Effect.andThen(
+                checkEnvironments.sweep(
+                  () => Effect.succeed([]),
+                  () => Effect.succeed([work.runId])
+                )
+              ),
+              Effect.ignore
+            )
+          )
+        )
 
-        yield* Fiber.interrupt(runner)
         authorizations = model.authorizations()
         websocketUpgrades = model.websocketUpgrades()
 
