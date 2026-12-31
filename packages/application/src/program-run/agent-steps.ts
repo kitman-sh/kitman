@@ -2594,21 +2594,24 @@ export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
   })
 
 /** Locks the agent Steps whose leases lapsed, each followed by its Work Unit. */
-export const lockExpiredAgentSteps = (tx: Transaction, now: Date) =>
-  tx
-    .select({ attempt: stepAttempts, unit: workUnits })
-    .from(stepAttempts)
-    .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
-    .where(
-      and(
-        sql`${workUnits.kind} = 'agent_step' AND ${workUnits.status} = 'active'`,
-        lapsedLease(now),
-        not(awaitsItsRunner(now))
-      )
-    )
-    .orderBy(asc(stepAttempts.id))
-    .for('update', { skipLocked: true })
-    .limit(100)
+export const lockExpiredAgentSteps = (tx: Transaction, now: Date, workspaceIds?: readonly string[]) =>
+  workspaceIds !== undefined && workspaceIds.length === 0
+    ? Effect.succeed([])
+    : tx
+        .select({ attempt: stepAttempts, unit: workUnits })
+        .from(stepAttempts)
+        .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+        .where(
+          and(
+            sql`${workUnits.kind} = 'agent_step' AND ${workUnits.status} = 'active'`,
+            lapsedLease(now),
+            not(awaitsItsRunner(now)),
+            workspaceIds === undefined ? undefined : inArray(workUnits.workspaceId, [...workspaceIds])
+          )
+        )
+        .orderBy(asc(stepAttempts.id))
+        .for('update', { skipLocked: true })
+        .limit(100)
 
 /** Forgets an Output from the workspace that was lost, as the checkpoint does not have it. Finished work is at its ref. */
 const forgetLostOutput = (tx: Transaction, attempt: StepAttempt, now: Date) =>

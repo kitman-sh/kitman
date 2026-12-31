@@ -506,7 +506,10 @@ contract('Embedding Work Units on real Postgres', () => {
           expect(claim1Unit.workspaceId).toBe(wsB.workspaceId)
 
           // Active cross-workspace lease is NOT expired by reofferExpiredLeases while attached and unexpired.
-          const sweptActive = yield* store.reofferExpiredLeases(toDate('2026-12-31T10:01:30.000Z'))
+          const sweptActive = yield* store.reofferExpiredLeases(toDate('2026-12-31T10:01:30.000Z'), [
+            wsA.workspaceId,
+            wsB.workspaceId
+          ])
 
           expect(sweptActive).toBe(0)
 
@@ -545,7 +548,7 @@ contract('Embedding Work Units on real Postgres', () => {
           expect(claim2.workUnit?.workspaceId).toBe(wsA.workspaceId)
 
           // Once the cross-workspace lease expires, reofferExpiredLeases fails it and releases its source.
-          const sweptExpired = yield* store.reofferExpiredLeases(tLater)
+          const sweptExpired = yield* store.reofferExpiredLeases(tLater, [wsA.workspaceId, wsB.workspaceId])
 
           expect(sweptExpired).toBeGreaterThanOrEqual(1)
 
@@ -592,7 +595,7 @@ contract('Embedding Work Units on real Postgres', () => {
               )
             )
 
-          yield* store.reofferExpiredLeases(toDate('2026-12-31T10:10:05.000Z'))
+          yield* store.reofferExpiredLeases(toDate('2026-12-31T10:10:05.000Z'), [wsA.workspaceId, wsB.workspaceId])
 
           const [detachedRow] = yield* db.select().from(workUnits).where(eq(workUnits.id, claim3Unit.id))
 
@@ -1298,7 +1301,7 @@ contract('Embedding Work Units on real Postgres', () => {
           expect(cQExp.workUnit?.id).toBe(qExpId)
 
           const later = toDate('2026-12-31T10:05:00.000Z')
-          const swept = yield* store.reofferExpiredLeases(later)
+          const swept = yield* store.reofferExpiredLeases(later, [workspaceId])
           expect(swept).toBeGreaterThanOrEqual(2)
 
           const cExpUnit = requireDefined(cExp.workUnit, 'cExp.workUnit')

@@ -1188,14 +1188,22 @@ export const lapsedEmbeddingLease = (now: Date) =>
   and(isNotNull(workUnits.leaseId), or(lte(workUnits.leaseExpiresAt, now), not(embeddingHolderServes(workUnits))))
 
 /** Locks expired active embedding Work Units for the expired-lease sweep. */
-export const lockExpiredEmbeddings = (tx: Transaction, now: Date) =>
-  tx
-    .select()
-    .from(workUnits)
-    .where(and(sql`${workUnits.kind} = 'embedding' AND ${workUnits.status} = 'active'`, lapsedEmbeddingLease(now)))
-    .orderBy(asc(workUnits.id))
-    .for('update', { skipLocked: true })
-    .limit(100)
+export const lockExpiredEmbeddings = (tx: Transaction, now: Date, workspaceIds?: readonly string[]) =>
+  workspaceIds !== undefined && workspaceIds.length === 0
+    ? Effect.succeed([])
+    : tx
+        .select()
+        .from(workUnits)
+        .where(
+          and(
+            sql`${workUnits.kind} = 'embedding' AND ${workUnits.status} = 'active'`,
+            lapsedEmbeddingLease(now),
+            workspaceIds === undefined ? undefined : inArray(workUnits.workspaceId, [...workspaceIds])
+          )
+        )
+        .orderBy(asc(workUnits.id))
+        .for('update', { skipLocked: true })
+        .limit(100)
 
 const settleEmbeddingWithoutOutcomeIn = (
   tx: Transaction,

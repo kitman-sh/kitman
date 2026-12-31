@@ -2104,22 +2104,25 @@ const countAttempt = (tx: Transaction, verification: Verification, now: Date) =>
     .returning()
 
 /** Locks the verifications whose leases lapsed, each followed by its Work Unit. */
-export const lockExpiredVerifications = (tx: Transaction, now: Date) =>
-  tx
-    .select({ verification: runVerifications, unit: workUnits })
-    .from(runVerifications)
-    .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
-    .where(
-      and(
-        sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`,
-        lapsedLease(now),
-        // `lapsedLease` also counts a lease that has not ended, when its Runner no longer serves it.
-        or(and(sql`(${isDeployCommand}) IS NOT TRUE`, not(isNamedDeploy(workUnits.id))), deployLost(now))
-      )
-    )
-    .orderBy(asc(runVerifications.id))
-    .for('update', { skipLocked: true })
-    .limit(100)
+export const lockExpiredVerifications = (tx: Transaction, now: Date, workspaceIds?: readonly string[]) =>
+  workspaceIds !== undefined && workspaceIds.length === 0
+    ? Effect.succeed([])
+    : tx
+        .select({ verification: runVerifications, unit: workUnits })
+        .from(runVerifications)
+        .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
+        .where(
+          and(
+            sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`,
+            lapsedLease(now),
+            // `lapsedLease` also counts a lease that has not ended, when its Runner no longer serves it.
+            or(and(sql`(${isDeployCommand}) IS NOT TRUE`, not(isNamedDeploy(workUnits.id))), deployLost(now)),
+            workspaceIds === undefined ? undefined : inArray(workUnits.workspaceId, [...workspaceIds])
+          )
+        )
+        .orderBy(asc(runVerifications.id))
+        .for('update', { skipLocked: true })
+        .limit(100)
 
 const deployDetailLimit = 1200
 

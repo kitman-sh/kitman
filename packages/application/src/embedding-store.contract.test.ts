@@ -30,6 +30,7 @@ import {
   EmbedderIndexLive,
   embedderIndexName,
   isEmbedderIndexName,
+  quoteSqlIdentifier,
   quoteSqlLiteral
 } from './embedder-index'
 import { EmbeddingStore, EmbeddingStoreLive, type EmbeddingCursor } from './embedding-store'
@@ -1034,21 +1035,34 @@ contract('EmbeddingStore and EmbedderIndex on real Postgres', () => {
 
           // Force a failure inside retargetEmbeddingSourceIn (after the source row update has already run in the tx)
           // to prove the source table and both embedding tables roll back atomically together.
-          yield* db.execute(sql`
-            CREATE OR REPLACE FUNCTION kit868_fail_retarget() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN
-              RAISE EXCEPTION 'simulated retarget failure';
-            END;
-            $$
-          `)
-          yield* db.execute(sql`
-            CREATE TRIGGER kit868_fail_retarget_trg
-            BEFORE UPDATE ON embedding_sources
-            FOR EACH ROW EXECUTE FUNCTION kit868_fail_retarget()
-          `)
+          const triggerSuffix = createId().replaceAll('-', '')
+          const triggerFnName = `kit868_fail_retarget_${triggerSuffix}`
+          const triggerName = `kit868_fail_retarget_trg_${triggerSuffix}`
+          const quotedTriggerFn = quoteSqlIdentifier(triggerFnName)
+          const quotedTrigger = quoteSqlIdentifier(triggerName)
+          const quotedEmb3Id = quoteSqlLiteral(emb3Id)
 
           yield* Effect.ensuring(
             Effect.gen(function* () {
+              yield* db.execute(
+                sql.raw(`
+                  CREATE OR REPLACE FUNCTION ${quotedTriggerFn}() RETURNS trigger LANGUAGE plpgsql AS $$
+                  BEGIN
+                    RAISE EXCEPTION 'simulated retarget failure';
+                  END;
+                  $$
+                `)
+              )
+              yield* db.execute(
+                sql.raw(`
+                  CREATE TRIGGER ${quotedTrigger}
+                  BEFORE UPDATE ON embedding_sources
+                  FOR EACH ROW
+                  WHEN (NEW.embedder_id = ${quotedEmb3Id})
+                  EXECUTE FUNCTION ${quotedTriggerFn}()
+                `)
+              )
+
               const failedMem = yield* Effect.exit(
                 owners.move({ workspaceId, ref: { kind: 'memory', id: memId }, team: teamA, actor: adaOwner })
               )
@@ -1090,8 +1104,8 @@ contract('EmbeddingStore and EmbedderIndex on real Postgres', () => {
               expect(yield* ownersOf('task', task.id)).toEqual({ emb: [createdTeamB.id], src: [createdTeamB.id] })
             }),
             Effect.gen(function* () {
-              yield* db.execute(sql`DROP TRIGGER IF EXISTS kit868_fail_retarget_trg ON embedding_sources`)
-              yield* db.execute(sql`DROP FUNCTION IF EXISTS kit868_fail_retarget()`)
+              yield* db.execute(sql.raw(`DROP TRIGGER IF EXISTS ${quotedTrigger} ON embedding_sources`))
+              yield* db.execute(sql.raw(`DROP FUNCTION IF EXISTS ${quotedTriggerFn}()`))
             }).pipe(Effect.orDie)
           )
         })
