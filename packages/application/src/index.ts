@@ -50,6 +50,17 @@ export * from './program-run.store'
 
 export { BranchSyncs, BranchSyncsLive } from './branch-syncs'
 
+export {
+  RunDiffStats,
+  RunDiffStatsLive,
+  diffStatFor,
+  enqueueChangeRequestDiffStatsIn,
+  enqueueRunDiffStatIn,
+  processPendingRunDiffStats,
+  type DiffStatReader,
+  type DiffStatReaders
+} from './run-diff-stat'
+
 export { pmLoop, type PmRun, type PmSubject } from './pm'
 
 export type { PmAction, PmInterruptions, PmShow, PmShowRequest, PmSpend, PmState } from './pm-show'

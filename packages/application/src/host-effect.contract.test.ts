@@ -425,6 +425,7 @@ const forge = () => {
         return Effect.succeed({ head: 'head', pipelines: 1 })
       }),
     changedFiles: input => Effect.sync(() => ({ paths: changedPaths.get(input.head) ?? [] })),
+    diffStat: () => Effect.undefined,
     filesAt: input =>
       Effect.sync(() => ({
         paths: [...texts.keys()].flatMap(key =>

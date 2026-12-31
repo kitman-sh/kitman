@@ -45,6 +45,8 @@ import type {
   ReviewFindingFateEntry,
   ReviewFindingSeverity,
   RunClosureKind,
+  RunDiffStatFile,
+  RunDiffStatJobStatus,
   RunEvent,
   RunMessage,
   RunMessagePayload
@@ -1147,6 +1149,49 @@ export const reviewFindings = pgTable(
       sql`${table.fate} IN ('open', 'fixed', 'changed', 'still_there', 'dismissed', 'out_of_scope', 'merged_unfixed', 'abandoned')`
     ),
     check('review_findings_fate_history_array_check', sql`jsonb_typeof(${table.fateHistoryJson}) = 'array'`)
+  ]
+)
+
+/** A Run's diff stat against its base at one head SHA it reached (ADR-0145 / KIT-818). */
+export const runDiffStats = pgTable(
+  'run_diff_stats',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    baseSha: text('base_sha').notNull(),
+    headSha: text('head_sha').notNull(),
+    filesJson: jsonb('files_json').$type<readonly RunDiffStatFile[]>().notNull(),
+    complete: boolean('complete').notNull(),
+    at: timestamp('at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runId, table.headSha] }),
+    check('run_diff_stats_files_array_check', sql`jsonb_typeof(${table.filesJson}) = 'array'`)
+  ]
+)
+
+/** Durable queue of diff stat reads keyed by `(run_id, head_sha)`. */
+export const runDiffStatJobs = pgTable(
+  'run_diff_stat_jobs',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    headSha: text('head_sha').notNull(),
+    changeRequestId: text('change_request_id').references(() => changeRequests.id, { onDelete: 'set null' }),
+    status: text('status').$type<RunDiffStatJobStatus>().notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    enqueuedAt: timestamp('enqueued_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runId, table.headSha] }),
+    index('run_diff_stat_jobs_pending_idx')
+      .on(table.status, table.enqueuedAt)
+      .where(sql`${table.status} = 'pending'`),
+    check('run_diff_stat_jobs_status_check', sql`${table.status} IN ('pending', 'done', 'failed')`)
   ]
 )
 

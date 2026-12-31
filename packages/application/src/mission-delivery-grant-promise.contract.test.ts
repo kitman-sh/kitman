@@ -188,6 +188,7 @@ const forge = () => {
     contains: () => Effect.succeed(false),
     enqueue: unused,
     changedFiles: unused,
+    diffStat: unused,
     filesAt: unused,
     textAt: unused,
     describe: unused,

@@ -17,6 +17,7 @@ import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
 import { occupationEnded } from './run-idle'
+import { enqueueRunDiffStatIn } from './run-diff-stat'
 import { failPendingSteers } from './steering'
 
 /** A transaction, or the database inside the caller's ambient one. */
@@ -272,8 +273,10 @@ export const settleAgentStep = (
         result.status === 'completed' ? { status: 'completed', output: result.output } : result
       )
 
-    if (result.status === 'completed' && result.revision !== undefined)
+    if (result.status === 'completed' && result.revision !== undefined) {
       yield* tx.update(runs).set({ headRevision: result.revision, updatedAt: now }).where(eq(runs.id, attempt.runId))
+      yield* enqueueRunDiffStatIn(tx, { runId: attempt.runId, headSha: result.revision })
+    }
 
     if (result.status === 'completed' && !isBaseSync(attempt) && !isChangeApply(attempt))
       yield* boundaryReachedIn(tx, attempt, result)

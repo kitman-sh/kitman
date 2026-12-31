@@ -19,7 +19,7 @@ import type {
 } from 'forges'
 import { isUnsupported, UnsupportedOperationError } from 'forges'
 import { upsertComment, withCommentMarker } from 'forges/helpers'
-import { changedFiles } from './changed-files'
+import { changedFiles, diffStatFromFiles } from './changed-files'
 import {
   forgeCall,
   forgeLabel,
@@ -472,6 +472,26 @@ export class ForgeClient {
         ),
         ...(comparison.files.length >= fileLimit ? { more: true } : undefined)
       }))
+    )
+  }
+
+  /**
+   * The changed files and line counts between the merge base of `base` and `head` and `head`, marking `truncated` when
+   * the forge may have capped the list; undefined where the forge cannot compare revisions.
+   */
+  diffStatSince(base: string, head: string) {
+    if (!fullySupported(this.provider, 'contents.compare')) return Effect.undefined
+
+    return forgeCall(this.provider, 'compare', false, () => this.provider.contents.compare(this.repo, base, head)).pipe(
+      Effect.map(comparison => {
+        const { files, truncated } = diffStatFromFiles(comparison.files, { limit: fileLimit })
+
+        return {
+          baseSha: comparison.mergeBaseSha ?? comparison.base,
+          files,
+          ...(truncated ? { truncated: true } : undefined)
+        }
+      })
     )
   }
 
