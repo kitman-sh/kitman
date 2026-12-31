@@ -33,6 +33,7 @@ import type {
   AgentCapability,
   AgentEffort,
   ChoiceRecord,
+  FactSnapshot,
   ActorType,
   AgentLaunchSnapshotContent,
   AgentModelPreference,
@@ -174,6 +175,8 @@ export type ProgramStepLaunch = {
   readonly resourceClass?: ResourceClass
   /** The Loop's round number for this Step (positive integer), when declared; unchanged across retries and send-back rounds. */
   readonly loopRound?: number
+  /** Platform Facts snapshot frozen when the Step started (with `step.attempt` reflecting this attempt). */
+  readonly facts?: FactSnapshot
   readonly agentId: string
   /** What the attempt launched once claimed; until then its first choice. */
   readonly harness?: string

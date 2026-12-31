@@ -17,6 +17,7 @@ import {
   runMiniGraph,
   tokensSpent,
   tokenTotal,
+  withStepAttemptFact,
   type ActorType,
   type AgentChoice,
   type Memory,
@@ -973,16 +974,24 @@ const resumeRunIn = (
       retried.push(attempt.deferredName)
 
       const freshBudget = refusedRounds.has(attempt.deferredName)
+      const retryAttempt = attempt.attempt + 1
+
+      const baseRetryLaunch = freshBudget
+        ? withFullBudget(retryLaunch(attempt.launchJson), now)
+        : retryLaunch(attempt.launchJson)
+
+      const retryLaunchJson =
+        baseRetryLaunch === null || baseRetryLaunch.facts === undefined
+          ? baseRetryLaunch
+          : { ...baseRetryLaunch, facts: withStepAttemptFact(baseRetryLaunch.facts, retryAttempt) }
 
       const [retry] = yield* createAgentStepAttempt(
         tx,
         {
           ...attempt,
           id: createId(),
-          attempt: attempt.attempt + 1,
-          launchJson: freshBudget
-            ? withFullBudget(retryLaunch(attempt.launchJson), now)
-            : retryLaunch(attempt.launchJson),
+          attempt: retryAttempt,
+          launchJson: retryLaunchJson,
           ...nothingSpent,
           retryOfAttemptId: attempt.id,
           status: 'waiting',

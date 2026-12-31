@@ -19,6 +19,7 @@ import {
   reportedModelName,
   safeFailureSummary,
   projectPlatformsOf,
+  withStepAttemptFact,
   type AgentChoice,
   type PolicyLevel,
   type ProjectPlatform,
@@ -94,6 +95,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import { listAgentRules } from '../agent-rule'
+import { stepFacts } from '../facts'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { heldLeaseWhere, holdsLease } from '../lease'
 import { declaredSecrets, ownerKitSkillNames, resolveProgramAgentWithProvenance, runManifest } from '../loop-catalog'
@@ -1302,6 +1304,18 @@ export const agentStepsStore = ({
               })
 
         const stepAttemptId = createId()
+        const attemptNumber = (earlier?.attempt ?? 0) + 1
+
+        const facts = yield* stepFacts(tx, {
+          id: stepAttemptId,
+          runId: run.id,
+          stepKey: launch.step,
+          attempt: attemptNumber,
+          agentId: launch.agentId,
+          role: launch.role,
+          loopRound,
+          existingFacts: earlierLaunch?.facts
+        })
 
         yield* createAgentStepAttempt(
           tx,
@@ -1317,7 +1331,7 @@ export const agentStepsStore = ({
             required: true,
             outputRejections: 0,
             reviewEvidenceJson: [],
-            attempt: (earlier?.attempt ?? 0) + 1,
+            attempt: attemptNumber,
             status: 'waiting',
             inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
             executionJson: { agent: { id: launch.agentId }, metadata: { role: launch.role } },
@@ -1336,6 +1350,7 @@ export const agentStepsStore = ({
               ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
               ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
               ...(loopRound === undefined ? undefined : { loopRound }),
+              facts,
               ...choiceLaunch(firstChoice(choices)),
               choices,
               ...(domain === undefined ? undefined : { domain }),
@@ -2715,13 +2730,23 @@ const startNextAttempt = (
       .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
       .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open'), stepWaitsOnQuestion))
 
+    const retryAttempt = attempt.attempt + 1
+
+    const baseRetryLaunch =
+      finished && launchJson !== null ? { ...launchJson, finishedWork: true as const } : launchJson
+
+    const retryLaunchJson =
+      baseRetryLaunch === null || baseRetryLaunch.facts === undefined
+        ? baseRetryLaunch
+        : { ...baseRetryLaunch, facts: withStepAttemptFact(baseRetryLaunch.facts, retryAttempt) }
+
     const [retry] = yield* createAgentStepAttempt(
       tx,
       {
         ...attempt,
         id: createId(),
-        attempt: attempt.attempt + 1,
-        launchJson: finished && launchJson !== null ? { ...launchJson, finishedWork: true } : launchJson,
+        attempt: retryAttempt,
+        launchJson: retryLaunchJson,
         ...nothingSpent,
         retryOfAttemptId: attempt.id,
         status: 'waiting',
