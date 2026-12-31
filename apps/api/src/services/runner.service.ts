@@ -491,7 +491,7 @@ export interface RunnerServiceValue {
   /** The work each Runner the caller can see holds a live lease for, and its replicas' slots. */
   readonly activity: (actor: ActorContext, workspaceId: string) => Effect.Effect<RunnerActivityList, Error>
   /** The union of models offered by online Runners eligible for the Workspace or Team, plus unknown Harness lists. */
-  readonly listModels?: (
+  readonly listModels: (
     actor: ActorContext,
     workspaceId: string,
     query?: RunnerModelsQuery
@@ -3923,6 +3923,7 @@ export const RunnerServiceLive = Layer.effect(
           ) => a.name.localeCompare(b.name) || a.runnerId.localeCompare(b.runnerId)
 
           const harnesses = [...byHarness.entries()]
+            .filter(([, bucket]) => bucket.models.size > 0 || bucket.unknownOn.size > 0)
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([harness, bucket]) => ({
               harness,

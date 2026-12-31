@@ -243,6 +243,7 @@ function createRunnerServiceStub(overrides: Partial<RunnerServiceValue> = {}): R
   return {
     list: () => Effect.fail(new TestFailure({ message: 'not used' })),
     activity: () => Effect.fail(new TestFailure({ message: 'not used' })),
+    listModels: () => Effect.fail(new TestFailure({ message: 'not used' })),
     register: () => Effect.fail(new TestFailure({ message: 'not used' })),
     heartbeat: () => Effect.fail(new TestFailure({ message: 'not used' })),
     updateCapabilities: () => Effect.fail(new TestFailure({ message: 'not used' })),

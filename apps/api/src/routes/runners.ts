@@ -121,16 +121,7 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
           const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
           const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
 
-          return run(
-            Effect.gen(function* () {
-              const service = yield* RunnerService
-
-              if (service.listModels === undefined)
-                return yield* new InternalError({ message: 'Runner model listing is unavailable' })
-
-              return yield* service.listModels(actor, params.workspaceId, query)
-            })
-          )
+          return run(Effect.flatMap(RunnerService, service => service.listModels(actor, params.workspaceId, query)))
         },
         {
           params: standard(Schema.Struct({ workspaceId: Schema.String })),

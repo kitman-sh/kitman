@@ -4059,6 +4059,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       herdrCoreAgentBackendLayer,
       detectEmbedders,
       detectHarnesses,
+      createHarnessModelsCache,
       probeHarnessModels,
       dockerCheckDaemon,
       dockerCheckPostgres,
@@ -5279,20 +5280,26 @@ function startCanonicalHerdrRunnerCommand(input: {
       const agentBackend = yield* AgentBackend
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
-      const readHarnessModels = Effect.suspend(() =>
-        deploysOnly
-          ? Effect.void
-          : probeHarnessModels(harnessesNow().harnesses, {
-              ...(live.sandbox === 'srt' && live.inSrt !== undefined ? { binaries: live.inSrt.binaries } : undefined)
-            }).pipe(
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              Effect.map(reports => void (harnessModels = reports))
-            )
-      ).pipe(Effect.orElseSucceed(() => undefined))
+      const harnessModelsCache = createHarnessModelsCache({
+        harnesses: () => harnessesNow().harnesses,
+        probe: harnesses =>
+          probeHarnessModels(harnesses, {
+            ...(live.sandbox === 'srt' && live.inSrt !== undefined ? { binaries: live.inSrt.binaries } : undefined)
+          }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+        onUpdate: reports => void (harnessModels = reports)
+      })
+
+      const refreshHarnessModelsNow = deploysOnly
+        ? Effect.void
+        : harnessModelsCache.refreshNow.pipe(Effect.orElseSucceed(() => undefined))
+
+      const readHarnessModels = deploysOnly
+        ? Effect.void
+        : harnessModelsCache.refreshIfStale.pipe(Effect.orElseSucceed(() => undefined))
 
       yield* applyPriority
 
-      yield* readHarnessModels
+      yield* refreshHarnessModelsNow
 
       yield* startupStep(
         'heartbeat',

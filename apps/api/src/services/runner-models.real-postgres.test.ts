@@ -58,30 +58,16 @@ const accessSnapshotFor = (actor: ActorContext, workspaceId: string) => {
   const role = userId === ownerUser ? ('owner' as const) : ('member' as const)
 
   return Effect.succeed({
-    userId,
-    workspaceId,
     workspaceRole: role,
-    membershipRole: role,
-    teamIds: [teamPublic],
-    privateTeamIds: [],
-    hasAllTeams: role === 'owner'
+    hiddenTeamIds: role === 'owner' ? new Set<string>() : new Set<string>([teamPrivate])
   })
 }
 
 const accessLayer = Layer.succeed(
   WorkspaceAccessService,
-  // SAFETY: test double; listModels invokes only requireWorkspaceMember and requireTeamAccess.
+  // SAFETY: test double; listModels invokes only requireWorkspaceMember (and requireTeamContentAccessForActor checks hiddenTeamIds).
   {
     requireWorkspaceMember: accessSnapshotFor,
-    requireTeamAccess: (actor: ActorContext, target: { readonly workspaceId: string; readonly teamId: string }) =>
-      Effect.gen(function* () {
-        const snapshot = yield* accessSnapshotFor(actor, target.workspaceId)
-
-        if (target.teamId === teamPrivate && actorUserId(actor) !== ownerUser)
-          return yield* new ForbiddenError('Private team access denied')
-
-        return snapshot
-      }),
     requireWorkspaceAdmin: accessSnapshotFor
   } as never
 )
@@ -407,8 +393,6 @@ contract('runners.models real-postgres scoping and aggregation', () => {
       Effect.gen(function* () {
         const service = yield* RunnerService
 
-        if (service.listModels === undefined) return yield* Effect.die('listModels missing')
-
         const ownerView = yield* service.listModels(humanOwner, workspaceA)
         const agy = ownerView.harnesses.find(h => h.harness === 'antigravity')
         const pi = ownerView.harnesses.find(h => h.harness === 'pi')
@@ -434,7 +418,6 @@ contract('runners.models real-postgres scoping and aggregation', () => {
       Effect.gen(function* () {
         const service = yield* RunnerService
 
-        if (service.listModels === undefined) return yield* Effect.die('listModels missing')
         const teamView = yield* service.listModels(humanOwner, workspaceA, { teamId: teamPublic })
 
         expect(teamView.teamId).toBe(teamPublic)

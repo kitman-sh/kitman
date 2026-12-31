@@ -2,11 +2,19 @@ import { describe, expect, it } from '@effect/vitest'
 import { MaxHarnessModels } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { BunServices } from '@effect/platform-bun'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Predicate from 'effect/Predicate'
 import * as Redacted from 'effect/Redacted'
+import * as TestClock from 'effect/testing/TestClock'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
-import { parseAgyModels, parseContextWindowTokens, parsePiModels, probeHarnessModels } from './harness-models'
+import {
+  createHarnessModelsCache,
+  parseAgyModels,
+  parseContextWindowTokens,
+  parsePiModels,
+  probeHarnessModels
+} from './harness-models'
 
 const isStandardCommand = Predicate.isTagged('StandardCommand')
 
@@ -40,6 +48,7 @@ describe('harness-models parsers', () => {
       'gemini-4-neon-medium\tDuplicate Ignored',
       'not-a-tab-line',
       'bare-id\t   ',
+      `${'x'.repeat(201)}\tToo Long Id`,
       '\tMissing Id'
     ].join('\n')
 
@@ -73,6 +82,9 @@ describe('harness-models parsers', () => {
       'openai     gpt-5-mini             128000   16K      yes       no',
       'custom     big-ctx                1.5M     32K      no        no',
       'anthropic  claude-opus-4-6        200K     32K      yes       yes',
+      'openai     no-context-na          n/a      16K      yes       no',
+      'openai     no-context-dash        -        16K      yes       no',
+      `openai     ${'m'.repeat(200)}   128K`,
       'Warning: extension skipped due to missing dep',
       'only-two columns'
     ].join('\n')
@@ -81,7 +93,9 @@ describe('harness-models parsers', () => {
       { id: 'anthropic/claude-opus-4-6', contextWindow: 200_000 },
       { id: 'google/gemini-2.5-pro', contextWindow: 1_000_000 },
       { id: 'openai/gpt-5-mini', contextWindow: 128_000 },
-      { id: 'custom/big-ctx', contextWindow: 1_500_000 }
+      { id: 'custom/big-ctx', contextWindow: 1_500_000 },
+      { id: 'openai/no-context-na' },
+      { id: 'openai/no-context-dash' }
     ])
 
     const many = Array.from({ length: MaxHarnessModels + 10 }, (_, i) => `openai  model-${i}  128K`).join('\n')
@@ -200,5 +214,72 @@ describe('probeHarnessModels', () => {
       ])
       expect(timedOut).toEqual([{ harness: 'pi', listedAt: fixedTime, models: 'unknown', why: 'timed_out' }])
     }).pipe(Effect.provide(BunServices.layer))
+  )
+})
+
+describe('createHarnessModelsCache', () => {
+  it.effect(
+    'caches probes within TTL, refreshes in background when stale or harnesses change, and avoids overlap',
+    () =>
+      Effect.gen(function* () {
+        let harnesses: string[] = ['antigravity', 'pi']
+        const calls: string[][] = []
+        const updates: number[] = []
+        let gate = yield* Deferred.make<void>()
+
+        yield* Deferred.succeed(gate, undefined)
+
+        const cache = createHarnessModelsCache({
+          harnesses: () => harnesses,
+          ttl: '10 minutes',
+          probe: list => {
+            calls.push([...list])
+            const currentGate = gate
+
+            return Deferred.await(currentGate).pipe(
+              Effect.as(
+                list.map(harness => ({
+                  harness,
+                  listedAt: '2026-12-31T12:00:00.000Z',
+                  models: 'unknown' as const,
+                  why: 'no_list_command' as const
+                }))
+              )
+            )
+          },
+          onUpdate: reports => updates.push(reports.length)
+        })
+
+        // Startup probe waits once and populates cache.
+        yield* cache.refreshNow
+        expect(calls).toEqual([['antigravity', 'pi']])
+        expect(updates).toEqual([2])
+
+        // Repeated heartbeat refreshes within TTL do not re-probe.
+        yield* cache.refreshIfStale
+        yield* TestClock.adjust('5 minutes')
+        yield* cache.refreshIfStale
+        expect(calls).toHaveLength(1)
+
+        // Advancing past TTL triggers a non-blocking background refresh; a second call while in flight is ignored.
+        gate = yield* Deferred.make<void>()
+        yield* TestClock.adjust('5 minutes')
+        yield* cache.refreshIfStale
+        yield* cache.refreshIfStale
+        expect(calls).toHaveLength(2)
+        yield* Deferred.succeed(gate, undefined)
+        yield* Effect.yieldNow
+        yield* Effect.yieldNow
+        expect(updates).toEqual([2, 2])
+
+        // Changing the harness list triggers a refresh even within TTL.
+        harnesses = ['antigravity', 'codex', 'pi']
+        yield* cache.refreshIfStale
+        yield* Effect.yieldNow
+        yield* Effect.yieldNow
+        expect(calls).toHaveLength(3)
+        expect(calls[2]).toEqual(['antigravity', 'codex', 'pi'])
+        expect(updates).toEqual([2, 2, 3])
+      })
   )
 })

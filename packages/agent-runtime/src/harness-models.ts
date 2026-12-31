@@ -5,7 +5,8 @@ import {
   type RunnerHarnessModelReport
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import type * as Duration from 'effect/Duration'
+import * as Clock from 'effect/Clock'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import type { ChildProcessSpawner } from 'effect/process'
 import { CommandFailed, runCommand } from './command'
@@ -14,7 +15,14 @@ const ansiEscapePattern = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -
 
 const maxFieldLength = 200
 
-const defaultProbeTimeout: Duration.Input = '10 seconds'
+const defaultProbeTimeout: Duration.Input = '5 seconds'
+
+const defaultProbeForceKillAfter: Duration.Input = '2 seconds'
+
+/** Default interval between background Harness model refreshes. */
+export const DefaultHarnessModelsRefreshInterval = Duration.minutes(10)
+
+const unknownContextPattern = /^(?:-|—|n\/a|unknown|\?)$/i
 
 const providerTokenPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
@@ -79,10 +87,10 @@ export function parseAgyModels(output: string): RunnerHarnessModelEntry[] {
     const tab = rawLine.indexOf('\t')
 
     if (tab === -1) continue
-    const id = clipField(rawLine.slice(0, tab).trim())
+    const id = rawLine.slice(0, tab).trim()
     const labelText = rawLine.slice(tab + 1).trim()
 
-    if (id === '') continue
+    if (id === '' || id.length > maxFieldLength) continue
     entries.push(labelText === '' ? { id } : { id, label: clipField(labelText) })
   }
 
@@ -112,10 +120,12 @@ export function parsePiModels(output: string): RunnerHarnessModelEntry[] {
     if (!providerTokenPattern.test(provider) || !modelTokenPattern.test(model)) continue
     const contextWindow = parseContextWindowTokens(contextCol)
 
-    if (contextWindow === undefined) continue
-    const id = clipField(`${provider}/${model}`)
+    if (contextWindow === undefined && !unknownContextPattern.test(contextCol)) continue
+    const id = `${provider}/${model}`
 
-    entries.push({ id, contextWindow })
+    if (id.length > maxFieldLength) continue
+
+    entries.push(contextWindow === undefined ? { id } : { id, contextWindow })
   }
 
   return dedupeAndCap(entries)
@@ -168,7 +178,10 @@ const probeOneHarness = (
 
     const binary = options.binaries?.[harness] ?? spec.defaultBinary
 
-    const outcome = yield* runCommand(binary, spec.args, { timeout: options.timeout }).pipe(
+    const outcome = yield* runCommand(binary, spec.args, {
+      timeout: options.timeout,
+      forceKillAfter: defaultProbeForceKillAfter
+    }).pipe(
       Effect.map(stdout => ({ ok: true as const, stdout })),
       Effect.catch(error => {
         const why: RunnerHarnessModelReason =
@@ -227,4 +240,61 @@ export const probeHarnessModels = (
       }),
     { concurrency: 'unbounded' }
   )
+}
+
+/**
+ * Caches Harness model probes so startup waits once (bounded by the probe timeout) while periodic heartbeats return
+ * immediately and trigger a background refresh only when the TTL expires or the Harness list changes.
+ */
+export const createHarnessModelsCache = <R>(options: {
+  readonly harnesses: () => readonly string[]
+  readonly probe: (harnesses: readonly string[]) => Effect.Effect<RunnerHarnessModelReport[], never, R>
+  readonly onUpdate: (reports: readonly RunnerHarnessModelReport[]) => void
+  readonly ttl?: Duration.Input
+}) => {
+  const ttlMillis = Duration.toMillis(Duration.fromInputUnsafe(options.ttl ?? DefaultHarnessModelsRefreshInterval))
+  let lastProbedAt: number | undefined
+  let lastHarnessesKey: string | undefined
+  let inFlight = false
+
+  const currentHarnesses = () => {
+    const list = [...new Set(options.harnesses())].sort()
+
+    return { list, key: list.join('\0') }
+  }
+
+  const runProbe = (list: readonly string[], key: string) =>
+    Effect.suspend(() => {
+      inFlight = true
+
+      return options.probe(list).pipe(
+        Effect.flatMap(reports =>
+          Effect.map(Clock.currentTimeMillis, now => {
+            lastProbedAt = now
+            lastHarnessesKey = key
+            options.onUpdate(reports)
+          })
+        ),
+        Effect.ensuring(Effect.sync(() => (inFlight = false)))
+      )
+    })
+
+  const refreshNow: Effect.Effect<void, never, R> = Effect.gen(function* () {
+    if (inFlight) return
+    const { list, key } = currentHarnesses()
+
+    yield* runProbe(list, key)
+  })
+
+  const refreshIfStale: Effect.Effect<void, never, R> = Effect.gen(function* () {
+    if (inFlight) return
+    const { list, key } = currentHarnesses()
+    const now = yield* Clock.currentTimeMillis
+
+    if (lastProbedAt !== undefined && lastHarnessesKey === key && now - lastProbedAt < ttlMillis) return
+
+    yield* runProbe(list, key).pipe(Effect.forkDetach({ startImmediately: true }))
+  })
+
+  return { refreshNow, refreshIfStale }
 }
