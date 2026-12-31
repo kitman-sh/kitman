@@ -27,6 +27,8 @@ Each candidate's `source.kind` identifies its origin:
 | `kit_fallback`  | Listed in a Kit Agent's `fallbacks` array, with its 0-based `index`.                                                                              |
 | `model_routing` | Selected by dynamic model routing (`step-override`, `workspace-override`, `kit-pin`, `auto`, or `default`), with `role`, `domain`, and `posture`. |
 | `run_override`  | Rewritten by a Run override (`run.triggerJson.metadata.{harness,model}Override`).                                                                 |
+| `agent_rule`    | Declared inline by an unconditional Agent Rule, with its `ruleId` and `revision`.                                                                 |
+| `profile`       | Expanded from a Model Profile referenced by an Agent Rule, with its `profileId` and `revision`.                                                   |
 | `unknown`       | Placeholder for a future source kind that this decoder version does not recognize.                                                                |
 
 In `claim.chosen`, Kitman records `harness` and optional `model` and `effort`. When a Harness ignores effort, `effortIgnored` is `true`. When the launched model ID differs from `model`, `launchedModelId` records the exact ID launched.
@@ -60,6 +62,7 @@ Each section has an open `kind` string, a `title`, and `items` with `label` and 
 
 - `launched` (**Launched**): the chosen Harness, model, and effort. It notes when the Harness ignored effort, when `launchedModelId` differed from `model`, and when `reportedModel` differed from `model`.
 - `candidates` (**Candidates**): the numbered candidate list with human-readable provenance from each candidate's `source`.
+- `rules_and_profiles` (**Rules and Profiles**): shown when Agent Rules or Model Profiles applied, listing their revisions, owner scope, and applied fields (including `candidatesDropped` or `skippedSkills` when applicable).
 - `skipped` (**Skipped**): each skipped candidate with its reason and any hold expiry (`until`).
 - `no_record` (**No Choice Record**): shown for attempts that ran before Choice Records existed, including `reportedModel` when present.
 
@@ -135,7 +138,7 @@ When a Step starts on candidate 1 and falls back to candidate 2, it counts under
 
 ## Use the Agents pages
 
-In the web app, open **Loops → Agents** (`/loops/-/agents`) to inspect resolved Agents for the Workspace layer or a selected Team. The route uses `/-/` so it doesn't collide with a Loop named `agents`. It accepts `?tab=agents` as the default list tab and omits it from the URL while it's the only list tab.
+In the web app, open **Loops → Agents** (`/loops/-/agents`) to inspect resolved Agents for the Workspace layer or a selected Team. The route uses `/-/` so it doesn't collide with a Loop named `agents`. It has three tabs: **Agents** (`?tab=agents`, default), **Profiles** (`?tab=profiles`), and **Rules** (`?tab=rules`). See [Override](/docs/choose-and-measure-models/override) for editing Model Profiles and unconditional Agent Rules.
 
 Each row shows `Harness`, `Model`, `Effort`, and `Fallbacks`, plus `Extends` when set. Badges beside `Harness`, `Model`, `Effort`, and `Fallbacks` show the layer (`fieldLayers`) that supplied each value: `workspace` or `team`. `Extends` has no `fieldLayers` badge.
 
@@ -158,5 +161,6 @@ Unverified `gemini-4-neon` choices can still fail when a Runner claims a Step (a
 
 ## Related pages
 
+- [Override](/docs/choose-and-measure-models/override): define Model Profiles and unconditional Agent Rules without changing a Kit.
 - [Agents](/docs/teach/agents): extend Agents, set house rules, and declare fallbacks in a Kit.
 - [Agents and effort](/docs/loop-operations#agents-and-effort): layer merging rules, fallback inheritance, and `kitman agent list`.
