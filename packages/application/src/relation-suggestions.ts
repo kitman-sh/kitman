@@ -237,6 +237,7 @@ export const makeRelationSuggestionsService = (
       .select({ id: similarImpressions.id })
       .from(similarImpressions)
       .where(and(eq(similarImpressions.id, impressionId), eq(similarImpressions.workspaceId, workspaceId)))
+      .for('share')
       .limit(1)
       .pipe(
         Effect.flatMap(([row]) =>
@@ -591,10 +592,11 @@ export const makeRelationSuggestionsService = (
         // Re-read BOTH Tasks under the actor's live TeamReader; refuse as not-found if either is unreadable.
         const task = yield* readTaskOrNotFound(input.workspaceId, taskId)
         const candidate = yield* readTaskOrNotFound(input.workspaceId, candidateTaskId)
-        yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
 
         return yield* pg.withTransaction(
           Effect.gen(function* () {
+            yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
+
             const existing = yield* readSuggestionRow(input.workspaceId, task.id, candidate.id)
 
             if (existing !== undefined && existing.state !== 'open') {
@@ -720,10 +722,11 @@ export const makeRelationSuggestionsService = (
         // Re-read BOTH Tasks under the actor's live TeamReader; refuse as not-found if either is unreadable.
         const task = yield* readTaskOrNotFound(input.workspaceId, taskId)
         const candidate = yield* readTaskOrNotFound(input.workspaceId, candidateTaskId)
-        yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
 
         return yield* pg.withTransaction(
           Effect.gen(function* () {
+            yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
+
             const existing = yield* readSuggestionRow(input.workspaceId, task.id, candidate.id)
 
             if (existing !== undefined) return yield* dismissExisting(existing, decider, input.impressionId)

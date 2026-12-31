@@ -150,7 +150,8 @@ describe('Feedback Task page — Possibly the same', () => {
     expect(similarRequests).toContainEqual({
       scope: { teamId: 'team-triage' },
       to: { kind: 'kitman_feedback', id: 'fb-new' },
-      kinds: ['kitman_feedback', 'task']
+      kinds: ['kitman_feedback', 'task'],
+      callSite: 'dedupe'
     })
 
     expect(wrapper.text()).toContain('Possibly the same')
