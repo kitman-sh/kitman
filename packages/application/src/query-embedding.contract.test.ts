@@ -21,6 +21,7 @@ import {
   users,
   workUnits
 } from '@kitman/db'
+import { optOutTeamEmbeddingIn } from '@kitman/db/embeddings'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { WorkAvailable } from '@kitman/live/rpc/runner'
@@ -37,7 +38,14 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { Client } from 'pg'
 import { KitmanDb, KitmanDbLive } from './db'
-import { embeddingWorkUnitsStore, makeEmbeddingSourceRegistry, makeQueryEmbeddingWaiters } from './embedding-work-units'
+import {
+  claimEmbeddingIn,
+  completeEmbeddingIn,
+  embeddingWorkUnitsStore,
+  makeEmbeddingSourceRegistry,
+  makeQueryEmbeddingWaiters
+} from './embedding-work-units'
+import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { replicaLooksFull } from './program-run/shared'
 import { makeQueryEmbedding, QueryEmbeddingWait, type QueryEmbeddingActor } from './query-embedding'
 
@@ -49,10 +57,12 @@ const space3 = embedderSpaceKey({ model: 'qe-embed-3', revision: 'v1', dimension
 
 const spaceOther = embedderSpaceKey({ model: 'qe-embed-other', revision: 'v1', dimensions: 3 })
 
-const humanActor: QueryEmbeddingActor = {
+const actorFor = (userId: string): QueryEmbeddingActor => ({
   actorType: 'human',
-  actorId: `${prefix}-actor`
-}
+  actorId: userId
+})
+
+const systemCreatedBy = `${prefix}-seed`
 
 const requireDefined = <Value>(value: Value | undefined, label: string): Value => {
   if (value === undefined) throw new Error(`Expected ${label} to be defined`)
@@ -93,7 +103,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
           revision: 'v1',
           dimensions: 3,
           state: embedderState,
-          createdBy: humanActor.actorId,
+          createdBy: systemCreatedBy,
           createdAt: now,
           updatedAt: now
         })
@@ -318,6 +328,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
             const db = yield* KitmanDb
             const { workspaceId, embedderId } = yield* makeWorkspace('happy', 'active')
             const activeEmbedderId = requireDefined(embedderId, 'embedderId')
+            const memberUserId = yield* makeUser('happy-member', workspaceId)
             const runner = yield* makeRunner(workspaceId, 'happy')
             const waiters = makeQueryEmbeddingWaiters()
             const store = embeddingWorkUnitsStore(db, emptyRegistry, waiters)
@@ -391,7 +402,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
             })
 
             const result = yield* queryEmbedding.embed({
-              actor: humanActor,
+              actor: actorFor(memberUserId),
               workspaceId,
               scope: 'workspace',
               text: 'find similar architecture notes'
@@ -418,6 +429,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
             expect(unitRow?.runId).toBeNull()
             expect(unitRow?.capacitySlot).toBeNull()
             expect(encodeJsonStringSync(unitRow?.payloadJson ?? null)).not.toContain('find similar architecture notes')
+            expect(encodeJsonStringSync(unitRow?.payloadJson ?? null)).not.toContain('resultVector')
 
             const usageRows = yield* db
               .select()
@@ -441,9 +453,10 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
 
         // No active embedder at all.
         const wsNone = yield* makeWorkspace('no-emb')
+        const wsNoneMember = yield* makeUser('no-emb-member', wsNone.workspaceId)
 
         const noEmbResult = yield* queryEmbedding.embed({
-          actor: humanActor,
+          actor: actorFor(wsNoneMember),
           workspaceId: wsNone.workspaceId,
           scope: 'workspace',
           text: 'hello'
@@ -454,10 +467,11 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
 
         // Only a backfilling embedder is not active yet.
         const wsBackfill = yield* makeWorkspace('backfilling', 'backfilling')
+        const wsBackfillMember = yield* makeUser('bf-member', wsBackfill.workspaceId)
         yield* makeRunner(wsBackfill.workspaceId, 'bf')
 
         const bfResult = yield* queryEmbedding.embed({
-          actor: humanActor,
+          actor: actorFor(wsBackfillMember),
           workspaceId: wsBackfill.workspaceId,
           scope: 'workspace',
           text: 'hello'
@@ -470,6 +484,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
 
         // Active embedder, but no capable online Runner reporting the space.
         const wsNoRunner = yield* makeWorkspace('no-runner', 'active')
+        const wsNoRunnerMember = yield* makeUser('no-runner-member', wsNoRunner.workspaceId)
         const staleAt = toDate(wallClockMillis() - 10 * 60_000)
 
         yield* makeRunner(wsNoRunner.workspaceId, 'offline', { heartbeatAt: staleAt })
@@ -485,7 +500,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
         const startedAt = wallClockMillis()
 
         const noRunnerResult = yield* queryEmbedding.embed({
-          actor: humanActor,
+          actor: actorFor(wsNoRunnerMember),
           workspaceId: wsNoRunner.workspaceId,
           scope: 'workspace',
           text: 'do not store me'
@@ -509,6 +524,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
         Effect.gen(function* () {
           const db = yield* KitmanDb
           const { workspaceId } = yield* makeWorkspace('timeout', 'active')
+          const memberUserId = yield* makeUser('timeout-member', workspaceId)
           const runner = yield* makeRunner(workspaceId, 'slow')
           const waiters = makeQueryEmbeddingWaiters()
           const store = embeddingWorkUnitsStore(db, emptyRegistry, waiters)
@@ -538,7 +554,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
           })
 
           const result = yield* queryEmbedding.embed({
-            actor: humanActor,
+            actor: actorFor(memberUserId),
             workspaceId,
             scope: 'workspace',
             text: 'secret timed out query text'
@@ -560,6 +576,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
       Effect.gen(function* () {
         const db = yield* KitmanDb
         const { workspaceId } = yield* makeWorkspace('interrupt', 'active')
+        const memberUserId = yield* makeUser('interrupt-member', workspaceId)
         yield* makeRunner(workspaceId, 'int')
         const waiters = makeQueryEmbeddingWaiters()
         const woken = yield* Deferred.make<string>()
@@ -575,7 +592,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
 
         const fiber = yield* Effect.forkChild(
           queryEmbedding.embed({
-            actor: humanActor,
+            actor: actorFor(memberUserId),
             workspaceId,
             scope: 'workspace',
             text: 'secret interrupted query text'
@@ -597,6 +614,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
       Effect.gen(function* () {
         const db = yield* KitmanDb
         const { workspaceId, embedderId } = yield* makeWorkspace('invalid-res', 'active')
+        const memberUserId = yield* makeUser('invalid-res-member', workspaceId)
         const activeEmbedderId = requireDefined(embedderId, 'embedderId')
         const runner = yield* makeRunner(workspaceId, 'invalid-res')
         const waiters = makeQueryEmbeddingWaiters()
@@ -639,7 +657,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
         })
 
         const result = yield* queryEmbedding.embed({
-          actor: humanActor,
+          actor: actorFor(memberUserId),
           workspaceId,
           scope: 'workspace',
           text: 'secret invalid result query'
@@ -662,14 +680,14 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
   )
 
   it.effect(
-    'acceptance 3: an opted-out Private Team (and missing/cross-workspace Team) returns opted_out and creates no unit',
+    'acceptance 3: an opted-out Private Team returns opted_out for a member and missing/cross-workspace Teams fail not_found',
     () =>
       run(
         Effect.gen(function* () {
           const db = yield* KitmanDb
           const { workspaceId } = yield* makeWorkspace('optout', 'active')
           const otherWs = yield* makeWorkspace('optout-other', 'active')
-          const memberUserId = yield* makeUser('optout-member')
+          const memberUserId = yield* makeUser('optout-member', workspaceId)
 
           const privateOptedOutTeamId = yield* makeTeam(workspaceId, 'private-out', {
             visibility: 'private',
@@ -695,7 +713,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
           })
 
           const optedOutResult = yield* queryEmbedding.embed({
-            actor: humanActor,
+            actor: actorFor(memberUserId),
             workspaceId,
             scope: { teamId: privateOptedOutTeamId },
             text: 'private opted out secret'
@@ -703,23 +721,27 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
 
           expect(optedOutResult).toEqual({ ok: false, reason: 'opted_out' })
 
-          const crossWsResult = yield* queryEmbedding.embed({
-            actor: humanActor,
-            workspaceId,
-            scope: { teamId: otherWsTeamId },
-            text: 'cross workspace secret'
-          })
+          const crossWsError = yield* Effect.flip(
+            queryEmbedding.embed({
+              actor: actorFor(memberUserId),
+              workspaceId,
+              scope: { teamId: otherWsTeamId },
+              text: 'cross workspace secret'
+            })
+          )
 
-          expect(crossWsResult).toEqual({ ok: false, reason: 'opted_out' })
+          expect(crossWsError).toBeInstanceOf(ApplicationNotFoundError)
 
-          const missingTeamResult = yield* queryEmbedding.embed({
-            actor: humanActor,
-            workspaceId,
-            scope: { teamId: 'nonexistent-team' },
-            text: 'missing team secret'
-          })
+          const missingTeamError = yield* Effect.flip(
+            queryEmbedding.embed({
+              actor: actorFor(memberUserId),
+              workspaceId,
+              scope: { teamId: 'nonexistent-team' },
+              text: 'missing team secret'
+            })
+          )
 
-          expect(missingTeamResult).toEqual({ ok: false, reason: 'opted_out' })
+          expect(missingTeamError).toBeInstanceOf(ApplicationNotFoundError)
 
           expect(woke).toBe(false)
           expect(yield* db.select().from(workUnits).where(eq(workUnits.workspaceId, workspaceId))).toHaveLength(0)
@@ -772,7 +794,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
 
         expect(
           yield* queryEmbeddingNoAllowed.embed({
-            actor: humanActor,
+            actor: actorFor(memberUserId),
             workspaceId,
             scope: { teamId: targetTeamId },
             text: 'team secret no allowed'
@@ -781,7 +803,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
 
         expect(
           yield* queryEmbeddingNoAllowed.embed({
-            actor: humanActor,
+            actor: actorFor(memberUserId),
             workspaceId,
             scope: 'workspace',
             text: 'workspace query no whole-ws runner'
@@ -874,7 +896,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
         })
 
         const result = yield* queryEmbedding.embed({
-          actor: humanActor,
+          actor: actorFor(memberUserId),
           workspaceId,
           scope: { teamId: targetTeamId },
           text: 'team secret allowed'
@@ -899,6 +921,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
           Effect.gen(function* () {
             const db = yield* KitmanDb
             const { workspaceId, embedderId, now } = yield* makeWorkspace('single-slot', 'active')
+            const memberUserId = yield* makeUser('single-slot-member', workspaceId)
             const activeEmbedderId = requireDefined(embedderId, 'embedderId')
 
             const runner = yield* makeRunner(workspaceId, 'single-slot', {
@@ -1032,7 +1055,7 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
             })
 
             const result = yield* queryEmbedding.embed({
-              actor: humanActor,
+              actor: actorFor(memberUserId),
               workspaceId,
               scope: 'workspace',
               text: 'query while sole run slot is occupied'
@@ -1072,6 +1095,451 @@ contract('QueryEmbedding on real Postgres (KIT-878)', () => {
             expect(usageRows[0]?.inputTokens).toBe(9)
           })
         )
+      )
+  )
+
+  it.effect('rejects non-member Workspace actors with forbidden and creates no unit', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const { workspaceId } = yield* makeWorkspace('ws-auth', 'active')
+        const otherWs = yield* makeWorkspace('ws-auth-other', 'active')
+        const outsiderId = yield* makeUser('ws-outsider', otherWs.workspaceId)
+        yield* makeRunner(workspaceId, 'ws-auth-r')
+
+        const waiters = makeQueryEmbeddingWaiters()
+        let woke = false
+
+        const queryEmbedding = makeQueryEmbedding({
+          db,
+          waiters,
+          wake: {
+            wake: () =>
+              Effect.sync(() => {
+                woke = true
+              })
+          }
+        })
+
+        // Human non-member.
+        const humanError = yield* Effect.flip(
+          queryEmbedding.embed({
+            actor: actorFor(outsiderId),
+            workspaceId,
+            scope: 'workspace',
+            text: 'secret'
+          })
+        )
+
+        expect(humanError).toBeInstanceOf(ApplicationError)
+        expect(humanError).toMatchObject({ code: 'forbidden' })
+
+        // Delegated agent acting for non-member.
+        const delegatedError = yield* Effect.flip(
+          queryEmbedding.embed({
+            actor: {
+              actorType: 'delegated_agent',
+              actorId: `${prefix}-del-agent`,
+              delegatedByUserId: outsiderId
+            },
+            workspaceId,
+            scope: 'workspace',
+            text: 'secret'
+          })
+        )
+
+        expect(delegatedError).toBeInstanceOf(ApplicationError)
+        expect(delegatedError).toMatchObject({ code: 'forbidden' })
+
+        // Delegated agent missing delegatedByUserId.
+        const missingDelegatedError = yield* Effect.flip(
+          queryEmbedding.embed({
+            actor: {
+              actorType: 'delegated_agent',
+              actorId: `${prefix}-del-agent-missing`
+            },
+            workspaceId,
+            scope: 'workspace',
+            text: 'secret'
+          })
+        )
+
+        expect(missingDelegatedError).toBeInstanceOf(ApplicationError)
+        expect(missingDelegatedError).toMatchObject({ code: 'forbidden' })
+
+        // Unknown autonomous agent.
+        const agentError = yield* Effect.flip(
+          queryEmbedding.embed({
+            actor: {
+              actorType: 'agent',
+              actorId: `${prefix}-unknown-agent`
+            },
+            workspaceId,
+            scope: 'workspace',
+            text: 'secret'
+          })
+        )
+
+        expect(agentError).toBeInstanceOf(ApplicationError)
+        expect(agentError).toMatchObject({ code: 'forbidden' })
+
+        expect(woke).toBe(false)
+        expect(yield* db.select().from(workUnits).where(eq(workUnits.workspaceId, workspaceId))).toHaveLength(0)
+      })
+    )
+  )
+
+  it.effect(
+    'rejects a Workspace member who is not in a Private Team with not_found without leaking opt-out or runner state',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const { workspaceId } = yield* makeWorkspace('priv-auth', 'active')
+          const memberInTeam = yield* makeUser('priv-auth-in', workspaceId)
+          const outsiderInWs = yield* makeUser('priv-auth-out', workspaceId)
+
+          const optedOutPrivate = yield* makeTeam(workspaceId, 'priv-auth-opted-out', {
+            visibility: 'private',
+            embeddingOptedOut: true,
+            memberUserIds: [memberInTeam]
+          })
+
+          const activePrivate = yield* makeTeam(workspaceId, 'priv-auth-active', {
+            visibility: 'private',
+            embeddingOptedOut: false,
+            memberUserIds: [memberInTeam]
+          })
+
+          // Workspace has NO eligible runners, so a member sees no_runner / opted_out while a non-member gets identical not_found.
+          const waiters = makeQueryEmbeddingWaiters()
+          const queryEmbedding = makeQueryEmbedding({ db, waiters })
+
+          const errOptedOut = yield* Effect.flip(
+            queryEmbedding.embed({
+              actor: actorFor(outsiderInWs),
+              workspaceId,
+              scope: { teamId: optedOutPrivate },
+              text: 'probe opted out'
+            })
+          )
+
+          const errActive = yield* Effect.flip(
+            queryEmbedding.embed({
+              actor: actorFor(outsiderInWs),
+              workspaceId,
+              scope: { teamId: activePrivate },
+              text: 'probe active'
+            })
+          )
+
+          const errMissing = yield* Effect.flip(
+            queryEmbedding.embed({
+              actor: actorFor(outsiderInWs),
+              workspaceId,
+              scope: { teamId: `${prefix}-does-not-exist` },
+              text: 'probe missing'
+            })
+          )
+
+          expect(errOptedOut).toBeInstanceOf(ApplicationNotFoundError)
+          expect(errActive).toBeInstanceOf(ApplicationNotFoundError)
+          expect(errMissing).toBeInstanceOf(ApplicationNotFoundError)
+          expect(errOptedOut.message).toBe(errActive.message)
+          expect(errActive.message).toBe(errMissing.message)
+
+          // The actual Team member sees the real opt-out / no-runner outcome.
+          expect(
+            yield* queryEmbedding.embed({
+              actor: actorFor(memberInTeam),
+              workspaceId,
+              scope: { teamId: optedOutPrivate },
+              text: 'member opted out'
+            })
+          ).toEqual({ ok: false, reason: 'opted_out' })
+
+          expect(
+            yield* queryEmbedding.embed({
+              actor: actorFor(memberInTeam),
+              workspaceId,
+              scope: { teamId: activePrivate },
+              text: 'member no runner'
+            })
+          ).toEqual({ ok: false, reason: 'no_runner' })
+
+          expect(yield* db.select().from(workUnits).where(eq(workUnits.workspaceId, workspaceId))).toHaveLength(0)
+        })
+      )
+  )
+
+  it.effect('returns the vector promptly when another replica completes the unit without a local waiter', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const { workspaceId, embedderId } = yield* makeWorkspace('replica', 'active')
+        const activeEmbedderId = requireDefined(embedderId, 'embedderId')
+        const memberUserId = yield* makeUser('replica-member', workspaceId)
+        const runner = yield* makeRunner(workspaceId, 'replica-r')
+        const waiters = makeQueryEmbeddingWaiters()
+        const woken = yield* Deferred.make<string>()
+
+        const queryEmbedding = makeQueryEmbedding({
+          db,
+          waiters,
+          wait: Duration.seconds(5),
+          pollInterval: Duration.millis(50),
+          wake: {
+            wake: signal => Deferred.succeed(woken, signal.workUnitId).pipe(Effect.asVoid)
+          }
+        })
+
+        const startedAt = wallClockMillis()
+
+        const fiber = yield* Effect.forkChild(
+          queryEmbedding.embed({
+            actor: actorFor(memberUserId),
+            workspaceId,
+            scope: 'workspace',
+            text: 'cross replica query secret'
+          })
+        )
+
+        const unitId = yield* Deferred.await(woken)
+
+        // Settle directly via DB functions (simulating API replica B) without calling `waiters.resolve`.
+        yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            const claimed = yield* claimEmbeddingIn(
+              tx,
+              {
+                workspaceId,
+                runnerId: runner.runnerId,
+                runnerReplicaId: runner.replicaId,
+                spaceKeys: [space3],
+                maxInputs: 4,
+                wholeWorkspace: true,
+                everyTeam: true,
+                teamIds: []
+              },
+              emptyRegistry
+            )
+
+            const unit = requireDefined(claimed.workUnit, 'claimed.workUnit')
+            expect(unit.id).toBe(unitId)
+
+            const settled = yield* completeEmbeddingIn(tx, {
+              unitId: unit.id,
+              fencingToken: unit.fencingToken,
+              runnerId: runner.runnerId,
+              results: [{ sourceType: 'query', sourceId: unit.id, sliceId: 'query', vector: [0.3, 0.4, 0.5] }],
+              refused: [],
+              usage: { inputTokens: 6 }
+            })
+
+            expect(settled).toEqual({ settled: true, status: 'completed' })
+          })
+        )
+
+        const result = yield* Fiber.join(fiber)
+        const elapsedMs = wallClockMillis() - startedAt
+
+        expect(elapsedMs).toBeLessThan(2_000)
+        expect(result).toEqual({
+          ok: true,
+          vector: [0.3, 0.4, 0.5],
+          embedderId: activeEmbedderId,
+          spaceKey: space3,
+          dimensions: 3,
+          unitId
+        })
+
+        const [row] = yield* db.select().from(workUnits).where(eq(workUnits.id, unitId))
+        const payloadText = encodeJsonStringSync(row?.payloadJson ?? null)
+
+        expect(row?.status).toBe('completed')
+        expect(payloadText).not.toContain('cross replica query secret')
+        expect(payloadText).not.toContain('resultVector')
+      })
+    )
+  )
+
+  it.effect(
+    'wakes promptly as opted_out when optOutTeamEmbeddingIn cancels a pending query unit without calling waiters',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const { workspaceId, now } = yield* makeWorkspace('concurrent-optout', 'active')
+          const memberUserId = yield* makeUser('concurrent-optout-member', workspaceId)
+
+          const privateTeamId = yield* makeTeam(workspaceId, 'concurrent-priv', {
+            visibility: 'private',
+            embeddingOptedOut: false,
+            memberUserIds: [memberUserId]
+          })
+
+          yield* makeRunner(workspaceId, 'concurrent-optout-r')
+          const waiters = makeQueryEmbeddingWaiters()
+          const woken = yield* Deferred.make<string>()
+
+          const queryEmbedding = makeQueryEmbedding({
+            db,
+            waiters,
+            wait: Duration.seconds(5),
+            pollInterval: Duration.millis(50),
+            wake: {
+              wake: signal => Deferred.succeed(woken, signal.workUnitId).pipe(Effect.asVoid)
+            }
+          })
+
+          const startedAt = wallClockMillis()
+
+          const fiber = yield* Effect.forkChild(
+            queryEmbedding.embed({
+              actor: actorFor(memberUserId),
+              workspaceId,
+              scope: { teamId: privateTeamId },
+              text: 'secret canceled by opt out'
+            })
+          )
+
+          const unitId = yield* Deferred.await(woken)
+
+          const optOutResult = yield* db.transaction(tx => optOutTeamEmbeddingIn(tx, workspaceId, privateTeamId, now))
+          expect(optOutResult).toMatchObject({ status: 'opted_out', canceledUnits: 1 })
+
+          const result = yield* Fiber.join(fiber)
+          const elapsedMs = wallClockMillis() - startedAt
+
+          expect(elapsedMs).toBeLessThan(2_000)
+          expect(result).toEqual({ ok: false, reason: 'opted_out' })
+
+          const [row] = yield* db.select().from(workUnits).where(eq(workUnits.id, unitId))
+          const payloadText = encodeJsonStringSync(row?.payloadJson ?? null)
+
+          expect(row?.status).toBe('canceled')
+          expect(payloadText).not.toContain('secret canceled by opt out')
+          expect(payloadText).not.toContain('resultVector')
+        })
+      )
+  )
+
+  it.effect(
+    'fails cleanly without hanging on results.length > 1, dimension_mismatch, and input.error completions',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const { workspaceId } = yield* makeWorkspace('bad-completions', 'active')
+          const memberUserId = yield* makeUser('bad-completions-member', workspaceId)
+          const runner = yield* makeRunner(workspaceId, 'bad-completions-r')
+          const waiters = makeQueryEmbeddingWaiters()
+          const store = embeddingWorkUnitsStore(db, emptyRegistry, waiters)
+
+          const cases: ReadonlyArray<{
+            readonly label: string
+            readonly complete: (unitId: string, fencingToken: string) => Effect.Effect<unknown, Error>
+            readonly expectedReason: string
+          }> = [
+            {
+              label: 'too-many-results',
+              expectedReason: 'invalid_query_result',
+              complete: (unitId, fencingToken) =>
+                store.completeEmbedding({
+                  unitId,
+                  fencingToken,
+                  runnerId: runner.runnerId,
+                  results: [
+                    { sourceType: 'query', sourceId: unitId, sliceId: 'q1', vector: [1, 0, 0] },
+                    { sourceType: 'query', sourceId: unitId, sliceId: 'q2', vector: [0, 1, 0] }
+                  ],
+                  refused: [],
+                  usage: { inputTokens: 3 }
+                })
+            },
+            {
+              label: 'dimension-mismatch',
+              expectedReason: 'dimension_mismatch',
+              complete: (unitId, fencingToken) =>
+                store.completeEmbedding({
+                  unitId,
+                  fencingToken,
+                  runnerId: runner.runnerId,
+                  results: [{ sourceType: 'query', sourceId: unitId, sliceId: 'q', vector: [1, 0] }],
+                  refused: [],
+                  usage: { inputTokens: 4 }
+                })
+            },
+            {
+              label: 'runner-error',
+              expectedReason: 'unavailable',
+              complete: (unitId, fencingToken) =>
+                store.completeEmbedding({
+                  unitId,
+                  fencingToken,
+                  runnerId: runner.runnerId,
+                  results: [],
+                  refused: [],
+                  error: { code: 'unavailable', reason: 'embedder down' },
+                  usage: { inputTokens: 0 }
+                })
+            }
+          ]
+
+          for (const testCase of cases) {
+            let createdUnitId = ''
+
+            const queryEmbedding = makeQueryEmbedding({
+              db,
+              waiters,
+              wait: Duration.seconds(2),
+              wake: {
+                wake: signal =>
+                  Effect.gen(function* () {
+                    createdUnitId = signal.workUnitId
+
+                    const claimed = yield* store.claimEmbedding({
+                      workspaceId,
+                      runnerId: runner.runnerId,
+                      runnerReplicaId: runner.replicaId,
+                      spaceKeys: [space3],
+                      maxInputs: 4,
+                      wholeWorkspace: true,
+                      everyTeam: true,
+                      teamIds: []
+                    })
+
+                    const unit = requireDefined(claimed.workUnit, `claimed.workUnit (${testCase.label})`)
+                    const settled = yield* testCase.complete(unit.id, unit.fencingToken)
+
+                    expect(settled).toEqual({
+                      settled: true,
+                      status: 'failed',
+                      reason: testCase.expectedReason
+                    })
+                  }).pipe(Effect.orDie)
+              }
+            })
+
+            const secret = `secret-${testCase.label}`
+
+            const result = yield* queryEmbedding.embed({
+              actor: actorFor(memberUserId),
+              workspaceId,
+              scope: 'workspace',
+              text: secret
+            })
+
+            expect(result).toEqual({ ok: false, reason: 'no_runner' })
+
+            const [row] = yield* db.select().from(workUnits).where(eq(workUnits.id, createdUnitId))
+            const payloadText = encodeJsonStringSync(row?.payloadJson ?? null)
+
+            expect(row?.status).toBe('failed')
+            expect(payloadText).not.toContain(secret)
+            expect(payloadText).not.toContain('resultVector')
+          }
+        })
       )
   )
 })

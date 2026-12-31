@@ -950,7 +950,16 @@ export const completeEmbeddingIn = (
 
       yield* tx
         .update(workUnits)
-        .set({ ...noLease, payloadJson: nextPayload, status: 'completed', settledAt: now, updatedAt: now })
+        .set({
+          ...noLease,
+          payloadJson: {
+            ...clearedQueryPayload(payload),
+            resultVector: [...input.results[0].vector]
+          },
+          status: 'completed',
+          settledAt: now,
+          updatedAt: now
+        })
         .where(eq(workUnits.id, unit.id))
 
       return { settled: true, status: 'completed' }
