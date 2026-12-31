@@ -1,4 +1,4 @@
-import type { AgentRuleMatch, AgentRuleRevisionAction, AgentRuleSet } from '@kitman/core'
+import type { AgentRuleFlag, AgentRuleMatch, AgentRuleRevisionAction, AgentRuleSet } from '@kitman/core'
 import { sql } from 'drizzle-orm'
 import { check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique } from 'drizzle-orm/pg-core'
 import { organizations, teams } from './better-auth'
@@ -19,6 +19,7 @@ export const agentRules = pgTable(
     setJson: jsonb('set_json').$type<AgentRuleSet>().notNull(),
     position: integer('position').notNull(),
     revision: integer('revision').notNull(),
+    flagsJson: jsonb('flags_json').$type<readonly AgentRuleFlag[]>().default([]).notNull(),
     createdBy: text('created_by').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     deletedAt: timestamp('deleted_at', { withTimezone: true })

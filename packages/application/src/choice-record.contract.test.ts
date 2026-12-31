@@ -1315,4 +1315,150 @@ contract('Choice Record on StepAttempt against Postgres', () => {
       }).pipe(Effect.ensuring(cleanup))
     })
   )
+
+  it.live(
+    'KIT-811: skips missing skill on a flagged rule, still applies effort, and records skippedSkills in Choice Record',
+    () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const agentId = `${id}-missing-skill-agent`
+        const userId = `${id}-missing-skill-user`
+        const initialSkills = ['base-skill', 'kept-skill', 'removed-skill']
+        const laterSkills = ['base-skill', 'kept-skill']
+        let createdRuleId: string | undefined
+
+        const cleanup = run(
+          withDb(db =>
+            createdRuleId === undefined
+              ? Effect.void
+              : deleteAgentRule(db, { workspaceId }, createdRuleId, { userId }).pipe(Effect.ignore)
+          )
+        )
+
+        return yield* Effect.gen(function* () {
+          const makeSetup = (skills: readonly string[]) => {
+            const archive = encodeJsonStringSync({
+              setup: {
+                skills: skills.map(skill => ({
+                  name: skill,
+                  policy: 'recommended',
+                  source: { kind: 'local_path', path: `skills/${skill}` }
+                }))
+              },
+              files: Object.fromEntries(skills.map(skill => [`skills/${skill}/SKILL.md`, { utf8: skill }]))
+            })
+
+            const bytes = new TextEncoder().encode(archive)
+
+            return { bytes, digest: digestSha256(bytes, 'hex') }
+          }
+
+          const initialSetup = makeSetup(initialSkills)
+          const laterSetup = makeSetup(laterSkills)
+
+          const kitVersionId = yield* declareAgents(admitted.id, {
+            [agentId]: {
+              harness: 'claude',
+              model: 'sonnet',
+              effort: 'low',
+              skills: ['base-skill']
+            }
+          })
+
+          const kitInfo = yield* kitInfoOf(admitted.id)
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* db
+                  .insert(kitBundles)
+                  .values([
+                    { digest: initialSetup.digest, bundle: Buffer.from(initialSetup.bytes) },
+                    { digest: laterSetup.digest, bundle: Buffer.from(laterSetup.bytes) }
+                  ])
+                  .onConflictDoNothing()
+
+                yield* db
+                  .update(kitVersions)
+                  .set({
+                    setupDigests: [initialSetup.digest],
+                    declarationsJson: sql`jsonb_set(${kitVersions.declarationsJson}, '{carried}', ${encodeJsonStringSync(
+                      [
+                        {
+                          name: kitInfo?.kitName ?? 'fixture',
+                          version: '1.0.0',
+                          setup: initialSetup.digest,
+                          loops: [],
+                          agents: [agentId]
+                        }
+                      ]
+                    )}::jsonb)`
+                  })
+                  .where(eq(kitVersions.id, kitVersionId))
+              })
+            )
+          )
+
+          const rule = yield* run(
+            withDb(db =>
+              createAgentRule(
+                db,
+                { workspaceId },
+                {
+                  match: { agent: agentId },
+                  set: {
+                    effort: 'xhigh',
+                    skills: { add: ['kept-skill', 'removed-skill'] }
+                  },
+                  userId
+                }
+              )
+            )
+          )
+
+          createdRuleId = rule.id
+
+          // Upgrade the Kit setup so 'removed-skill' is no longer provided while 'kept-skill' stays.
+          yield* run(
+            withDb(db =>
+              db
+                .update(kitVersions)
+                .set({
+                  setupDigests: [laterSetup.digest],
+                  declarationsJson: sql`jsonb_set(${kitVersions.declarationsJson}, '{carried}', ${encodeJsonStringSync([
+                    {
+                      name: kitInfo?.kitName ?? 'fixture',
+                      version: '1.1.0',
+                      setup: laterSetup.digest,
+                      loops: [],
+                      agents: [agentId]
+                    }
+                  ])}::jsonb)`
+                })
+                .where(eq(kitVersions.id, kitVersionId))
+            )
+          )
+
+          const stepAttemptId = yield* startStep(admitted.id, agentId, {
+            step: 'missing-skill-step',
+            deferredName: 'agent_work/missing-skill-step'
+          })
+
+          const row = yield* attemptOf(stepAttemptId)
+          const record = yield* decodeRecord(row?.choiceRecordJson)
+
+          expect(row?.launchJson?.effort).toBe('xhigh')
+          expect(row?.launchJson?.skills).toEqual(['base-skill', 'kept-skill'])
+          expect(record.rules).toEqual([
+            {
+              ruleId: rule.id,
+              revision: rule.revision,
+              owner: { workspaceId },
+              fields: ['effort', 'skills'],
+              skippedSkills: ['removed-skill']
+            }
+          ])
+        }).pipe(Effect.ensuring(cleanup))
+      })
+  )
 })

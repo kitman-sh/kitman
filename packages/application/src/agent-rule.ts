@@ -1,14 +1,18 @@
 import {
   agentRuleProfileNames,
   agentRuleSkillNames,
+  computeAgentRuleFlags,
   createId,
+  formatAgentRuleFlags,
   formatAgentRuleMatch,
   isKnownHarness,
   normalizeAgentRuleMatch,
+  notificationPreferenceOf,
   PinnedHarnessIds,
   type AgentRule,
   type AgentRuleCandidate,
   type AgentRuleDeleted,
+  type AgentRuleFlag,
   type AgentRuleHistory,
   type AgentRuleInlineChoiceInput,
   type AgentRuleInstructionPatch,
@@ -25,13 +29,23 @@ import {
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
-import { agentRuleRevisions, agentRules, modelProfiles } from '@kitman/db'
-import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import {
+  agentRuleRevisions,
+  agentRules,
+  members,
+  modelProfiles,
+  notifications as notificationRecords,
+  organizations,
+  teamMembers,
+  teams
+} from '@kitman/db'
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
-import { ownerKitSkillNames } from './loop-catalog'
+import { agentListings, ownerKitSkillNames } from './loop-catalog'
 import type { Transaction } from './program-journal'
+import { workspaceNotificationPreferences } from './workspace-preferences'
 
 type Reader = KitmanDbValue | Transaction
 
@@ -193,6 +207,7 @@ const toAgentRule = (row: typeof agentRules.$inferSelect): AgentRule => ({
   set: row.setJson,
   position: row.position,
   revision: row.revision,
+  flags: row.flagsJson,
   createdBy: row.createdBy,
   createdAt: row.createdAt.toISOString()
 })
@@ -424,6 +439,214 @@ export const createAgentRule = (
     )
   })
 
+const providedAgentNames = (db: Reader, owner: AgentRuleOwner): Effect.Effect<ReadonlySet<string>, Error> =>
+  Effect.map(agentListings(db, owner), listings => {
+    const names = new Set<string>()
+
+    for (const agent of listings.workspace) names.add(agent.id)
+
+    for (const agent of listings.team) names.add(agent.id)
+
+    return names
+  })
+
+const evaluateFlagsForRule = (
+  db: Reader,
+  owner: AgentRuleOwner,
+  match: AgentRuleMatch,
+  set: AgentRuleSet,
+  existing: readonly AgentRuleFlag[],
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const providedAgents = match.agent === undefined ? new Set<string>() : yield* providedAgentNames(db, owner)
+
+    const providedSkills = set.skills === undefined ? new Set<string>() : new Set(yield* ownerKitSkillNames(db, owner))
+
+    return computeAgentRuleFlags({
+      match,
+      set,
+      existing,
+      providedAgents,
+      providedSkills,
+      now
+    })
+  })
+
+const resolveAgentRuleFlagNotifications = (tx: Transaction, ruleId: string, now: Date) =>
+  tx
+    .update(notificationRecords)
+    .set({ resolvedAt: now })
+    .where(
+      and(
+        eq(notificationRecords.subjectKind, 'agent_rule'),
+        eq(notificationRecords.subjectId, ruleId),
+        eq(notificationRecords.kind, 'agent_rule_flagged'),
+        isNull(notificationRecords.resolvedAt)
+      )
+    )
+
+const ruleEditorUserIds = (tx: Transaction, owner: AgentRuleOwner): Effect.Effect<readonly string[], Error> =>
+  Effect.gen(function* () {
+    if (owner.teamId === undefined) {
+      const rows = yield* tx
+        .select({ userId: members.userId })
+        .from(members)
+        .where(and(eq(members.organizationId, owner.workspaceId), inArray(members.role, ['owner', 'admin'])))
+
+      return [...new Set(rows.map(row => row.userId))]
+    }
+
+    const [team] = yield* tx
+      .select({ visibility: teams.visibility })
+      .from(teams)
+      .where(and(eq(teams.id, owner.teamId), eq(teams.organizationId, owner.workspaceId)))
+      .limit(1)
+
+    if (team === undefined) return []
+
+    const rows =
+      team.visibility === 'private'
+        ? yield* tx
+            .select({ userId: teamMembers.userId })
+            .from(teamMembers)
+            .innerJoin(
+              members,
+              and(eq(members.userId, teamMembers.userId), eq(members.organizationId, owner.workspaceId))
+            )
+            .where(eq(teamMembers.teamId, owner.teamId))
+        : yield* tx
+            .select({ userId: members.userId })
+            .from(members)
+            .where(eq(members.organizationId, owner.workspaceId))
+
+    return [...new Set(rows.map(row => row.userId))]
+  })
+
+/**
+ * Re-checks active Agent Rules after a Kit Deploy, Install, or Remove for an Owner (ADR-0145).
+ * When `teamId` is omitted (Workspace change), checks the Workspace's rules and every Team's rules
+ * that has active rules in that Workspace. When `teamId` is set, checks that Team's rules.
+ *
+ * Never deletes a rule, never bumps rule revision, preserves existing `since` timestamps for flags
+ * that remain present, resolves open flag notifications when flags clear, and writes one Inbox
+ * Notification per newly flagged rule for the people who may edit it.
+ */
+export const checkAgentRulesAfterKitChange = (
+  tx: Transaction,
+  input: {
+    readonly workspaceId: string
+    readonly teamId?: string | undefined
+    readonly now?: Date
+  }
+): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const now = input.now ?? (yield* currentDate)
+
+    yield* lockModelChoiceConfig(tx, input.workspaceId)
+
+    const owners: AgentRuleOwner[] =
+      input.teamId !== undefined
+        ? [{ workspaceId: input.workspaceId, teamId: input.teamId }]
+        : [
+            { workspaceId: input.workspaceId },
+            ...(yield* tx
+              .selectDistinct({ teamId: agentRules.teamId })
+              .from(agentRules)
+              .where(
+                and(
+                  eq(agentRules.workspaceId, input.workspaceId),
+                  isNotNull(agentRules.teamId),
+                  isNull(agentRules.deletedAt)
+                )
+              )).flatMap(row => (row.teamId === null ? [] : [{ workspaceId: input.workspaceId, teamId: row.teamId }]))
+          ]
+
+    let notificationsEnabled: boolean | undefined
+
+    for (const owner of owners) {
+      const rules = yield* tx
+        .select()
+        .from(agentRules)
+        .where(and(ownerWhere(owner), isNull(agentRules.deletedAt)))
+        .orderBy(asc(agentRules.position), asc(agentRules.createdAt), asc(agentRules.id))
+        .for('update')
+
+      if (rules.length === 0) continue
+
+      const needsAgents = rules.some(rule => rule.matchJson.agent !== undefined)
+      const needsSkills = rules.some(rule => rule.setJson.skills !== undefined)
+
+      const providedAgents = needsAgents ? yield* providedAgentNames(tx, owner) : new Set<string>()
+      const providedSkills = needsSkills ? new Set(yield* ownerKitSkillNames(tx, owner)) : new Set<string>()
+
+      let editors: readonly string[] | undefined
+
+      for (const rule of rules) {
+        const result = computeAgentRuleFlags({
+          match: rule.matchJson,
+          set: rule.setJson,
+          existing: rule.flagsJson,
+          providedAgents,
+          providedSkills,
+          now
+        })
+
+        if (!result.changed) continue
+
+        yield* tx.update(agentRules).set({ flagsJson: result.flags }).where(eq(agentRules.id, rule.id))
+
+        if (result.flags.length === 0) {
+          yield* resolveAgentRuleFlagNotifications(tx, rule.id, now)
+          continue
+        }
+
+        if (!result.newlyFlagged) continue
+
+        if (notificationsEnabled === undefined) {
+          const [workspace] = yield* tx
+            .select({ metadata: organizations.metadata })
+            .from(organizations)
+            .where(eq(organizations.id, owner.workspaceId))
+            .limit(1)
+
+          notificationsEnabled = workspaceNotificationPreferences(workspace?.metadata)[
+            notificationPreferenceOf('agent_rule_flagged')
+          ]
+        }
+
+        if (!notificationsEnabled) continue
+
+        editors ??= yield* ruleEditorUserIds(tx, owner)
+
+        if (editors.length === 0) continue
+
+        const earliestSince = result.flags.map(flag => flag.since).toSorted()[0] ?? now.toISOString()
+
+        yield* tx
+          .insert(notificationRecords)
+          .values(
+            editors.map(recipientUserId => ({
+              id: createId(),
+              recipientUserId,
+              workspaceId: owner.workspaceId,
+              kind: 'agent_rule_flagged' as const,
+              subjectKind: 'agent_rule' as const,
+              subjectId: rule.id,
+              actorId: null,
+              cause: `flagged:${earliestSince}`,
+              payloadJson: {
+                cause: formatAgentRuleMatch(rule.matchJson),
+                reason: formatAgentRuleFlags(result.flags)
+              },
+              createdAt: now
+            }))
+          )
+          .onConflictDoNothing()
+      }
+    }
+  })
+
 /** Updates an active Agent Rule (keeping omitted `set` fields, clearing `null` fields) and writes a new revision. */
 export const updateAgentRule = (
   db: KitmanDbValue,
@@ -455,12 +678,14 @@ export const updateAgentRule = (
         const match = input.match === undefined ? current.matchJson : normalizeAgentRuleMatch(input.match)
         const set = yield* validateSet(tx, owner, mergeRuleSet(current.setJson, input.set))
         const revision = current.revision + 1
+        const flags = yield* evaluateFlagsForRule(tx, owner, match, set, current.flagsJson, now)
 
         const [row] = yield* tx
           .update(agentRules)
           .set({
             matchJson: match,
             setJson: set,
+            flagsJson: flags.flags,
             revision,
             createdBy: input.userId,
             createdAt: now
@@ -469,6 +694,9 @@ export const updateAgentRule = (
           .returning()
 
         if (row === undefined) return yield* new ApplicationError('internal', 'Failed to update Agent Rule')
+
+        if (flags.flags.length === 0 && current.flagsJson.length > 0)
+          yield* resolveAgentRuleFlagNotifications(tx, current.id, now)
 
         yield* tx.insert(agentRuleRevisions).values({
           id: createId(),
@@ -645,6 +873,8 @@ export const deleteAgentRule = (
           createdAt: now
         })
 
+        yield* resolveAgentRuleFlagNotifications(tx, current.id, now)
+
         return {
           id: current.id,
           owner: ownerOfRow(current),
@@ -727,12 +957,14 @@ export const restoreAgentRule = (
         const set = yield* validateSet(tx, owner, target.setJson)
         const match = normalizeAgentRuleMatch(target.matchJson)
         const revision = current.revision + 1
+        const flags = yield* evaluateFlagsForRule(tx, owner, match, set, current.flagsJson, now)
 
         const [row] = yield* tx
           .update(agentRules)
           .set({
             matchJson: match,
             setJson: set,
+            flagsJson: flags.flags,
             position: target.position,
             revision,
             createdBy: input.userId,
@@ -743,6 +975,9 @@ export const restoreAgentRule = (
           .returning()
 
         if (row === undefined) return yield* new ApplicationError('internal', 'Failed to restore Agent Rule')
+
+        if (flags.flags.length === 0 && current.flagsJson.length > 0)
+          yield* resolveAgentRuleFlagNotifications(tx, current.id, now)
 
         yield* tx.insert(agentRuleRevisions).values({
           id: createId(),

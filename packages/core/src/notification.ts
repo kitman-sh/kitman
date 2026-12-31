@@ -29,7 +29,8 @@ export const NotificationKinds = [
   'idea_drafted',
   'gate_ready',
   'forge_tokens_needed',
-  'question_rating'
+  'question_rating',
+  'agent_rule_flagged'
 ] as const
 
 export type NotificationKind = (typeof NotificationKinds)[number]
@@ -163,7 +164,8 @@ export const NotificationSubject = Schema.Struct({
     NotificationProjectUpdateSubject,
     Schema.Literal('runner'),
     NotificationProjectSubject,
-    Schema.Literal('forge_connection')
+    Schema.Literal('forge_connection'),
+    Schema.Literal('agent_rule')
   ]),
   id: Id
 })
@@ -481,7 +483,38 @@ export const renderNotification = (notification: {
         body: writtenFromText(payload.writtenFrom),
         link: `/missions/${encodeURIComponent(payload.projectId ?? '')}`
       }
+    case 'agent_rule_flagged':
+      return {
+        title: `Agent Rule flagged: ${payload.cause ?? subject.id}`,
+        body:
+          payload.reason === undefined
+            ? 'An Agent Rule names an Agent or skill your Kits no longer provide.'
+            : agentRuleFlagReasonText(payload.reason),
+        link: '/loops/-/agents'
+      }
   }
+}
+
+const agentRuleFlagLabels = new Map([
+  ['agent_missing', 'Agent'],
+  ['skill_missing', 'skill']
+])
+
+const agentRuleFlagReasonText = (reason: string): string => {
+  const parts = reason.split(', ').map(part => {
+    const match = /^(agent_missing|skill_missing): (.+)$/.exec(part)
+
+    if (match === null) return undefined
+
+    const label = agentRuleFlagLabels.get(match[1] ?? '')
+
+    return label === undefined ? undefined : `missing ${label} "${match[2]}"`
+  })
+
+  if (parts.length > 0 && parts.every(part => part !== undefined))
+    return `Names ${parts.join(', ')}, which no Kit provides.`
+
+  return `No Kit provides ${reason}.`
 }
 
 const counted = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`

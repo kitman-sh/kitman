@@ -19591,6 +19591,36 @@ false
 "minimum": 1,
 "maximum": 9007199254740991
 },
+"flags": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_missing",
+"skill_missing"
+]
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"name",
+"since"
+],
+"additionalProperties": false
+}
+},
 "createdBy": {
 "type": "string",
 "minLength": 1
@@ -19607,6 +19637,7 @@ false
 "set",
 "position",
 "revision",
+"flags",
 "createdBy",
 "createdAt"
 ],
@@ -35461,6 +35492,12 @@ true
 "enum": [
 true
 ]
+},
+"skippedSkills": {
+"type": "array",
+"items": {
+"type": "string"
+}
 }
 },
 "required": [
@@ -60715,6 +60752,36 @@ true
 "minimum": 1,
 "maximum": 9007199254740991
 },
+"flags": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_missing",
+"skill_missing"
+]
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"name",
+"since"
+],
+"additionalProperties": false
+}
+},
 "createdBy": {
 "type": "string",
 "minLength": 1
@@ -60731,6 +60798,7 @@ true
 "set",
 "position",
 "revision",
+"flags",
 "createdBy",
 "createdAt"
 ],
@@ -65167,7 +65235,8 @@ null
 "mission_update",
 "runner",
 "mission",
-"forge_connection"
+"forge_connection",
+"agent_rule"
 ]
 },
 "id": {
@@ -65251,7 +65320,8 @@ null
 "idea_drafted",
 "gate_ready",
 "forge_tokens_needed",
-"question_rating"
+"question_rating",
+"agent_rule_flagged"
 ]
 },
 "subject": {
@@ -65268,7 +65338,8 @@ null
 "mission_update",
 "runner",
 "mission",
-"forge_connection"
+"forge_connection",
+"agent_rule"
 ]
 },
 "id": {
@@ -90359,7 +90430,8 @@ false
 "mission_update",
 "runner",
 "mission",
-"forge_connection"
+"forge_connection",
+"agent_rule"
 ]
 },
 "id": {
@@ -90434,7 +90506,8 @@ false
 "mission_update",
 "runner",
 "mission",
-"forge_connection"
+"forge_connection",
+"agent_rule"
 ]
 },
 "id": {
@@ -90509,7 +90582,8 @@ false
 "mission_update",
 "runner",
 "mission",
-"forge_connection"
+"forge_connection",
+"agent_rule"
 ]
 },
 "id": {
@@ -90584,7 +90658,8 @@ false
 "mission_update",
 "runner",
 "mission",
-"forge_connection"
+"forge_connection",
+"agent_rule"
 ]
 },
 "id": {
@@ -111004,6 +111079,36 @@ true
 "minimum": 1,
 "maximum": 9007199254740991
 },
+"flags": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_missing",
+"skill_missing"
+]
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"name",
+"since"
+],
+"additionalProperties": false
+}
+},
 "createdBy": {
 "type": "string",
 "minLength": 1
@@ -111020,6 +111125,7 @@ true
 "set",
 "position",
 "revision",
+"flags",
 "createdBy",
 "createdAt"
 ],
@@ -115671,6 +115777,36 @@ null
 "minimum": 1,
 "maximum": 9007199254740991
 },
+"flags": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_missing",
+"skill_missing"
+]
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"name",
+"since"
+],
+"additionalProperties": false
+}
+},
 "createdBy": {
 "type": "string",
 "minLength": 1
@@ -115687,6 +115823,7 @@ null
 "set",
 "position",
 "revision",
+"flags",
 "createdBy",
 "createdAt"
 ],
@@ -132496,6 +132633,36 @@ null
 "minimum": 1,
 "maximum": 9007199254740991
 },
+"flags": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_missing",
+"skill_missing"
+]
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"name",
+"since"
+],
+"additionalProperties": false
+}
+},
 "createdBy": {
 "type": "string",
 "minLength": 1
@@ -132512,6 +132679,7 @@ null
 "set",
 "position",
 "revision",
+"flags",
 "createdBy",
 "createdAt"
 ],
@@ -147302,7 +147470,8 @@ false
 "mission_update",
 "runner",
 "mission",
-"forge_connection"
+"forge_connection",
+"agent_rule"
 ]
 },
 "id": {
@@ -153825,7 +153994,8 @@ true
 "mission_update",
 "runner",
 "mission",
-"forge_connection"
+"forge_connection",
+"agent_rule"
 ]
 },
 "id": {
@@ -154981,6 +155151,36 @@ null
 "minimum": 1,
 "maximum": 9007199254740991
 },
+"flags": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_missing",
+"skill_missing"
+]
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+},
+"since": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"name",
+"since"
+],
+"additionalProperties": false
+}
+},
 "createdBy": {
 "type": "string",
 "minLength": 1
@@ -154997,6 +155197,7 @@ null
 "set",
 "position",
 "revision",
+"flags",
 "createdBy",
 "createdAt"
 ],

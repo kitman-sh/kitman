@@ -14,7 +14,12 @@ import {
   type AgentRule,
   type ModelProfile
 } from './index'
-import { applyAgentRuleInstructionPatches, applyAgentRuleSkillsPatch } from './agent-rule'
+import {
+  applyAgentRuleInstructionPatches,
+  applyAgentRuleSkillsPatch,
+  computeAgentRuleFlags,
+  formatAgentRuleFlags
+} from './agent-rule'
 import { guard } from './schema'
 
 describe('agent-rule core helpers', () => {
@@ -68,6 +73,7 @@ describe('agent-rule core helpers', () => {
     ): AgentRule => ({
       position: 0,
       revision: 1,
+      flags: [],
       createdBy: 'u-1',
       createdAt: '2026-12-31T00:00:00.000Z',
       ...overrides
@@ -206,6 +212,7 @@ describe('agent-rule core helpers', () => {
           set: { candidates: ['ghost', { harness: 'claude', model: 'sonnet' }] },
           position: 0,
           revision: 1,
+          flags: [],
           createdBy: 'u-1',
           createdAt: '2026-12-31T00:00:00.000Z'
         }
@@ -246,6 +253,7 @@ describe('agent-rule core helpers', () => {
           },
           position: 0,
           revision: 1,
+          flags: [],
           createdBy: 'u-1',
           createdAt: '2026-12-31T00:00:00.000Z'
         }
@@ -285,6 +293,7 @@ describe('agent-rule core helpers', () => {
         set: { effort: 'high' },
         position: 0,
         revision: 1,
+        flags: [],
         createdBy: 'u-1',
         createdAt: '2026-12-31T00:00:00.000Z'
       },
@@ -295,6 +304,7 @@ describe('agent-rule core helpers', () => {
         set: { effort: 'xhigh' },
         position: 1,
         revision: 1,
+        flags: [],
         createdBy: 'u-1',
         createdAt: '2026-12-31T00:00:00.000Z'
       },
@@ -305,6 +315,7 @@ describe('agent-rule core helpers', () => {
         set: { effort: 'medium' },
         position: 2,
         revision: 1,
+        flags: [],
         createdBy: 'u-1',
         createdAt: '2026-12-31T00:00:00.000Z'
       },
@@ -315,6 +326,7 @@ describe('agent-rule core helpers', () => {
         set: { effort: 'low' },
         position: 3,
         revision: 1,
+        flags: [],
         createdBy: 'u-1',
         createdAt: '2026-12-31T00:00:00.000Z'
       }
@@ -346,6 +358,7 @@ describe('agent-rule core helpers', () => {
     ): AgentRule => ({
       position: 0,
       revision: 1,
+      flags: [],
       createdBy: 'u-1',
       createdAt: '2026-12-31T00:00:00.000Z',
       ...overrides
@@ -484,6 +497,7 @@ describe('agent-rule core helpers', () => {
     ): AgentRule => ({
       position: 0,
       revision: 1,
+      flags: [],
       createdBy: 'u-1',
       createdAt: '2026-12-31T00:00:00.000Z',
       ...overrides
@@ -586,5 +600,148 @@ describe('agent-rule core helpers', () => {
         }
       })
     ).toBe(true)
+  })
+
+  it('computes agent_missing and skill_missing flags, preserves since timestamps, and detects newlyFlagged', () => {
+    const t1 = new Date('2026-12-31T10:00:00.000Z')
+    const t2 = new Date('2026-12-31T11:00:00.000Z')
+    const t3 = new Date('2026-12-31T12:00:00.000Z')
+
+    const first = computeAgentRuleFlags({
+      match: { agent: ['coder', 'reviewer'] },
+      set: { skills: { add: ['tdd'], remove: ['legacy'] } },
+      existing: [],
+      providedAgents: new Set(['reviewer']),
+      providedSkills: new Set(['tdd']),
+      now: t1
+    })
+
+    expect(first).toEqual({
+      changed: true,
+      newlyFlagged: true,
+      flags: [
+        { kind: 'agent_missing', name: 'coder', since: t1.toISOString() },
+        { kind: 'skill_missing', name: 'legacy', since: t1.toISOString() }
+      ]
+    })
+    expect(formatAgentRuleFlags(first.flags)).toBe('agent_missing: coder, skill_missing: legacy')
+
+    const repeated = computeAgentRuleFlags({
+      match: { agent: ['coder', 'reviewer'] },
+      set: { skills: { add: ['tdd'], remove: ['legacy'] } },
+      existing: first.flags,
+      providedAgents: new Set(['reviewer']),
+      providedSkills: new Set(['tdd']),
+      now: t2
+    })
+
+    expect(repeated).toEqual({
+      changed: false,
+      newlyFlagged: false,
+      flags: first.flags
+    })
+
+    const partial = computeAgentRuleFlags({
+      match: { agent: ['coder', 'reviewer'] },
+      set: { skills: { add: ['tdd'], remove: ['legacy'] } },
+      existing: first.flags,
+      providedAgents: new Set(['coder', 'reviewer']),
+      providedSkills: new Set(['tdd']),
+      now: t2
+    })
+
+    expect(partial).toEqual({
+      changed: true,
+      newlyFlagged: false,
+      flags: [{ kind: 'skill_missing', name: 'legacy', since: t1.toISOString() }]
+    })
+
+    const cleared = computeAgentRuleFlags({
+      match: { agent: ['coder', 'reviewer'] },
+      set: { skills: { add: ['tdd'], remove: ['legacy'] } },
+      existing: partial.flags,
+      providedAgents: new Set(['coder', 'reviewer']),
+      providedSkills: new Set(['tdd', 'legacy']),
+      now: t3
+    })
+
+    expect(cleared).toEqual({
+      changed: true,
+      newlyFlagged: false,
+      flags: []
+    })
+
+    const reflagged = computeAgentRuleFlags({
+      match: { agent: ['coder', 'reviewer'] },
+      set: { skills: { add: ['tdd'], remove: ['legacy'] } },
+      existing: cleared.flags,
+      providedAgents: new Set(['reviewer']),
+      providedSkills: new Set(['tdd', 'legacy']),
+      now: t3
+    })
+
+    expect(reflagged).toEqual({
+      changed: true,
+      newlyFlagged: true,
+      flags: [{ kind: 'agent_missing', name: 'coder', since: t3.toISOString() }]
+    })
+  })
+
+  it('skips missing skills while still applying effort and valid skills, and records skippedSkills', () => {
+    const wsOwner = { workspaceId: 'ws-1' }
+
+    const resolved = resolveAgentRules({
+      target: { agent: { id: 'coder', extendsChain: ['coder'] } },
+      workspaceRules: [
+        {
+          id: 'r-flagged',
+          owner: wsOwner,
+          match: {},
+          set: {
+            effort: 'xhigh',
+            skills: { add: ['valid', 'gone-add'], remove: ['gone-remove'] }
+          },
+          position: 0,
+          revision: 1,
+          flags: [{ kind: 'skill_missing', name: 'gone-add', since: '2026-12-31T00:00:00.000Z' }],
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T00:00:00.000Z'
+        },
+        {
+          id: 'r-only-missing-skill',
+          owner: wsOwner,
+          match: {},
+          set: { skills: { add: ['still-missing'] } },
+          position: 1,
+          revision: 2,
+          flags: [{ kind: 'skill_missing', name: 'still-missing', since: '2026-12-31T00:00:00.000Z' }],
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T00:00:00.000Z'
+        }
+      ],
+      teamRules: [],
+      profiles: [],
+      baseSkills: ['base'],
+      providedSkills: new Set(['base', 'valid'])
+    })
+
+    expect(resolved.effort).toBe('xhigh')
+    expect(resolved.skills).toEqual(['base', 'valid'])
+    expect(resolved.rules).toEqual([
+      {
+        ruleId: 'r-flagged',
+        revision: 1,
+        owner: wsOwner,
+        fields: ['effort', 'skills'],
+        skippedSkills: ['gone-add', 'gone-remove']
+      },
+      {
+        ruleId: 'r-only-missing-skill',
+        revision: 2,
+        owner: wsOwner,
+        fields: [],
+        skippedSkills: ['still-missing']
+      }
+    ])
   })
 })
