@@ -2836,6 +2836,62 @@ const operationSpecs: readonly OperationSpec[] = [
       'For each Harness, the union of models offered by online Runners eligible for the Workspace or `options.teamId`, with which Runners offer each model and where the list is unknown.'
   },
   {
+    name: 'listModelProfiles',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['profiles', 'list'],
+    tags: ['profiles'],
+    summary:
+      'List active Model Profiles for the Workspace, or with `options.teamId` the effective Profiles for that Team (Team shadows Workspace).'
+  },
+  {
+    name: 'showModelProfile',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['profiles', 'show'],
+    tags: ['profiles'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'Show an active Model Profile by name. With `options.teamId`, a Team Profile shadows a Workspace Profile.'
+  },
+  {
+    name: 'createModelProfile',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['profiles', 'create'],
+    tags: ['profiles'],
+    summary:
+      'Create a Model Profile for the Workspace or `input.teamId`, write an immutable revision, and validate the launch model against online Runners.'
+  },
+  {
+    name: 'updateModelProfile',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['profiles', 'update'],
+    tags: ['profiles'],
+    summary:
+      'Update an active Model Profile, write a new immutable revision, and validate the launch model against online Runners.'
+  },
+  {
+    name: 'deleteModelProfile',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['profiles', 'delete'],
+    tags: ['profiles'],
+    summary: 'Delete an active Model Profile by writing a deleted revision; prior revisions remain readable.'
+  },
+  {
+    name: 'modelProfileHistory',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['profiles', 'history'],
+    tags: ['profiles'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List all immutable revisions of an Owner Model Profile, including deleted Profiles.'
+  },
+  {
+    name: 'restoreModelProfile',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['profiles', 'restore'],
+    tags: ['profiles'],
+    summary: 'Restore a prior non-deleted revision of a Model Profile by writing a new restored revision.'
+  },
+  {
     name: 'listForegroundRunners',
     parameters: ['teamId'],
     namespacePath: ['runners', 'listForeground'],

@@ -39,6 +39,12 @@ import type {
   RunnerModelsList,
   RunnerReplicaEmbedders,
   WorkspaceEmbedder,
+  ModelProfile,
+  ModelProfileDeleted,
+  ModelProfileHistory,
+  ModelProfileList,
+  ModelProfileSaved,
+  AgentEffort,
   RunnerRole,
   RunnerOwnership,
   RunnerRescope,
@@ -135,6 +141,7 @@ import {
 import {
   alignCheckLogColumns,
   baseBranchLayerWords,
+  AgentEfforts,
   isBranchName,
   isRunFileRefusalReason,
   listedSummary,
@@ -548,6 +555,10 @@ export type CommandFlags = {
   me?: boolean
   plan?: boolean
   harness?: string
+  model?: string
+  effort?: string
+  contextWindow?: number
+  revision?: number
   foreground?: boolean
   teamAccess?: 'all' | 'selected'
   /** `runner register`: what the Runner is for, when not any work. */
@@ -685,6 +696,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'workspace') return yield* workspaceCommand(args)
 
     if (command === 'routing') return yield* routingCommand(rest)
+
+    if (command === 'profile') return yield* profileCommand(args)
 
     if (command === 'embedder') return yield* embedderCommand(args)
 
@@ -1093,6 +1106,26 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--harness requires a value')
       flags.harness = value
+    } else if (arg === '--model' && group === 'profile') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--model requires a value')
+      flags.model = value
+    } else if (arg === '--effort' && group === 'profile') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--effort requires a value')
+      flags.effort = value
+    } else if (arg === '--context-window' && group === 'profile') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--context-window requires a value')
+      flags.contextWindow = parsePositiveIntegerFlag('--context-window', value)
+    } else if (arg === '--revision' && group === 'profile') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--revision requires a value')
+      flags.revision = parsePositiveIntegerFlag('--revision', value)
     } else if (arg === '--api-url') {
       const apiUrl = args[++index]
 
@@ -1796,6 +1829,185 @@ function formatWorkspaceEmbedder(result: WorkspaceEmbedder): string {
   }
 
   return lines.join('\n')
+}
+
+function printModelProfileSaved(saved: ModelProfileSaved) {
+  return Effect.gen(function* () {
+    const p = saved.profile
+    const owner = p.owner.teamId === undefined ? 'workspace' : `team ${p.owner.teamId}`
+    const effort = p.effort === undefined ? '' : ` effort=${p.effort}`
+    const ctx = p.contextWindow === undefined ? '' : ` contextWindow=${p.contextWindow}`
+
+    yield* Console.log(`${p.name} (rev ${p.revision}, ${owner}): ${p.harness}/${p.model}${effort}${ctx}`)
+
+    for (const warning of saved.warnings) yield* Console.error(`Warning: ${warning.message}`)
+  })
+}
+
+function profileListRows(list: ModelProfileList) {
+  return list.items.map(item => ({
+    name: item.name,
+    owner: item.owner.teamId === undefined ? 'workspace' : `team:${item.owner.teamId}`,
+    harness: item.harness,
+    model: item.model,
+    effort: item.effort ?? '',
+    contextWindow: item.contextWindow === undefined ? '' : String(item.contextWindow),
+    revision: String(item.revision),
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
+}
+
+function profileHistoryRows(history: ModelProfileHistory) {
+  return history.items.map(item => ({
+    revision: String(item.revision),
+    action: item.action,
+    harness: item.harness,
+    model: item.model,
+    effort: item.effort ?? '',
+    contextWindow: item.contextWindow === undefined ? '' : String(item.contextWindow),
+    restoredFrom: item.restoredFromRevision === undefined ? '' : String(item.restoredFromRevision),
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
+}
+
+function formatModelProfile(profile: ModelProfile) {
+  const owner = profile.owner.teamId === undefined ? 'workspace' : `team:${profile.owner.teamId}`
+  const effort = profile.effort === undefined ? '' : ` effort=${profile.effort}`
+  const ctx = profile.contextWindow === undefined ? '' : ` contextWindow=${profile.contextWindow}`
+
+  return `${profile.name} (rev ${profile.revision}, ${owner}): ${profile.harness}/${profile.model}${effort}${ctx} by ${profile.createdBy} at ${profile.createdAt}`
+}
+
+function formatModelProfileDeleted(deleted: ModelProfileDeleted) {
+  const owner = deleted.owner.teamId === undefined ? 'workspace' : `team:${deleted.owner.teamId}`
+
+  return `Deleted ${deleted.name} (rev ${deleted.revision}, ${owner}) by ${deleted.createdBy} at ${deleted.createdAt}`
+}
+
+const parseAgentEffort = (value: string): AgentEffort | undefined => AgentEfforts.find(candidate => candidate === value)
+
+function profileCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const { apiUrl: apiUrlFlag, team, json, harness, model, effort, contextWindow, revision } = command.flags
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
+    const query = teamId === undefined ? {} : { teamId }
+
+    if (command.action === 'list') {
+      const list = yield* client.listModelProfiles(workspaceId, query)
+
+      if (json) return yield* printJson(list)
+
+      const rows = profileListRows(list)
+
+      if (rows.length === 0) return yield* Console.log('No Model Profiles configured.')
+
+      return yield* printRows(rows, false)
+    }
+
+    const name = command.args[0]
+
+    if (name === undefined)
+      return yield* new CliError({
+        message:
+          'Usage: kitman profile <list|show <name>|set <name> --harness <h> --model <m> [--effort <e>] [--context-window <n>]|delete <name>|history <name>|restore <name> --revision <n>> [--team <team>] [--json]'
+      })
+
+    if (command.action === 'show') {
+      const profile = yield* client.showModelProfile(workspaceId, name, query)
+
+      if (json) return yield* printJson(profile)
+
+      return yield* Console.log(formatModelProfile(profile))
+    }
+
+    if (command.action === 'set') {
+      if (harness === undefined || model === undefined)
+        return yield* new CliError({
+          message:
+            'Usage: kitman profile set <name> --harness <h> --model <m> [--effort <e>] [--context-window <n>] [--team <team>] [--json]'
+        })
+
+      const typedEffort = effort === undefined ? undefined : parseAgentEffort(effort)
+
+      if (effort !== undefined && typedEffort === undefined)
+        return yield* new CliError({ message: `Invalid --effort "${effort}". Expected low, medium, high, or xhigh.` })
+
+      const saved = yield* client
+        .createModelProfile(workspaceId, {
+          ...query,
+          name,
+          harness,
+          model,
+          ...(typedEffort === undefined ? undefined : { effort: typedEffort }),
+          ...(contextWindow === undefined ? undefined : { contextWindow })
+        })
+        .pipe(
+          Effect.catchIf(
+            error => error instanceof KitmanClientError && error.code === 'model_profile_name_taken',
+            () =>
+              client.updateModelProfile(workspaceId, name, {
+                ...query,
+                harness,
+                model,
+                effort: typedEffort ?? null,
+                contextWindow: contextWindow ?? null
+              })
+          )
+        )
+
+      if (json) return yield* printJson(saved)
+
+      return yield* printModelProfileSaved(saved)
+    }
+
+    if (command.action === 'delete') {
+      const deleted = yield* client.deleteModelProfile(workspaceId, name, query)
+
+      if (json) return yield* printJson(deleted)
+
+      return yield* Console.log(formatModelProfileDeleted(deleted))
+    }
+
+    if (command.action === 'history') {
+      const history = yield* client.modelProfileHistory(workspaceId, name, query)
+
+      if (json) return yield* printJson(history)
+
+      const rows = profileHistoryRows(history)
+
+      if (rows.length === 0) return yield* Console.log(`No revisions for Model Profile "${name}".`)
+
+      return yield* printRows(rows, false)
+    }
+
+    if (command.action === 'restore') {
+      if (revision === undefined)
+        return yield* new CliError({
+          message: 'Usage: kitman profile restore <name> --revision <n> [--team <team>] [--json]'
+        })
+
+      const saved = yield* client.restoreModelProfile(workspaceId, name, { ...query, revision })
+
+      if (json) return yield* printJson(saved)
+
+      return yield* printModelProfileSaved(saved)
+    }
+
+    return yield* new CliError({
+      message: `Unknown profile action "${command.action}". Expected list, show, set, delete, history, or restore.`
+    })
+  })
 }
 
 const embedderOptions = new Set(['--workspace', '--api-url', '--json'])

@@ -112,6 +112,15 @@ import type {
   RunnerActivityList,
   RunnerModelsList,
   RunnerModelsQuery,
+  ModelProfile,
+  ModelProfileCreate,
+  ModelProfileDeleted,
+  ModelProfileHistory,
+  ModelProfileList,
+  ModelProfileQuery,
+  ModelProfileRestore,
+  ModelProfileSaved,
+  ModelProfileUpdate,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -4368,6 +4377,101 @@ export class KitmanEffectClient {
     return this.request('listRunnerModels', `/workspaces/${segment(workspaceId)}/runners/models${query}`, {
       headers: this.headers()
     })
+  }
+
+  listModelProfiles(
+    workspaceId: string,
+    options: ModelProfileQuery = {}
+  ): Effect.Effect<ModelProfileList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listModelProfiles', `/workspaces/${segment(workspaceId)}/model-profiles${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showModelProfile(
+    workspaceId: string,
+    name: string,
+    options: ModelProfileQuery = {}
+  ): Effect.Effect<ModelProfile, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'showModelProfile',
+      `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  createModelProfile(
+    workspaceId: string,
+    input: ModelProfileCreate
+  ): Effect.Effect<ModelProfileSaved, KitmanClientError> {
+    return this.request('createModelProfile', `/workspaces/${segment(workspaceId)}/model-profiles`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateModelProfile(
+    workspaceId: string,
+    name: string,
+    input: ModelProfileUpdate
+  ): Effect.Effect<ModelProfileSaved, KitmanClientError> {
+    return this.request('updateModelProfile', `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}`, {
+      method: 'PATCH',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteModelProfile(
+    workspaceId: string,
+    name: string,
+    options: ModelProfileQuery = {}
+  ): Effect.Effect<ModelProfileDeleted, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'deleteModelProfile',
+      `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}${query}`,
+      {
+        method: 'DELETE',
+        headers: this.headers()
+      }
+    )
+  }
+
+  modelProfileHistory(
+    workspaceId: string,
+    name: string,
+    options: ModelProfileQuery = {}
+  ): Effect.Effect<ModelProfileHistory, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'modelProfileHistory',
+      `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}/history${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  restoreModelProfile(
+    workspaceId: string,
+    name: string,
+    input: ModelProfileRestore
+  ): Effect.Effect<ModelProfileSaved, KitmanClientError> {
+    return this.request(
+      'restoreModelProfile',
+      `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}/restore`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify(input)
+      }
+    )
   }
 
   listForegroundRunners(teamId: string): Effect.Effect<RunnerList, KitmanClientError> {

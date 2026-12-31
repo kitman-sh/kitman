@@ -65,6 +65,7 @@ import {
   withBody,
   logged,
   loggedErrors,
+  loggedErrorLines,
   loggedLines,
   unconnectable,
   readText,
@@ -3981,6 +3982,228 @@ describe('CLI commands', () => {
         expect(output).toContain('Dimensions 4096 exceed the HNSW halfvec limit of 4000')
         expect(output).not.toContain('apiKey')
         expect(output).not.toContain('sk-')
+      })
+    )
+  )
+
+  it.live('profile set, list, history, and restore round-trip and print validation warnings', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const revisions: Array<{
+          id: string
+          profileId: string
+          owner: { workspaceId: string }
+          name: string
+          revision: number
+          action: 'created' | 'updated' | 'deleted' | 'restored'
+          harness: string
+          model: string
+          effort?: string
+          restoredFromRevision?: number
+          createdBy: string
+          createdAt: string
+        }> = []
+
+        type ProfileState = {
+          id: string
+          owner: { workspaceId: string }
+          name: string
+          harness: string
+          model: string
+          effort: string | undefined
+          revision: number
+          createdBy: string
+          createdAt: string
+        }
+
+        const current: ProfileState = {
+          id: 'mp-1',
+          owner: { workspaceId: 'ws-2' },
+          name: 'neon',
+          harness: 'antigravity',
+          model: 'gemini-4-neon',
+          effort: 'medium',
+          revision: 0,
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T12:00:00.000Z'
+        }
+
+        const decodeProfileBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(
+            Schema.Struct({
+              harness: Schema.optionalKey(Schema.String),
+              model: Schema.optionalKey(Schema.String),
+              effort: Schema.optionalKey(Schema.NullOr(Schema.String)),
+              revision: Schema.optionalKey(Schema.Finite)
+            })
+          )
+        )
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          const body = RuntimeType.isString(init?.body)
+            ? Option.getOrUndefined(decodeProfileBody(init.body))
+            : undefined
+
+          if (url.pathname === '/v1/workspaces/ws-2/model-profiles' && method === 'POST') {
+            if (current.revision > 0)
+              return Response.json(
+                { error: { code: 'model_profile_name_taken', message: 'Already exists' } },
+                { status: 409 }
+              )
+
+            current.revision = 1
+            current.harness = body?.harness ?? ''
+            current.model = body?.model ?? ''
+            current.effort = body?.effort ?? undefined
+            revisions.push({
+              id: `rev-${current.revision}`,
+              profileId: current.id,
+              owner: current.owner,
+              name: current.name,
+              revision: current.revision,
+              action: 'created',
+              harness: current.harness,
+              model: current.model,
+              ...(current.effort === undefined ? undefined : { effort: current.effort }),
+              createdBy: current.createdBy,
+              createdAt: current.createdAt
+            })
+
+            return Response.json({ profile: { ...current }, warnings: [] })
+          }
+
+          if (url.pathname === '/v1/workspaces/ws-2/model-profiles/neon' && method === 'PATCH') {
+            current.revision += 1
+            current.harness = body?.harness ?? current.harness
+            current.model = body?.model ?? current.model
+            current.effort = body?.effort === null ? undefined : (body?.effort ?? current.effort)
+            revisions.push({
+              id: `rev-${current.revision}`,
+              profileId: current.id,
+              owner: current.owner,
+              name: current.name,
+              revision: current.revision,
+              action: 'updated',
+              harness: current.harness,
+              model: current.model,
+              ...(current.effort === undefined ? undefined : { effort: current.effort }),
+              createdBy: current.createdBy,
+              createdAt: current.createdAt
+            })
+
+            return Response.json({
+              profile: { ...current },
+              warnings: [
+                {
+                  code: 'model_not_offered',
+                  launchModel: 'gemini-4-neon-xhigh',
+                  matchingModels: ['gemini-4-neon-low', 'gemini-4-neon-medium'],
+                  message:
+                    'No counted Runner offers "gemini-4-neon-xhigh" for Harness "antigravity". Listed models sharing prefix "gemini-4-neon": gemini-4-neon-low, gemini-4-neon-medium.'
+                }
+              ]
+            })
+          }
+
+          if (url.pathname === '/v1/workspaces/ws-2/model-profiles' && method === 'GET')
+            return Response.json({ workspaceId: 'ws-2', items: current.revision > 0 ? [{ ...current }] : [] })
+
+          if (url.pathname === '/v1/workspaces/ws-2/model-profiles/neon/history' && method === 'GET')
+            return Response.json({
+              profileId: current.id,
+              owner: current.owner,
+              name: current.name,
+              deleted: false,
+              items: revisions
+            })
+
+          if (url.pathname === '/v1/workspaces/ws-2/model-profiles/neon/restore' && method === 'POST') {
+            const targetRev = Number(body?.revision)
+            const target = revisions.find(r => r.revision === targetRev)
+
+            if (target === undefined) return new Response(null, { status: 404 })
+            current.revision += 1
+            current.harness = target.harness
+            current.model = target.model
+            current.effort = target.effort
+            revisions.push({
+              id: `rev-${current.revision}`,
+              profileId: current.id,
+              owner: current.owner,
+              name: current.name,
+              revision: current.revision,
+              action: 'restored',
+              harness: current.harness,
+              model: current.model,
+              ...(current.effort === undefined ? undefined : { effort: current.effort }),
+              restoredFromRevision: targetRev,
+              createdBy: current.createdBy,
+              createdAt: current.createdAt
+            })
+
+            return Response.json({ profile: { ...current }, warnings: [] })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          [
+            'profile',
+            'set',
+            'neon',
+            '--harness',
+            'antigravity',
+            '--model',
+            'gemini-4-neon',
+            '--effort',
+            'medium',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+
+        yield* run(
+          [
+            'profile',
+            'set',
+            'neon',
+            '--harness',
+            'antigravity',
+            '--model',
+            'gemini-4-neon',
+            '--effort',
+            'xhigh',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+
+        const errorsOut = (yield* loggedErrorLines).join('\n')
+
+        expect(errorsOut).toContain('Warning:')
+        expect(errorsOut).toContain('gemini-4-neon-xhigh')
+        expect(errorsOut).toContain('gemini-4-neon-medium')
+
+        yield* run(['profile', 'list', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['profile', 'history', 'neon', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['profile', 'restore', 'neon', '--revision', '1', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('neon (rev 1, workspace): antigravity/gemini-4-neon effort=medium')
+        expect(textOut).toContain('neon (rev 2, workspace): antigravity/gemini-4-neon effort=xhigh')
+        expect(textOut).toContain('created')
+        expect(textOut).toContain('updated')
+        expect(textOut).toContain('neon (rev 3, workspace): antigravity/gemini-4-neon effort=medium')
       })
     )
   )
