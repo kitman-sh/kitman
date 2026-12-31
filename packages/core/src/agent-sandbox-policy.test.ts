@@ -5,6 +5,7 @@ import {
   environmentNetworkHosts,
   PackageRegistryHosts,
   programNetworkHosts,
+  toollessNetworkAllowlist,
   verificationNetworkAllowlist
 } from './agent-sandbox-policy'
 
@@ -175,5 +176,38 @@ describe('the storage host', () => {
 
   it('is left out without a storage origin', () => {
     expect(programNetworkHosts({ apiUrl: 'http://localhost:3000', network: undefined })).toEqual(['localhost'])
+  })
+})
+
+describe('toollessNetworkAllowlist', () => {
+  it('allows only Kitman and provider hosts, excludes registries/git/allowed hosts, and respects blocked hosts', () => {
+    const hosts = hostsOf(
+      toollessNetworkAllowlist({
+        apiUrl: 'https://api.kitman.dev',
+        storageOrigin: 'https://s3.kitman.dev',
+        providerHosts: ['api.anthropic.com', 'api.openai.com'],
+        blocked: ['api.openai.com']
+      })
+    )
+
+    expect(hosts).toEqual(['api.kitman.dev', 's3.kitman.dev', 'api.anthropic.com'])
+
+    for (const excluded of [...PackageRegistryHosts, 'github.com', 'api.openai.com']) {
+      expect(hosts).not.toContain(excluded)
+    }
+  })
+
+  it('never includes package registries or environment defaults', () => {
+    const hosts = hostsOf(
+      toollessNetworkAllowlist({
+        apiUrl: 'https://api.kitman.dev',
+        providerHosts: ['api.anthropic.com']
+      })
+    )
+
+    expect(hosts).toEqual(['api.kitman.dev', 'api.anthropic.com'])
+    expect(hosts).not.toBe('open')
+
+    for (const registry of PackageRegistryHosts) expect(hosts).not.toContain(registry)
   })
 })

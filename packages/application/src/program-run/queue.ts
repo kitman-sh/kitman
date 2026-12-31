@@ -298,7 +298,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           > | null>`${stepAttempts.launchJson}->'cannotServe'`,
           sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
           ...agentStepNeedColumns,
-          toolless: sql<boolean | null>`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`,
+          toolless: sql<
+            boolean | null
+          >`(${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL OR (${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`,
           openNetwork,
           ranOutAtMib,
           readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,

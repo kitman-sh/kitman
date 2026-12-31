@@ -2800,6 +2800,20 @@ export const RunnerServiceLive = Layer.effect(
           } satisfies StepBrief
         }
 
+        if (launch.toolless === true) {
+          const outputSchema = RuntimeType.isJsonObject(launch.outputSchema) ? launch.outputSchema : {}
+
+          return {
+            stepAttemptId: attempt.id,
+            harness: launch.harness,
+            ...(launch.model === undefined ? undefined : { model: launch.model }),
+            ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
+            prompt: renderStepBriefPrompt({ instruction: launch.prompt, outputSchema }),
+            outputSchema,
+            toolless: true
+          } satisfies StepBrief
+        }
+
         const taskContext =
           run.taskId === null
             ? undefined

@@ -202,7 +202,8 @@ const agentFields = (agent: { readonly [field: string]: JsonValue }) => ({
   ...agentSkills(agent.skills),
   ...agentNetwork(agent.network),
   ...(agent.sandbox === 'docker' ? { sandbox: 'docker' as const } : undefined),
-  ...(agent.webSearch === 'blocked' ? { webSearch: 'blocked' as const } : undefined)
+  ...(agent.webSearch === 'blocked' ? { webSearch: 'blocked' as const } : undefined),
+  ...(RuntimeType.isBoolean(agent.toolless) ? { toolless: agent.toolless } : undefined)
 })
 
 const agentRole = (role: JsonValue | undefined): Pick<AgentListing, 'role'> => {
@@ -743,6 +744,7 @@ const buildResolvedAgentSources = (
   const network = layerSource(merged.fieldLayers.network)
   const sandbox = layerSource(merged.fieldLayers.sandbox)
   const webSearch = layerSource(merged.fieldLayers.webSearch)
+  const toolless = layerSource(merged.fieldLayers.toolless)
 
   if (
     ruleResolution.candidatesRule !== undefined &&
@@ -815,7 +817,8 @@ const buildResolvedAgentSources = (
     ...(skills === undefined ? undefined : { skills }),
     ...(network === undefined ? undefined : { network }),
     ...(sandbox === undefined ? undefined : { sandbox }),
-    ...(webSearch === undefined ? undefined : { webSearch })
+    ...(webSearch === undefined ? undefined : { webSearch }),
+    ...(toolless === undefined ? undefined : { toolless })
   }
 }
 

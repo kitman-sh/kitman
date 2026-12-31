@@ -84,11 +84,11 @@ interface StepRun {
  * it: a Judgement's runs with no tools but Kitman's.
  */
 export const stepNeeds = (
-  launch: Pick<ProgramStepLaunch, 'untrustedEvidence' | 'sandbox' | 'finishedWork' | 'secrets'>,
+  launch: Pick<ProgramStepLaunch, 'untrustedEvidence' | 'toolless' | 'sandbox' | 'finishedWork' | 'secrets'>,
   projectPlatform: ProjectPlatform | null,
   run: StepRun & { readonly sandbox: RunSandbox | null }
 ): StepNeeds => ({
-  ...(launch.untrustedEvidence === undefined ? undefined : JudgementNeeds),
+  ...(launch.untrustedEvidence !== undefined || launch.toolless === true ? JudgementNeeds : undefined),
   ...projectNeeds(projectPlatform),
   ...(launch.finishedWork !== true && run.sandbox !== null ? { sandbox: run.sandbox } : undefined),
   ...launchLoginNeeds(launch, run)
@@ -383,7 +383,7 @@ export const launchableAt = (
     readonly repoBindingId: string | null
     readonly checkout: LoopCheckout | null
     readonly launch: StepChoices &
-      Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange' | 'finishedWork' | 'secrets'>
+      Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'toolless' | 'applyChange' | 'finishedWork' | 'secrets'>
   },
   reportedBy: string,
   now: Date

@@ -299,6 +299,7 @@ export default defineKit({
     'dedupe-judge': {
       role: 'judge',
       effort: 'medium',
+      toolless: true,
       instructions: { file: 'agents/dedupe-judge.md' }
     }
   },

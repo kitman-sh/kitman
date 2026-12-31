@@ -6,7 +6,7 @@ import {
 } from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { runJournalActivities, runs, tasks } from '@kitman/db'
-import { and, desc, eq } from 'drizzle-orm'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
@@ -129,8 +129,20 @@ export const suggestRelationsStore = (
           }
 
           const allowed = yield* readAllowedTaskSimilarRefs(tx, run.id)
+          const uniqueCandidateIds: string[] = []
+          const seenCandidates = new Set<string>()
 
           for (const entry of validated.suggestions) {
+            if (seenCandidates.has(entry.candidateTaskId)) {
+              return yield* new ApplicationError(
+                'step_refused',
+                `Duplicate candidate Task "${entry.candidateTaskId}" in suggestRelations() request`
+              )
+            }
+
+            seenCandidates.add(entry.candidateTaskId)
+            uniqueCandidateIds.push(entry.candidateTaskId)
+
             if (!allowed.has(entry.candidateTaskId)) {
               return yield* new ApplicationError(
                 'step_refused',
@@ -142,6 +154,22 @@ export const suggestRelationsStore = (
               return yield* new ApplicationError(
                 'invalid_relation_suggestion',
                 'A Task cannot be suggested as a duplicate of itself.'
+              )
+            }
+          }
+
+          const workspaceCandidates = yield* tx
+            .select({ id: tasks.id })
+            .from(tasks)
+            .where(and(inArray(tasks.id, uniqueCandidateIds), eq(tasks.workspaceId, run.workspaceId)))
+
+          const knownInWorkspace = new Set(workspaceCandidates.map(row => row.id))
+
+          for (const candidateId of uniqueCandidateIds) {
+            if (!knownInWorkspace.has(candidateId)) {
+              return yield* new ApplicationError(
+                'step_refused',
+                `Candidate Task "${candidateId}" was not found in this Workspace`
               )
             }
           }

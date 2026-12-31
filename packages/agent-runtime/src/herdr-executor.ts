@@ -4,13 +4,14 @@ import {
   kitmanHostsWithPorts,
   openNetworkRunnerHosts,
   runnerAgentSandboxPolicy,
+  toollessNetworkAllowlist,
   type AgentSandboxPolicy,
   type AgentStepWorkUnit,
   type RunnerExecutionBackend,
   type RunnerStepAttempt,
   type WorkUnitHeartbeatResult
 } from '@kitman/core'
-import { PrivateNetworkHost } from '@kitman/core/network-host'
+import { NetworkHost, PrivateNetworkHost } from '@kitman/core/network-host'
 import * as Schema from 'effect/Schema'
 import { repositoryClone } from './agent-step-executor'
 import { harnessAdapter, harnessNetworkHosts } from './harness-adapters'
@@ -57,6 +58,8 @@ export const runnerStateSandboxPolicy = (
 export const blockedHostNames = (work: { readonly blockedHosts?: readonly { readonly host: string }[] }) =>
   (work.blockedHosts ?? []).map(blocked => blocked.host)
 
+const isNetworkHost = Schema.is(NetworkHost)
+
 const isPrivateHost = Schema.is(PrivateNetworkHost)
 
 /** What the Step may reach in `backend`. An Environment opens no network, whatever its Agent asks for. */
@@ -78,6 +81,18 @@ const agentStepNetwork = (
     backend === 'vm' && work.wayIn === 'subscription' && adapter?.subscription?.vmHosts !== undefined
       ? adapter.subscription.vmHosts
       : harnessNetworkHosts(adapter)
+
+  if (work.brief.toolless === true) {
+    const network = toollessNetworkAllowlist({ apiUrl, storageOrigin: work.storageOrigin, providerHosts, blocked })
+
+    if (backend === 'vm')
+      return {
+        network: { hosts: network === 'open' ? [] : network.hosts.filter(isNetworkHost) },
+        privateHosts: kitmanHostsWithPorts(reached).filter(isPrivateHost)
+      }
+
+    return { network }
+  }
 
   if (backend === 'vm')
     return {
@@ -118,7 +133,9 @@ export const agentStepSandboxPolicy = (
   const blockedHosts = blockedHostNames(work)
 
   const packageCache =
-    runner.packageCache === undefined ? undefined : workspacePackageCache(runner.packageCache, work.workspaceId)
+    work.brief.toolless === true || runner.packageCache === undefined
+      ? undefined
+      : workspacePackageCache(runner.packageCache, work.workspaceId)
 
   const base = runnerStateSandboxPolicy(runner, [
     ...(work.checkout === 'none' || work.repoBinding === undefined

@@ -9,6 +9,7 @@ import {
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { WhenClause } from '@kitman/core/kit-declarations'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
@@ -39,6 +40,7 @@ import {
 import { TeamKey, UserId, WorkflowStateId, type Actor } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { SuggestRelationsStep } from '@kitman-sh/sdk/loop'
+import dedupe from '../../../../kits/software-engineering/src/dedupe'
 import { and, asc, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -75,6 +77,11 @@ const encodeSimilarJson = (page: SimilarResultType) =>
 
 const encodeSuggestResultJson = (res: SuggestRelationsResult) =>
   Schema.encodeEffect(Schema.toCodecJson(SuggestRelationsResult))(res)
+
+const encodeWhenJson = (clauses: NonNullable<typeof dedupe.when>) =>
+  Schema.decodeEffect(Schema.Array(WhenClause))(clauses).pipe(
+    Effect.flatMap(Schema.encodeEffect(Schema.toCodecJson(Schema.Array(WhenClause))))
+  )
 
 const recordJournal = (
   db: KitmanDb['Service'],
@@ -465,6 +472,15 @@ contract('KIT-886 suggestRelations host step and triage events on real Postgres'
                     link: '/memories/x',
                     matchedBy: 'lexical',
                     rank: 6
+                  },
+                  {
+                    kind: 'task',
+                    id: fx.foreignTask.id,
+                    title: fx.foreignTask.title,
+                    owner: { kind: 'team', teamId: fx.teamId },
+                    link: `/work/tasks/${fx.foreignTask.key}`,
+                    matchedBy: 'lexical',
+                    rank: 7
                   }
                 ]
               })
@@ -562,11 +578,36 @@ contract('KIT-886 suggestRelations host step and triage events on real Postgres'
               })
             )
 
+            const refusedForeignCandidate = yield* Effect.flip(
+              fx.store.suggestRelations(caller.lease, {
+                step: 'bad-foreign-candidate',
+                input: {
+                  taskId: fx.seedTask.id,
+                  suggestions: [{ candidateTaskId: fx.foreignTask.id, verdict: 'related', reason: 'Foreign candidate' }]
+                }
+              })
+            )
+
+            const refusedDuplicateCandidate = yield* Effect.flip(
+              fx.store.suggestRelations(caller.lease, {
+                step: 'bad-duplicate-candidate',
+                input: {
+                  taskId: fx.seedTask.id,
+                  suggestions: [
+                    { candidateTaskId: fx.candDup.id, verdict: 'duplicate_of', reason: 'First' },
+                    { candidateTaskId: fx.candDup.id, verdict: 'related', reason: 'Duplicate' }
+                  ]
+                }
+              })
+            )
+
             expect(refusedFabricated).toMatchObject({ code: 'step_refused' })
             expect(refusedOtherRun).toMatchObject({ code: 'step_refused' })
             expect(refusedMemory).toMatchObject({ code: 'step_refused' })
             expect(refusedSelf).toMatchObject({ code: 'invalid_relation_suggestion' })
             expect(refusedForeign).toMatchObject({ code: 'step_refused' })
+            expect(refusedForeignCandidate).toMatchObject({ code: 'step_refused' })
+            expect(refusedDuplicateCandidate).toMatchObject({ code: 'step_refused' })
 
             // Atomicity: the valid candDup in refusedFabricated was rolled back.
             const afterRefusals = yield* fx.db
@@ -769,25 +810,7 @@ contract('KIT-886 suggestRelations host step and triage events on real Postgres'
                   properties: { taskId: { type: 'string' }, teamId: { type: 'string' } },
                   required: ['taskId']
                 },
-                when: [
-                  {
-                    name: 'created-in-triage',
-                    event: 'task.created',
-                    filter: { stateCategory: 'triage' },
-                    input: { taskId: 'taskId', teamId: 'teamId' },
-                    optIn: true
-                  },
-                  {
-                    name: 'moved-to-triage',
-                    event: 'task.state_changed',
-                    filter: {
-                      stateCategory: 'triage',
-                      previousCategory: ['backlog', 'unstarted', 'started', 'completed', 'canceled', 'duplicate']
-                    },
-                    input: { taskId: 'taskId', teamId: 'teamId' },
-                    optIn: true
-                  }
-                ]
+                when: yield* encodeWhenJson(dedupe.when ?? [])
               },
               bundle: 'dedupe-trigger-test'
             })
@@ -856,7 +879,33 @@ contract('KIT-886 suggestRelations host step and triage events on real Postgres'
               actor: fx.adaActor
             })
 
-            // 4) Task created outside Triage starts NO Run.
+            // 4) Triage -> Triage state change starts NO Run.
+            const [otherTriageState] = yield* fx.db
+              .insert(workflowStates)
+              .values({
+                id: createId(),
+                teamId: fx.teamId,
+                name: 'Triage Review',
+                category: 'triage',
+                position: 99,
+                color: '#888888',
+                createdAt: now,
+                updatedAt: now
+              })
+              .returning({ id: workflowStates.id })
+
+            if (otherTriageState === undefined) {
+              return yield* Effect.die('Expected inserted second triage workflow state')
+            }
+
+            yield* fx.taskCommands.changeState({
+              workspaceId: fx.workspaceId,
+              taskId: fx.candDup.id,
+              stateId: WorkflowStateId.make(otherTriageState.id),
+              actor: fx.adaActor
+            })
+
+            // 5) Task created outside Triage starts NO Run.
             yield* fx.taskCommands.create({
               workspaceId: fx.workspaceId,
               teamId: fx.teamId,

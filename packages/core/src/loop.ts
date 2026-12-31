@@ -2143,6 +2143,8 @@ export const ProgramAgent = Schema.Struct({
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** Its Steps have no web search. */
   webSearch: Schema.optionalKey(PolicyValue),
+  /** Runs its Steps with no tools other than Kitman's, no write access to the package cache, and Kitman + provider hosts only. */
+  toolless: Schema.optionalKey(Schema.Boolean),
   /** The layer each resolved field came from. */
   fieldLayers: Schema.optionalKey(
     Schema.Struct({
@@ -2155,7 +2157,8 @@ export const ProgramAgent = Schema.Struct({
       skills: Schema.optionalKey(Schema.Literals(LoopLayers)),
       network: Schema.optionalKey(Schema.Literals(LoopLayers)),
       sandbox: Schema.optionalKey(Schema.Literals(LoopLayers)),
-      webSearch: Schema.optionalKey(Schema.Literals(LoopLayers))
+      webSearch: Schema.optionalKey(Schema.Literals(LoopLayers)),
+      toolless: Schema.optionalKey(Schema.Literals(LoopLayers))
     })
   ),
   /** Agent Rules that matched and applied to this resolved Agent. */
@@ -2209,7 +2212,8 @@ export const ResolvedProgramAgentSources = Schema.Struct({
   skills: Schema.optionalKey(AgentFieldSource),
   network: Schema.optionalKey(AgentFieldSource),
   sandbox: Schema.optionalKey(AgentFieldSource),
-  webSearch: Schema.optionalKey(AgentFieldSource)
+  webSearch: Schema.optionalKey(AgentFieldSource),
+  toolless: Schema.optionalKey(AgentFieldSource)
 })
 
 export type ResolvedProgramAgentSources = (typeof ResolvedProgramAgentSources)['Type']

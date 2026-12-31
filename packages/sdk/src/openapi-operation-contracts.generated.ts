@@ -73293,6 +73293,9 @@ false
 "blocked"
 ]
 },
+"toolless": {
+"type": "boolean"
+},
 "fieldLayers": {
 "type": "object",
 "properties": {
@@ -73360,6 +73363,13 @@ false
 ]
 },
 "webSearch": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"toolless": {
 "type": "string",
 "enum": [
 "team",
@@ -117514,6 +117524,9 @@ null
 "blocked"
 ]
 },
+"toolless": {
+"type": "boolean"
+},
 "fieldLayers": {
 "type": "object",
 "properties": {
@@ -117581,6 +117594,13 @@ null
 ]
 },
 "webSearch": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"toolless": {
 "type": "string",
 "enum": [
 "team",
@@ -119052,6 +119072,151 @@ null
 ]
 },
 "webSearch": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"layer"
+]
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"required": [
+"kind",
+"layer"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string"
+},
+"ruleRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ruleOwner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"name",
+"profileId",
+"revision",
+"owner",
+"ruleId",
+"ruleRevision",
+"ruleOwner"
+],
+"additionalProperties": false
+}
+]
+},
+"toolless": {
 "anyOf": [
 {
 "type": "object",

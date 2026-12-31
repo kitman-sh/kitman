@@ -6,6 +6,7 @@ import {
   launchChoices,
   mergeAgentInstructions,
   resolveAgent,
+  resolveAgentWithProvenance,
   resolveLayered,
   type AgentListing,
   type LayerListings
@@ -179,6 +180,46 @@ describe('resolveAgent', () => {
     expect(resolved({}, { webSearch: 'blocked' })).toBe('blocked')
     expect(resolved({ webSearch: 'blocked' }, {})).toBe('blocked')
     expect(resolved({}, {})).toBeUndefined()
+  })
+
+  it('inherits toolless, drops it when a child adds non-empty tools without setting toolless, and lets explicit toolless: false override it', () => {
+    const workspace: readonly AgentListing[] = [{ id: 'judge', harness: 'claude', toolless: true }]
+
+    const inherited = resolveAgentWithProvenance(
+      'judge',
+      agents({ team: [{ id: 'judge', extends: 'judge', effort: 'high' }], workspace })
+    )
+
+    expect(inherited?.agent.toolless).toBe(true)
+    expect(inherited?.fieldLayers.toolless).toBe('workspace')
+    expect(inherited?.fieldOrigins.toolless).toMatchObject({ id: 'judge', layer: 'workspace' })
+
+    const keptOnEmptyTools = resolveAgentWithProvenance(
+      'judge',
+      agents({ team: [{ id: 'judge', extends: 'judge', tools: [] }], workspace })
+    )
+
+    expect(keptOnEmptyTools?.agent.toolless).toBe(true)
+    expect(keptOnEmptyTools?.fieldLayers.toolless).toBe('workspace')
+
+    const dropped = resolveAgentWithProvenance(
+      'judge',
+      agents({ team: [{ id: 'judge', extends: 'judge', tools: ['web'] }], workspace })
+    )
+
+    expect(dropped?.agent.toolless).toBeUndefined()
+    expect(dropped?.agent.tools).toEqual(['web'])
+    expect(dropped?.fieldLayers.toolless).toBeUndefined()
+    expect(dropped?.fieldOrigins.toolless).toBeUndefined()
+
+    const explicitFalse = resolveAgentWithProvenance(
+      'judge',
+      agents({ team: [{ id: 'judge', extends: 'judge', toolless: false }], workspace })
+    )
+
+    expect(explicitFalse?.agent.toolless).toBe(false)
+    expect(explicitFalse?.fieldLayers.toolless).toBe('team')
+    expect(explicitFalse?.fieldOrigins.toolless).toMatchObject({ id: 'judge', layer: 'team' })
   })
 
   describe('instructions merge by section heading', () => {
