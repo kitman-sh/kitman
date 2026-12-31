@@ -189,6 +189,25 @@ printf %s "$TOKEN" | kitman secret set NPM_TOKEN --deploy-target npm --repositor
 
 Each `run`, `loop`, `agent`, `verify`, `secret`, `registry`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
 
+## Find related work
+
+Search your Workspace or one Team for related items by Task key, source reference, or free text:
+
+```sh
+kitman similar KIT-42
+kitman similar decision:dec-1 --kinds task,decision --limit 10
+kitman similar --text "runner sandbox timeout" --team platform
+```
+
+The command calls the Kitman API and accepts these kinds: `task`, `memory`, `decision`, `run_output`, and `review_finding`. A Task key resolves through your active Workspace's Task lookup before the search runs.
+
+- Pass `--kinds` with a comma-separated list to restrict the returned kinds.
+- Pass `--team` to scope the search to one Team instead of the whole Workspace.
+- Pass `--limit` with an integer from `1` to `50` to set the page size.
+- Pass `--json` to print the API response directly.
+
+Each result prints its rank, kind, Task key or id, title, Owner, and link. When the API falls back to text matching only, the output starts with a `found by words only` header and the fallback reason.
+
 ## Search the docs
 
 Kitman's guides and the SDK's types for Kits, Agents and Loops ship with the CLI, so a search matches the version you run and works offline:

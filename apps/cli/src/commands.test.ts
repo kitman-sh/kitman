@@ -9,6 +9,8 @@ import {
   runnerSettingChanges,
   type RunnerSettingName,
   RunnerSettingsUpdate,
+  SimilarInput,
+  SimilarKinds,
   WorkspaceEmbedderUsage
 } from '@kitman/core'
 import * as Duration from 'effect/Duration'
@@ -30,6 +32,7 @@ import {
   RunnerKvmDevice,
   TuiLauncher
 } from './commands'
+import { generatedOpenApiSchemas } from '@kitman-sh/sdk'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Exit from 'effect/Exit'
@@ -6870,4 +6873,236 @@ describe('deferredStalledVerification', () => {
       }
     })
   })
+})
+
+describe('kitman similar', () => {
+  const apiUrl = 'https://api.kitman.test'
+
+  const loggedIn = Effect.gen(function* () {
+    yield* writeAuthStore({ sessions: { [apiUrl]: { accessToken: 'token' } } })
+    yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'ws-1' })
+  })
+
+  it.effect('prints ranked references, lexical_only header with its reason, and --json output', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const calls: Array<{ readonly route: string; readonly body?: unknown }> = []
+
+        const hybridPayload = {
+          mode: 'hybrid',
+          items: [
+            {
+              kind: 'decision',
+              id: 'dec-1',
+              title: 'Use RRF at k = 60',
+              owner: { kind: 'workspace' },
+              link: '/knowledge?tab=decisions#decision-dec-1',
+              matchedBy: 'vector',
+              rank: 2
+            },
+            {
+              kind: 'task',
+              id: 'task-uuid-42',
+              title: 'Retry failed sandbox boots',
+              owner: { kind: 'team', teamId: 'team-plat' },
+              link: '/work/tasks/KIT-42',
+              matchedBy: 'both',
+              rank: 1
+            }
+          ],
+          pageInfo: { limit: 10, hasNextPage: false }
+        }
+
+        const lexicalPayload = {
+          mode: 'lexical_only',
+          lexicalReason: 'no_runner',
+          items: [
+            {
+              kind: 'memory',
+              id: 'mem-7',
+              title: 'Prefer bounded timeouts on Runner RPCs',
+              owner: { kind: 'team', teamId: 'team-plat' },
+              link: '/knowledge?tab=memory#memory-mem-7',
+              matchedBy: 'lexical',
+              rank: 1
+            }
+          ],
+          pageInfo: { limit: 5, hasNextPage: false }
+        }
+
+        const fetch = fakeFetch((url, init) => {
+          const parsed = new URL(url)
+          const route = `${init?.method ?? 'GET'} ${parsed.pathname}`
+          const body = RuntimeType.isString(init?.body) ? decodeJsonStringSync(init.body) : undefined
+          calls.push({ route, ...(body === undefined ? undefined : { body }) })
+
+          if (route === 'GET /v1/workspaces/ws-1/teams') {
+            return Response.json({ items: [{ id: 'team-plat', key: 'PLAT', name: 'Platform' }] })
+          }
+
+          if (route === 'POST /v1/workspaces/ws-1/similar') {
+            const payload = Schema.decodeUnknownOption(SimilarInput)(body)
+
+            return Response.json(Option.isSome(payload) && 'text' in payload.value.to ? lexicalPayload : hybridPayload)
+          }
+
+          return Response.json({ error: { message: `Unexpected ${route}` } }, { status: 404 })
+        })
+
+        yield* runEffect(['similar', 'decision:dec-9', '--kinds', 'task,decision', '--limit', '10']).pipe(
+          withFetch(fetch)
+        )
+        const hybridOutput = yield* logged
+        const lines = hybridOutput.split('\n')
+
+        expect(lines[0]).toBe('1. [task] KIT-42  Retry failed sandbox boots')
+        expect(lines[1]).toBe('   owner: team:team-plat   link: /work/tasks/KIT-42')
+        expect(lines[2]).toBe('2. [decision] dec-1  Use RRF at k = 60')
+        expect(lines[3]).toBe('   owner: workspace   link: /knowledge?tab=decisions#decision-dec-1')
+        expect(hybridOutput).not.toContain('found by words only')
+
+        yield* runEffect([
+          'similar',
+          '--text',
+          'runner rpc timeout',
+          '--team',
+          'PLAT',
+          '--kinds',
+          'memory',
+          '--limit',
+          '5'
+        ]).pipe(withFetch(fetch))
+        const lexicalOutput = (yield* logged).slice(hybridOutput.length).trim()
+
+        expect(lexicalOutput).toContain('found by words only')
+        expect(lexicalOutput).toContain('no_runner')
+        expect(lexicalOutput).toContain('1. [memory] mem-7  Prefer bounded timeouts on Runner RPCs')
+        expect(lexicalOutput).toContain('owner: team:PLAT   link: /knowledge?tab=memory#memory-mem-7')
+
+        yield* runEffect(['similar', '--text', 'runner rpc timeout', '--team', 'PLAT', '--limit', '5', '--json']).pipe(
+          withFetch(fetch)
+        )
+        const jsonOutput = (yield* logged).slice(hybridOutput.length + lexicalOutput.length + 2).trim()
+
+        expect(decodeJsonStringSync(jsonOutput)).toEqual(lexicalPayload)
+
+        expect(calls).toEqual([
+          {
+            route: 'POST /v1/workspaces/ws-1/similar',
+            body: {
+              scope: 'workspace',
+              to: { kind: 'decision', id: 'dec-9' },
+              kinds: ['task', 'decision'],
+              limit: 10
+            }
+          },
+          { route: 'GET /v1/workspaces/ws-1/teams' },
+          {
+            route: 'POST /v1/workspaces/ws-1/similar',
+            body: {
+              scope: { teamId: 'team-plat' },
+              to: { text: 'runner rpc timeout' },
+              kinds: ['memory'],
+              limit: 5
+            }
+          },
+          { route: 'GET /v1/workspaces/ws-1/teams' },
+          {
+            route: 'POST /v1/workspaces/ws-1/similar',
+            body: {
+              scope: { teamId: 'team-plat' },
+              to: { text: 'runner rpc timeout' },
+              kinds: [...SimilarKinds],
+              limit: 5
+            }
+          }
+        ])
+      })
+    )
+  )
+
+  it.effect('resolves a Task key via scoped lookup and fails without calling similar() for an unknown key', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const calls: Array<{ readonly route: string; readonly body?: unknown }> = []
+
+        const fetch = fakeFetch((url, init) => {
+          const parsed = new URL(url)
+          const route = `${init?.method ?? 'GET'} ${parsed.pathname}`
+          const body = RuntimeType.isString(init?.body) ? decodeJsonStringSync(init.body) : undefined
+          calls.push({ route, ...(body === undefined ? undefined : { body }) })
+
+          if (route === 'GET /v1/workspaces/ws-1/tasks/KIT-42') {
+            return Response.json({ id: 'task-uuid-42', key: 'KIT-42', workspaceId: 'ws-1', teamId: 'team-plat' })
+          }
+
+          if (route === 'GET /v1/workspaces/ws-1/tasks/NOPE-99') {
+            return Response.json({ error: { message: 'Task not found' } }, { status: 404 })
+          }
+
+          if (route === 'POST /v1/workspaces/ws-1/similar') {
+            return Response.json({
+              mode: 'hybrid',
+              items: [],
+              pageInfo: { limit: 24, hasNextPage: false }
+            })
+          }
+
+          return Response.json({ error: { message: `Unexpected ${route}` } }, { status: 404 })
+        })
+
+        yield* runEffect(['similar', 'kit-42']).pipe(withFetch(fetch))
+        expect(yield* logged).toContain('No similar items found.')
+
+        const exit = yield* Effect.exit(runEffect(['similar', 'NOPE-99']).pipe(withFetch(fetch)))
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(exit.toString()).toContain('Task not found')
+
+        expect(calls).toEqual([
+          { route: 'GET /v1/workspaces/ws-1/tasks/KIT-42' },
+          {
+            route: 'POST /v1/workspaces/ws-1/similar',
+            body: {
+              scope: 'workspace',
+              to: { kind: 'task', id: 'task-uuid-42' },
+              kinds: [...SimilarKinds]
+            }
+          },
+          { route: 'GET /v1/workspaces/ws-1/tasks/NOPE-99' }
+        ])
+      })
+    )
+  )
+
+  it.effect('lists exactly the SDK served kinds in --help', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* runEffect(['similar', '--help'])
+        const help = yield* logged
+
+        const FindSimilarKindsContract = Schema.Struct({
+          properties: Schema.Struct({
+            input: Schema.Struct({
+              properties: Schema.Struct({
+                kinds: Schema.Struct({
+                  items: Schema.Struct({
+                    enum: Schema.Array(Schema.String)
+                  })
+                })
+              })
+            })
+          })
+        })
+
+        const expectedKinds = (yield* Schema.decodeUnknownEffect(FindSimilarKindsContract)(
+          generatedOpenApiSchemas['findSimilar.input']
+        )).properties.input.properties.kinds.items.enum
+
+        const listed = /\(kinds: ([^)]+)\)/.exec(help)?.[1]?.split(', ')
+        expect(listed).toEqual(expectedKinds)
+      })
+    )
+  )
 })
