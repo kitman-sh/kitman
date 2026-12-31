@@ -2,7 +2,7 @@ import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type * as RuntimeType from '@kitman/core/runtime-type'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
-import type { MarketplaceItem } from '@kitman/core'
+import type { MarketplaceItem, SimilarResult } from '@kitman/core'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
@@ -32,15 +32,16 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** The API: reads answer with `read`, and every write fails as a request the browser blocked does. */
+/** The API: reads (including `POST .../similar`) answer with `read`, and every write fails as a request the browser blocked does. */
 const blockedWrites = (read: (path: string) => RuntimeType.JsonObject | Promise<Response> | undefined) => {
   const writes: string[] = []
 
   const fetchFake = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input)
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
+    const isSimilarRead = method === 'POST' && url.pathname.endsWith('/similar')
 
-    if (method !== 'GET') {
+    if (method !== 'GET' && !isSimilarRead) {
       writes.push(`${method} ${url.pathname}`)
 
       return Promise.reject(new TypeError('Failed to fetch'))
@@ -50,8 +51,12 @@ const blockedWrites = (read: (path: string) => RuntimeType.JsonObject | Promise<
 
     if (answer instanceof Promise) return answer
 
+    const fallback: RuntimeType.JsonObject = isSimilarRead
+      ? ({ items: [], mode: 'hybrid', pageInfo: { limit: 24, hasNextPage: false } } satisfies SimilarResult)
+      : { items: [], files: [] }
+
     return Promise.resolve(
-      new Response(encodeJsonStringSync(answer ?? { items: [], files: [] }), {
+      new Response(encodeJsonStringSync(answer ?? fallback), {
         headers: { 'content-type': 'application/json' }
       })
     )
