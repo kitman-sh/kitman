@@ -83,6 +83,13 @@ export const embedderIndexName = (embedderId: string): string => {
   return slug.length > 0 ? `${IndexPrefix}${slug}_${hash}` : `${IndexPrefix}${hash}`
 }
 
+/** Pattern matching identifiers produced by `embedderIndexName(embedderId)`, including a slug truncated at `_`. */
+export const embedderIndexNamePattern = /^context_embeddings_hnsw_(?:[a-z0-9][a-z0-9_]{0,21}_)?[a-f0-9]{16}$/u
+
+/** Returns true only for identifiers matching `embedderIndexName`'s exact format and 63-byte PostgreSQL limit. */
+export const isEmbedderIndexName = (indexName: string): boolean =>
+  indexName.length <= MaxPgIdentifierLength && embedderIndexNamePattern.test(indexName)
+
 export interface EnsureEmbedderIndexResult {
   readonly indexName: string
   readonly status: 'existing' | 'created' | 'rebuilt'
@@ -91,6 +98,10 @@ export interface EnsureEmbedderIndexResult {
 export interface DropEmbedderIndexResult {
   readonly indexName: string
   readonly dropped: boolean
+}
+
+export interface ReconcileEmbedderIndexesResult {
+  readonly dropped: readonly string[]
 }
 
 export interface EmbedderIndexValue {
@@ -108,6 +119,12 @@ export interface EmbedderIndexValue {
    * Must be called outside a transaction block.
    */
   readonly drop: (input: { readonly embedderId: string }) => Effect.Effect<DropEmbedderIndexResult, Error>
+  /**
+   * Drops every per-Embedder HNSW index on `context_embeddings` whose Embedder row no longer exists.
+   * Strictly validates index names against `isEmbedderIndexName` so non-Embedder indexes are never touched.
+   * Must be called outside a transaction block.
+   */
+  readonly reconcileOrphaned: Effect.Effect<ReconcileEmbedderIndexesResult, Error>
 }
 
 export class EmbedderIndex extends Context.Service<EmbedderIndex, EmbedderIndexValue>()('EmbedderIndex') {}
@@ -205,7 +222,65 @@ export const makeEmbedderIndex = (client: SqlClient.SqlClient): EmbedderIndexVal
             return { indexName, dropped: true }
           })
         )
+      }),
+    reconcileOrphaned: Effect.scoped(
+      Effect.gen(function* () {
+        const conn = yield* client.reserve
+
+        // Read candidate indexes before live Embedder ids: any Embedder inserted after the index read is absent
+        // from the candidate list, while any Embedder whose index was already present is visible in the id read.
+        const candidateRows = yield* conn.execute(
+          `SELECT c.relname AS index_name
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           JOIN pg_index i ON i.indexrelid = c.oid
+           JOIN pg_am am ON am.oid = c.relam
+           WHERE n.nspname = current_schema()
+             AND i.indrelid = to_regclass(format('%I.context_embeddings', current_schema()))
+             AND am.amname = 'hnsw'
+             AND c.relname LIKE $1 ESCAPE '\\'
+           ORDER BY c.relname`,
+          [`${IndexPrefix.replaceAll('_', '\\_')}%`],
+          undefined
+        )
+
+        const candidateNames = candidateRows.flatMap(row =>
+          Predicate.isObject(row) &&
+          Predicate.hasProperty(row, 'index_name') &&
+          Predicate.isString(row.index_name) &&
+          isEmbedderIndexName(row.index_name)
+            ? [row.index_name]
+            : []
+        )
+
+        if (candidateNames.length === 0) return { dropped: [] }
+
+        const liveRows = yield* conn.execute('SELECT id FROM embedders', [], undefined)
+
+        const liveIndexNames = new Set(
+          liveRows.flatMap(row =>
+            Predicate.isObject(row) && Predicate.hasProperty(row, 'id') && Predicate.isString(row.id)
+              ? [embedderIndexName(row.id)]
+              : []
+          )
+        )
+
+        const orphaned = candidateNames.filter(name => !liveIndexNames.has(name))
+        const dropped: string[] = []
+
+        for (const indexName of orphaned) {
+          if (!isEmbedderIndexName(indexName)) continue
+          yield* conn.executeUnprepared(
+            `DROP INDEX CONCURRENTLY IF EXISTS ${quoteSqlIdentifier(indexName)}`,
+            [],
+            undefined
+          )
+          dropped.push(indexName)
+        }
+
+        return { dropped }
       })
+    )
   })
 
 export const EmbedderIndexLive = Layer.effect(EmbedderIndex, Effect.map(SqlClient.SqlClient, makeEmbedderIndex))

@@ -3981,7 +3981,8 @@ export const contextEmbeddings = pgTable(
       table.sourceId,
       table.sliceId
     ),
-    index('context_embeddings_workspace_source_idx').on(table.workspaceId, table.sourceType, table.sourceId)
+    index('context_embeddings_workspace_source_idx').on(table.workspaceId, table.sourceType, table.sourceId),
+    index('context_embeddings_parent_idx').on(table.parentType, table.parentId)
   ]
 )
 
@@ -4013,6 +4014,7 @@ export const embeddingSources = pgTable(
   table => [
     primaryKey({ columns: [table.embedderId, table.sourceType, table.sourceId] }),
     index('embedding_sources_workspace_source_idx').on(table.workspaceId, table.sourceType, table.sourceId),
+    index('embedding_sources_parent_idx').on(table.parentType, table.parentId),
     index('embedding_sources_embedder_status_idx').on(table.embedderId, table.status, table.enqueuedAt),
     index('embedding_sources_lease_work_unit_idx')
       .on(table.leaseWorkUnitId)

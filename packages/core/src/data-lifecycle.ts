@@ -186,7 +186,8 @@ const DataLifecycleOmission = Schema.Struct({
     Schema.Literal('retention'),
     Schema.Literal('legal_hold'),
     Schema.Literal('raw_local'),
-    Schema.Literal('provider_owned')
+    Schema.Literal('provider_owned'),
+    Schema.Literal('derived')
   ])
 })
 

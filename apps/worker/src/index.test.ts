@@ -1,5 +1,6 @@
 import { Telemetry } from '@kitman/core'
 import {
+  EmbedderIndex,
   HeldEvents,
   KitmanDb,
   KitStore,
@@ -29,6 +30,7 @@ import {
   fireProgramClocks,
   pruneLiveEventsPass,
   reapStaleRunnerReplicasPass,
+  reconcileEmbedderIndexes,
   recordWorkerStartup,
   runScheduleHostTick,
   runWorker,
@@ -147,6 +149,7 @@ describe('worker readiness', () => {
       })
 
       const services = Layer.mergeAll(
+        Layer.succeed(EmbedderIndex)(unusedEmbedderIndex),
         Layer.effect(ScheduleHost, Deferred.await(servicesStarted).pipe(Effect.as(host))),
         Layer.succeed(KitStore)(kitStore),
         Layer.succeed(PickupRetry)({ retry: Deferred.succeed(retried, undefined).pipe(Effect.asVoid) }),
@@ -203,6 +206,7 @@ describe('worker shutdown', () => {
       const clockRunning = yield* Deferred.make<void>()
 
       const services = Layer.mergeAll(
+        Layer.succeed(EmbedderIndex)(unusedEmbedderIndex),
         Layer.succeed(ScheduleHost)(
           ScheduleHost.of({ tick: () => Effect.succeed({ checked: 0, admitted: 0 }), test: notUsed })
         ),
@@ -321,6 +325,26 @@ describe('worker maintenance sweeps', () => {
       expect(updates).toEqual([expect.objectContaining({ status: 'stopped', drainState: 'drained' })])
     })
   )
+
+  it.effect('reconciles orphaned Embedder indexes and survives a failed pass', () =>
+    Effect.gen(function* () {
+      let calls = 0
+
+      const index = EmbedderIndex.of({
+        ensure: notUsed,
+        drop: notUsed,
+        reconcileOrphaned: Effect.suspend(() =>
+          ++calls === 1
+            ? Effect.fail(new ScheduleHostTestFailure({ message: 'temporary outage' }))
+            : Effect.succeed({ dropped: ['context_embeddings_hnsw_old_0123456789abcdef'] })
+        )
+      })
+
+      yield* reconcileEmbedderIndexes.pipe(Effect.provideService(EmbedderIndex, index))
+      yield* reconcileEmbedderIndexes.pipe(Effect.provideService(EmbedderIndex, index))
+      expect(calls).toBe(2)
+    })
+  )
 })
 
 class ScheduleHostTestFailure extends Data.TaggedError('ScheduleHostTestFailure')<{ readonly message: string }> {}
@@ -345,6 +369,12 @@ const stillTasks = Layer.mergeAll(
 
 // SAFETY: a test double; the Transcript sweep's failure on it is logged, and nothing else here reads it.
 const unusedDb = Layer.succeed(KitmanDb)({} as never)
+
+const unusedEmbedderIndex = EmbedderIndex.of({
+  ensure: notUsed,
+  drop: notUsed,
+  reconcileOrphaned: Effect.succeed({ dropped: [] })
+})
 
 const kitStore: KitStoreValue = {
   uploadBundle: notUsed,
