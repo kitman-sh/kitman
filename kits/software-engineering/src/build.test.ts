@@ -7438,4 +7438,52 @@ describe('Loop round numbering in Build (KIT-815)', () => {
         })
       })
     ))
+
+  it('does not collide with round 2 when Build re-judges after SameEvidence at iteration 2', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const kept = { criterion: 'Keeps the totals', status: 'met' as const, detail: 'tested' }
+        const added = { criterion: 'Shows the currency', status: 'met' as const, detail: 'tested' }
+        const both = { acceptanceCriteria: [kept.criterion, added.criterion] }
+        const firstOnly = { acceptanceCriteria: [kept.criterion] }
+        const { activities } = host()
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { taskId: 'task-1', outcome: 'feature', land: false, maxRounds: 2 },
+          outputs: {
+            ...synced,
+            'implemented/implement': { ...implemented, criteria: [kept] },
+            'rallied/fixed/fix': fixed(),
+            'reanswered/reanswer': { criteria: [kept, added] },
+            'rallied#2/reviewed/sync': upToDate
+          },
+          hostSteps: {
+            'criteria:start': firstOnly,
+            'rallied/reviewed/criteria': firstOnly,
+            'currentCriteria/read': both,
+            'rallied#2/reviewed/criteria': both,
+            'currentCriteria#2/read': both
+          },
+          verifications: {
+            'rallied/reviewed/verify': { ...verified('r1', [check('test', 'failed')]), tree: 'tree' },
+            'rallied/reviewed#2/verify': { ...verified('r2', [check('test', 'failed')]), tree: 'tree' },
+            'rallied#2/reviewed/verify': passing('r2')
+          },
+          children: {
+            'rallied/reviewed/review': review([]),
+            'rallied#2/reviewed/review': review([])
+          },
+          activities
+        })
+
+        expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).toMatchObject({
+          round: 1
+        })
+        expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.round).toBe(2)
+        expect(run.childLaunches.find(child => child.step === 'rallied#2/reviewed/review')?.input).toMatchObject({
+          round: 3
+        })
+      })
+    ))
 })

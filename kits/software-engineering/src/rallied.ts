@@ -111,6 +111,8 @@ const rally = {
   head: VerifyResult,
   /** The last round that reviewed. */
   round: Schema.Int,
+  /** The highest Loop round launched, when a later fix or review ran past `round` (as on `SameEvidence`). */
+  lastRound: Schema.optionalKey(Schema.Int),
   /** That round's findings: open, withdrawn by the reviewers, and disputes that stand. */
   settled: Schema.Struct({
     open: Schema.Array(MergedFinding),
@@ -357,6 +359,9 @@ export const reviewed = step('reviewed', {
   payload: {
     ...given,
     round: Schema.Int,
+    loopRound: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))).annotate({
+      description: 'The Loop round number for the Review; `round` when left out.'
+    }),
     rebuttals: Schema.Array(Rebuttal).annotate({ description: 'For the reviewers to judge.' }),
     known: Schema.optional(Known).annotate({
       description:
@@ -394,12 +399,13 @@ export const reviewed = step('reviewed', {
 
       // The synced commit is pinned, so a target that moves during the round does not move what is reviewed.
       const reviewBase = base ?? synced?.base
+      const reviewRound = payload.loopRound ?? payload.round
 
       if (reviewBase === undefined)
         return yield* new BaseUnpinned({
           message:
             verified === undefined
-              ? `The Runner did not report which commit of ${target ?? 'the default branch'} it merged in round ${payload.round}, so there is no base to review against; update the Runner`
+              ? `The Runner did not report which commit of ${target ?? 'the default branch'} it merged in round ${reviewRound}, so there is no base to review against; update the Runner`
               : 'A head the caller verified is reviewed with no target merged in, so it needs a base to review against'
         })
 
@@ -429,7 +435,7 @@ export const reviewed = step('reviewed', {
           const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
             base: reviewBase,
             head,
-            round: payload.round,
+            round: reviewRound,
             ...(deliveredBy === undefined ? undefined : { deliveredBy }),
             ...(rebuttals.length === 0 ? undefined : { rebuttals }),
             ...(earlier.length === 0 ? undefined : { earlier }),
@@ -694,7 +700,8 @@ export const rallied = step('rallied', {
           extra,
           reproducing,
           conclusion,
-          round: reviewRound,
+          round,
+          loopRound: reviewRound,
           claims: [...claims],
           rebuttals,
           earlier,
@@ -729,6 +736,7 @@ export const rallied = step('rallied', {
           return new FindingsReturned({
             ...last,
             round: round - 1,
+            lastRound: reviewRound,
             head: withoutOutput(head),
             claims,
             conflicts,

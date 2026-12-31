@@ -721,7 +721,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
     if (options.round !== undefined && (!Number.isSafeInteger(options.round) || options.round < 1))
       return yield* new StepFailed({
         step,
-        reason: `Step "${step}" round must be a positive integer; got ${String(options.round)}`
+        reason: `round must be a positive integer; got ${String(options.round)}`
       })
 
     const output = yield* jsonSchemaOf(run.loop, options.answer ?? options.output).pipe(

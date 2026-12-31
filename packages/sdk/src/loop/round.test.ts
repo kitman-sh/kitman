@@ -69,7 +69,7 @@ describe('the Loop round of an agent Step', () => {
           })
 
           expect(run.result).toEqual(
-            Exit.succeed(`Step "plan" failed: Step "plan" round must be a positive integer; got ${String(invalid)}`)
+            Exit.succeed(`Step "plan" failed: round must be a positive integer; got ${String(invalid)}`)
           )
           expect(run.agentLaunches).toEqual([])
         }
