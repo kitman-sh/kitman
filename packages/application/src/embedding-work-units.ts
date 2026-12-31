@@ -249,7 +249,7 @@ const claimQueryUnitIn = (
           sql`${workUnits.payloadJson}->>'purpose' = 'query'`,
           inArray(sql`${workUnits.payloadJson}->>'spaceKey'`, [...input.spaceKeys]),
           inArray(workUnits.workspaceId, [...workspaces]),
-          ne(embedders.state, 'retired'),
+          eq(embedders.state, 'active'),
           embeddingTeamReachWhere(workUnits.workspaceId, workUnits.teamId, input)
         )
       )

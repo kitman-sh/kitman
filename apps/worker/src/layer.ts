@@ -12,6 +12,7 @@ import * as Path from 'effect/Path'
 import * as Redacted from 'effect/Redacted'
 import {
   EmbedderIndexLive,
+  EmbeddingSourceRegistryLive,
   EventServiceLive,
   FeedbackForwarderFromConfig,
   HeldEventsLive,
@@ -27,6 +28,7 @@ import {
   ScheduleDispatcherLive,
   ScheduleHostLive,
   StorageDisposerLive,
+  taskEmbeddingSource,
   TaskEventAdmissionLive,
   MissionEventsLive,
   VisionEventAdmissionLive,
@@ -119,6 +121,7 @@ export const WorkerObjectStorageLive = Layer.effect(
  */
 export const WorkerServicesLive = Layer.mergeAll(
   EmbedderIndexLive.pipe(Layer.provide(PgClientLive)),
+  EmbeddingSourceRegistryLive([taskEmbeddingSource]),
   StorageDisposerLive.pipe(Layer.provide(Layer.merge(WorkerDatabaseLive, WorkerObjectStorageLive))),
   WorkerDatabaseLive,
   KitStoreLive.pipe(Layer.provide(WorkerDatabaseLive)),

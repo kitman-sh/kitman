@@ -1,6 +1,8 @@
 import { Telemetry } from '@kitman/core'
 import {
   EmbedderIndex,
+  EmbeddingSourceRegistry,
+  emptyEmbeddingSourceRegistry,
   HeldEvents,
   KitmanDb,
   KitStore,
@@ -32,6 +34,7 @@ import {
   reapStaleRunnerReplicasPass,
   reconcileEmbedderIndexes,
   recordWorkerStartup,
+  runEmbedderLifecycle,
   runScheduleHostTick,
   runWorker,
   scheduleHostPollIntervalMs,
@@ -150,6 +153,7 @@ describe('worker readiness', () => {
 
       const services = Layer.mergeAll(
         Layer.succeed(EmbedderIndex)(unusedEmbedderIndex),
+        Layer.succeed(EmbeddingSourceRegistry)(emptyEmbeddingSourceRegistry),
         Layer.effect(ScheduleHost, Deferred.await(servicesStarted).pipe(Effect.as(host))),
         Layer.succeed(KitStore)(kitStore),
         Layer.succeed(PickupRetry)({ retry: Deferred.succeed(retried, undefined).pipe(Effect.asVoid) }),
@@ -207,6 +211,7 @@ describe('worker shutdown', () => {
 
       const services = Layer.mergeAll(
         Layer.succeed(EmbedderIndex)(unusedEmbedderIndex),
+        Layer.succeed(EmbeddingSourceRegistry)(emptyEmbeddingSourceRegistry),
         Layer.succeed(ScheduleHost)(
           ScheduleHost.of({ tick: () => Effect.succeed({ checked: 0, admitted: 0 }), test: notUsed })
         ),
@@ -343,6 +348,42 @@ describe('worker maintenance sweeps', () => {
       yield* reconcileEmbedderIndexes.pipe(Effect.provideService(EmbedderIndex, index))
       yield* reconcileEmbedderIndexes.pipe(Effect.provideService(EmbedderIndex, index))
       expect(calls).toBe(2)
+    })
+  )
+
+  it.effect('runs embedder lifecycle pass and survives a failed pass', () =>
+    Effect.gen(function* () {
+      let calls = 0
+
+      const fakeDb = {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              orderBy: () =>
+                Effect.suspend(() =>
+                  ++calls === 1
+                    ? Effect.fail(new ScheduleHostTestFailure({ message: 'temporary outage' }))
+                    : Effect.succeed([])
+                )
+            })
+          })
+        })
+      }
+
+      yield* runEmbedderLifecycle.pipe(
+        // SAFETY: test double; only the select chain exercised by runEmbedderLifecyclePass is provided.
+        Effect.provideService(KitmanDb, fakeDb as never),
+        Effect.provideService(EmbedderIndex, unusedEmbedderIndex),
+        Effect.provideService(EmbeddingSourceRegistry, emptyEmbeddingSourceRegistry)
+      )
+      yield* runEmbedderLifecycle.pipe(
+        // SAFETY: test double; only the select chain exercised by runEmbedderLifecyclePass is provided.
+        Effect.provideService(KitmanDb, fakeDb as never),
+        Effect.provideService(EmbedderIndex, unusedEmbedderIndex),
+        Effect.provideService(EmbeddingSourceRegistry, emptyEmbeddingSourceRegistry)
+      )
+      // First pass fails on the live-embedders query; second pass queries live then retired embedders.
+      expect(calls).toBe(3)
     })
   )
 })

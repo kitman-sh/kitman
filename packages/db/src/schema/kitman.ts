@@ -4057,3 +4057,17 @@ export const embeddingTurns = pgTable(
   },
   table => [index('embedding_turns_last_claimed_at_idx').on(table.lastClaimedAt)]
 )
+
+/** Per-(Embedder, source kind) enumeration cursor and completion marker for backfill and new-kind catch-up. */
+export const embedderKindEnumerations = pgTable(
+  'embedder_kind_enumerations',
+  {
+    embedderId: text('embedder_id')
+      .notNull()
+      .references(() => embedders.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    cursor: text('cursor'),
+    completedAt: timestamp('completed_at')
+  },
+  table => [primaryKey({ columns: [table.embedderId, table.kind] })]
+)

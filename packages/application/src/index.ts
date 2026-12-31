@@ -157,6 +157,8 @@ export * from './owner'
 
 export * from './embedder-index'
 
+export * from './embedder-lifecycle'
+
 export * from './embedding-store'
 
 export * from './embedding-work-units'

@@ -5,9 +5,11 @@ import { liveEvents, runnerReplicas } from '@kitman/db'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import {
   EmbedderIndex,
+  type EmbeddingSourceRegistry,
   FeedbackForwarder,
   type FeedbackFixScope,
   reconcileFeedbackFixes,
+  runEmbedderLifecyclePass,
   runningKitmanVersionConfig,
   KitmanDb,
   KitStore,
@@ -301,6 +303,25 @@ export const reconcileEmbedderIndexes = EmbedderIndex.use(index => index.reconci
   logDefect('embedder_index_reconcile_failed')
 )
 
+/** Backfill enumeration, HNSW index builds, fenced blue/green swaps, and retirement run on this cadence. */
+export const embedderLifecyclePollIntervalMs = 5_000
+
+export const runEmbedderLifecycle = runEmbedderLifecyclePass().pipe(
+  Effect.tap(result =>
+    result.swapped.length > 0 || result.retired.length > 0
+      ? Effect.logInfo('embedder_lifecycle.pass').pipe(
+          Effect.annotateLogs({
+            swapped: result.swapped.length,
+            retired: result.retired.length,
+            enumeratedPages: result.enumeratedPages
+          })
+        )
+      : Effect.void
+  ),
+  Effect.catch(error => Effect.logWarning('embedder_lifecycle_failed', error.message)),
+  logDefect('embedder_lifecycle_failed')
+)
+
 /** A failed delete waits at least 30 seconds before its next attempt, so a minute between passes keeps up. */
 export const storageDisposalIntervalMs = 60_000
 
@@ -378,6 +399,7 @@ export const workerReady = Effect.gen(function* () {
 export function runWorker<Error>(
   services: Layer.Layer<
     | EmbedderIndex
+    | EmbeddingSourceRegistry
     | ScheduleHost
     | HeldEvents
     | ProgramRunStore
@@ -439,6 +461,9 @@ export function runWorker<Error>(
       )
       yield* Effect.forkScoped(
         Effect.forever(Effect.andThen(reconcileEmbedderIndexes, Effect.sleep(embedderIndexReconcileIntervalMs)))
+      )
+      yield* Effect.forkScoped(
+        Effect.forever(Effect.andThen(runEmbedderLifecycle, Effect.sleep(embedderLifecyclePollIntervalMs)))
       )
       yield* Effect.forkScoped(
         Effect.forever(Effect.andThen(followKitReleases, Effect.sleep(kitReleaseFollowIntervalMs)))
