@@ -4522,6 +4522,10 @@ describe('CLI commands', () => {
           Schema.fromJsonString(Schema.Struct({ spaceKey: Schema.NullOr(Schema.String) }))
         )
 
+        const decodeTeamBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(Schema.Struct({ optedOut: Schema.Boolean }))
+        )
+
         const decodeOutput = Schema.decodeUnknownEffect(
           Schema.fromJsonString(Schema.Struct({ selected: Schema.NullOr(Schema.Struct({ spaceKey: Schema.String })) }))
         )
@@ -4544,9 +4548,16 @@ describe('CLI commands', () => {
           const method = init?.method ?? 'GET'
           const rawBody = init?.body
           const parsedBody = RuntimeType.isString(rawBody) ? Option.getOrUndefined(decodeBody(rawBody)) : undefined
+
+          const parsedTeamBody = RuntimeType.isString(rawBody)
+            ? Option.getOrUndefined(decodeTeamBody(rawBody))
+            : undefined
+
+          const recordedBody = parsedBody ?? parsedTeamBody
+
           calls.push({
             route: `${method} ${pathname}`,
-            ...(parsedBody === undefined ? undefined : { body: parsedBody })
+            ...(recordedBody === undefined ? undefined : { body: recordedBody })
           })
 
           if (pathname === '/v1/workspaces/ws-2/embedder') {
@@ -4571,7 +4582,57 @@ describe('CLI commands', () => {
                     }
             }
 
-            return Response.json({ selected, spaces })
+            const selectedSpace =
+              selected === null ? undefined : spaces.find(space => space.spaceKey === selected?.spaceKey)
+
+            return Response.json({
+              selected,
+              spaces,
+              disclosure: {
+                sourceKinds: ['decision', 'memory', 'task'],
+                searchQueriesSent: selected !== null,
+                runners: selectedSpace?.runners ?? [],
+                optOutNote:
+                  "Switching off stops new sends, and text already sent to a route before the switch is outside Kitman's reach."
+              },
+              optedOutPrivateTeams:
+                selected === null ? [] : [{ teamId: 'team-secret', teamName: 'Secret Team', teamKey: 'SEC' }]
+            })
+          }
+
+          if (pathname === '/v1/workspaces/ws-2/teams') {
+            return Response.json({
+              items: [
+                {
+                  id: 'team-secret',
+                  key: 'SEC',
+                  name: 'Secret Team',
+                  visibility: 'private',
+                  memberCount: 1,
+                  isMember: true,
+                  openTaskCount: 0
+                }
+              ]
+            })
+          }
+
+          if (pathname === '/v1/workspaces/ws-2/teams/team-secret/embedder') {
+            const optedOut = method === 'PUT' && parsedTeamBody?.optedOut === true
+
+            return Response.json({
+              teamId: 'team-secret',
+              visibility: 'private',
+              optedOut,
+              canChangeOptOut: true,
+              selected,
+              disclosure: {
+                sourceKinds: ['decision', 'memory', 'task'],
+                searchQueriesSent: selected !== null && !optedOut,
+                runners: [],
+                optOutNote:
+                  "Switching off stops new sends, and text already sent to a route before the switch is outside Kitman's reach."
+              }
+            })
           }
 
           return new Response(null, { status: 404 })
@@ -4581,22 +4642,39 @@ describe('CLI commands', () => {
         yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
 
         yield* run(['embedder', 'show', '--api-url', 'https://api.kitman.test'], fetch)
-        expect((yield* loggedLines).join('\n')).toContain('Selected: none')
+        const initialShow = (yield* loggedLines).join('\n')
+        expect(initialShow).toContain('Selected: none')
+        expect(initialShow).toContain('Source kinds: decision, memory, task')
+        expect(initialShow).toContain(
+          "Switching off stops new sends, and text already sent to a route before the switch is outside Kitman's reach."
+        )
 
         yield* run(['embedder', 'set', offlineKey, '--api-url', 'https://api.kitman.test'], fetch)
         const afterOffline = (yield* loggedLines).join('\n')
         expect(afterOffline).toContain('Selected: bge-small-en')
         expect(afterOffline).toContain('no Runner online')
+        expect(afterOffline).toContain('Secret Team (SEC)')
+        expect(afterOffline).toContain('Text people type into search is sent to embed the query.')
 
         yield* run(['embedder', 'set', onlineKey, '--json', '--api-url', 'https://api.kitman.test'], fetch)
         const afterOnlineJson = (yield* loggedLines).at(-1) ?? ''
         expect((yield* decodeOutput(afterOnlineJson)).selected?.spaceKey).toBe(onlineKey)
+
+        yield* run(['team', 'embedder', 'SEC', 'off', '--api-url', 'https://api.kitman.test'], fetch)
+        expect((yield* loggedLines).join('\n')).toContain('Team SEC embedding: off (opted out)')
+
+        yield* run(['team', 'embedder', 'SEC', 'on', '--api-url', 'https://api.kitman.test'], fetch)
+        expect((yield* loggedLines).join('\n')).toContain('Team SEC embedding: on')
 
         yield* run(['embedder', 'set', 'none', '--api-url', 'https://api.kitman.test'], fetch)
         expect(calls).toEqual([
           { route: 'GET /v1/workspaces/ws-2/embedder' },
           { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: offlineKey } },
           { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: onlineKey } },
+          { route: 'GET /v1/workspaces/ws-2/teams' },
+          { route: 'PUT /v1/workspaces/ws-2/teams/team-secret/embedder', body: { optedOut: true } },
+          { route: 'GET /v1/workspaces/ws-2/teams' },
+          { route: 'PUT /v1/workspaces/ws-2/teams/team-secret/embedder', body: { optedOut: false } },
           { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: null } }
         ])
 

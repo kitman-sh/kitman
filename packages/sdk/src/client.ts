@@ -448,6 +448,8 @@ import type {
   WorkspaceUpdate,
   WorkspaceAgentFeedback,
   WorkspaceAgentFeedbackSet,
+  TeamEmbedder,
+  TeamEmbedderSet,
   WorkspaceEmbedder,
   WorkspaceEmbedderSet,
   WorkspaceList,
@@ -696,6 +698,14 @@ export class KitmanClient {
 
   setWorkspaceEmbedder(workspaceId: string, input: WorkspaceEmbedderSet): Promise<WorkspaceEmbedder> {
     return this.run(this.effectClient.setWorkspaceEmbedder(workspaceId, input))
+  }
+
+  getTeamEmbedder(workspaceId: string, teamId: string): Promise<TeamEmbedder> {
+    return this.run(this.effectClient.getTeamEmbedder(workspaceId, teamId))
+  }
+
+  setTeamEmbedder(workspaceId: string, teamId: string, input: TeamEmbedderSet): Promise<TeamEmbedder> {
+    return this.run(this.effectClient.setTeamEmbedder(workspaceId, teamId, input))
   }
 
   previewFeedback(workspaceId: string, input: FeedbackPreviewRequest): Promise<FeedbackPreview> {

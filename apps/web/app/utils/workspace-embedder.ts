@@ -1,5 +1,5 @@
 import { Atom } from '@effect/atom-vue'
-import type { WorkspaceEmbedder, WorkspaceEmbedderSet } from '@kitman/core'
+import type { TeamEmbedder, TeamEmbedderSet, WorkspaceEmbedder, WorkspaceEmbedderSet } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 
@@ -10,6 +10,11 @@ const tick = Effect.sync(() => ++clock)
 
 export interface StampedWorkspaceEmbedder {
   readonly state: WorkspaceEmbedder
+  readonly at: number
+}
+
+export interface StampedTeamEmbedder {
+  readonly state: TeamEmbedder
   readonly at: number
 }
 
@@ -24,6 +29,27 @@ export const workspaceEmbedderAtom = Atom.family((workspaceId: string) =>
 export const setWorkspaceEmbedderAtom = kitmanRuntime.fn(
   (input: { readonly workspaceId: string; readonly setting: WorkspaceEmbedderSet }) =>
     withApi(api => api.setWorkspaceEmbedder(input.workspaceId, input.setting)).pipe(
+      Effect.flatMap(state => Effect.map(tick, at => ({ state, at })))
+    )
+)
+
+const teamEmbedderByKey = Atom.family((key: string) => {
+  const separator = key.indexOf('\0')
+  const workspaceId = key.slice(0, separator)
+  const teamId = key.slice(separator + 1)
+
+  return kitmanRuntime.atom(
+    Effect.flatMap(tick, at =>
+      withApi(api => api.getTeamEmbedder(workspaceId, teamId)).pipe(Effect.map(state => ({ state, at })))
+    )
+  )
+})
+
+export const teamEmbedderAtom = (workspaceId: string, teamId: string) => teamEmbedderByKey(`${workspaceId}\0${teamId}`)
+
+export const setTeamEmbedderAtom = kitmanRuntime.fn(
+  (input: { readonly workspaceId: string; readonly teamId: string; readonly setting: TeamEmbedderSet }) =>
+    withApi(api => api.setTeamEmbedder(input.workspaceId, input.teamId, input.setting)).pipe(
       Effect.flatMap(state => Effect.map(tick, at => ({ state, at })))
     )
 )

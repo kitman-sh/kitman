@@ -2,6 +2,8 @@ import * as Schema from 'effect/Schema'
 import { standard, standardResponse } from '@kitman/core/schema'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 import {
+  TeamEmbedder,
+  TeamEmbedderSet,
   Workspace,
   WorkspaceAgentFeedback,
   WorkspaceAgentFeedbackSet,
@@ -481,6 +483,53 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
       body: standard(WorkspaceEmbedderSet),
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       response: { 200: standardResponse(WorkspaceEmbedder) }
+    }
+  )
+  .get(
+    '/:workspaceId/teams/:teamId/embedder',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.teamEmbedder === undefined)
+            return yield* new InternalError({ message: 'Team Embedder setting is unavailable' })
+
+          return yield* service.teamEmbedder(actor, params.workspaceId, params.teamId)
+        })
+      )
+    },
+    {
+      tags: ['Teams'],
+      params: standard(Schema.Struct({ workspaceId: Schema.String, teamId: Schema.String })),
+      response: { 200: standardResponse(TeamEmbedder) }
+    }
+  )
+  .put(
+    '/:workspaceId/teams/:teamId/embedder',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.setTeamEmbedder === undefined)
+            return yield* new InternalError({ message: 'Team Embedder setting is unavailable' })
+
+          return yield* service.setTeamEmbedder(actor, params.workspaceId, params.teamId, body)
+        })
+      )
+    },
+    {
+      tags: ['Teams'],
+      body: standard(TeamEmbedderSet),
+      params: standard(Schema.Struct({ workspaceId: Schema.String, teamId: Schema.String })),
+      response: { 200: standardResponse(TeamEmbedder) }
     }
   )
   .delete(

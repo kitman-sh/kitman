@@ -50455,6 +50455,203 @@ null
 ],
 "additionalProperties": false
 },
+"getTeamEmbedder.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"teamId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"teamId": {
+"type": "string"
+}
+}
+},
+"getTeamEmbedder.output": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"visibility": {
+"type": "string",
+"enum": [
+"workspace",
+"private"
+]
+},
+"optedOut": {
+"type": "boolean"
+},
+"canChangeOptOut": {
+"type": "boolean"
+},
+"selected": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"embedderId": {
+"type": "string",
+"minLength": 1
+},
+"spaceKey": {
+"type": "string",
+"pattern": "^[a-f0-9]{64}$"
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"revision": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"dimensions": {
+"type": "integer",
+"minimum": 1,
+"maximum": 4000
+},
+"state": {
+"type": "string",
+"enum": [
+"backfilling",
+"active",
+"retired"
+]
+},
+"onlineRunnerCount": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"runnerStatus": {
+"type": "string",
+"enum": [
+"online",
+"no_runner_online"
+]
+},
+"savedBy": {
+"type": "string",
+"minLength": 1
+},
+"savedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"embedderId",
+"spaceKey",
+"model",
+"revision",
+"dimensions",
+"state",
+"onlineRunnerCount",
+"runnerStatus",
+"savedBy",
+"savedAt"
+],
+"additionalProperties": false
+},
+"disclosure": {
+"type": "object",
+"properties": {
+"sourceKinds": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+},
+"searchQueriesSent": {
+"type": "boolean"
+},
+"runners": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"runnerId": {
+"type": "string",
+"minLength": 1
+},
+"runnerName": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"online": {
+"type": "boolean"
+},
+"routes": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"runner_host",
+"network"
+]
+},
+"host": {
+"type": "string",
+"minLength": 1,
+"maxLength": 255
+}
+},
+"required": [
+"kind",
+"host"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"runnerId",
+"runnerName",
+"online",
+"routes"
+],
+"additionalProperties": false
+}
+},
+"optOutNote": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"sourceKinds",
+"searchQueriesSent",
+"runners",
+"optOutNote"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"teamId",
+"visibility",
+"optedOut",
+"canChangeOptOut",
+"selected",
+"disclosure"
+],
+"additionalProperties": false
+},
 "getTeamReleaseTrigger.input": {
 "type": "object",
 "additionalProperties": false,
@@ -54193,11 +54390,116 @@ null
 ],
 "additionalProperties": false
 }
+},
+"disclosure": {
+"type": "object",
+"properties": {
+"sourceKinds": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+},
+"searchQueriesSent": {
+"type": "boolean"
+},
+"runners": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"runnerId": {
+"type": "string",
+"minLength": 1
+},
+"runnerName": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"online": {
+"type": "boolean"
+},
+"routes": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"runner_host",
+"network"
+]
+},
+"host": {
+"type": "string",
+"minLength": 1,
+"maxLength": 255
+}
+},
+"required": [
+"kind",
+"host"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"runnerId",
+"runnerName",
+"online",
+"routes"
+],
+"additionalProperties": false
+}
+},
+"optOutNote": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"sourceKinds",
+"searchQueriesSent",
+"runners",
+"optOutNote"
+],
+"additionalProperties": false
+},
+"optedOutPrivateTeams": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"teamName": {
+"type": "string",
+"minLength": 1
+},
+"teamKey": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"teamId",
+"teamName"
+],
+"additionalProperties": false
+}
 }
 },
 "required": [
 "selected",
-"spaces"
+"spaces",
+"disclosure",
+"optedOutPrivateTeams"
 ],
 "additionalProperties": false
 },
@@ -126116,6 +126418,216 @@ null
 ],
 "additionalProperties": false
 },
+"setTeamEmbedder.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"teamId",
+"input"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"teamId": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"optedOut": {
+"type": "boolean"
+}
+},
+"required": [
+"optedOut"
+],
+"additionalProperties": false
+}
+}
+},
+"setTeamEmbedder.output": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"visibility": {
+"type": "string",
+"enum": [
+"workspace",
+"private"
+]
+},
+"optedOut": {
+"type": "boolean"
+},
+"canChangeOptOut": {
+"type": "boolean"
+},
+"selected": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"embedderId": {
+"type": "string",
+"minLength": 1
+},
+"spaceKey": {
+"type": "string",
+"pattern": "^[a-f0-9]{64}$"
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"revision": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"dimensions": {
+"type": "integer",
+"minimum": 1,
+"maximum": 4000
+},
+"state": {
+"type": "string",
+"enum": [
+"backfilling",
+"active",
+"retired"
+]
+},
+"onlineRunnerCount": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"runnerStatus": {
+"type": "string",
+"enum": [
+"online",
+"no_runner_online"
+]
+},
+"savedBy": {
+"type": "string",
+"minLength": 1
+},
+"savedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"embedderId",
+"spaceKey",
+"model",
+"revision",
+"dimensions",
+"state",
+"onlineRunnerCount",
+"runnerStatus",
+"savedBy",
+"savedAt"
+],
+"additionalProperties": false
+},
+"disclosure": {
+"type": "object",
+"properties": {
+"sourceKinds": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+},
+"searchQueriesSent": {
+"type": "boolean"
+},
+"runners": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"runnerId": {
+"type": "string",
+"minLength": 1
+},
+"runnerName": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"online": {
+"type": "boolean"
+},
+"routes": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"runner_host",
+"network"
+]
+},
+"host": {
+"type": "string",
+"minLength": 1,
+"maxLength": 255
+}
+},
+"required": [
+"kind",
+"host"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"runnerId",
+"runnerName",
+"online",
+"routes"
+],
+"additionalProperties": false
+}
+},
+"optOutNote": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"sourceKinds",
+"searchQueriesSent",
+"runners",
+"optOutNote"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"teamId",
+"visibility",
+"optedOut",
+"canChangeOptOut",
+"selected",
+"disclosure"
+],
+"additionalProperties": false
+},
 "setTeamReleaseTrigger.input": {
 "type": "object",
 "additionalProperties": false,
@@ -131031,11 +131543,116 @@ null
 ],
 "additionalProperties": false
 }
+},
+"disclosure": {
+"type": "object",
+"properties": {
+"sourceKinds": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+},
+"searchQueriesSent": {
+"type": "boolean"
+},
+"runners": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"runnerId": {
+"type": "string",
+"minLength": 1
+},
+"runnerName": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"online": {
+"type": "boolean"
+},
+"routes": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"runner_host",
+"network"
+]
+},
+"host": {
+"type": "string",
+"minLength": 1,
+"maxLength": 255
+}
+},
+"required": [
+"kind",
+"host"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"runnerId",
+"runnerName",
+"online",
+"routes"
+],
+"additionalProperties": false
+}
+},
+"optOutNote": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"sourceKinds",
+"searchQueriesSent",
+"runners",
+"optOutNote"
+],
+"additionalProperties": false
+},
+"optedOutPrivateTeams": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"teamName": {
+"type": "string",
+"minLength": 1
+},
+"teamKey": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"teamId",
+"teamName"
+],
+"additionalProperties": false
+}
 }
 },
 "required": [
 "selected",
-"spaces"
+"spaces",
+"disclosure",
+"optedOutPrivateTeams"
 ],
 "additionalProperties": false
 },

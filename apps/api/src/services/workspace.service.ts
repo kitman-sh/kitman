@@ -10,20 +10,26 @@ import {
   CuratedModelCatalogue,
   DefaultKitmanHosting,
   DefaultRunnerHeartbeatStaleAfterSeconds,
+  EmbedderOptOutDisclosure,
   ImageUrl,
   type AgentFeedbackBugs,
+  type EmbedderDisclosure,
+  type EmbedderOptedOutTeam,
   type KitmanHosting,
   providerAcceptance,
   type RunnerEmbedderRoute,
   type RunnerHarnessHold,
   type RunnerHarnessHoldEntry,
   resolveAgentFeedback,
+  type TeamEmbedder,
+  type TeamEmbedderSet,
   type Workspace,
   type WorkspaceAgentFeedback,
   type WorkspaceAgentFeedbackSet,
   type WorkspaceEmbedder,
   type WorkspaceEmbedderRunner,
   type WorkspaceEmbedderRunnerStatus,
+  type WorkspaceEmbedderSelection,
   type WorkspaceEmbedderSet,
   type WorkspaceEmbedderSpace,
   type WorkspaceFeedbackPolicy,
@@ -37,6 +43,7 @@ import {
   type WorkspaceUpdate
 } from '@kitman/core'
 import {
+  EmbeddingSourceRegistry,
   eraseWorkspace,
   KitStore,
   onlineRunnersOf,
@@ -52,11 +59,17 @@ import {
   runnerHarnessHolds,
   runnerReplicas,
   runners,
+  runnerTeamGrants,
   runnerWorkspaceAttachments,
+  taskTeams,
+  teamMembers,
+  teams as teamRows,
   workspaceEmbedderSelection,
   workspaceEmbedderSpaces,
   workspaceFeedbackSettings
 } from '@kitman/db'
+import { enqueueTeamEmbeddingSourcesIn, optOutTeamEmbeddingIn } from '@kitman/db/embeddings'
+import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { TeamCommands } from '@kitman/tasks/application'
 import { UserId } from '@kitman/tasks/domain'
 import { and, asc, eq, gt, inArray, ne, notInArray, or } from 'drizzle-orm'
@@ -66,7 +79,7 @@ import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
 import { BetterAuthService } from '../auth/auth'
 import { organizationCall } from '../auth/organization'
-import { taskActor, type ActorContext } from '../auth/actor-context'
+import { taskActor, teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { BadRequestError, ConflictError, ForbiddenError, HttpError, NotFoundError, toApiError } from '../http-error'
 import { AppConfig } from '../infra/config'
 import { Db, isUniqueConstraintError, type DbValue } from '../infra/db'
@@ -105,6 +118,17 @@ interface WorkspaceServiceValue {
     workspaceId: string,
     input: WorkspaceEmbedderSet
   ) => Effect.Effect<WorkspaceEmbedder, Error>
+  readonly teamEmbedder?: (
+    actor: ActorContext,
+    workspaceId: string,
+    teamId: string
+  ) => Effect.Effect<TeamEmbedder, Error>
+  readonly setTeamEmbedder?: (
+    actor: ActorContext,
+    workspaceId: string,
+    teamId: string,
+    input: TeamEmbedderSet
+  ) => Effect.Effect<TeamEmbedder, Error>
   readonly delete: (
     actor: ActorContext,
     workspaceIdOrSlug: string,
@@ -508,7 +532,31 @@ const runnerStatusOf = (onlineRunnerCount: number): WorkspaceEmbedderRunnerStatu
 
 type WorkspaceEmbedderReader = Pick<DbValue, 'select'>
 
-export const readWorkspaceEmbedderIn = (db: WorkspaceEmbedderReader, workspaceId: string, now: Date) =>
+export interface ReadWorkspaceEmbedderOptions {
+  readonly sourceKinds?: readonly string[] | undefined
+  readonly reader?: TeamReaderValue | undefined
+}
+
+const sortedKindsOf = (sourceKinds: readonly string[] | undefined): readonly string[] =>
+  [...(sourceKinds ?? [])].sort((left, right) => left.localeCompare(right))
+
+const buildDisclosure = (input: {
+  readonly sourceKinds: readonly string[]
+  readonly searchQueriesSent: boolean
+  readonly runners: readonly WorkspaceEmbedderRunner[]
+}): EmbedderDisclosure => ({
+  sourceKinds: sortedKindsOf(input.sourceKinds),
+  searchQueriesSent: input.searchQueriesSent,
+  runners: [...input.runners],
+  optOutNote: EmbedderOptOutDisclosure
+})
+
+export const readWorkspaceEmbedderIn = (
+  db: WorkspaceEmbedderReader,
+  workspaceId: string,
+  now: Date,
+  options?: ReadWorkspaceEmbedderOptions
+) =>
   Effect.gen(function* () {
     const catalogueRows = yield* db
       .select()
@@ -644,6 +692,31 @@ export const readWorkspaceEmbedderIn = (db: WorkspaceEmbedderReader, workspaceId
       .limit(1)
 
     const selection = selectionRows[0]
+    const reader = options?.reader
+    const sourceKinds = options?.sourceKinds ?? []
+
+    const optedOutRows =
+      reader === undefined
+        ? []
+        : yield* db
+            .select({ id: teamRows.id, name: teamRows.name, key: taskTeams.key })
+            .from(teamRows)
+            .leftJoin(taskTeams, eq(taskTeams.teamId, teamRows.id))
+            .where(
+              and(
+                eq(teamRows.organizationId, workspaceId),
+                eq(teamRows.visibility, 'private'),
+                eq(teamRows.embeddingOptedOut, true),
+                readableTeam(teamRows.id, reader)
+              )
+            )
+            .orderBy(asc(teamRows.name), asc(teamRows.id))
+
+    const optedOutPrivateTeams: EmbedderOptedOutTeam[] = optedOutRows.map(row => ({
+      teamId: row.id,
+      teamName: row.name,
+      ...(row.key === null ? undefined : { teamKey: row.key })
+    }))
 
     if (
       selection === undefined ||
@@ -654,9 +727,15 @@ export const readWorkspaceEmbedderIn = (db: WorkspaceEmbedderReader, workspaceId
       selection.dimensions === null ||
       selection.state === null
     )
-      return { selected: null, spaces } satisfies WorkspaceEmbedder
+      return {
+        selected: null,
+        spaces,
+        disclosure: buildDisclosure({ sourceKinds, searchQueriesSent: false, runners: [] }),
+        optedOutPrivateTeams
+      } satisfies WorkspaceEmbedder
 
-    const onlineRunnerCount = spaces.find(space => space.spaceKey === selection.spaceKey)?.onlineRunnerCount ?? 0
+    const selectedSpace = spaces.find(space => space.spaceKey === selection.spaceKey)
+    const onlineRunnerCount = selectedSpace?.onlineRunnerCount ?? 0
 
     return {
       selected: {
@@ -671,12 +750,237 @@ export const readWorkspaceEmbedderIn = (db: WorkspaceEmbedderReader, workspaceId
         savedBy: selection.savedBy,
         savedAt: selection.savedAt.toISOString()
       },
-      spaces
+      spaces,
+      disclosure: buildDisclosure({
+        sourceKinds,
+        searchQueriesSent: true,
+        runners: selectedSpace?.runners ?? []
+      }),
+      optedOutPrivateTeams
     } satisfies WorkspaceEmbedder
   }).pipe(Effect.mapError(toError))
 
+export const readTeamEmbedderIn = (
+  db: WorkspaceEmbedderReader,
+  workspaceId: string,
+  teamId: string,
+  now: Date,
+  options: { readonly sourceKinds: readonly string[]; readonly reader: TeamReaderValue }
+) =>
+  Effect.gen(function* () {
+    const [team] = yield* db
+      .select({
+        id: teamRows.id,
+        visibility: teamRows.visibility,
+        embeddingOptedOut: teamRows.embeddingOptedOut
+      })
+      .from(teamRows)
+      .where(
+        and(
+          eq(teamRows.id, teamId),
+          eq(teamRows.organizationId, workspaceId),
+          readableTeam(teamRows.id, options.reader)
+        )
+      )
+      .limit(1)
+
+    if (team === undefined) return yield* new NotFoundError('Team not found')
+
+    const selectionRows = yield* db
+      .select({
+        embedderId: workspaceEmbedderSelection.embedderId,
+        savedBy: workspaceEmbedderSelection.savedBy,
+        savedAt: workspaceEmbedderSelection.savedAt,
+        spaceKey: embedders.spaceKey,
+        model: embedders.model,
+        revision: embedders.revision,
+        dimensions: embedders.dimensions,
+        state: embedders.state
+      })
+      .from(workspaceEmbedderSelection)
+      .leftJoin(embedders, eq(workspaceEmbedderSelection.embedderId, embedders.id))
+      .where(eq(workspaceEmbedderSelection.workspaceId, workspaceId))
+      .limit(1)
+
+    const selection = selectionRows[0]
+    const optedOut = team.visibility === 'private' && team.embeddingOptedOut
+
+    if (
+      selection === undefined ||
+      selection.embedderId === null ||
+      selection.spaceKey === null ||
+      selection.model === null ||
+      selection.revision === null ||
+      selection.dimensions === null ||
+      selection.state === null
+    ) {
+      return {
+        teamId: team.id,
+        visibility: team.visibility,
+        optedOut,
+        canChangeOptOut: team.visibility === 'private',
+        selected: null,
+        disclosure: buildDisclosure({ sourceKinds: options.sourceKinds, searchQueriesSent: false, runners: [] })
+      } satisfies TeamEmbedder
+    }
+
+    const attachedRows = yield* db
+      .select({ runnerId: runnerWorkspaceAttachments.runnerId })
+      .from(runnerWorkspaceAttachments)
+      .innerJoin(runners, eq(runnerWorkspaceAttachments.runnerId, runners.id))
+      .innerJoin(
+        members,
+        and(eq(members.organizationId, runnerWorkspaceAttachments.workspaceId), eq(members.userId, runners.ownerUserId))
+      )
+      .where(and(eq(runnerWorkspaceAttachments.workspaceId, workspaceId), eq(runners.scopeKind, 'personal')))
+
+    const attachedRunnerIds = attachedRows.map(row => row.runnerId)
+
+    const runnerFilter =
+      attachedRunnerIds.length === 0
+        ? eq(runners.workspaceId, workspaceId)
+        : or(eq(runners.workspaceId, workspaceId), inArray(runners.id, attachedRunnerIds))
+
+    const reportRows = yield* db
+      .select({
+        routeKind: runnerEmbedderReports.routeKind,
+        routeHost: runnerEmbedderReports.routeHost,
+        status: runnerEmbedderReports.status,
+        lastHeartbeatAt: runnerReplicas.lastHeartbeatAt,
+        runnerId: runners.id,
+        runnerName: runners.name,
+        runnerWorkspaceId: runners.workspaceId,
+        scopeKind: runners.scopeKind,
+        scopeTeamId: runners.scopeTeamId,
+        teamAccessMode: runners.teamAccessMode,
+        ownerUserId: runners.ownerUserId,
+        role: runners.role
+      })
+      .from(runnerEmbedderReports)
+      .innerJoin(runnerReplicas, eq(runnerEmbedderReports.replicaId, runnerReplicas.id))
+      .innerJoin(runners, eq(runnerReplicas.runnerId, runners.id))
+      .where(
+        and(
+          runnerFilter,
+          eq(runners.status, 'active'),
+          notInArray(runnerReplicas.status, ['stopped', 'disabled']),
+          eq(runnerEmbedderReports.spaceKey, selection.spaceKey)
+        )
+      )
+
+    const candidateRunnerIds = [...new Set(reportRows.map(row => row.runnerId))]
+
+    const grantedRows =
+      candidateRunnerIds.length === 0
+        ? []
+        : yield* db
+            .select({ runnerId: runnerTeamGrants.runnerId })
+            .from(runnerTeamGrants)
+            .where(
+              and(
+                eq(runnerTeamGrants.workspaceId, workspaceId),
+                eq(runnerTeamGrants.teamId, teamId),
+                inArray(runnerTeamGrants.runnerId, candidateRunnerIds)
+              )
+            )
+
+    const grantedRunnerIds = new Set(grantedRows.map(row => row.runnerId))
+
+    const teamMemberRows =
+      team.visibility !== 'private'
+        ? []
+        : yield* db.select({ userId: teamMembers.userId }).from(teamMembers).where(eq(teamMembers.teamId, teamId))
+
+    const teamMemberIds = new Set(teamMemberRows.map(row => row.userId))
+
+    const byRunner = new Map<
+      string,
+      { readonly runnerId: string; readonly runnerName: string; online: boolean; routes: RunnerEmbedderRoute[] }
+    >()
+
+    for (const row of reportRows) {
+      // Mirrors embeddingTeamReachWhere / takesAnyWork: Runners with a role never claim embedding Work Units.
+      if (row.role !== null) continue
+
+      const inHomeWorkspace = row.runnerWorkspaceId === workspaceId
+
+      const servesTeam = inHomeWorkspace
+        ? (row.scopeKind === 'team' && row.scopeTeamId === teamId) ||
+          row.teamAccessMode === 'all' ||
+          (row.teamAccessMode === 'selected' && grantedRunnerIds.has(row.runnerId))
+        : row.scopeKind === 'personal' && row.teamAccessMode === 'all'
+
+      if (!servesTeam) continue
+
+      // Personal Runners serve a Private Team only when their owner is a member of that Team (ADR-0076).
+      if (
+        row.scopeKind === 'personal' &&
+        team.visibility === 'private' &&
+        (row.ownerUserId === null || !teamMemberIds.has(row.ownerUserId))
+      ) {
+        continue
+      }
+
+      const live = row.status === 'available' && embedderHeartbeatLive(row.lastHeartbeatAt, now)
+      const route: RunnerEmbedderRoute = { kind: row.routeKind, host: row.routeHost }
+      const existing = byRunner.get(row.runnerId)
+
+      if (existing === undefined) {
+        byRunner.set(row.runnerId, {
+          runnerId: row.runnerId,
+          runnerName: row.runnerName,
+          online: live,
+          routes: [route]
+        })
+      } else {
+        existing.online = existing.online || live
+        existing.routes.push(route)
+      }
+    }
+
+    const eligibleRunners: WorkspaceEmbedderRunner[] = [...byRunner.values()]
+      .map(runner => ({
+        runnerId: runner.runnerId,
+        runnerName: runner.runnerName,
+        online: runner.online,
+        routes: sortEmbedderRoutes(runner.routes)
+      }))
+      .sort(
+        (left, right) => left.runnerName.localeCompare(right.runnerName) || left.runnerId.localeCompare(right.runnerId)
+      )
+
+    const onlineRunnerCount = eligibleRunners.filter(runner => runner.online).length
+
+    const selected: WorkspaceEmbedderSelection = {
+      embedderId: selection.embedderId,
+      spaceKey: selection.spaceKey,
+      model: selection.model,
+      revision: selection.revision,
+      dimensions: selection.dimensions,
+      state: selection.state,
+      onlineRunnerCount,
+      runnerStatus: runnerStatusOf(onlineRunnerCount),
+      savedBy: selection.savedBy,
+      savedAt: selection.savedAt.toISOString()
+    }
+
+    return {
+      teamId: team.id,
+      visibility: team.visibility,
+      optedOut,
+      canChangeOptOut: team.visibility === 'private',
+      selected,
+      disclosure: buildDisclosure({
+        sourceKinds: options.sourceKinds,
+        searchQueriesSent: !optedOut,
+        runners: eligibleRunners
+      })
+    } satisfies TeamEmbedder
+  }).pipe(Effect.mapError(toApiError))
+
 type WorkspaceEmbedderDeps = Pick<WorkspaceAccessServiceValue, 'requireWorkspaceMember'> & {
   readonly db: DbValue
+  readonly sourceKinds: readonly string[]
 }
 
 export function embedderForActor(deps: WorkspaceEmbedderDeps, actor: ActorContext, workspaceId: string) {
@@ -684,7 +988,111 @@ export function embedderForActor(deps: WorkspaceEmbedderDeps, actor: ActorContex
     yield* deps.requireWorkspaceMember(actor, workspaceId)
     const now = yield* currentDate
 
-    return yield* readWorkspaceEmbedderIn(deps.db, workspaceId, now)
+    return yield* readWorkspaceEmbedderIn(deps.db, workspaceId, now, {
+      sourceKinds: deps.sourceKinds,
+      reader: teamReaderOf(actor)
+    })
+  })
+}
+
+export function teamEmbedderForActor(
+  deps: WorkspaceEmbedderDeps,
+  actor: ActorContext,
+  workspaceId: string,
+  teamId: string
+) {
+  return Effect.gen(function* () {
+    yield* deps.requireWorkspaceMember(actor, workspaceId)
+    const now = yield* currentDate
+
+    return yield* readTeamEmbedderIn(deps.db, workspaceId, teamId, now, {
+      sourceKinds: deps.sourceKinds,
+      reader: teamReaderOf(actor)
+    })
+  })
+}
+
+export function setTeamEmbedderForActor(
+  deps: WorkspaceEmbedderDeps,
+  actor: ActorContext,
+  workspaceId: string,
+  teamId: string,
+  input: TeamEmbedderSet
+) {
+  return Effect.gen(function* () {
+    yield* deps.requireWorkspaceMember(actor, workspaceId)
+    const reader = teamReaderOf(actor)
+    const now = yield* currentDate
+
+    yield* deps.db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const [visible] = yield* tx
+            .select({ id: teamRows.id, visibility: teamRows.visibility, embeddingOptedOut: teamRows.embeddingOptedOut })
+            .from(teamRows)
+            .where(
+              and(eq(teamRows.id, teamId), eq(teamRows.organizationId, workspaceId), readableTeam(teamRows.id, reader))
+            )
+            .limit(1)
+
+          if (visible === undefined) return yield* new NotFoundError('Team not found')
+
+          if (input.optedOut) {
+            const result = yield* optOutTeamEmbeddingIn(tx, workspaceId, teamId, now)
+
+            if (result.status === 'not_found') return yield* new NotFoundError('Team not found')
+
+            if (result.status === 'not_private')
+              return yield* new BadRequestError('Only a Private Team can opt out of embedding')
+
+            if (!result.alreadyOptedOut) {
+              yield* recordAuditEvent(tx, {
+                actor: embedderAuditActor(actor),
+                workspaceId,
+                action: 'team_embedder_opted_out',
+                entityType: 'team_embedder',
+                entityId: teamId,
+                metadata: { canceledUnits: result.canceledUnits }
+              })
+            }
+
+            return
+          }
+
+          const [locked] = yield* tx
+            .select({ id: teamRows.id, visibility: teamRows.visibility, embeddingOptedOut: teamRows.embeddingOptedOut })
+            .from(teamRows)
+            .where(and(eq(teamRows.id, teamId), eq(teamRows.organizationId, workspaceId)))
+            .for('update')
+            .limit(1)
+
+          if (locked === undefined) return yield* new NotFoundError('Team not found')
+
+          if (locked.visibility === 'private' && locked.embeddingOptedOut) {
+            yield* tx
+              .update(teamRows)
+              .set({ embeddingOptedOut: false, updatedAt: now })
+              .where(eq(teamRows.id, locked.id))
+
+            const enqueuedSources = yield* enqueueTeamEmbeddingSourcesIn(tx, workspaceId, locked.id, now)
+
+            yield* recordAuditEvent(tx, {
+              actor: embedderAuditActor(actor),
+              workspaceId,
+              action: 'team_embedder_opted_in',
+              entityType: 'team_embedder',
+              entityId: locked.id,
+              metadata: { enqueuedSources }
+            })
+          }
+        })
+      )
+      .pipe(Effect.mapError(toApiError))
+
+    return yield* readTeamEmbedderIn(deps.db, workspaceId, teamId, now, {
+      sourceKinds: deps.sourceKinds,
+      reader
+    })
   })
 }
 
@@ -896,7 +1304,10 @@ export function setEmbedderForActor(
       )
       .pipe(Effect.mapError(toApiError))
 
-    return yield* readWorkspaceEmbedderIn(deps.db, workspaceId, now)
+    return yield* readWorkspaceEmbedderIn(deps.db, workspaceId, now, {
+      sourceKinds: deps.sourceKinds,
+      reader: teamReaderOf(actor)
+    })
   })
 }
 
@@ -979,6 +1390,8 @@ export const WorkspaceServiceLive = Layer.effect(
     const teams = yield* TeamCommands
     const packages = yield* KitStore
     const access = yield* WorkspaceAccessService
+    const embeddingRegistry = Option.getOrUndefined(yield* Effect.serviceOption(EmbeddingSourceRegistry))
+    const embeddingSourceKinds = embeddingRegistry === undefined ? [] : sortedKindsOf(embeddingRegistry.kinds())
 
     const hosting = (yield* AppConfig).hosting ?? DefaultKitmanHosting
 
@@ -1190,9 +1603,33 @@ export const WorkspaceServiceLive = Layer.effect(
       setAgentFeedback: (actor, workspaceId, input) =>
         setAgentFeedbackForActor(agentFeedback, actor, workspaceId, input),
       embedder: (actor, workspaceId) =>
-        embedderForActor({ requireWorkspaceMember: access.requireWorkspaceMember, db }, actor, workspaceId),
+        embedderForActor(
+          { requireWorkspaceMember: access.requireWorkspaceMember, db, sourceKinds: embeddingSourceKinds },
+          actor,
+          workspaceId
+        ),
       setEmbedder: (actor, workspaceId, input) =>
-        setEmbedderForActor({ requireWorkspaceMember: access.requireWorkspaceMember, db }, actor, workspaceId, input),
+        setEmbedderForActor(
+          { requireWorkspaceMember: access.requireWorkspaceMember, db, sourceKinds: embeddingSourceKinds },
+          actor,
+          workspaceId,
+          input
+        ),
+      teamEmbedder: (actor, workspaceId, teamId) =>
+        teamEmbedderForActor(
+          { requireWorkspaceMember: access.requireWorkspaceMember, db, sourceKinds: embeddingSourceKinds },
+          actor,
+          workspaceId,
+          teamId
+        ),
+      setTeamEmbedder: (actor, workspaceId, teamId, input) =>
+        setTeamEmbedderForActor(
+          { requireWorkspaceMember: access.requireWorkspaceMember, db, sourceKinds: embeddingSourceKinds },
+          actor,
+          workspaceId,
+          teamId,
+          input
+        ),
       setActive: (actor, workspaceId, headers) =>
         setActiveWorkspaceForActor(
           {

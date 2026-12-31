@@ -31,6 +31,8 @@ export const WorkspaceEmbedderRunnerStatus = Schema.Literals(['online', 'no_runn
 
 export type WorkspaceEmbedderRunnerStatus = (typeof WorkspaceEmbedderRunnerStatus)['Type']
 
+export { describeEmbedderRoute, EmbedderOptOutDisclosure, EmbedderQueryDisclosure } from './embedder-disclosure'
+
 /** One Runner that reports a catalogued Embedder space for a Workspace. */
 export const WorkspaceEmbedderRunner = Schema.Struct({
   runnerId: Id,
@@ -40,6 +42,29 @@ export const WorkspaceEmbedderRunner = Schema.Struct({
 })
 
 export type WorkspaceEmbedderRunner = (typeof WorkspaceEmbedderRunner)['Type']
+
+/** Non-secret disclosure of what text is sent for a selected Embedder space and to which Runner routes. */
+export const EmbedderDisclosure = Schema.Struct({
+  /** Source kinds the active EmbeddingSourceRegistry enqueues. */
+  sourceKinds: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+  /** Whether text people type into search is sent to embed the query. */
+  searchQueriesSent: Schema.Boolean,
+  /** Reporting Runners for the selected space (all for Workspace view; eligible Runners only for Team view). */
+  runners: Schema.Array(WorkspaceEmbedderRunner),
+  /** Plain-language reminder that switching off stops new sends, not text already sent. */
+  optOutNote: Schema.String.check(Schema.isMinLength(1))
+})
+
+export type EmbedderDisclosure = (typeof EmbedderDisclosure)['Type']
+
+/** A Private Team that has opted out of embedding, visible only to callers allowed to see that Team. */
+export const EmbedderOptedOutTeam = Schema.Struct({
+  teamId: Id,
+  teamName: Schema.String.check(Schema.isMinLength(1)),
+  teamKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
+})
+
+export type EmbedderOptedOutTeam = (typeof EmbedderOptedOutTeam)['Type']
 
 /** One catalogued Embedder space for a Workspace, with the Runners reporting it and their routes. */
 export const WorkspaceEmbedderSpace = Schema.Struct({
@@ -77,10 +102,31 @@ export type WorkspaceEmbedderSelection = (typeof WorkspaceEmbedderSelection)['Ty
 /** A Workspace's Embedder setting (`selected: null` means `none`) alongside its catalogue of reported spaces. */
 export const WorkspaceEmbedder = Schema.Struct({
   selected: Schema.NullOr(WorkspaceEmbedderSelection),
-  spaces: Schema.Array(WorkspaceEmbedderSpace)
+  spaces: Schema.Array(WorkspaceEmbedderSpace),
+  disclosure: EmbedderDisclosure,
+  optedOutPrivateTeams: Schema.Array(EmbedderOptedOutTeam)
 })
 
 export type WorkspaceEmbedder = (typeof WorkspaceEmbedder)['Type']
+
+/** A Team's embedder disclosure and opt-out state (opt-out applies to Private Teams only). */
+export const TeamEmbedder = Schema.Struct({
+  teamId: Id,
+  visibility: Schema.Literals(['workspace', 'private']),
+  optedOut: Schema.Boolean,
+  canChangeOptOut: Schema.Boolean,
+  selected: Schema.NullOr(WorkspaceEmbedderSelection),
+  disclosure: EmbedderDisclosure
+})
+
+export type TeamEmbedder = (typeof TeamEmbedder)['Type']
+
+/** Sets a Private Team's embedding opt-out flag (`true` opts out and deletes stored vectors/statuses). */
+export const TeamEmbedderSet = Schema.Struct({
+  optedOut: Schema.Boolean
+})
+
+export type TeamEmbedderSet = (typeof TeamEmbedderSet)['Type']
 
 /** Sets the Workspace Embedder to a catalogued `spaceKey`, or `null` for `none`. */
 export const WorkspaceEmbedderSet = Schema.Struct({

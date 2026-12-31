@@ -1,7 +1,13 @@
 import { createId, type ActorType, type OwnerMoved, type SecretDeployTarget } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { auditEvents, decisions, memories, repoBindings, secrets, teamMembers, teams } from '@kitman/db'
-import { retargetEmbeddingSourceIn, retargetParentEmbeddingSourcesIn } from '@kitman/db/embeddings'
+import {
+  enqueueEmbeddingSourceIn,
+  enqueueParentMovedOutEmbeddingSourcesIn,
+  isTeamEmbeddingOptedOutIn,
+  retargetEmbeddingSourceIn,
+  retargetParentEmbeddingSourcesIn
+} from '@kitman/db/embeddings'
 import { and, eq, notExists, notInArray } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -132,25 +138,38 @@ export const OwnersLive = Layer.effect(
             if (actor.workspaceRole !== 'owner' && actor.workspaceRole !== 'admin')
               return yield* forbidden("Only a Workspace owner or admin may change a repository's Owner")
 
-            yield* tx
-              .update(repoBindings)
-              .set({ teamId: team, updatedAt: yield* currentDate })
-              .where(eq(repoBindings.id, ref.id))
+            const movedAt = yield* currentDate
 
-            if (row.teamId !== team)
+            yield* tx.update(repoBindings).set({ teamId: team, updatedAt: movedAt }).where(eq(repoBindings.id, ref.id))
+
+            if (row.teamId !== team) {
+              const wasOptedOut = row.teamId !== null && (yield* isTeamEmbeddingOptedOutIn(tx, workspaceId, row.teamId))
+
               yield* retargetParentEmbeddingSourcesIn(tx, {
                 workspaceId,
                 parentType: 'repository',
                 parentId: ref.id,
-                ownerTeamId: team
+                ownerTeamId: team,
+                now: movedAt
               })
+
+              if (wasOptedOut) {
+                yield* enqueueParentMovedOutEmbeddingSourcesIn(tx, {
+                  workspaceId,
+                  parentType: 'repository',
+                  parentId: ref.id,
+                  ownerTeamId: team,
+                  now: movedAt
+                })
+              }
+            }
 
             return { id: ref.id, from: row.teamId }
           }
 
           case 'memory': {
             const [row] = yield* tx
-              .select({ scopeType: memories.scopeType, scopeId: memories.scopeId })
+              .select({ scopeType: memories.scopeType, scopeId: memories.scopeId, status: memories.status })
               .from(memories)
               .where(
                 and(
@@ -166,13 +185,36 @@ export const OwnersLive = Layer.effect(
 
             yield* requireSource(tx, from, actor, 'Memory')
 
+            const movedAt = yield* currentDate
+
             yield* tx
               .update(memories)
-              .set({ ...scopeOf(workspaceId, team), updatedAt: yield* currentDate })
+              .set({ ...scopeOf(workspaceId, team), updatedAt: movedAt })
               .where(eq(memories.id, ref.id))
 
-            if (from !== team)
-              yield* retargetEmbeddingSourceIn(tx, { workspaceId, sourceType: 'memory', sourceId: ref.id }, team)
+            if (from !== team) {
+              const wasOptedOut = from !== null && (yield* isTeamEmbeddingOptedOutIn(tx, workspaceId, from))
+
+              yield* retargetEmbeddingSourceIn(
+                tx,
+                { workspaceId, sourceType: 'memory', sourceId: ref.id },
+                team,
+                undefined,
+                movedAt
+              )
+
+              if (wasOptedOut && row?.status === 'accepted') {
+                yield* enqueueEmbeddingSourceIn(tx, {
+                  workspaceId,
+                  sourceType: 'memory',
+                  sourceId: ref.id,
+                  parentType: 'memory',
+                  parentId: ref.id,
+                  ownerTeamId: team,
+                  now: movedAt
+                })
+              }
+            }
 
             return { id: ref.id, from }
           }
@@ -188,13 +230,36 @@ export const OwnersLive = Layer.effect(
 
             yield* requireSource(tx, from, actor, 'Decision')
 
+            const movedAt = yield* currentDate
+
             yield* tx
               .update(decisions)
-              .set({ ...scopeOf(workspaceId, team), updatedAt: yield* currentDate })
+              .set({ ...scopeOf(workspaceId, team), updatedAt: movedAt })
               .where(eq(decisions.id, ref.id))
 
-            if (from !== team)
-              yield* retargetEmbeddingSourceIn(tx, { workspaceId, sourceType: 'decision', sourceId: ref.id }, team)
+            if (from !== team) {
+              const wasOptedOut = from !== null && (yield* isTeamEmbeddingOptedOutIn(tx, workspaceId, from))
+
+              yield* retargetEmbeddingSourceIn(
+                tx,
+                { workspaceId, sourceType: 'decision', sourceId: ref.id },
+                team,
+                undefined,
+                movedAt
+              )
+
+              if (wasOptedOut) {
+                yield* enqueueEmbeddingSourceIn(tx, {
+                  workspaceId,
+                  sourceType: 'decision',
+                  sourceId: ref.id,
+                  parentType: 'decision',
+                  parentId: ref.id,
+                  ownerTeamId: team,
+                  now: movedAt
+                })
+              }
+            }
 
             return { id: ref.id, from }
           }

@@ -93,6 +93,8 @@ export type AuditAction =
   | 'workspace_policy_kit_backfill_applied'
   | 'workspace_policy_kit_backfill_cancelled'
   | 'workspace_embedder_changed'
+  | 'team_embedder_opted_out'
+  | 'team_embedder_opted_in'
   | 'team_policy_kit_opted_out'
   | 'team_policy_kit_opt_out_removed'
   | 'team_policy_kits_converged'

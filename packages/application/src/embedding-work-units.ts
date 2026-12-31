@@ -24,7 +24,7 @@ import {
   teams,
   workUnits
 } from '@kitman/db'
-import { retargetEmbeddingSourceIn } from '@kitman/db/embeddings'
+import { lockTeamForEmbeddingIn, retargetEmbeddingSourceIn, teamAllowsEmbedding } from '@kitman/db/embeddings'
 import { and, asc, eq, inArray, isNotNull, isNull, lte, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -39,6 +39,8 @@ import { leaseExpiry, nextFencingToken } from './lease'
 import type { Transaction } from './program-journal'
 import { noLease, reachesEveryTeam, type TeamReach } from './program-run/shared'
 import { embeddingHolderServes, ownerReadsTeam, takesAnyWork, teamReadableBy } from './runner-eligibility'
+
+export { isTeamEmbeddingOptedOutIn, teamAllowsEmbedding } from '@kitman/db/embeddings'
 
 export interface EmbeddingSourceParent {
   readonly parentType: string
@@ -251,7 +253,8 @@ const claimQueryUnitIn = (
           inArray(sql`${workUnits.payloadJson}->>'spaceKey'`, [...input.spaceKeys]),
           inArray(workUnits.workspaceId, [...workspaces]),
           eq(embedders.state, 'active'),
-          embeddingTeamReachWhere(workUnits.workspaceId, workUnits.teamId, input)
+          embeddingTeamReachWhere(workUnits.workspaceId, workUnits.teamId, input),
+          teamAllowsEmbedding(workUnits.teamId)
         )
       )
       .orderBy(asc(workUnits.createdAt), asc(workUnits.id))
@@ -261,6 +264,10 @@ const claimQueryUnitIn = (
     const match = rows[0]
 
     if (match === undefined) return undefined
+
+    const teamState = yield* lockTeamForEmbeddingIn(tx, match.unit.workspaceId, match.unit.teamId)
+
+    if (teamState !== 'allowed') return undefined
 
     const payloadOpt = parsePayload(match.unit.payloadJson)
 
@@ -396,6 +403,7 @@ const claimWorkspaceIndexIn = (
             ne(embedders.state, 'retired'),
             inArray(embedders.spaceKey, [...input.spaceKeys]),
             embeddingTeamReachWhere(embeddingSources.workspaceId, embeddingSources.ownerTeamId, input),
+            teamAllowsEmbedding(embeddingSources.ownerTeamId),
             cursor === undefined
               ? undefined
               : sql`(${embeddingSources.enqueuedAt}, ${embeddingSources.sourceType}, ${embeddingSources.sourceId}, ${embeddingSources.embedderId}) > (${cursor.enqueuedAtText}::timestamp, ${cursor.sourceType}, ${cursor.sourceId}, ${cursor.embedderId})`
@@ -469,10 +477,29 @@ const claimWorkspaceIndexIn = (
                 sourceId: candidate.source.sourceId
               },
               readResult.effectiveTeamId,
+              candidate.source.embedderId,
+              now
+            )
+            continue
+          }
+
+          // Re-check Private Team opt-out with a non-blocking FOR SHARE SKIP LOCKED lock (deadlock-free).
+          const teamState = yield* lockTeamForEmbeddingIn(tx, workspaceId, readResult.effectiveTeamId)
+
+          if (teamState === 'missing') {
+            yield* deleteSourceIn(
+              tx,
+              {
+                workspaceId: candidate.source.workspaceId,
+                sourceType: candidate.source.sourceType,
+                sourceId: candidate.source.sourceId
+              },
               candidate.source.embedderId
             )
             continue
           }
+
+          if (teamState !== 'allowed') continue
 
           // Hard invariant: never mix two Teams, nor a Team with Workspace-owned sources.
           if (
@@ -666,7 +693,8 @@ export const claimEmbeddingIn = (
           isNull(embeddingSources.leaseWorkUnitId),
           ne(embedders.state, 'retired'),
           inArray(embedders.spaceKey, [...input.spaceKeys]),
-          embeddingTeamReachWhere(embeddingSources.workspaceId, embeddingSources.ownerTeamId, input)
+          embeddingTeamReachWhere(embeddingSources.workspaceId, embeddingSources.ownerTeamId, input),
+          teamAllowsEmbedding(embeddingSources.ownerTeamId)
         )
       )
       .groupBy(embeddingSources.workspaceId, embeddingTurns.lastClaimedAt)
@@ -935,10 +963,45 @@ export const completeEmbeddingIn = (
               sourceId: claimedSource.sourceId
             },
             currentSource.effectiveTeamId,
-            embedder.id
+            embedder.id,
+            now
           )
           continue
         }
+      }
+
+      // Re-check Private Team opt-out on the effective Team with FOR SHARE SKIP LOCKED (deadlock-free).
+      const teamState = yield* lockTeamForEmbeddingIn(tx, unit.workspaceId, current.ownerTeamId)
+
+      if (teamState === 'missing' || teamState === 'opted_out') {
+        yield* deleteSourceIn(
+          tx,
+          {
+            workspaceId: unit.workspaceId,
+            sourceType: claimedSource.sourceType,
+            sourceId: claimedSource.sourceId
+          },
+          embedder.id
+        )
+        continue
+      }
+
+      if (teamState === 'locked') {
+        if (current.leaseWorkUnitId === unit.id) {
+          yield* tx
+            .update(embeddingSources)
+            .set({ leaseWorkUnitId: null })
+            .where(
+              and(
+                eq(embeddingSources.embedderId, embedder.id),
+                eq(embeddingSources.sourceType, claimedSource.sourceType),
+                eq(embeddingSources.sourceId, claimedSource.sourceId),
+                eq(embeddingSources.leaseWorkUnitId, unit.id)
+              )
+            )
+        }
+
+        continue
       }
 
       const refusalReason = refusedBySource.get(key)

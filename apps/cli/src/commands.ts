@@ -38,6 +38,7 @@ import type {
   RunnerHarnessModelReport,
   RunnerModelsList,
   RunnerReplicaEmbedders,
+  TeamEmbedder,
   WorkspaceEmbedder,
   ModelProfile,
   ModelProfileDeleted,
@@ -147,6 +148,8 @@ import {
   baseBranchLayerWords,
   AgentEfforts,
   canonicalAgentRuleMatch,
+  describeEmbedderRoute,
+  EmbedderQueryDisclosure,
   formatAgentRuleMatch,
   isBranchName,
   isRunFileRefusalReason,
@@ -1798,8 +1801,8 @@ function routingCommand(args: readonly string[]) {
 
 const embedderSpaceKeyPattern = /^[a-f0-9]{64}$/u
 
-function formatEmbedderRoute(route: { readonly kind: string; readonly host: string }) {
-  return route.kind === 'runner_host' ? `runner_host:${route.host}` : `network:${route.host}`
+function formatEmbedderRoute(route: { readonly kind: 'runner_host' | 'network'; readonly host: string }) {
+  return describeEmbedderRoute(route)
 }
 
 function formatWorkspaceEmbedder(result: WorkspaceEmbedder): string {
@@ -1819,6 +1822,41 @@ function formatWorkspaceEmbedder(result: WorkspaceEmbedder): string {
       `Selected: ${selected.model} (${selected.revision}, ${selected.dimensions} dimensions) [${selected.state}] · ${availability}`
     )
     lines.push(`  spaceKey: ${selected.spaceKey}`)
+  }
+
+  lines.push('')
+  lines.push('Disclosure:')
+  lines.push(
+    `  Source kinds: ${result.disclosure.sourceKinds.length === 0 ? 'none' : result.disclosure.sourceKinds.join(', ')}`
+  )
+  lines.push(
+    `  Search queries: ${result.disclosure.searchQueriesSent ? EmbedderQueryDisclosure : 'Not sent while no Embedder space is selected.'}`
+  )
+
+  if (result.selected !== null) {
+    if (result.disclosure.runners.length === 0) {
+      lines.push('  Routes: no Runners currently report the selected space.')
+    } else {
+      lines.push('  Routes:')
+
+      for (const runner of result.disclosure.runners) {
+        const runnerRoutes = runner.routes.map(formatEmbedderRoute).join(', ')
+        lines.push(
+          `    - ${runner.runnerName} (${runner.online ? 'online' : 'offline'})${runnerRoutes ? ` · ${runnerRoutes}` : ''}`
+        )
+      }
+    }
+  }
+
+  lines.push(`  ${result.disclosure.optOutNote}`)
+
+  if (result.optedOutPrivateTeams.length > 0) {
+    lines.push('')
+    lines.push('Opted-out Private Teams:')
+
+    for (const team of result.optedOutPrivateTeams) {
+      lines.push(`  - ${team.teamKey === undefined ? team.teamName : `${team.teamName} (${team.teamKey})`}`)
+    }
   }
 
   lines.push('')
@@ -1852,6 +1890,58 @@ function formatWorkspaceEmbedder(result: WorkspaceEmbedder): string {
       )
     }
   }
+
+  return lines.join('\n')
+}
+
+function formatTeamEmbedder(teamKey: string, result: TeamEmbedder): string {
+  const lines: string[] = []
+  const state = result.optedOut ? 'off (opted out)' : 'on'
+
+  lines.push(`Team ${teamKey} embedding: ${state}`)
+
+  if (result.selected === null) {
+    lines.push('Selected: none')
+  } else {
+    const { selected } = result
+
+    const availability =
+      selected.onlineRunnerCount === 0
+        ? 'no Runner online'
+        : `${selected.onlineRunnerCount} Runner${selected.onlineRunnerCount === 1 ? '' : 's'} online`
+
+    lines.push(
+      `Selected: ${selected.model} (${selected.revision}, ${selected.dimensions} dimensions) [${selected.state}] · ${availability}`
+    )
+  }
+
+  lines.push(
+    `Source kinds: ${result.disclosure.sourceKinds.length === 0 ? 'none' : result.disclosure.sourceKinds.join(', ')}`
+  )
+  lines.push(
+    `Search queries: ${
+      result.optedOut
+        ? 'Not sent (this Team is opted out).'
+        : result.disclosure.searchQueriesSent
+          ? EmbedderQueryDisclosure
+          : 'Not sent while no Embedder space is selected.'
+    }`
+  )
+
+  if (result.disclosure.runners.length === 0) {
+    lines.push('Eligible Runner routes: none')
+  } else {
+    lines.push('Eligible Runner routes:')
+
+    for (const runner of result.disclosure.runners) {
+      const runnerRoutes = runner.routes.map(formatEmbedderRoute).join(', ')
+      lines.push(
+        `  - ${runner.runnerName} (${runner.online ? 'online' : 'offline'})${runnerRoutes ? ` · ${runnerRoutes}` : ''}`
+      )
+    }
+  }
+
+  lines.push(result.disclosure.optOutNote)
 
   return lines.join('\n')
 }
@@ -2313,6 +2403,23 @@ function teamCommand(args: readonly string[]) {
     }
 
     if (command.action === 'milestones') return yield* teamMilestonesCommand(client, workspaceId, command)
+
+    if (command.action === 'embedder') {
+      const team = yield* teamNamed(client, workspaceId, requiredArg(command, 'team'))
+      const setting = command.args[1]
+
+      if (setting !== undefined && setting !== 'show' && setting !== 'on' && setting !== 'off')
+        return yield* new CliError({ message: 'team embedder requires <team> [on|off]' })
+
+      const result =
+        setting === undefined || setting === 'show'
+          ? yield* client.getTeamEmbedder(workspaceId, team.id)
+          : yield* client.setTeamEmbedder(workspaceId, team.id, { optedOut: setting === 'off' })
+
+      if (command.flags.json) return yield* printJson(result)
+
+      return yield* Console.log(formatTeamEmbedder(team.key, result))
+    }
 
     if (command.action === 'scope') {
       const team = yield* teamNamed(client, workspaceId, requiredArg(command, 'team'))

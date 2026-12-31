@@ -153,8 +153,23 @@ const DataLifecycleServiceAppLive = DataLifecycleServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive))
 )
 
+const ApiEmbeddingSourceRegistryLive = EmbeddingSourceRegistryLive([
+  taskEmbeddingSource,
+  memoryEmbeddingSource,
+  decisionEmbeddingSource
+])
+
 const WorkspaceServiceAppLive = WorkspaceServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(BetterAuthLive, InfraLive, TasksAppLive, KitStoreAppLive, WorkspaceAccessAppLive)),
+  Layer.provide(
+    Layer.mergeAll(
+      BetterAuthLive,
+      InfraLive,
+      TasksAppLive,
+      KitStoreAppLive,
+      WorkspaceAccessAppLive,
+      ApiEmbeddingSourceRegistryLive
+    )
+  ),
   Layer.provide(AppConfigLive)
 )
 
@@ -409,7 +424,7 @@ const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
       TasksAppLive,
       ObjectStorageAppLive,
       ConfirmedFeedbackFilerAppLive,
-      EmbeddingSourceRegistryLive([taskEmbeddingSource, memoryEmbeddingSource, decisionEmbeddingSource]),
+      ApiEmbeddingSourceRegistryLive,
       DeployFileReaderLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
     )
   )
