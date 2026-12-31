@@ -28,6 +28,8 @@ import {
   ScheduleDispatcherLive,
   ScheduleHostLive,
   StorageDisposerLive,
+  decisionEmbeddingSource,
+  memoryEmbeddingSource,
   taskEmbeddingSource,
   TaskEventAdmissionLive,
   MissionEventsLive,
@@ -121,7 +123,7 @@ export const WorkerObjectStorageLive = Layer.effect(
  */
 export const WorkerServicesLive = Layer.mergeAll(
   EmbedderIndexLive.pipe(Layer.provide(PgClientLive)),
-  EmbeddingSourceRegistryLive([taskEmbeddingSource]),
+  EmbeddingSourceRegistryLive([taskEmbeddingSource, memoryEmbeddingSource, decisionEmbeddingSource]),
   StorageDisposerLive.pipe(Layer.provide(Layer.merge(WorkerDatabaseLive, WorkerObjectStorageLive))),
   WorkerDatabaseLive,
   KitStoreLive.pipe(Layer.provide(WorkerDatabaseLive)),

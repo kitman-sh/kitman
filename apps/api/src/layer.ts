@@ -42,6 +42,8 @@ import {
   BranchSyncsLive,
   ReleaseRecordsLive,
   DeliveryTargetsLive,
+  decisionEmbeddingSource,
+  memoryEmbeddingSource,
   taskEmbeddingSource
 } from '@kitman/application'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
@@ -407,7 +409,7 @@ const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
       TasksAppLive,
       ObjectStorageAppLive,
       ConfirmedFeedbackFilerAppLive,
-      EmbeddingSourceRegistryLive([taskEmbeddingSource]),
+      EmbeddingSourceRegistryLive([taskEmbeddingSource, memoryEmbeddingSource, decisionEmbeddingSource]),
       DeployFileReaderLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
     )
   )

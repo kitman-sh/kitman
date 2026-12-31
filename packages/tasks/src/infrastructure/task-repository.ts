@@ -15,7 +15,7 @@ import {
   workFollows
 } from '@kitman/db'
 import { cursorInstantOf, isCursorInstant } from '@kitman/db/cursor-instant'
-import { enqueueEmbeddingSourceIn, retargetEmbeddingSourceIn } from '@kitman/db/embeddings'
+import { enqueueEmbeddingSourceIn, retargetParentEmbeddingSourcesIn } from '@kitman/db/embeddings'
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, lte, ne, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -947,11 +947,12 @@ export const TaskEventSinkLive = Layer.effect(
             })
 
             if (event._tag === 'TaskMovedTeam' && event.fromTeamId !== event.task.teamId) {
-              yield* retargetEmbeddingSourceIn(
-                db,
-                { workspaceId: event.task.workspaceId, sourceType: 'task', sourceId: event.task.id },
-                event.task.teamId
-              )
+              yield* retargetParentEmbeddingSourcesIn(db, {
+                workspaceId: event.task.workspaceId,
+                parentType: 'task',
+                parentId: event.task.id,
+                ownerTeamId: event.task.teamId
+              })
               yield* enqueueEmbeddingSourceIn(db, {
                 workspaceId: event.task.workspaceId,
                 sourceType: 'task',

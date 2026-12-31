@@ -1,7 +1,7 @@
 import { createId, type ActorType, type OwnerMoved, type SecretDeployTarget } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { auditEvents, decisions, memories, repoBindings, secrets, teamMembers, teams } from '@kitman/db'
-import { retargetEmbeddingSourceIn } from '@kitman/db/embeddings'
+import { retargetEmbeddingSourceIn, retargetParentEmbeddingSourcesIn } from '@kitman/db/embeddings'
 import { and, eq, notExists, notInArray } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -123,6 +123,7 @@ export const OwnersLive = Layer.effect(
               .select({ teamId: repoBindings.teamId })
               .from(repoBindings)
               .where(and(eq(repoBindings.id, ref.id), eq(repoBindings.workspaceId, workspaceId)))
+              .for('update')
 
             if (row === undefined) return yield* new ApplicationError('repo_binding_not_found', 'Repository not found')
 
@@ -135,6 +136,14 @@ export const OwnersLive = Layer.effect(
               .update(repoBindings)
               .set({ teamId: team, updatedAt: yield* currentDate })
               .where(eq(repoBindings.id, ref.id))
+
+            if (row.teamId !== team)
+              yield* retargetParentEmbeddingSourcesIn(tx, {
+                workspaceId,
+                parentType: 'repository',
+                parentId: ref.id,
+                ownerTeamId: team
+              })
 
             return { id: ref.id, from: row.teamId }
           }
@@ -151,6 +160,7 @@ export const OwnersLive = Layer.effect(
                   notInArray(memories.scopeType, ['vision', 'mission'])
                 )
               )
+              .for('update')
 
             const from = yield* scopedOwner(row, 'Memory')
 
@@ -172,6 +182,7 @@ export const OwnersLive = Layer.effect(
               .select({ scopeType: decisions.scopeType, scopeId: decisions.scopeId })
               .from(decisions)
               .where(and(eq(decisions.id, ref.id), eq(decisions.workspaceId, workspaceId)))
+              .for('update')
 
             const from = yield* scopedOwner(row, 'Decision')
 
