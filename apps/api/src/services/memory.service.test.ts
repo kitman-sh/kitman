@@ -85,6 +85,7 @@ const memoryRow = (overrides: Partial<typeof memories.$inferSelect> = {}): typeo
   createdByActorType: 'human',
   createdByActorId: 'user-1',
   approvedByUserId: null,
+  search: '',
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides

@@ -14,7 +14,7 @@ import {
 
 describe('similar contract', () => {
   it('fixes default limit, max limit, RRF k, and candidate depth', () => {
-    expect(SimilarKinds).toEqual(['task'])
+    expect(SimilarKinds).toEqual(['task', 'memory', 'decision', 'run_output', 'review_finding'])
     expect(SimilarDefaultLimit).toBe(24)
     expect(SimilarMaxLimit).toBe(50)
     expect(SimilarRrfK).toBe(60)
@@ -58,7 +58,7 @@ describe('similar contract', () => {
     const decode = Schema.decodeUnknownSync(SimilarInput)
 
     expect(() => decode({ scope: 'workspace', to: { text: 'hello' }, kinds: [] })).toThrow(/at least 1/i)
-    expect(() => decode({ scope: 'workspace', to: { text: 'hello' }, kinds: ['memory'] })).toThrow(/task/i)
+    expect(() => decode({ scope: 'workspace', to: { text: 'hello' }, kinds: ['docs'] })).toThrow(/task/i)
     expect(() => decode({ scope: 'workspace', to: { text: 'hello' }, kinds: ['task'], limit: 0 })).toThrow(
       /greater than or equal to 1/i
     )

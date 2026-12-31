@@ -635,6 +635,28 @@ export const runArtifacts = pgTable(
   ]
 )
 
+/** Searchable text rows extracted from `review-findings` artifacts, ordered by `ordinal` within each artifact. */
+export const reviewFindingTexts = pgTable(
+  'review_finding_texts',
+  {
+    artifactId: text('artifact_id')
+      .notNull()
+      .references(() => runArtifacts.id, { onDelete: 'cascade' }),
+    findingId: text('finding_id').notNull(),
+    ordinal: integer('ordinal').notNull(),
+    detail: text('detail').notNull(),
+    search: tsvector('search')
+      .notNull()
+      .generatedAlwaysAs((): ReturnType<typeof sql> => sql`to_tsvector('english', ${reviewFindingTexts.detail})`)
+  },
+  table => [
+    primaryKey({ columns: [table.artifactId, table.findingId] }),
+    index('review_finding_texts_artifact_ordinal_idx').on(table.artifactId, table.ordinal),
+    index('review_finding_texts_search_idx').using('gin', table.search),
+    check('review_finding_texts_ordinal_check', sql`${table.ordinal} >= 0`)
+  ]
+)
+
 export type RunFileMaker = 'program' | 'agent' | 'check'
 
 export type RunFilePurpose = 'evidence' | 'checkpoint'

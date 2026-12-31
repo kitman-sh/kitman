@@ -35771,7 +35771,11 @@ true
 "kind": {
 "type": "string",
 "enum": [
-"task"
+"task",
+"memory",
+"decision",
+"run_output",
+"review_finding"
 ]
 },
 "id": {
@@ -35807,11 +35811,15 @@ true
 "items": {
 "type": "string",
 "enum": [
-"task"
+"task",
+"memory",
+"decision",
+"run_output",
+"review_finding"
 ]
 },
 "minItems": 1,
-"maxItems": 1,
+"maxItems": 5,
 "uniqueItems": true
 },
 "limit": {
@@ -35847,7 +35855,11 @@ true
 "kind": {
 "type": "string",
 "enum": [
-"task"
+"task",
+"memory",
+"decision",
+"run_output",
+"review_finding"
 ]
 },
 "id": {
@@ -36008,7 +36020,11 @@ true
 "kind": {
 "type": "string",
 "enum": [
-"task"
+"task",
+"memory",
+"decision",
+"run_output",
+"review_finding"
 ]
 },
 "id": {

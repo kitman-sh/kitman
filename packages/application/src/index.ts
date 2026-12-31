@@ -176,6 +176,14 @@ export * from './similar'
 
 export * from './similar-task'
 
+export * from './similar-memory'
+
+export * from './similar-decision'
+
+export * from './similar-run-output'
+
+export * from './similar-review-finding'
+
 export * from './task-embedding-source'
 
 export * from './memory-embedding-source'

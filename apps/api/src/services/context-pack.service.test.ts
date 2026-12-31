@@ -155,6 +155,7 @@ const memoryRow = (overrides: Partial<typeof memories.$inferSelect> = {}): typeo
   createdByActorType: 'human',
   createdByActorId: 'user-1',
   approvedByUserId: 'user-1',
+  search: '',
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides
@@ -176,6 +177,7 @@ const decisionRow = (overrides: Partial<typeof decisions.$inferSelect> = {}): ty
   supersedesDecisionId: null,
   approvedByActorType: 'human',
   approvedByActorId: 'user-1',
+  search: '',
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides
