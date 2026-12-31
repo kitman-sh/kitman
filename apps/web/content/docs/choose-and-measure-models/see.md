@@ -135,13 +135,13 @@ When a Step starts on candidate 1 and falls back to candidate 2, it counts under
 
 ## Use the Agents pages
 
-In the web app, open **Loops → Agents** (`/loops/-/agents`, `?tab=agents`) to inspect resolved Agents for the Workspace layer or a selected Team. The route uses `/-/` so it doesn't collide with a Loop named `agents`.
+In the web app, open **Loops → Agents** (`/loops/-/agents`) to inspect resolved Agents for the Workspace layer or a selected Team. The route uses `/-/` so it doesn't collide with a Loop named `agents`. It accepts `?tab=agents` as the default list tab and omits it from the URL while it's the only list tab.
 
-Each row shows `Extends`, `Harness`, `Model`, `Effort`, and `Fallbacks`. Badges beside those fields show the layer (`fieldLayers`) that supplied each value: `workspace` or `team`.
+Each row shows `Harness`, `Model`, `Effort`, and `Fallbacks`, plus `Extends` when set. Badges beside `Harness`, `Model`, `Effort`, and `Fallbacks` show the layer (`fieldLayers`) that supplied each value: `workspace` or `team`. `Extends` has no `fieldLayers` badge.
 
 Select an Agent to open `/loops/-/agents/<agentId>`, which has two tabs:
 
-- **Overview** (`?tab=overview`, default): displays `Extends`, `Harness`, `Model`, `Effort`, `Fallbacks` (with their `fieldLayers` badges), `Network`, `Sandbox`, `Web search` when blocked, the Loops and roles under **Used by**, and **Instructions**.
+- **Overview** (`?tab=overview`, default): displays `Extends` when set (with no `fieldLayers` badge), `Harness`, `Model`, `Effort`, and `Fallbacks` (with their `fieldLayers` badges), `Network`, `Sandbox` when set, `Web search` when blocked, the Loops and roles under **Used by**, and **Instructions**.
 - **Report** (`?tab=report`): shows the Agent family's performance table grouped by `harness`, `model`, and `effort`, including **Reported model diffs**, **Attempts**, **Tokens**, **Latency**, **Steps**, **Fallback**, **Attempts to serve**, **Skips**, and **Finding fates**.
 
 The **Report** tab's period picker starts empty. **Since** is required, **Until** is optional, and Kitman does not request the report until you enter a valid start time. Invalid dates or an **Until** value earlier than **Since** show an **Invalid period** warning. Use **Clear** to reset both inputs.
@@ -152,7 +152,7 @@ The `antigravity` Harness (`agy`) normally passes `--model <model>` and `--effor
 
 - `gemini-pro-orchestrator-neon` and `gemini-pro-orchestrator` omit `--effort` because Orchestrator takes its planner and executor effort from its settings.
 - Effort-suffixed model IDs matching `/-(?:low|medium|high|xhigh)$/` — such as `gemini-4-neon-low`, `gemini-4-neon-medium`, `gemini-4-neon-high`, and `gemini-4-neon-xhigh` — omit `--effort`. `agy` 1.6.6 rejects combining them with `--effort` (for example, `--model gemini-4-neon-low` conflicts with `--effort=medium`).
-- Unsuffixed `gemini-4-neon` keeps normal flag behavior: it passes `--model gemini-4-neon --effort <effort>` when effort is set, and `--model gemini-4-neon` alone when effort is omitted. Omitting the model passes neither flag.
+- Unsuffixed `gemini-4-neon` keeps normal flag behavior: it passes `--model gemini-4-neon --effort <effort>` when effort is set, and `--model gemini-4-neon` alone when effort is omitted. Omitting the model omits `--model` but still passes `--effort <effort>` when effort is set; neither flag is passed only when both model and effort are omitted.
 
 Unverified `gemini-4-neon` choices can still fail when a Runner claims a Step (as recorded in [ADR-0145](https://github.com/kitman-sh/kitman/blob/master/docs/adr/0145-choose-among-declared-choices-by-typed-rules-and-record-why.md) from December 2026 Run data). When that happens, check the attempt's Choice Record and `reportedModels` diffs in the Agent report to see what launched versus what ran.
 
