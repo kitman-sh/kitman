@@ -291,3 +291,5 @@ export * from './choice-record'
 export * from './choice-explanation'
 
 export * from './model-profile'
+
+export * from './agent-rule'

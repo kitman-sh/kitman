@@ -240,6 +240,15 @@ export const ModelProfileSaved = Schema.Struct({
 
 export type ModelProfileSaved = (typeof ModelProfileSaved)['Type']
 
+/** Summary of an active Agent Rule affected by deleting a Model Profile. */
+export const ModelProfileDeletedRuleRef = Schema.Struct({
+  id: Id,
+  owner: ModelProfileOwner,
+  summary: Schema.String
+})
+
+export type ModelProfileDeletedRuleRef = (typeof ModelProfileDeletedRuleRef)['Type']
+
 export const ModelProfileDeleted = Schema.Struct({
   id: Id,
   owner: ModelProfileOwner,
@@ -247,7 +256,9 @@ export const ModelProfileDeleted = Schema.Struct({
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   deleted: Schema.Literal(true),
   createdBy: Id,
-  createdAt: Timestamp
+  createdAt: Timestamp,
+  /** When deleting a Team Profile that shadowed a Workspace Profile, lists the Team rules that now resolve to the Workspace Profile. */
+  shadowedRules: Schema.optionalKey(Schema.Array(ModelProfileDeletedRuleRef))
 })
 
 export type ModelProfileDeleted = (typeof ModelProfileDeleted)['Type']

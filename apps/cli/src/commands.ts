@@ -44,6 +44,9 @@ import type {
   ModelProfileHistory,
   ModelProfileList,
   ModelProfileSaved,
+  AgentRule,
+  AgentRuleList,
+  AgentRuleMatch,
   AgentEffort,
   RunnerRole,
   RunnerOwnership,
@@ -142,6 +145,8 @@ import {
   alignCheckLogColumns,
   baseBranchLayerWords,
   AgentEfforts,
+  canonicalAgentRuleMatch,
+  formatAgentRuleMatch,
   isBranchName,
   isRunFileRefusalReason,
   listedSummary,
@@ -563,6 +568,10 @@ export type CommandFlags = {
   teamAccess?: 'all' | 'selected'
   /** `runner register`: what the Runner is for, when not any work. */
   role?: RunnerRole
+  /** `agent set`/`agent unset`: the Loop's own name for the Agent (the Step's role). */
+  agentRole?: string
+  /** `agent set`: fields to remove from an existing rule (`candidates`, `effort`). */
+  clearFields?: string[]
   /** `release targets`: the Runners a Deploy Target names from now on; empty for `none`. */
   runners?: string[]
   /** `runner deploys accept`: what each `--allow` names. */
@@ -907,6 +916,18 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     } else if (group === 'loop' && action === 'input' && (arg === '--clear' || arg === '--off' || arg === '--on')) {
       if (arg === '--clear') flags.clear = true
       else flags.whenOff = arg === '--off'
+    } else if (group === 'agent' && action === 'set' && arg === '--clear') {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error('--clear requires candidates or effort')
+
+      const fields = value
+        .split(',')
+        .map(part => part.trim())
+        .filter(part => part !== '')
+
+      if (fields.length === 0) throw new Error('--clear requires candidates or effort')
+      flags.clearFields = [...(flags.clearFields ?? []), ...fields]
     } else if (
       group === missionNoun.command &&
       action === 'release' &&
@@ -1111,7 +1132,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--model requires a value')
       flags.model = value
-    } else if (arg === '--effort' && group === 'profile') {
+    } else if (arg === '--effort' && (group === 'profile' || (group === 'agent' && action === 'set'))) {
       const value = args[++index]
 
       if (!value) throw new Error('--effort requires a value')
@@ -1254,8 +1275,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
         if (value !== 'all' && value !== 'selected') throw new Error('--team-access must be all or selected')
         flags.teamAccess = value
       } else if (arg === '--role') {
-        if (value !== 'deploy') throw new Error('--role must be deploy')
-        flags.role = value
+        if (group === 'agent' && (action === 'set' || action === 'unset')) flags.agentRole = value
+        else {
+          if (value !== 'deploy') throw new Error('--role must be deploy')
+          flags.role = value
+        }
       } else if (arg === '--runners') {
         flags.runners = value === 'none' ? [] : namedRunners(value)
       } else if (arg === '--provider') flags.provider = validateRepoBindingProvider(value)
@@ -1882,8 +1906,13 @@ function formatModelProfile(profile: ModelProfile) {
 
 function formatModelProfileDeleted(deleted: ModelProfileDeleted) {
   const owner = deleted.owner.teamId === undefined ? 'workspace' : `team:${deleted.owner.teamId}`
+  const base = `Deleted ${deleted.name} (rev ${deleted.revision}, ${owner}) by ${deleted.createdBy} at ${deleted.createdAt}`
 
-  return `Deleted ${deleted.name} (rev ${deleted.revision}, ${owner}) by ${deleted.createdBy} at ${deleted.createdAt}`
+  if (deleted.shadowedRules === undefined || deleted.shadowedRules.length === 0) return base
+
+  const rules = deleted.shadowedRules.map(rule => `${rule.id} (${rule.summary})`).join(', ')
+
+  return `${base}\nNote: These Team rules now resolve to the Workspace Profile "${deleted.name}": ${rules}`
 }
 
 const parseAgentEffort = (value: string): AgentEffort | undefined => AgentEfforts.find(candidate => candidate === value)
@@ -8061,6 +8090,22 @@ function docsCommand(args: readonly string[]): CliEffect {
 
 const agentListOptions = new Set(['--team', '--json', '--api-url', '--workspace'])
 
+const agentRulesOptions = new Set(['--team', '--json', '--api-url', '--workspace'])
+
+const agentSetOptions = new Set([
+  '--profile',
+  '--effort',
+  '--loop',
+  '--role',
+  '--clear',
+  '--team',
+  '--json',
+  '--api-url',
+  '--workspace'
+])
+
+const agentUnsetOptions = new Set(['--loop', '--role', '--team', '--json', '--api-url', '--workspace'])
+
 const agentReportOptions = new Set([
   '--exact',
   '--loop',
@@ -8072,6 +8117,41 @@ const agentReportOptions = new Set([
   '--api-url',
   '--workspace'
 ])
+
+const formatAgentRuleSet = (set: AgentRule['set']): string => {
+  const parts: string[] = []
+
+  if (set.candidates !== undefined) {
+    const candidates = set.candidates.map(candidate =>
+      RuntimeType.isString(candidate)
+        ? candidate
+        : [candidate.harness, candidate.model, candidate.effort].filter(part => part !== undefined).join('/')
+    )
+
+    parts.push(`candidates=${candidates.join(',')}`)
+  }
+
+  if (set.effort !== undefined) parts.push(`effort=${set.effort}`)
+
+  return parts.length === 0 ? '(none)' : parts.join(' ')
+}
+
+const formatAgentRule = (rule: AgentRule): string => {
+  const owner = rule.owner.teamId === undefined ? 'workspace' : `team:${rule.owner.teamId}`
+
+  return `#${rule.position} ${rule.id} (rev ${rule.revision}, ${owner}): match [${formatAgentRuleMatch(rule.match)}] set [${formatAgentRuleSet(rule.set)}]`
+}
+
+const agentRuleListRows = (list: AgentRuleList) =>
+  list.items.map(item => ({
+    position: String(item.position),
+    id: item.id,
+    match: formatAgentRuleMatch(item.match),
+    set: formatAgentRuleSet(item.set),
+    revision: String(item.revision),
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
 
 const agentReportDimensionSet = new Set<string>(['agent', 'harness', 'model', 'effort'])
 
@@ -8290,8 +8370,195 @@ function agentCommand(args: readonly string[]): CliEffect {
       return yield* Effect.forEach(agentReportLines(report), line => Console.log(line), { discard: true })
     }
 
+    if (command.action === 'rules') {
+      const takes = 'it takes [--team <team>] [--json]'
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentRulesOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent rules does not take ${refusedOption}; ${takes}` })
+
+      if (command.args.length > 0)
+        return yield* new CliError({ message: `kitman agent rules takes no arguments; ${takes}` })
+
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team
+      const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+      const session = yield* requiredSessionForApi(apiUrl)
+      const authed = yield* clientFor(apiUrl, session)
+      const teamId = teamRef === undefined ? undefined : (yield* teamNamed(authed, workspaceId, teamRef)).id
+      const query = teamId === undefined ? {} : { teamId }
+      const list = yield* authed.listAgentRules(workspaceId, query)
+
+      if (command.flags.json) return yield* printJson(list)
+
+      const rows = agentRuleListRows(list)
+
+      if (rows.length === 0) return yield* Console.log('No Agent Rules configured.')
+
+      return yield* printRows(rows, false)
+    }
+
+    if (command.action === 'set') {
+      const takes =
+        'it takes <agent>[,<agent>...] [--profile <p>[,<p>...]] [--effort <e>] [--loop <loop>] [--role <role>] [--clear candidates|effort] [--team <team>] [--json]'
+
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentSetOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent set does not take ${refusedOption}; ${takes}` })
+
+      const agentArg = command.args[0]
+
+      if (agentArg === undefined || command.args.length > 1)
+        return yield* new CliError({ message: `Usage: kitman agent set ${takes.slice('it takes '.length)}` })
+
+      const agentIds = agentArg
+        .split(',')
+        .map(part => part.trim())
+        .filter(part => part !== '')
+
+      const firstAgent = agentIds[0]
+
+      if (firstAgent === undefined)
+        return yield* new CliError({ message: `kitman agent set requires at least one Agent id; ${takes}` })
+
+      const profiles =
+        command.flags.profile === undefined
+          ? undefined
+          : command.flags.profile
+              .split(',')
+              .map(part => part.trim())
+              .filter(part => part !== '')
+
+      if (profiles !== undefined && profiles.length === 0)
+        return yield* new CliError({ message: '--profile requires at least one Model Profile name.' })
+
+      const typedEffort = command.flags.effort === undefined ? undefined : parseAgentEffort(command.flags.effort)
+
+      if (command.flags.effort !== undefined && typedEffort === undefined)
+        return yield* new CliError({
+          message: `Invalid --effort "${command.flags.effort}". Expected low, medium, high, or xhigh.`
+        })
+
+      const clearSet = new Set<string>()
+
+      for (const field of command.flags.clearFields ?? []) {
+        if (field !== 'candidates' && field !== 'effort')
+          return yield* new CliError({ message: `Invalid --clear field "${field}". Expected candidates or effort.` })
+        clearSet.add(field)
+      }
+
+      if (profiles !== undefined && clearSet.has('candidates'))
+        return yield* new CliError({ message: 'Cannot pass both --profile and --clear candidates.' })
+
+      if (typedEffort !== undefined && clearSet.has('effort'))
+        return yield* new CliError({ message: 'Cannot pass both --effort and --clear effort.' })
+
+      const targetMatch: AgentRuleMatch = {
+        agent: agentIds.length === 1 ? firstAgent : agentIds,
+        ...(command.flags.agentRole === undefined ? undefined : { role: command.flags.agentRole }),
+        ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop })
+      }
+
+      const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+      const session = yield* requiredSessionForApi(apiUrl)
+      const authed = yield* clientFor(apiUrl, session)
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team
+      const teamId = teamRef === undefined ? undefined : (yield* teamNamed(authed, workspaceId, teamRef)).id
+      const query = teamId === undefined ? {} : { teamId }
+      const list = yield* authed.listAgentRules(workspaceId, query)
+      const canonical = canonicalAgentRuleMatch(targetMatch)
+      const existing = list.items.findLast(rule => canonicalAgentRuleMatch(rule.match) === canonical)
+
+      const saved =
+        existing === undefined
+          ? yield* authed.createAgentRule(workspaceId, {
+              ...query,
+              match: targetMatch,
+              set: {
+                ...(profiles === undefined ? undefined : { candidates: profiles }),
+                ...(typedEffort === undefined ? undefined : { effort: typedEffort })
+              }
+            })
+          : yield* authed.updateAgentRule(workspaceId, existing.id, {
+              ...query,
+              set: {
+                ...(clearSet.has('candidates')
+                  ? { candidates: null }
+                  : profiles === undefined
+                    ? undefined
+                    : { candidates: profiles }),
+                ...(clearSet.has('effort')
+                  ? { effort: null }
+                  : typedEffort === undefined
+                    ? undefined
+                    : { effort: typedEffort })
+              }
+            })
+
+      if (command.flags.json) return yield* printJson(saved)
+
+      return yield* Console.log(formatAgentRule(saved))
+    }
+
+    if (command.action === 'unset') {
+      const takes = 'it takes <agent>[,<agent>...] [--loop <loop>] [--role <role>] [--team <team>] [--json]'
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentUnsetOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent unset does not take ${refusedOption}; ${takes}` })
+
+      const agentArg = command.args[0]
+
+      if (agentArg === undefined || command.args.length > 1)
+        return yield* new CliError({ message: `Usage: kitman agent unset ${takes.slice('it takes '.length)}` })
+
+      const agentIds = agentArg
+        .split(',')
+        .map(part => part.trim())
+        .filter(part => part !== '')
+
+      const firstAgent = agentIds[0]
+
+      if (firstAgent === undefined)
+        return yield* new CliError({ message: `kitman agent unset requires at least one Agent id; ${takes}` })
+
+      const targetMatch: AgentRuleMatch = {
+        agent: agentIds.length === 1 ? firstAgent : agentIds,
+        ...(command.flags.agentRole === undefined ? undefined : { role: command.flags.agentRole }),
+        ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop })
+      }
+
+      const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+      const session = yield* requiredSessionForApi(apiUrl)
+      const authed = yield* clientFor(apiUrl, session)
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team
+      const teamId = teamRef === undefined ? undefined : (yield* teamNamed(authed, workspaceId, teamRef)).id
+      const query = teamId === undefined ? {} : { teamId }
+      const list = yield* authed.listAgentRules(workspaceId, query)
+      const canonical = canonicalAgentRuleMatch(targetMatch)
+      const existing = list.items.findLast(rule => canonicalAgentRuleMatch(rule.match) === canonical)
+
+      if (existing === undefined)
+        return yield* new CliError({
+          message: `No Agent Rule matches ${formatAgentRuleMatch(targetMatch)}.`
+        })
+
+      const deleted = yield* authed.deleteAgentRule(workspaceId, existing.id, query)
+
+      if (command.flags.json) return yield* printJson(deleted)
+
+      const owner = deleted.owner.teamId === undefined ? 'workspace' : `team:${deleted.owner.teamId}`
+
+      return yield* Console.log(
+        `Deleted Agent Rule ${deleted.id} (${formatAgentRuleMatch(targetMatch)}, rev ${deleted.revision}, ${owner})`
+      )
+    }
+
     return yield* new CliError({
-      message: `Unknown agent command: ${command.action}. Use kitman agent list or report.`
+      message: `Unknown agent command: ${command.action}. Use kitman agent list, report, rules, set, or unset.`
     })
   })
 }

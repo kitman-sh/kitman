@@ -3603,6 +3603,243 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 ],
 "additionalProperties": true
 },
+"agentRuleHistory.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"id"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"id": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+}
+}
+}
+},
+"agentRuleHistory.output": {
+"type": "object",
+"properties": {
+"ruleId": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"deleted": {
+"type": "boolean"
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"ruleId": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"action": {
+"type": "string",
+"enum": [
+"created",
+"updated",
+"reordered",
+"deleted",
+"restored"
+]
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"additionalProperties": false
+},
+"position": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"restoredFromRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"ruleId",
+"owner",
+"revision",
+"action",
+"match",
+"set",
+"position",
+"createdBy",
+"createdAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"ruleId",
+"owner",
+"deleted",
+"items"
+],
+"additionalProperties": false
+},
 "amendRunIntent.input": {
 "type": "object",
 "additionalProperties": false,
@@ -18947,6 +19184,275 @@ false
 ],
 "additionalProperties": false
 },
+"createAgentRule.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"input"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"additionalProperties": false
+}
+},
+"required": [
+"match",
+"set"
+],
+"additionalProperties": false
+}
+}
+},
+"createAgentRule.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"additionalProperties": false
+},
+"position": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"match",
+"set",
+"position",
+"revision",
+"createdBy",
+"createdAt"
+],
+"additionalProperties": false
+},
 "createChangeRequest.input": {
 "type": "object",
 "additionalProperties": false,
@@ -28721,6 +29227,86 @@ false
 ],
 "additionalProperties": true
 },
+"deleteAgentRule.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"id"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"id": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+}
+}
+}
+},
+"deleteAgentRule.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"deleted": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"revision",
+"deleted",
+"createdBy",
+"createdAt"
+],
+"additionalProperties": false
+},
 "deleteDeployBinding.input": {
 "type": "object",
 "additionalProperties": false,
@@ -29338,6 +29924,44 @@ true
 "createdAt": {
 "type": "string",
 "format": "date-time"
+},
+"shadowedRules": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"summary": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"owner",
+"summary"
+],
+"additionalProperties": false
+}
 }
 },
 "required": [
@@ -59257,6 +59881,200 @@ true
 "revision"
 ],
 "additionalProperties": true
+},
+"listAgentRules.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+}
+}
+}
+},
+"listAgentRules.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"additionalProperties": false
+},
+"position": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"match",
+"set",
+"position",
+"revision",
+"createdBy",
+"createdAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"items"
+],
+"additionalProperties": false
 },
 "listAutomaticStarts.input": {
 "type": "object",
@@ -109127,6 +109945,211 @@ true
 ],
 "additionalProperties": false
 },
+"reorderAgentRules.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"input"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"ruleIds": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+}
+},
+"required": [
+"ruleIds"
+],
+"additionalProperties": false
+}
+}
+},
+"reorderAgentRules.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"additionalProperties": false
+},
+"position": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"match",
+"set",
+"position",
+"revision",
+"createdBy",
+"createdAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"items"
+],
+"additionalProperties": false
+},
 "reorderMilestones.input": {
 "type": "object",
 "additionalProperties": false,
@@ -113544,6 +114567,192 @@ null
 "required": [
 "taskId",
 "feedback"
+],
+"additionalProperties": false
+},
+"restoreAgentRule.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"id",
+"input"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"id": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"revision"
+],
+"additionalProperties": false
+}
+}
+},
+"restoreAgentRule.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"additionalProperties": false
+},
+"position": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"match",
+"set",
+"position",
+"revision",
+"createdBy",
+"createdAt"
 ],
 "additionalProperties": false
 },
@@ -129824,6 +131033,183 @@ null
 "limits",
 "runFileRetentionDays",
 "willExpire"
+],
+"additionalProperties": false
+},
+"showAgentRule.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"id"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"id": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+}
+}
+}
+},
+"showAgentRule.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"additionalProperties": false
+},
+"position": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"match",
+"set",
+"position",
+"revision",
+"createdBy",
+"createdAt"
 ],
 "additionalProperties": false
 },
@@ -151921,6 +153307,282 @@ true
 "required": [
 "items",
 "unread"
+],
+"additionalProperties": false
+},
+"updateAgentRule.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"id",
+"input"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"id": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": [
+"array",
+"null"
+],
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": [
+"string",
+"null"
+],
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh",
+null
+]
+}
+},
+"additionalProperties": false
+}
+},
+"additionalProperties": false
+}
+}
+},
+"updateAgentRule.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"additionalProperties": false
+},
+"position": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"match",
+"set",
+"position",
+"revision",
+"createdBy",
+"createdAt"
 ],
 "additionalProperties": false
 },

@@ -4208,6 +4208,173 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('agent set, rules, and unset round-trip a rule and keep omitted fields', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const decodeRuleBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(
+            Schema.Struct({
+              match: Schema.optionalKey(
+                Schema.Struct({
+                  agent: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+                  role: Schema.optionalKey(Schema.String),
+                  loop: Schema.optionalKey(Schema.String)
+                })
+              ),
+              set: Schema.Struct({
+                candidates: Schema.optionalKey(
+                  Schema.NullOr(Schema.Array(Schema.Union([Schema.String, Schema.Struct({ harness: Schema.String })])))
+                ),
+                effort: Schema.optionalKey(Schema.NullOr(Schema.String))
+              })
+            })
+          )
+        )
+
+        const stringCandidates = (candidates: readonly (string | { readonly harness: string })[] | null | undefined) =>
+          candidates === undefined || candidates === null
+            ? undefined
+            : candidates.filter(candidate => RuntimeType.isString(candidate))
+
+        type StoredRule = {
+          id: string
+          owner: { workspaceId: string }
+          match: { agent?: string | readonly string[]; role?: string; loop?: string }
+          set: { candidates?: readonly string[]; effort?: string }
+          position: number
+          revision: number
+          createdBy: string
+          createdAt: string
+        }
+
+        const rules: StoredRule[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+          const body = RuntimeType.isString(init?.body) ? Option.getOrUndefined(decodeRuleBody(init.body)) : undefined
+
+          if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'GET')
+            return Response.json({ workspaceId: 'ws-2', items: rules })
+
+          if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'POST') {
+            if (body === undefined) return new Response(null, { status: 400 })
+            const candidates = stringCandidates(body.set.candidates)
+
+            const created: StoredRule = {
+              id: `rule-${rules.length + 1}`,
+              owner: { workspaceId: 'ws-2' },
+              match: body.match ?? {},
+              set: {
+                ...(candidates === undefined ? undefined : { candidates }),
+                ...(body.set.effort === undefined || body.set.effort === null ? undefined : { effort: body.set.effort })
+              },
+              position: rules.length,
+              revision: 1,
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T12:00:00.000Z'
+            }
+
+            rules.push(created)
+
+            return Response.json(created)
+          }
+
+          const matchRule = /^\/v1\/workspaces\/ws-2\/agent-rules\/([^/]+)$/.exec(url.pathname)
+
+          if (matchRule !== null && method === 'PATCH') {
+            const target = rules.find(r => r.id === matchRule[1])
+
+            if (target === undefined || body === undefined) return new Response(null, { status: 404 })
+            const nextSet = { ...target.set }
+
+            if (body.set.candidates === null) delete nextSet.candidates
+            else if (body.set.candidates !== undefined) {
+              const nextCandidates = stringCandidates(body.set.candidates)
+
+              if (nextCandidates !== undefined) nextSet.candidates = nextCandidates
+            }
+
+            if (body.set.effort === null) delete nextSet.effort
+            else if (body.set.effort !== undefined) nextSet.effort = body.set.effort
+
+            target.set = nextSet
+            target.revision += 1
+
+            return Response.json(target)
+          }
+
+          if (matchRule !== null && method === 'DELETE') {
+            const index = rules.findIndex(r => r.id === matchRule[1])
+
+            if (index === -1) return new Response(null, { status: 404 })
+            const [removed] = rules.splice(index, 1)
+
+            if (removed === undefined) return new Response(null, { status: 404 })
+
+            return Response.json({
+              id: removed.id,
+              owner: removed.owner,
+              revision: removed.revision + 1,
+              deleted: true,
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T12:02:00.000Z'
+            })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        // 1. Create with candidates and medium effort
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--profile',
+            'opus,sonnet',
+            '--effort',
+            'medium',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(rules[0]?.set).toEqual({ candidates: ['opus', 'sonnet'], effort: 'medium' })
+        expect(rules[0]?.revision).toBe(1)
+
+        // 2. Update only effort -> keeps candidates!
+        yield* run(['agent', 'set', 'code-reviewer', '--effort', 'high', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(rules[0]?.set).toEqual({ candidates: ['opus', 'sonnet'], effort: 'high' })
+        expect(rules[0]?.revision).toBe(2)
+
+        // 3. Clear candidates -> removes candidates, keeps effort, increments revision!
+        yield* run(
+          ['agent', 'set', 'code-reviewer', '--clear', 'candidates', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        expect(rules[0]?.set).toEqual({ effort: 'high' })
+        expect(rules[0]?.revision).toBe(3)
+
+        // 4. List rules
+        yield* run(['agent', 'rules', '--api-url', 'https://api.kitman.test'], fetch)
+
+        // 5. Unset rule
+        yield* run(['agent', 'unset', 'code-reviewer', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(rules).toHaveLength(0)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('candidates=opus,sonnet effort=medium')
+        expect(textOut).toContain('candidates=opus,sonnet effort=high')
+        expect(textOut).toContain('Deleted Agent Rule rule-1')
+      })
+    )
+  )
+
   it.live('runner models supports --team, --harness, and --json', () =>
     cliTest(() =>
       Effect.gen(function* () {

@@ -121,6 +121,15 @@ import type {
   ModelProfileRestore,
   ModelProfileSaved,
   ModelProfileUpdate,
+  AgentRule,
+  AgentRuleCreate,
+  AgentRuleDeleted,
+  AgentRuleHistory,
+  AgentRuleList,
+  AgentRuleQuery,
+  AgentRuleReorder,
+  AgentRuleRestore,
+  AgentRuleUpdate,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -4472,6 +4481,93 @@ export class KitmanEffectClient {
         body: JSON.stringify(input)
       }
     )
+  }
+
+  listAgentRules(workspaceId: string, options: AgentRuleQuery = {}): Effect.Effect<AgentRuleList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listAgentRules', `/workspaces/${segment(workspaceId)}/agent-rules${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showAgentRule(
+    workspaceId: string,
+    id: string,
+    options: AgentRuleQuery = {}
+  ): Effect.Effect<AgentRule, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('showAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  createAgentRule(workspaceId: string, input: AgentRuleCreate): Effect.Effect<AgentRule, KitmanClientError> {
+    return this.request('createAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateAgentRule(
+    workspaceId: string,
+    id: string,
+    input: AgentRuleUpdate
+  ): Effect.Effect<AgentRule, KitmanClientError> {
+    return this.request('updateAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}`, {
+      method: 'PATCH',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteAgentRule(
+    workspaceId: string,
+    id: string,
+    options: AgentRuleQuery = {}
+  ): Effect.Effect<AgentRuleDeleted, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('deleteAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}${query}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  agentRuleHistory(
+    workspaceId: string,
+    id: string,
+    options: AgentRuleQuery = {}
+  ): Effect.Effect<AgentRuleHistory, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'agentRuleHistory',
+      `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}/history${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  restoreAgentRule(
+    workspaceId: string,
+    id: string,
+    input: AgentRuleRestore
+  ): Effect.Effect<AgentRule, KitmanClientError> {
+    return this.request('restoreAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}/restore`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  reorderAgentRules(workspaceId: string, input: AgentRuleReorder): Effect.Effect<AgentRuleList, KitmanClientError> {
+    return this.request('reorderAgentRules', `/workspaces/${segment(workspaceId)}/agent-rules/reorder`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
   }
 
   listForegroundRunners(teamId: string): Effect.Effect<RunnerList, KitmanClientError> {

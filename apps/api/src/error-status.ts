@@ -110,7 +110,8 @@ const ApplicationConflictCodes = new Set([
   'feedback_confirm_refused',
   'feedback_confirm_pending',
   'feedback_evidence_private',
-  'model_profile_name_taken'
+  'model_profile_name_taken',
+  'model_profile_in_use'
 ])
 
 const ApplicationBadRequestCodes = new Set([
@@ -202,7 +203,10 @@ const ApplicationBadRequestCodes = new Set([
   'deploy_runner_out_of_reach',
   'deploy_runner_personal',
   'unknown_harness',
-  'model_profile_revision_deleted'
+  'model_profile_revision_deleted',
+  'model_profile_missing',
+  'agent_rule_revision_deleted',
+  'agent_rule_reorder_invalid'
 ])
 
 const ApplicationNotFoundCodes = new Set([

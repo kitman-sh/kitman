@@ -281,6 +281,7 @@ describe('public SDK operation descriptors', () => {
       provisionRunnerCredential: 'authority',
       deleteTaskAsset: 'destructive',
       deleteModelProfile: 'destructive',
+      deleteAgentRule: 'destructive',
       approveMemory: 'governance',
       rejectMemory: 'governance',
       deprecateMemory: 'destructive'

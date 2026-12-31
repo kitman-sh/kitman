@@ -355,6 +355,16 @@ export interface KitmanSdkNamespaces {
     readonly history: ClientMethod<'modelProfileHistory'>
     readonly restore: ClientMethod<'restoreModelProfile'>
   }
+  readonly agentRules: {
+    readonly list: ClientMethod<'listAgentRules'>
+    readonly show: ClientMethod<'showAgentRule'>
+    readonly create: ClientMethod<'createAgentRule'>
+    readonly update: ClientMethod<'updateAgentRule'>
+    readonly delete: ClientMethod<'deleteAgentRule'>
+    readonly history: ClientMethod<'agentRuleHistory'>
+    readonly restore: ClientMethod<'restoreAgentRule'>
+    readonly reorder: ClientMethod<'reorderAgentRules'>
+  }
   readonly runners: {
     readonly list: ClientMethod<'listRunners'>
     readonly activity: ClientMethod<'listRunnerActivity'>

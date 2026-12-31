@@ -19,6 +19,7 @@ import { currentDate } from '@kitman/core/time'
 import { modelProfileRevisions, modelProfiles } from '@kitman/db'
 import { and, asc, eq, isNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { checkModelProfileDeleteAgainstRules, lockModelChoiceConfig } from './agent-rule'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
@@ -215,6 +216,8 @@ export const createModelProfile = (
 
     const saved = yield* db.transaction(tx =>
       Effect.gen(function* () {
+        yield* lockModelChoiceConfig(tx, owner.workspaceId)
+
         let existing = (yield* tx
           .select()
           .from(modelProfiles)
@@ -341,6 +344,8 @@ export const updateModelProfile = (
 
     const saved = yield* db.transaction(tx =>
       Effect.gen(function* () {
+        yield* lockModelChoiceConfig(tx, owner.workspaceId)
+
         const [current] = yield* tx
           .select()
           .from(modelProfiles)
@@ -417,6 +422,8 @@ export const deleteModelProfile = (
 
     return yield* db.transaction(tx =>
       Effect.gen(function* () {
+        yield* lockModelChoiceConfig(tx, owner.workspaceId)
+
         const [current] = yield* tx
           .select()
           .from(modelProfiles)
@@ -425,6 +432,8 @@ export const deleteModelProfile = (
           .for('update')
 
         if (current === undefined) return yield* new ApplicationNotFoundError(`Model Profile "${name}" not found`)
+
+        const { shadowedRules } = yield* checkModelProfileDeleteAgainstRules(tx, owner, name)
 
         const revision = current.revision + 1
 
@@ -462,7 +471,8 @@ export const deleteModelProfile = (
           revision,
           deleted: true as const,
           createdBy: input.userId,
-          createdAt: now.toISOString()
+          createdAt: now.toISOString(),
+          ...(shadowedRules === undefined ? undefined : { shadowedRules: [...shadowedRules] })
         }
       })
     )
@@ -512,6 +522,8 @@ export const restoreModelProfile = (
 
     const saved = yield* db.transaction(tx =>
       Effect.gen(function* () {
+        yield* lockModelChoiceConfig(tx, owner.workspaceId)
+
         const [current] = yield* tx
           .select()
           .from(modelProfiles)

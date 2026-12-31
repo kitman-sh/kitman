@@ -190,6 +190,15 @@ import type {
   ModelProfileRestore,
   ModelProfileSaved,
   ModelProfileUpdate,
+  AgentRule,
+  AgentRuleCreate,
+  AgentRuleDeleted,
+  AgentRuleHistory,
+  AgentRuleList,
+  AgentRuleQuery,
+  AgentRuleReorder,
+  AgentRuleRestore,
+  AgentRuleUpdate,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -1917,6 +1926,38 @@ export class KitmanClient {
 
   restoreModelProfile(workspaceId: string, name: string, input: ModelProfileRestore): Promise<ModelProfileSaved> {
     return this.run(this.effectClient.restoreModelProfile(workspaceId, name, input))
+  }
+
+  listAgentRules(workspaceId: string, options: AgentRuleQuery = {}): Promise<AgentRuleList> {
+    return this.run(this.effectClient.listAgentRules(workspaceId, options))
+  }
+
+  showAgentRule(workspaceId: string, id: string, options: AgentRuleQuery = {}): Promise<AgentRule> {
+    return this.run(this.effectClient.showAgentRule(workspaceId, id, options))
+  }
+
+  createAgentRule(workspaceId: string, input: AgentRuleCreate): Promise<AgentRule> {
+    return this.run(this.effectClient.createAgentRule(workspaceId, input))
+  }
+
+  updateAgentRule(workspaceId: string, id: string, input: AgentRuleUpdate): Promise<AgentRule> {
+    return this.run(this.effectClient.updateAgentRule(workspaceId, id, input))
+  }
+
+  deleteAgentRule(workspaceId: string, id: string, options: AgentRuleQuery = {}): Promise<AgentRuleDeleted> {
+    return this.run(this.effectClient.deleteAgentRule(workspaceId, id, options))
+  }
+
+  agentRuleHistory(workspaceId: string, id: string, options: AgentRuleQuery = {}): Promise<AgentRuleHistory> {
+    return this.run(this.effectClient.agentRuleHistory(workspaceId, id, options))
+  }
+
+  restoreAgentRule(workspaceId: string, id: string, input: AgentRuleRestore): Promise<AgentRule> {
+    return this.run(this.effectClient.restoreAgentRule(workspaceId, id, input))
+  }
+
+  reorderAgentRules(workspaceId: string, input: AgentRuleReorder): Promise<AgentRuleList> {
+    return this.run(this.effectClient.reorderAgentRules(workspaceId, input))
   }
 
   listForegroundRunners(teamId: string): Promise<RunnerList> {
