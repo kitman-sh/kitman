@@ -74,13 +74,15 @@ import {
   statesMatchedSql
 } from './task-query-sql'
 
-type TaskRow = typeof tasks.$inferSelect & { readonly labelIds: readonly string[] }
+type TaskRow = Omit<typeof tasks.$inferSelect, 'search'> & { readonly labelIds: readonly string[] }
 
 const labelIds = sql<
   readonly string[]
 >`coalesce((SELECT jsonb_agg(${taskLabels.labelId} ORDER BY ${taskLabels.createdAt}, ${taskLabels.labelId}) FROM ${taskLabels} WHERE ${taskLabels.taskId} = ${tasks.id}), '[]'::jsonb)`
 
-const taskColumns = { ...getTableColumns(tasks), labelIds }
+const { search: _search, ...baseTaskColumns } = getTableColumns(tasks)
+
+const taskColumns = { ...baseTaskColumns, labelIds }
 
 // Whether the last row is closed, its updated_at to the microsecond, as now() writes it, and its id.
 const MineCursor = Schema.fromJsonString(Schema.Tuple([Schema.Boolean, Schema.String, Schema.String]))

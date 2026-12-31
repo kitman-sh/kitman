@@ -100,6 +100,8 @@ export * from './external-effect'
 
 export * from './global-search'
 
+export * from './similar'
+
 export * from './change-delivery'
 
 export * from './change-request'

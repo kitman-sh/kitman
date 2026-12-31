@@ -35724,6 +35724,453 @@ true
 ],
 "additionalProperties": false
 },
+"findSimilar.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"input"
+],
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"input": {
+"type": "object",
+"properties": {
+"scope": {
+"anyOf": [
+{
+"type": "string",
+"enum": [
+"workspace"
+]
+},
+{
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"teamId"
+],
+"additionalProperties": false
+}
+]
+},
+"to": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"task"
+]
+},
+"id": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"kind",
+"id"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"text": {
+"type": "string",
+"minLength": 1,
+"maxLength": 20241
+}
+},
+"required": [
+"text"
+],
+"additionalProperties": false
+}
+]
+},
+"kinds": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"task"
+]
+},
+"minItems": 1,
+"maxItems": 1,
+"uniqueItems": true
+},
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 50
+},
+"cursor": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4096
+}
+},
+"required": [
+"scope",
+"to",
+"kinds"
+],
+"additionalProperties": false
+}
+}
+},
+"findSimilar.output": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"task"
+]
+},
+"id": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"title": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
+},
+"owner": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"workspace"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"team"
+]
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"teamId"
+],
+"additionalProperties": false
+}
+]
+},
+"link": {
+"type": "string",
+"minLength": 1,
+"maxLength": 512
+},
+"matchedBy": {
+"type": "string",
+"enum": [
+"lexical",
+"vector",
+"both"
+]
+},
+"rank": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"kind",
+"id",
+"title",
+"owner",
+"link",
+"matchedBy",
+"rank"
+],
+"additionalProperties": false
+},
+"maxItems": 50
+},
+"mode": {
+"type": "string",
+"enum": [
+"hybrid"
+]
+},
+"pageInfo": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 50
+},
+"hasNextPage": {
+"type": "boolean",
+"enum": [
+false
+]
+}
+},
+"required": [
+"limit",
+"hasNextPage"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 50
+},
+"hasNextPage": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"nextCursor": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4096
+}
+},
+"required": [
+"limit",
+"hasNextPage",
+"nextCursor"
+],
+"additionalProperties": false
+}
+]
+}
+},
+"required": [
+"items",
+"mode",
+"pageInfo"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"task"
+]
+},
+"id": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"title": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
+},
+"owner": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"workspace"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"team"
+]
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"teamId"
+],
+"additionalProperties": false
+}
+]
+},
+"link": {
+"type": "string",
+"minLength": 1,
+"maxLength": 512
+},
+"matchedBy": {
+"type": "string",
+"enum": [
+"lexical",
+"vector",
+"both"
+]
+},
+"rank": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"kind",
+"id",
+"title",
+"owner",
+"link",
+"matchedBy",
+"rank"
+],
+"additionalProperties": false
+},
+"maxItems": 50
+},
+"mode": {
+"type": "string",
+"enum": [
+"lexical_only"
+]
+},
+"lexicalReason": {
+"type": "string",
+"enum": [
+"no_embedder",
+"no_vectors",
+"opted_out",
+"no_runner",
+"timed_out"
+]
+},
+"pageInfo": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 50
+},
+"hasNextPage": {
+"type": "boolean",
+"enum": [
+false
+]
+}
+},
+"required": [
+"limit",
+"hasNextPage"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 50
+},
+"hasNextPage": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"nextCursor": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4096
+}
+},
+"required": [
+"limit",
+"hasNextPage",
+"nextCursor"
+],
+"additionalProperties": false
+}
+]
+}
+},
+"required": [
+"items",
+"mode",
+"lexicalReason",
+"pageInfo"
+],
+"additionalProperties": false
+}
+]
+},
 "followWork.input": {
 "type": "object",
 "additionalProperties": false,

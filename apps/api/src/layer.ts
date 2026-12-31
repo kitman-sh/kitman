@@ -3,11 +3,17 @@ import * as Effect from 'effect/Effect'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as Layer from 'effect/Layer'
+import { hmacSha256 } from '@kitman/core/crypto'
+import * as Redacted from 'effect/Redacted'
+import { TaskRepository } from '@kitman/tasks/application'
 import {
   CitedProposalAccessLive,
   EmbeddingSourceRegistryLive,
+  EmbeddingStore,
+  EmbeddingStoreLive,
   FeedbackForwarderFromConfig,
   EventServiceLive,
+  KitmanDb,
   ProgramEventsLive,
   MissionReleasesLive,
   DeliveryPolicyStoreLive,
@@ -19,7 +25,13 @@ import {
   IntentsAppLive,
   RunStoreLive,
   ProgramRunStoreLive,
+  QueryEmbedding,
+  QueryEmbeddingLive,
   QueryEmbeddingWaitersLive,
+  SimilarService,
+  makeSimilarKindRegistry,
+  makeSimilarService,
+  makeTaskSimilarHandler,
   ConfirmedFeedbackFiler,
   RunLauncherLive,
   RunOperationsLive,
@@ -52,7 +64,7 @@ import {
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { AgentBindingsLive } from './auth/agent-actor'
 import { BetterAuthLive } from './auth/auth'
-import { AppConfigLive } from './infra/config'
+import { AppConfig, AppConfigLive } from './infra/config'
 import { DbLive, KitmanDbFromApiDbLive, PgClientLive } from './infra/db'
 import { RunnerServiceLive } from './services/runner.service'
 import { DelegatedToolCredentialServiceLive } from './services/delegated-tool-credential.service'
@@ -423,6 +435,36 @@ const ConfirmedFeedbackFilerAppLive = Layer.effect(
 
 const QueryEmbeddingWaitersAppLive = QueryEmbeddingWaitersLive
 
+const EmbeddingStoreAppLive = EmbeddingStoreLive.pipe(Layer.provide(ApplicationDbLive))
+
+const QueryEmbeddingAppLive = QueryEmbeddingLive.pipe(
+  Layer.provide(Layer.mergeAll(ApplicationDbLive, QueryEmbeddingWaitersAppLive))
+)
+
+const SimilarServiceAppLive = Layer.effect(
+  SimilarService,
+  Effect.gen(function* () {
+    const config = yield* AppConfig
+    const db = yield* KitmanDb
+    const tasks = yield* TaskRepository
+    const embeddingStore = yield* EmbeddingStore
+    const queryEmbedding = yield* QueryEmbedding
+    const cursorSecret = hmacSha256(Redacted.value(config.betterAuthSecret), 'kitman:similar-cursor:v1', 'base64url')
+
+    return makeSimilarService({
+      db,
+      registry: makeSimilarKindRegistry([makeTaskSimilarHandler({ db, tasks })]),
+      embeddingStore,
+      queryEmbedding,
+      cursorSecret
+    })
+  })
+).pipe(
+  Layer.provide(
+    Layer.mergeAll(AppConfigLive, ApplicationDbLive, TasksAppLive, EmbeddingStoreAppLive, QueryEmbeddingAppLive)
+  )
+)
+
 const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -565,6 +607,7 @@ const AppServices = Layer.mergeAll(
   RunnerServiceAppLive,
   TeamServiceAppLive,
   GlobalSearchServiceAppLive,
+  SimilarServiceAppLive,
   ChangeRequestProviderServiceAppLive,
   ChangeRequestServiceAppLive,
   DeliveryOperationServiceAppLive,

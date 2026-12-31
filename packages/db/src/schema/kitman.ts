@@ -633,6 +633,12 @@ export const tasks = pgTable(
     snoozedUntil: timestamp('snoozed_until'),
     snoozedBy: text('snoozed_by'),
     revision: integer('revision').default(1).notNull(),
+    search: customType<{ data: string }>({ dataType: () => 'tsvector' })('search')
+      .notNull()
+      .generatedAlwaysAs(
+        (): ReturnType<typeof sql> =>
+          sql`setweight(to_tsvector('english', ${tasks.title} || ' ' || coalesce(${tasks.promise}, '')), 'A') || setweight(to_tsvector('english', coalesce(${tasks.description}, '')), 'B') || setweight(jsonb_to_tsvector('english', ${tasks.acceptanceCriteriaJson}, '["string"]'::jsonb), 'B')`
+      ),
     ...timestamps
   },
   table => [
@@ -654,6 +660,8 @@ export const tasks = pgTable(
     index('tasks_title_trgm_idx').using('gin', table.title.asc().op('gin_trgm_ops')),
     // Global search's description match, ILIKE '%text%'.
     index('tasks_description_trgm_idx').using('gin', table.description.asc().op('gin_trgm_ops')),
+    // Full-text search for similar() over the Task's title, Promise, description, and acceptance criteria.
+    index('tasks_search_idx').using('gin', table.search),
     index('tasks_mission_milestone_idx').on(table.missionId, table.milestoneId),
     index('tasks_type_idx').on(table.typeId),
     index('tasks_triage_idx')

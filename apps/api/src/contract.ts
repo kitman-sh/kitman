@@ -9,6 +9,7 @@ import { ContextPackRoutes } from './routes/context-packs'
 import { DecisionRoutes } from './routes/decisions'
 import { DelegatedToolCredentialRoutes } from './routes/delegated-tool-credentials'
 import { GlobalSearchRoutes } from './routes/global-search'
+import { SimilarRoutes } from './routes/similar'
 import { LiveTokenRoutes } from './routes/live-token'
 import { MeRoutes } from './routes/me'
 import { PushRoutes } from './routes/push'
@@ -90,6 +91,7 @@ export const KitmanApiRoutes = new Elysia()
   .use(DeliveryTargetRoutes)
   .use(RedactionFindingRoutes)
   .use(GlobalSearchRoutes)
+  .use(SimilarRoutes)
   .use(TaskRoutes)
   .use(FollowingRoutes)
   .use(ChangeRequestRoutes)

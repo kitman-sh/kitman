@@ -455,6 +455,8 @@ import type {
   WorkspaceEmbedder,
   WorkspaceEmbedderSet,
   WorkspaceEmbedderStatus,
+  SimilarInput,
+  SimilarResult,
   WorkspaceEmbedderUsage,
   WorkspaceEmbedderUsageQuery,
   WorkspaceList,
@@ -664,6 +666,7 @@ export class KitmanClient {
   readonly sessions!: KitmanSdkNamespaces['sessions']
   readonly contextPacks!: KitmanSdkNamespaces['contextPacks']
   readonly feedback!: KitmanSdkNamespaces['feedback']
+  readonly similar!: KitmanSdkNamespaces['similar']
 
   constructor(options: KitmanClientOptions) {
     this.effectClient = new KitmanEffectClient(options)
@@ -704,6 +707,10 @@ export class KitmanClient {
 
   getWorkspaceEmbedderStatus(workspaceId: string): Promise<WorkspaceEmbedderStatus> {
     return this.run(this.effectClient.getWorkspaceEmbedderStatus(workspaceId))
+  }
+
+  findSimilar(workspaceId: string, input: SimilarInput): Promise<SimilarResult> {
+    return this.run(this.effectClient.findSimilar(workspaceId, input))
   }
 
   getWorkspaceEmbedderUsage(

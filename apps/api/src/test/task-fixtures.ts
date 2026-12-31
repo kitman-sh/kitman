@@ -38,6 +38,7 @@ export const taskRowFixture = (overrides: Partial<typeof tasks.$inferSelect> = {
   snoozedUntil: null,
   snoozedBy: null,
   revision: 1,
+  search: '',
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides
