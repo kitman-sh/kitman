@@ -15,7 +15,12 @@ import {
   workFollows
 } from '@kitman/db'
 import { cursorInstantOf, isCursorInstant } from '@kitman/db/cursor-instant'
-import { enqueueEmbeddingSourceIn, retargetParentEmbeddingSourcesIn } from '@kitman/db/embeddings'
+import {
+  enqueueEmbeddingSourceIn,
+  enqueueParentMovedOutEmbeddingSourcesIn,
+  lockTeamsForShareIn,
+  retargetParentEmbeddingSourcesIn
+} from '@kitman/db/embeddings'
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, lte, ne, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -947,11 +952,19 @@ export const TaskEventSinkLive = Layer.effect(
             })
 
             if (event._tag === 'TaskMovedTeam' && event.fromTeamId !== event.task.teamId) {
+              const optedOutTeams = yield* lockTeamsForShareIn(db, event.task.workspaceId, [
+                event.fromTeamId,
+                event.task.teamId
+              ])
+
+              const wasOptedOut = optedOutTeams.has(event.fromTeamId)
+
               yield* retargetParentEmbeddingSourcesIn(db, {
                 workspaceId: event.task.workspaceId,
                 parentType: 'task',
                 parentId: event.task.id,
-                ownerTeamId: event.task.teamId
+                ownerTeamId: event.task.teamId,
+                now: event.at
               })
               yield* enqueueEmbeddingSourceIn(db, {
                 workspaceId: event.task.workspaceId,
@@ -962,6 +975,16 @@ export const TaskEventSinkLive = Layer.effect(
                 ownerTeamId: event.task.teamId,
                 now: event.at
               })
+
+              if (wasOptedOut) {
+                yield* enqueueParentMovedOutEmbeddingSourcesIn(db, {
+                  workspaceId: event.task.workspaceId,
+                  parentType: 'task',
+                  parentId: event.task.id,
+                  ownerTeamId: event.task.teamId,
+                  now: event.at
+                })
+              }
             } else if (
               event._tag === 'TaskCreated' ||
               (event._tag === 'TaskEdited' &&

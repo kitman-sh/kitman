@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
+import { describeEmbedderRoute, EmbedderQueryDisclosure } from '@kitman/core/browser'
 import type { RunnerEmbedderRoute, WorkspaceEmbedderSpace } from '@kitman/core'
 import * as Exit from 'effect/Exit'
 import { failureMessage, readValue, readView } from '~/utils/kitman-atoms'
@@ -55,8 +56,7 @@ const reload = () => registry.refresh(workspaceEmbedderAtom(props.workspaceId))
 
 const set = useAtomSet(() => setWorkspaceEmbedderAtom, { mode: 'promiseExit' })
 
-const routeLabel = (route: RunnerEmbedderRoute) =>
-  route.kind === 'runner_host' ? `On runner host (${route.host})` : `Network (${route.host})`
+const routeLabel = (route: RunnerEmbedderRoute) => describeEmbedderRoute(route)
 
 const runnerSummary = (space: WorkspaceEmbedderSpace) => {
   if (space.onlineRunnerCount === 0) return 'no Runner online'
@@ -161,6 +161,51 @@ const submit = async () => {
           </dd>
         </div>
       </dl>
+
+      <div class="rounded-md border border-default p-4 text-sm space-y-2" aria-labelledby="embedder-disclosure-heading">
+        <h3 id="embedder-disclosure-heading" class="font-medium text-highlighted">Where text goes</h3>
+        <dl class="space-y-1 text-muted">
+          <div>
+            <dt class="inline font-medium text-highlighted">Source kinds: </dt>
+            <dd class="inline">
+              {{ current.disclosure.sourceKinds.length === 0 ? 'none' : current.disclosure.sourceKinds.join(', ') }}
+            </dd>
+          </div>
+          <div>
+            <dt class="inline font-medium text-highlighted">Search queries: </dt>
+            <dd class="inline">
+              {{
+                current.disclosure.searchQueriesSent
+                  ? EmbedderQueryDisclosure
+                  : 'Not sent while no Embedder space is selected.'
+              }}
+            </dd>
+          </div>
+        </dl>
+        <div v-if="current.selected !== null" class="space-y-1">
+          <p class="font-medium text-highlighted">Reporting Runner routes</p>
+          <p v-if="current.disclosure.runners.length === 0" class="text-muted">
+            No Runners currently report the selected space.
+          </p>
+          <ul v-else class="list-disc pl-5 text-muted space-y-0.5">
+            <li v-for="runner in current.disclosure.runners" :key="runner.runnerId">
+              {{ runner.runnerName }} ({{ runner.online ? 'online' : 'offline' }})
+              <template v-if="runner.routes.length > 0">
+                · {{ runner.routes.map(routeLabel).join(', ') }}
+              </template>
+            </li>
+          </ul>
+        </div>
+        <p class="text-xs text-muted">{{ current.disclosure.optOutNote }}</p>
+        <div v-if="current.optedOutPrivateTeams.length > 0" class="pt-1 space-y-1">
+          <p class="font-medium text-highlighted">Opted-out Private Teams</p>
+          <ul class="list-disc pl-5 text-muted space-y-0.5">
+            <li v-for="team in current.optedOutPrivateTeams" :key="team.teamId">
+              {{ team.teamKey === undefined ? team.teamName : `${team.teamName} (${team.teamKey})` }}
+            </li>
+          </ul>
+        </div>
+      </div>
 
       <UAlert
         v-if="current.selected !== null && current.selected.onlineRunnerCount === 0"

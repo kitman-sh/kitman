@@ -1,5 +1,10 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
-import { WorkspaceEmbedderSet, type WorkspaceEmbedder } from '@kitman/core'
+import {
+  EmbedderOptOutDisclosure,
+  WorkspaceEmbedderSet,
+  type EmbedderDisclosure,
+  type WorkspaceEmbedder
+} from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
@@ -121,13 +126,27 @@ const mountSection = async (initial: WorkspaceEmbedder, canChange = true) => {
   return { wrapper, requests }
 }
 
+const emptyDisclosure: EmbedderDisclosure = {
+  sourceKinds: ['decision', 'memory', 'task'],
+  searchQueriesSent: false,
+  runners: [],
+  optOutNote: EmbedderOptOutDisclosure
+}
+
 describe('Settings › Finding related work', () => {
   test('renders none with no provider, endpoint, key, or model text inputs', async () => {
-    const { wrapper } = await mountSection({ selected: null, spaces: [] })
+    const { wrapper } = await mountSection({
+      selected: null,
+      spaces: [],
+      disclosure: emptyDisclosure,
+      optedOutPrivateTeams: []
+    })
 
     expect(wrapper.text()).toContain('Finding related work')
     expect(wrapper.text()).toContain('none')
     expect(wrapper.text()).toContain("No Embedder spaces have been reported by this Workspace's Runners yet.")
+    expect(wrapper.text()).toContain('decision, memory, task')
+    expect(wrapper.text()).toContain(EmbedderOptOutDisclosure)
     expect(wrapper.findAll('input[type="text"], input[type="url"], input[type="password"], textarea')).toHaveLength(0)
   })
 
@@ -145,7 +164,14 @@ describe('Settings › Finding related work', () => {
         savedBy: 'user-1',
         savedAt: '2026-12-30T12:00:00.000Z'
       },
-      spaces: [onlineSpace]
+      spaces: [onlineSpace],
+      disclosure: {
+        sourceKinds: ['decision', 'memory', 'task'],
+        searchQueriesSent: true,
+        runners: onlineSpace.runners,
+        optOutNote: EmbedderOptOutDisclosure
+      },
+      optedOutPrivateTeams: [{ teamId: 'team-secret', teamName: 'Secret Team', teamKey: 'SEC' }]
     })
 
     expect(wrapper.text()).toContain('nomic-embed-text')
@@ -154,14 +180,19 @@ describe('Settings › Finding related work', () => {
     expect(wrapper.text()).toContain('1 of 2 Runners online')
     expect(wrapper.text()).toContain('alpha-runner (online)')
     expect(wrapper.text()).toContain('beta-runner (offline)')
-    expect(wrapper.text()).toContain('On runner host (127.0.0.1)')
-    expect(wrapper.text()).toContain('Network (embed.internal)')
+    expect(wrapper.text()).toContain("on the Runner's host")
+    expect(wrapper.text()).toContain('sent to embed.internal')
+    expect(wrapper.text()).toContain('Text people type into search is sent to embed the query.')
+    expect(wrapper.text()).toContain('Secret Team (SEC)')
+    expect(wrapper.text()).toContain(EmbedderOptOutDisclosure)
   })
 
   test('renders an offline space as "no Runner online" and allows selecting and saving it', async () => {
     const { wrapper, requests } = await mountSection({
       selected: null,
-      spaces: [onlineSpace, offlineSpace]
+      spaces: [onlineSpace, offlineSpace],
+      disclosure: emptyDisclosure,
+      optedOutPrivateTeams: []
     })
 
     expect(wrapper.text()).toContain('no Runner online')
@@ -180,7 +211,10 @@ describe('Settings › Finding related work', () => {
   })
 
   test('is read-only for members who are not owner or admin', async () => {
-    const { wrapper } = await mountSection({ selected: null, spaces: [onlineSpace] }, false)
+    const { wrapper } = await mountSection(
+      { selected: null, spaces: [onlineSpace], disclosure: emptyDisclosure, optedOutPrivateTeams: [] },
+      false
+    )
 
     expect(wrapper.text()).toContain('Only Workspace owners and admins can change this setting.')
     expect(wrapper.find('button[type="submit"]').exists()).toBe(false)

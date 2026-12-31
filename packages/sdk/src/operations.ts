@@ -311,8 +311,10 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId'],
     namespacePath: ['workspaces', 'embedder', 'get'],
     tags: ['workspaces'],
+    readOnly: true,
+    idempotent: true,
     summary:
-      "The Workspace's selected Runner-reported Embedder space (null for none) and the catalogue of reported spaces with reporting Runners, online counts, and routes."
+      "The Workspace's selected Runner-reported Embedder space (null for none), reported spaces with Runner routes, disclosure of source kinds and query sending, and opted-out Private Teams visible to the caller."
   },
   {
     name: 'setWorkspaceEmbedder',
@@ -322,6 +324,25 @@ const operationSpecs: readonly OperationSpec[] = [
     idempotent: true,
     summary:
       'Select a Runner-reported Embedder space key from the Workspace catalogue, or null for none. Only Workspace owners and admins may change it; members read it.'
+  },
+  {
+    name: 'getTeamEmbedder',
+    parameters: ['workspaceId', 'teamId'],
+    namespacePath: ['teams', 'embedder', 'get'],
+    tags: ['teams'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      "The Team's embedder opt-out state, the Workspace's selected Embedder space, and disclosure of source kinds, query sending, and routes of Runners that may serve this Team."
+  },
+  {
+    name: 'setTeamEmbedder',
+    parameters: ['workspaceId', 'teamId', 'input'],
+    namespacePath: ['teams', 'embedder', 'set'],
+    tags: ['teams'],
+    idempotent: true,
+    summary:
+      'Turn embedding opt-out on or off for a Private Team. Opting out stops new sends, deletes stored vectors and statuses, and cancels queued and leased embedding units; opting back in enqueues the Team sources.'
   },
   {
     name: 'previewFeedback',

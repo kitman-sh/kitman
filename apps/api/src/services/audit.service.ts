@@ -9,6 +9,7 @@ import { goneMemorySubjectForAdmin, readableMemorySubject } from '@kitman/db/mem
 import {
   missionExists,
   readableMission,
+  readableTeam,
   readableVision,
   visionExists,
   type TeamReaderValue
@@ -93,6 +94,8 @@ export type AuditAction =
   | 'workspace_policy_kit_backfill_applied'
   | 'workspace_policy_kit_backfill_cancelled'
   | 'workspace_embedder_changed'
+  | 'team_embedder_opted_out'
+  | 'team_embedder_opted_in'
   | 'team_policy_kit_opted_out'
   | 'team_policy_kit_opt_out_removed'
   | 'team_policy_kits_converged'
@@ -333,6 +336,9 @@ export function listAuditEvents(database: Pick<DbValue, 'select'>, input: AuditL
         ? undefined
         : or(eq(metadataText('risk'), input.risk), eq(metadataText('riskLevel'), input.risk)),
       after === undefined ? undefined : gte(auditEvents.createdAt, after),
+      input.reader === undefined
+        ? undefined
+        : or(ne(auditEvents.entityType, 'team_embedder'), readableTeam(auditEvents.entityId, input.reader)),
       input.reader === undefined
         ? undefined
         : or(

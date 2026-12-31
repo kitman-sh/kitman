@@ -308,13 +308,26 @@ contract('workspace embedder selection (real Postgres)', () => {
 
   it.live('AC1: reads a new Workspace as none with no row created on both cloud and self_hosted hosting', () =>
     Effect.gen(function* () {
+      const empty = {
+        selected: null,
+        spaces: [],
+        disclosure: {
+          sourceKinds: ['decision', 'memory', 'task'],
+          searchQueriesSent: false,
+          runners: [],
+          optOutNote:
+            "Switching off stops new sends, and text already sent to a route before the switch is outside Kitman's reach."
+        },
+        optedOutPrivateTeams: []
+      }
+
       const cloudRead = yield* requestEmbedder(cloudApp, ownerId, cloudWorkspace)
       expect(cloudRead.status).toBe(200)
-      expect(cloudRead.json).toEqual({ selected: null, spaces: [] })
+      expect(cloudRead.json).toEqual(empty)
 
       const selfRead = yield* requestEmbedder(selfHostedApp, ownerId, selfHostedWorkspace)
       expect(selfRead.status).toBe(200)
-      expect(selfRead.json).toEqual({ selected: null, spaces: [] })
+      expect(selfRead.json).toEqual(empty)
 
       // Saving none on an unset Workspace also creates no row and no audit event.
       const clearUnset = yield* requestEmbedder(cloudApp, ownerId, cloudWorkspace, {
@@ -323,7 +336,7 @@ contract('workspace embedder selection (real Postgres)', () => {
       })
 
       expect(clearUnset.status).toBe(200)
-      expect(clearUnset.json).toEqual({ selected: null, spaces: [] })
+      expect(clearUnset.json).toEqual(empty)
 
       const counts = yield* runInCloud(
         Effect.gen(function* () {

@@ -12,6 +12,7 @@ import {
   organizations,
   runnerReplicas,
   runners,
+  teams,
   users,
   workspaceEmbedderSelection
 } from '@kitman/db'
@@ -1011,6 +1012,206 @@ contract('Embedder backfill, fenced blue/green swap, retirement, and crash recov
 
         expect(enumState?.completedAt).not.toBeNull()
         expect(enumState?.cursor).toBe('doc-2')
+      })
+    ))
+
+  it('returns locked without advancing cursor when a referenced Team row is locked FOR UPDATE', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const teamCommands = yield* TeamCommands
+        const ws = yield* makeWorkspace('enum-locked-team')
+
+        const optedOutTeam = yield* teamCommands.create({
+          workspaceId: ws.workspaceId,
+          name: 'Team locked private',
+          key: TeamKey.make(
+            `P${createId()
+              .slice(-4)
+              .toUpperCase()
+              .replace(/[^A-Z0-9]/g, 'X')}`
+          ),
+          creator: UserId.make(ws.userId),
+          actor: ws.actor
+        })
+
+        const activeEmb = yield* seedEmbedder({
+          workspaceId: ws.workspaceId,
+          spaceKey: spaceA,
+          model: 'lifecycle-model-a',
+          state: 'active',
+          createdBy: ws.userId,
+          now: ws.now,
+          select: true
+        })
+
+        const missingTeamId = `${ws.workspaceId}-missing-team`
+
+        const sourceById = new Map<string, string>([
+          ['src-unlocked', ws.teamId],
+          ['src-opted-out', optedOutTeam.id],
+          ['src-missing', missingTeamId]
+        ])
+
+        const mixedKindHandler: EmbeddingSourceKindHandler & {
+          readonly enumerate: NonNullable<EmbeddingSourceKindHandler['enumerate']>
+        } = {
+          kind: 'mixed_team_doc',
+          read: (_tx, sourceId) => {
+            const effectiveTeamId = sourceById.get(sourceId)
+
+            if (effectiveTeamId === undefined) return Effect.succeed({ status: 'missing' as const })
+
+            return Effect.succeed({
+              status: 'found' as const,
+              effectiveTeamId,
+              eligible: true,
+              parent: { parentType: 'mixed_team_doc', parentId: sourceId },
+              slices: [{ sliceKind: 'body', sliceId: 'body:0', contentHash: 'h', text: `Doc ${sourceId}` }]
+            })
+          },
+          enumerate: (_tx, _workspaceId, after) =>
+            Effect.succeed(
+              after === undefined ? { ids: ['src-unlocked', 'src-opted-out', 'src-missing'] } : { ids: [] }
+            )
+        }
+
+        const lockAcquired = yield* Deferred.make<void>()
+        const releaseLock = yield* Deferred.make<void>()
+
+        const holder = yield* db
+          .transaction(tx =>
+            Effect.gen(function* () {
+              yield* tx.select({ id: teams.id }).from(teams).where(eq(teams.id, optedOutTeam.id)).for('update')
+              yield* Deferred.succeed(lockAcquired, undefined)
+              yield* Deferred.await(releaseLock)
+              yield* tx
+                .update(teams)
+                .set({ visibility: 'private', embeddingOptedOut: true, updatedAt: ws.now })
+                .where(eq(teams.id, optedOutTeam.id))
+            })
+          )
+          .pipe(Effect.forkChild)
+
+        yield* Deferred.await(lockAcquired)
+
+        // While optedOutTeam is locked FOR UPDATE, enumeration must not block/deadlock, advance cursor, or finish.
+        const lockedResult = yield* db.transaction(tx =>
+          enumerateEmbedderKindPageIn(tx, {
+            embedderId: activeEmb,
+            workspaceId: ws.workspaceId,
+            handler: mixedKindHandler,
+            now: ws.now
+          })
+        )
+
+        expect(lockedResult).toEqual({ status: 'locked' })
+
+        const [enumWhileLocked] = yield* db
+          .select()
+          .from(embedderKindEnumerations)
+          .where(
+            and(eq(embedderKindEnumerations.embedderId, activeEmb), eq(embedderKindEnumerations.kind, 'mixed_team_doc'))
+          )
+
+        expect(enumWhileLocked?.cursor ?? null).toBeNull()
+        expect(enumWhileLocked?.completedAt ?? null).toBeNull()
+
+        const sourcesWhileLocked = yield* db
+          .select()
+          .from(embeddingSources)
+          .where(and(eq(embeddingSources.embedderId, activeEmb), eq(embeddingSources.sourceType, 'mixed_team_doc')))
+
+        expect(sourcesWhileLocked).toHaveLength(0)
+
+        yield* Deferred.succeed(releaseLock, undefined)
+        yield* Fiber.join(holder)
+
+        // After unlock, next pass progresses, skips opted-out and missing Teams, keeps unlocked Team, and completes.
+        const afterUnlock = yield* db.transaction(tx =>
+          enumerateEmbedderKindPageIn(tx, {
+            embedderId: activeEmb,
+            workspaceId: ws.workspaceId,
+            handler: mixedKindHandler,
+            now: ws.now
+          })
+        )
+
+        expect(afterUnlock).toEqual({
+          status: 'progressed',
+          enqueued: 3,
+          completed: true
+        })
+
+        const sourcesAfterUnlock = yield* db
+          .select()
+          .from(embeddingSources)
+          .where(and(eq(embeddingSources.embedderId, activeEmb), eq(embeddingSources.sourceType, 'mixed_team_doc')))
+
+        expect(sourcesAfterUnlock.map(row => row.sourceId)).toEqual(['src-unlocked'])
+        expect(sourcesAfterUnlock[0]?.ownerTeamId).toBe(ws.teamId)
+
+        const [enumAfterUnlock] = yield* db
+          .select()
+          .from(embedderKindEnumerations)
+          .where(
+            and(eq(embedderKindEnumerations.embedderId, activeEmb), eq(embedderKindEnumerations.kind, 'mixed_team_doc'))
+          )
+
+        expect(enumAfterUnlock?.completedAt).not.toBeNull()
+        expect(enumAfterUnlock?.cursor).toBe('src-missing')
+
+        // A page referencing only a genuinely missing Team fails closed (filtered out) instead of returning locked.
+        const missingOnlyHandler: EmbeddingSourceKindHandler & {
+          readonly enumerate: NonNullable<EmbeddingSourceKindHandler['enumerate']>
+        } = {
+          kind: 'missing_team_doc',
+          read: (_tx, sourceId) =>
+            Effect.succeed({
+              status: 'found' as const,
+              effectiveTeamId: missingTeamId,
+              eligible: true,
+              parent: { parentType: 'missing_team_doc', parentId: sourceId },
+              slices: [{ sliceKind: 'body', sliceId: 'body:0', contentHash: 'h', text: `Doc ${sourceId}` }]
+            }),
+          enumerate: (_tx, _workspaceId, after) =>
+            Effect.succeed(after === undefined ? { ids: ['missing-1'] } : { ids: [] })
+        }
+
+        const missingOnlyResult = yield* db.transaction(tx =>
+          enumerateEmbedderKindPageIn(tx, {
+            embedderId: activeEmb,
+            workspaceId: ws.workspaceId,
+            handler: missingOnlyHandler,
+            now: ws.now
+          })
+        )
+
+        expect(missingOnlyResult).toEqual({
+          status: 'progressed',
+          enqueued: 1,
+          completed: true
+        })
+
+        const missingSources = yield* db
+          .select()
+          .from(embeddingSources)
+          .where(and(eq(embeddingSources.embedderId, activeEmb), eq(embeddingSources.sourceType, 'missing_team_doc')))
+
+        expect(missingSources).toHaveLength(0)
+
+        const [missingEnumState] = yield* db
+          .select()
+          .from(embedderKindEnumerations)
+          .where(
+            and(
+              eq(embedderKindEnumerations.embedderId, activeEmb),
+              eq(embedderKindEnumerations.kind, 'missing_team_doc')
+            )
+          )
+
+        expect(missingEnumState?.completedAt).not.toBeNull()
+        expect(missingEnumState?.cursor).toBe('missing-1')
       })
     ))
 })

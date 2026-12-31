@@ -160,6 +160,9 @@ const blockPoliciesMigration = await Effect.runPromise(migrationNamed('block_pol
 /** Adds the subscription policy columns every read and write of a repository or Run names. */
 const subscriptionPolicyMigration = await Effect.runPromise(migrationNamed('subscription_policy'))
 
+/** Adds the Team embedding opt-out column every insert into teams names. */
+const teamEmbeddingOptOutMigration = await Effect.runPromise(migrationNamed('team_embedding_opt_out'))
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -370,7 +373,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes, project platforms, the Runners Deploy Targets name, a deploy's need of an SSH agent, Runner logins, Run sandboxes and subscription policy. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes, project platforms, the Runners Deploy Targets name, a deploy's need of an SSH agent, Runner logins, Run sandboxes, subscription policy and Team embedding opt-out. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
@@ -393,7 +396,8 @@ contract('the Mission rename runbook', () => {
     runSandboxMigration,
     blockPoliciesMigration,
     subscriptionPolicyMigration,
-    workUnitOutOfMemoryMigration
+    workUnitOutOfMemoryMigration,
+    teamEmbeddingOptOutMigration
   ]
 
   const check = run(missionCutoverCheck([]))

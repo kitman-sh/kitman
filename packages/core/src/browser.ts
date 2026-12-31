@@ -103,6 +103,8 @@ export { redactDurableSurface } from './redaction'
 
 export { githubTokenPageUrl, gitlabRepositoryTokenPageUrl, gitlabTokenPageUrl } from './integration'
 
+export { describeEmbedderRoute, EmbedderOptOutDisclosure, EmbedderQueryDisclosure } from './embedder-disclosure'
+
 export { transcriptEnd } from './transcript'
 
 export { formatBytes, maxRunFileRetentionDays, runFileStorageWords, storageLimitWords } from './storage'
