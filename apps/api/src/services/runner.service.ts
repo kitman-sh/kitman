@@ -58,6 +58,8 @@ import {
   type RunnerSettingsHistory,
   type RunnerEnvironments,
   type RunnerEnvironmentsQuery,
+  type RunnerRoom,
+  type RunnerRoomQuery,
   type RunnerSizes,
   type ReportedEnvironmentEnd,
   type ReportedUnclaimedEnvironment,
@@ -283,6 +285,13 @@ import {
   recordEnvironmentEnds,
   recordUnclaimedEnvironment,
   unclaimedEnvironmentsOf,
+  recordRoomClaimStarted,
+  recordRoomPlan,
+  recordRoomUnclaimedTransition,
+  runnerRoomOf,
+  RunnerRoomHooks,
+  runsRoomComparison,
+  syncRoomEnvironmentSizes,
   sizesOf,
   type SecretStoreValue,
   type HostEffect,
@@ -534,6 +543,8 @@ export interface RunnerServiceValue {
     runnerId: string,
     query: RunnerEnvironmentsQuery
   ) => Effect.Effect<RunnerEnvironments, Error>
+  /** Shadow comparison of what `auto` would have started versus what the set numbers started. */
+  readonly room?: (actor: ActorContext, runnerId: string, query: RunnerRoomQuery) => Effect.Effect<RunnerRoom, Error>
   /** Sets the owner's default Harness: a personal Runner's owner, or a Workspace admin for any other. */
   readonly setDefaultHarness?: (
     actor: ActorContext,
@@ -3472,6 +3483,48 @@ export const RunnerServiceLive = Layer.effect(
         }
       })
 
+    const observeRoom = <A>(effect: Effect.Effect<A, Error>) =>
+      Effect.gen(function* () {
+        const hooks = yield* RunnerRoomHooks
+
+        if (!hooks.enabled) return undefined
+
+        return yield* effect.pipe(
+          Effect.catchCause(cause => Effect.as(Effect.logWarning('room_plan_record_failed', cause), undefined))
+        )
+      })
+
+    const roomClaimantOf = (
+      runnerRow: RunnerRow,
+      teamId?: string,
+      extra?: { readonly runnerReplicaId?: string | undefined; readonly pool?: 'io' | 'compute' | undefined }
+    ) =>
+      Effect.map(claimantOf(runnerRow, teamId), claimant => ({
+        ...claimant.reach,
+        runnerId: runnerRow.id,
+        runnerReplicaId: extra?.runnerReplicaId,
+        pool: extra?.pool,
+        settings: runnerSettingsOf(runnerRow),
+        appliedSettings: runnerRow.appliedSettingsJson ?? undefined,
+        capabilities: claimant.capabilities,
+        measures: claimant.measures,
+        resolves: claimant.resolves,
+        deploys: claimant.deploys,
+        deploysBesideSlots: claimant.deploysBesideSlots,
+        readsVersions: claimant.readsVersions,
+        compares: claimant.compares,
+        readsProfileChanges: claimant.readsProfileChanges,
+        readsReleaseBuilds: claimant.readsReleaseBuilds,
+        runsCommands: claimant.runsCommands,
+        readsProfiles: claimant.readsProfiles,
+        isolates: claimant.capabilities.isolates,
+        pushesFinishedWork: claimant.capabilities.pushesFinishedWork,
+        projectPlatforms: claimant.capabilities.projectPlatforms,
+        buildArchitecture: claimant.capabilities.buildArchitecture,
+        inEnvironments: claimant.environments.inEnvironments,
+        environmentMemoryMib: claimant.environments.environmentMemoryMib
+      }))
+
     const checkpointRunner = (actor: ActorContext, runnerId: string) =>
       Effect.gen(function* () {
         if (programs === undefined) return yield* new BadRequestError('Step checkpoints are not available')
@@ -4404,6 +4457,17 @@ export const RunnerServiceLive = Layer.effect(
 
           return yield* environmentsOf(db, { runnerId, ...query })
         }),
+      room: (actor, runnerId, query) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireOperatorOrRunner(actor, runner)
+
+          return yield* runnerRoomOf(db, {
+            runnerId,
+            workspaceIds: yield* servedWorkspacesReadBy(actor, runner),
+            days: query.days
+          })
+        }),
       addTeamGrant: (actor, runnerId, candidate) =>
         Effect.gen(function* () {
           const input = yield* parseInput(parseTeamGrantCreate, candidate)
@@ -5298,7 +5362,9 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runner)
 
-          return yield* liveEvents.withTransaction(({ db: transactionDb, append }) =>
+          let updatedForRoom: RunnerRow | undefined
+
+          const result = yield* liveEvents.withTransaction(({ db: transactionDb, append }) =>
             Effect.gen(function* () {
               const now = yield* currentDate
 
@@ -5371,6 +5437,7 @@ export const RunnerServiceLive = Layer.effect(
                 .returning()
 
               if (!updated) return yield* new NotFoundError('Runner not found')
+              updatedForRoom = updated
 
               if (input.runnerReplicaId !== undefined && input.capabilities?.embedders !== undefined)
                 yield* replaceReplicaEmbedderReports(
@@ -5444,6 +5511,27 @@ export const RunnerServiceLive = Layer.effect(
               return result
             })
           )
+
+          if (updatedForRoom !== undefined) {
+            const roomRow = updatedForRoom
+
+            if (
+              runsRoomComparison({
+                settings: runnerSettingsOf(roomRow),
+                appliedSettings: roomRow.appliedSettingsJson ?? undefined
+              })
+            )
+              yield* observeRoom(
+                Effect.gen(function* () {
+                  const hooks = yield* RunnerRoomHooks
+                  const roomClaimant = yield* roomClaimantOf(roomRow)
+
+                  return yield* recordRoomPlan(db, roomClaimant, { plan: hooks.plan })
+                }).pipe(Effect.provideService(TeamReader, undefined))
+              )
+          }
+
+          return result
         }),
       updateCapabilities: (actor, runnerId, candidate) =>
         Effect.gen(function* () {
@@ -5915,6 +6003,29 @@ export const RunnerServiceLive = Layer.effect(
 
             if (deployOnly && !heldOnly) yield* programs.readDeployFiles({ runnerId: runnerRow.id })
 
+            const roomSnapshot =
+              !heldOnly &&
+              !resolveOnly &&
+              !deployOnly &&
+              !unnamedDeployOnly &&
+              runsRoomComparison({
+                settings: runnerSettingsOf(runnerRow),
+                appliedSettings: runnerRow.appliedSettingsJson ?? undefined
+              })
+                ? yield* observeRoom(
+                    Effect.gen(function* () {
+                      const hooks = yield* RunnerRoomHooks
+
+                      const roomClaimant = yield* roomClaimantOf(runnerRow, input.teamId, {
+                        runnerReplicaId: input.runnerReplicaId,
+                        pool: input.pool
+                      })
+
+                      return yield* recordRoomPlan(db, roomClaimant, { plan: hooks.plan })
+                    }).pipe(Effect.provideService(TeamReader, undefined))
+                  )
+                : undefined
+
             const { kinds, work, heldBack } = yield* claimInOrder(
               pass => programs.claimOrder({ ...asking, ...pass }),
               claimKind
@@ -5922,7 +6033,16 @@ export const RunnerServiceLive = Layer.effect(
 
             const held = heldBack === undefined ? undefined : { heldBack }
 
-            if (work !== undefined) return { ...work, ...held }
+            if (work !== undefined) {
+              const workUnitId = work.workUnit?.id
+
+              if (workUnitId !== undefined && roomSnapshot !== undefined)
+                yield* observeRoom(
+                  recordRoomClaimStarted(db, { runnerId: runnerRow.id, snapshot: roomSnapshot, workUnitId })
+                )
+
+              return { ...work, ...held }
+            }
 
             if (kinds.length > 0 && !heldOnly) {
               // An overlapping request of this claim may have leased work of a kind this one had already passed.
@@ -6329,6 +6449,7 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runner)
           yield* recordSizes(db, { runnerId, workspaceIds: yield* workspaceIdsOf(runner), sizes })
+          yield* observeRoom(syncRoomEnvironmentSizes(db, { runnerId, sizes }))
         }),
       expectedSize: (actor, runnerId, { repoBindingId, work }) =>
         Effect.gen(function* () {
@@ -6347,6 +6468,27 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runner)
           yield* recordUnclaimedEnvironment(db, { runnerId, workspaceIds: yield* workspaceIdsOf(runner), reported })
+
+          if (
+            runsRoomComparison({
+              settings: runnerSettingsOf(runner),
+              appliedSettings: runner.appliedSettingsJson ?? undefined
+            })
+          )
+            yield* observeRoom(
+              Effect.gen(function* () {
+                const hooks = yield* RunnerRoomHooks
+                const roomClaimant = yield* roomClaimantOf(runner)
+
+                return yield* recordRoomUnclaimedTransition(db, roomClaimant, {
+                  id: reported.id,
+                  state: reported.state,
+                  at: toDate(reported.at),
+                  ...(reported.state === 'started' ? { environment: reported.environment } : undefined),
+                  plan: hooks.plan
+                })
+              }).pipe(Effect.provideService(TeamReader, undefined))
+            )
         }),
       saveCheckpoint: (actor, runnerId, { lease, checkpoint }) =>
         Effect.gen(function* () {

@@ -2911,6 +2911,14 @@ const operationSpecs: readonly OperationSpec[] = [
       "How many of a Runner's Environments were lost, by reason, over its last 200 Runs that used `vm`; with `options.since`, an ISO timestamp, over every such Run that began after it."
   },
   {
+    name: 'getRunnerRoom',
+    parameters: ['runnerId', ['options', false]],
+    namespacePath: ['runners', 'room'],
+    tags: ['runners'],
+    summary:
+      'Compares what `auto` would have started against what the set numbers started on a Runner over the last 7 days (or up to 30 with `options.days`). Does not play on what would have followed from starting earlier. Work you may not see is counted, not named.'
+  },
+  {
     name: 'setRunnerDefaultHarness',
     parameters: ['runnerId', 'input'],
     namespacePath: ['runners', 'setDefaultHarness'],

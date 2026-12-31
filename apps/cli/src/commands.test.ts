@@ -3711,6 +3711,105 @@ describe('CLI commands', () => {
       )
   )
 
+  it.live('runner room prints the auto comparison and only a count for work the reader may not see', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let requestedUrl = ''
+
+        const roomResponse = {
+          days: 14,
+          since: '2026-12-17T00:00:00.000Z',
+          note: 'This comparison does not play on what would have followed from starting earlier.',
+          items: [
+            {
+              id: 'wu-visible-1',
+              kind: 'verification',
+              workUnitId: 'wu-visible-1',
+              runId: 'run-1',
+              step: 'verify-test',
+              backend: 'vm',
+              autoStartedAt: '2026-12-30T10:00:00.000Z',
+              startedAt: '2026-12-30T10:02:00.000Z',
+              differenceMillis: -120_000
+            },
+            {
+              id: 'wu-held-2',
+              kind: 'agent',
+              workUnitId: 'wu-held-2',
+              runId: 'run-2',
+              step: 'build-api',
+              backend: 'vm',
+              startedAt: '2026-12-30T11:00:00.000Z',
+              waitedFor: 'memory',
+              heldReason: 'memory'
+            }
+          ],
+          hidden: 2,
+          earlierOrLaterMedianMillis: -120_000,
+          earlierOrLaterTotalMillis: -120_000,
+          heldCount: 1,
+          usedMoreThanReserved: 1,
+          highestExpected: { memoryMib: 14_336, mayUseMemoryMib: 16_384 },
+          highestReal: { memoryMib: 9_216, mayUseMemoryMib: 16_384 },
+          otherBackendCount: 1
+        }
+
+        const fetch = fakeFetch(input => {
+          const url = new URL(input)
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners')
+            return Response.json({
+              items: [
+                {
+                  id: 'runner-1',
+                  workspaceId: 'ws-2',
+                  name: 'vm-runner',
+                  scopeKind: 'workspace',
+                  status: 'active'
+                }
+              ]
+            })
+
+          if (url.pathname === '/v1/runners/runner-1/room') {
+            requestedUrl = url.toString()
+
+            return Response.json(roomResponse)
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'outsider' } } })
+
+        const before = (yield* loggedLines).length
+        yield* run(['runner', 'room', 'runner-1', '--days', '14', '--api-url', 'https://api.kitman.test'], fetch)
+        const printed = (yield* loggedLines).slice(before).join('\n')
+
+        expect(requestedUrl).toContain('days=14')
+        expect(printed).toContain('does not play on what would have followed from starting earlier')
+        expect(printed).toContain('Median: 2.0 min earlier')
+        expect(printed).toContain('Total: 2.0 min earlier')
+        expect(printed).toContain('Held by auto: 1')
+        expect(printed).toContain('Used more than reserved: 1')
+        expect(printed).toContain('Highest expected sum: 14.0 GiB / 16.0 GiB')
+        expect(printed).toContain('Highest real sum: 9.0 GiB / 16.0 GiB')
+        expect(printed).toContain('Other backends left out of real sum: 1 Work Unit')
+        expect(printed).toContain('2 items in work you may not see')
+        expect(printed).toContain('verify-test')
+        expect(printed).toContain('held: memory')
+        expect(printed).not.toContain('secret')
+
+        const jsonBefore = (yield* loggedLines).length
+        yield* run(
+          ['runner', 'room', 'runner-1', '--days', '14', '--json', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        expect(decodeJsonStringSync((yield* loggedLines).slice(jsonBefore).join('\n'))).toEqual(roomResponse)
+      })
+    )
+  )
+
   it.live('runner settings shows, changes and lists the history of a Runner’s settings', () =>
     cliTest(() =>
       Effect.gen(function* () {

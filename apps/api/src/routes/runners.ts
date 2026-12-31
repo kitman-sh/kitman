@@ -49,6 +49,8 @@ import {
   RunnerSettingsUpdate,
   RunnerEnvironments,
   RunnerEnvironmentsQuery,
+  RunnerRoom,
+  RunnerRoomQuery,
   RunnerSizes,
   RunnerRescope,
   RunnerUpdate,
@@ -582,6 +584,29 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
       params: standard(Schema.Struct({ runnerId: Schema.String })),
       query: standard(RunnerEnvironmentsQuery),
       response: { 200: standardResponse(RunnerEnvironments) }
+    }
+  )
+  .get(
+    '/runners/:runnerId/room',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.room === undefined)
+            return yield* new InternalError({ message: 'Runner room comparison is unavailable' })
+
+          return yield* service.room(actor, params.runnerId, query)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      query: standard(RunnerRoomQuery),
+      response: { 200: standardResponse(RunnerRoom) }
     }
   )
   .post(

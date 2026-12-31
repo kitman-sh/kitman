@@ -45892,6 +45892,230 @@ null
 ],
 "additionalProperties": false
 },
+"getRunnerRoom.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"runnerId"
+],
+"properties": {
+"runnerId": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"days": {
+"type": "string"
+}
+}
+}
+}
+},
+"getRunnerRoom.output": {
+"type": "object",
+"properties": {
+"days": {
+"type": "integer",
+"minimum": 1,
+"maximum": 30
+},
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"note": {
+"type": "string"
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"kind": {
+"type": "string",
+"enum": [
+"agent",
+"verification",
+"program",
+"measure",
+"command",
+"after_merge",
+"preparation"
+]
+},
+"workUnitId": {
+"type": "string",
+"minLength": 1
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"step": {
+"type": "string"
+},
+"repository": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"host": {
+"type": "string"
+},
+"owner": {
+"type": "string"
+},
+"name": {
+"type": "string"
+},
+"pathPrefix": {
+"type": "string"
+}
+},
+"required": [
+"repoBindingId",
+"host",
+"owner",
+"name"
+],
+"additionalProperties": false
+},
+"backend": {
+"type": "string",
+"enum": [
+"vm",
+"srt",
+"docker",
+"host"
+]
+},
+"autoStartedAt": {
+"type": "string",
+"format": "date-time"
+},
+"waitedFor": {
+"type": "string",
+"enum": [
+"memory",
+"processor",
+"model_usage"
+]
+},
+"startedAt": {
+"type": "string",
+"format": "date-time"
+},
+"heldReason": {
+"type": "string",
+"enum": [
+"memory",
+"processor",
+"model_usage"
+]
+},
+"differenceMillis": {
+"type": "number"
+}
+},
+"required": [
+"id",
+"kind",
+"backend"
+],
+"additionalProperties": false
+}
+},
+"hidden": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"earlierOrLaterMedianMillis": {
+"type": "number"
+},
+"earlierOrLaterTotalMillis": {
+"type": "number"
+},
+"heldCount": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"usedMoreThanReserved": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"highestExpected": {
+"type": "object",
+"properties": {
+"memoryMib": {
+"type": "number",
+"minimum": 0
+},
+"mayUseMemoryMib": {
+"type": "number",
+"minimum": 0
+},
+"at": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"memoryMib"
+],
+"additionalProperties": false
+},
+"highestReal": {
+"type": "object",
+"properties": {
+"memoryMib": {
+"type": "number",
+"minimum": 0
+},
+"mayUseMemoryMib": {
+"type": "number",
+"minimum": 0
+},
+"at": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"memoryMib"
+],
+"additionalProperties": false
+},
+"otherBackendCount": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"days",
+"since",
+"note",
+"items",
+"hidden",
+"heldCount",
+"usedMoreThanReserved",
+"highestExpected",
+"highestReal",
+"otherBackendCount"
+],
+"additionalProperties": false
+},
 "getSavedView.input": {
 "type": "object",
 "additionalProperties": false,

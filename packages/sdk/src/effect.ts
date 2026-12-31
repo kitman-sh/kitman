@@ -140,6 +140,8 @@ import type {
   RunnerSettingsHistory,
   RunnerEnvironments,
   RunnerEnvironmentsQuery,
+  RunnerRoom,
+  RunnerRoomQuery,
   RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
@@ -4405,6 +4407,15 @@ export class KitmanEffectClient {
     const query = options.since === undefined ? '' : `?${new URLSearchParams({ since: options.since }).toString()}`
 
     return this.request('getRunnerEnvironments', `/runners/${segment(runnerId)}/environments${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  /** Shadow comparison of what `auto` would have started versus what the set numbers started (last 7 days, max 30). */
+  getRunnerRoom(runnerId: string, options: RunnerRoomQuery = {}): Effect.Effect<RunnerRoom, KitmanClientError> {
+    const query = options.days === undefined ? '' : `?${new URLSearchParams({ days: String(options.days) }).toString()}`
+
+    return this.request('getRunnerRoom', `/runners/${segment(runnerId)}/room${query}`, {
       headers: this.headers()
     })
   }

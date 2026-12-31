@@ -12,6 +12,8 @@ export * from './unclaimed-environments'
 
 export * from './expected-size'
 
+export * from './runner-room'
+
 export { ProgramEvents, ProgramEventsLive, type ProgramStart } from './program-events'
 
 export { AdmissionsHeld } from './admission-hold'

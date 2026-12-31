@@ -122,6 +122,9 @@ import type {
   QuestionEvidence,
   QuestionSplit,
   ReportedEnvironmentEnd,
+  RoomBackend,
+  RoomReason,
+  RunnerRoomItemKind,
   UnclaimedEnvironmentKind,
   DeployFilesQuestion,
   AgentSandboxNetwork,
@@ -2093,6 +2096,92 @@ export const runnerSizes = pgTable(
     check('runner_sizes_check_name', sql`(${table.kind} = 'check') = (${table.checkName} IS NOT NULL)`)
   ]
 )
+
+/**
+ * What `auto` (`roomPlan`) would have done for each Work Unit and unclaimed Environment on a Runner whose agents and
+ * checks both run in `vm`, compared against when the set numbers started it. Kept for 30 days.
+ */
+export const runnerRoomEntries = pgTable(
+  'runner_room_entries',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    /** `wu:<workUnitId>` or `unclaimed:<unclaimedId>`. */
+    entryKey: text('entry_key').notNull(),
+    /** No reference: outlives settled Work Units (14-day retention vs 30-day room comparison retention). */
+    workUnitId: text('work_unit_id'),
+    unclaimedId: text('unclaimed_id'),
+    /** No reference: kept even if a Run is removed or invisible to a reader. */
+    runId: text('run_id'),
+    repoBindingId: text('repo_binding_id').references(() => repoBindings.id, { onDelete: 'cascade' }),
+    step: text('step'),
+    kind: text('kind').$type<RunnerRoomItemKind>().notNull(),
+    backend: text('backend').$type<RoomBackend>().notNull(),
+    expectedMemoryMib: doublePrecision('expected_memory_mib').notNull(),
+    mayUseMemoryMib: doublePrecision('may_use_memory_mib'),
+    autoStartedAt: timestamp('auto_started_at'),
+    waitedFor: text('waited_for').$type<RoomReason>(),
+    startedAt: timestamp('started_at'),
+    /** Set when the set numbers started it and `auto` would have held it. */
+    heldReason: text('held_reason').$type<RoomReason>(),
+    firstSeenAt: timestamp('first_seen_at').notNull(),
+    lastSeenAt: timestamp('last_seen_at').notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.entryKey] }),
+    index('runner_room_entries_runner_last_seen_idx').on(table.runnerId, table.lastSeenAt),
+    index('runner_room_entries_runner_work_unit_idx').on(table.runnerId, table.workUnitId),
+    index('runner_room_entries_last_seen_idx').on(table.lastSeenAt)
+  ]
+)
+
+/**
+ * Expected and real peak memory per Environment (or non-`vm` Work Unit execution) on a Runner whose agents and checks
+ * both run in `vm`. Kept for 30 days.
+ */
+export const runnerRoomEnvironments = pgTable(
+  'runner_room_environments',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    /** `wu:<workUnitId>`, `unclaimed:<unclaimedId>`, or `env:<environment>` for a retry's Environment. */
+    envKey: text('env_key').notNull(),
+    workUnitId: text('work_unit_id'),
+    unclaimedId: text('unclaimed_id'),
+    /** The Engine's Environment id once known from `runner_unclaimed_environments` or `runner_sizes`. */
+    environment: text('environment'),
+    kind: text('kind').$type<RunnerRoomItemKind>().notNull(),
+    backend: text('backend').$type<RoomBackend>().notNull(),
+    expectedMemoryMib: doublePrecision('expected_memory_mib').notNull(),
+    peakMemoryMib: doublePrecision('peak_memory_mib'),
+    mayUseMemoryMib: doublePrecision('may_use_memory_mib'),
+    startedAt: timestamp('started_at').notNull(),
+    endedAt: timestamp('ended_at')
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.envKey] }),
+    index('runner_room_environments_runner_started_idx').on(table.runnerId, table.startedAt),
+    index('runner_room_environments_runner_env_idx').on(table.runnerId, table.environment),
+    index('runner_room_environments_runner_work_unit_idx').on(table.runnerId, table.workUnitId),
+    index('runner_room_environments_started_idx').on(table.startedAt)
+  ]
+)
+
+/** Highest concurrent expected and real peak memory sums recorded per Runner beside what it might use. */
+export const runnerRoomPeaks = pgTable('runner_room_peaks', {
+  runnerId: text('runner_id')
+    .primaryKey()
+    .references(() => runners.id, { onDelete: 'cascade' }),
+  highestExpectedMib: doublePrecision('highest_expected_mib').notNull().default(0),
+  highestExpectedMayUseMib: doublePrecision('highest_expected_may_use_mib'),
+  highestExpectedAt: timestamp('highest_expected_at'),
+  highestRealMib: doublePrecision('highest_real_mib').notNull().default(0),
+  highestRealMayUseMib: doublePrecision('highest_real_may_use_mib'),
+  highestRealAt: timestamp('highest_real_at'),
+  updatedAt: timestamp('updated_at').notNull()
+})
 
 export const agentLaunchSnapshots = pgTable(
   'agent_launch_snapshots',

@@ -350,6 +350,7 @@ import {
 } from './runner-engine'
 import { joinedUpdateFailures, servicesUpdater } from './services-update'
 import { environmentsRow, unclaimedEnvironmentsRow } from './runner-environments'
+import { formatRunnerRoom } from './runner-room'
 import { sizeRows } from './runner-sizes'
 import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime/docker-build-probe'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
@@ -590,6 +591,7 @@ export type CommandFlags = {
   harnessVersions?: HarnessVersionChoices
   since?: string
   timeUntil?: string
+  days?: number
   exact?: boolean
   by?: readonly string[]
   withoutPrereleases?: boolean
@@ -838,6 +840,13 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (value === undefined) throw new Error('--by requires a comma-separated list of agent, harness, model, effort')
       flags.by = value === '' ? [] : value.split(',').map(part => part.trim())
+    } else if (group === 'runner' && action === 'room' && arg === '--days') {
+      const value = args[++index]
+      const parsed = value === undefined ? Number.NaN : Number(value)
+
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 30)
+        throw new Error('--days requires an integer from 1 to 30')
+      flags.days = parsed
     } else if (
       ((group === 'run' && (action === 'file' || action === 'test-failures')) ||
         (group === 'runner' && action === 'show') ||
@@ -3320,6 +3329,21 @@ function runnerCommand(args: readonly string[]) {
       const sizes = yield* client.listRunnerSizes(runner.id)
 
       return yield* command.flags.json ? printJson(sizes) : printRows(sizeRows(sizes))
+    }
+
+    if (command.action === 'room') {
+      const runner = yield* resolveRunnerForCommand(
+        client,
+        workspaceId,
+        command.flags.runnerId ?? requiredArg(command, 'Runner')
+      )
+
+      const room = yield* client.getRunnerRoom(
+        runner.id,
+        command.flags.days === undefined ? {} : { days: command.flags.days }
+      )
+
+      return yield* command.flags.json ? printJson(room) : Console.log(formatRunnerRoom(room).join('\n'))
     }
 
     if (command.action === 'rescope') {

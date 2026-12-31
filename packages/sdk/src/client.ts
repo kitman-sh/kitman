@@ -209,6 +209,8 @@ import type {
   RunnerSettingsHistory,
   RunnerEnvironments,
   RunnerEnvironmentsQuery,
+  RunnerRoom,
+  RunnerRoomQuery,
   ChoiceExplainResponse,
   RunnerSizes,
   RunnerSettingsUpdate,
@@ -1908,6 +1910,10 @@ export class KitmanClient {
 
   getRunnerEnvironments(runnerId: string, options: RunnerEnvironmentsQuery = {}): Promise<RunnerEnvironments> {
     return this.run(this.effectClient.getRunnerEnvironments(runnerId, options))
+  }
+
+  getRunnerRoom(runnerId: string, options: RunnerRoomQuery = {}): Promise<RunnerRoom> {
+    return this.run(this.effectClient.getRunnerRoom(runnerId, options))
   }
 
   setRunnerDefaultHarness(runnerId: string, input: RunnerDefaultHarnessInput): Promise<Runner> {
