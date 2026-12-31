@@ -171,6 +171,8 @@ const pRejectedByAda = `${id}-p-rejected-ada`
 
 const pAdminOnly = `${id}-p-admin-only`
 
+const pDelegatedAgent = `${id}-p-delegated-agent`
+
 const runtime = ManagedRuntime.make(
   Layer.unwrap(
     Effect.map(scratchDatabaseUrl('decision-inbox-tabs'), url =>
@@ -987,13 +989,33 @@ const seed = Effect.gen(function* () {
       proposedByActorId: 'agent-1',
       createdAt: at(20),
       updatedAt: at(110)
+    },
+    {
+      id: pDelegatedAgent,
+      workspaceId,
+      teamId,
+      targetType: 'memory',
+      title: 'Applied by delegated agent',
+      summary: 'Delegated agent applied it.',
+      status: 'applied',
+      riskLevel: 'low',
+      approvalPolicyJson: {
+        mode: 'require_other_team_member',
+        autonomousAgentApprovalAllowed: false,
+        deniedViolationCodes: []
+      },
+      proposedByActorType: 'agent',
+      proposedByActorId: 'agent-1',
+      createdAt: at(15),
+      updatedAt: at(58)
     }
   ])
 
   for (const [proposalId, atTime] of [
     [pAppliedByBea, 105],
     [pRejectedByAda, 88],
-    [pAdminOnly, 110]
+    [pAdminOnly, 110],
+    [pDelegatedAgent, 58]
   ] as const) {
     const revId = `${proposalId}-rev-1`
 
@@ -1021,8 +1043,8 @@ const seed = Effect.gen(function* () {
       revisionId: revId,
       action: proposalId === pRejectedByAda ? 'rejected' : 'applied',
       targetType: 'memory',
-      actorType: 'human',
-      actorId: proposalId === pAppliedByBea ? bea : ada,
+      actorType: proposalId === pDelegatedAgent ? 'delegated_agent' : 'human',
+      actorId: proposalId === pDelegatedAgent ? `run:${rUnsettledOld}` : proposalId === pAppliedByBea ? bea : ada,
       createdAt: at(atTime)
     })
   }
@@ -1083,8 +1105,12 @@ contract('Decision Inbox In progress and Closed tabs (real Postgres)', () => {
           qPmGuide,
           qMine,
           qOtherPerson,
-          qNln
+          qNln,
+          pDelegatedAgent
         ])
+
+        const delegatedItem = all.items.find(item => item.id === pDelegatedAgent)
+        expect(delegatedItem?.chosenBy).toBeUndefined()
 
         // Excluded: open question, not-eligible question, open proposal, admin-only proposal
         for (const excluded of [qOpen, qNotEligible, pOpen, pAdminOnly]) {
@@ -1230,6 +1256,15 @@ contract('Decision Inbox In progress and Closed tabs (real Postgres)', () => {
         db.insert(runs).values(runValues(liveChildId, cy, { parentRunId: liveRunId, parentDeferredName: 'call/live' }))
       )
       expect(yield* eventsSince(cy, marker)).toEqual([])
+
+      // 2b) Inserting a newer top-level Run by ada on the same Task notifies cy (owner of the older failed Run)
+      marker = yield* latestPosition()
+      yield* inDb(db =>
+        db.insert(runs).values(runValues(`${id}-live-run-replacement`, ada, { taskId: tLive, status: 'pending' }))
+      )
+      expect(yield* eventsSince(cy, marker)).toHaveLength(1)
+      expect(yield* eventsSince(ada, marker)).toHaveLength(1)
+      expect(yield* eventsSince(bea, marker)).toEqual([])
 
       // 3) Completing a Task with a failed top-level Run notifies that Run's owner (cy)
       marker = yield* latestPosition()

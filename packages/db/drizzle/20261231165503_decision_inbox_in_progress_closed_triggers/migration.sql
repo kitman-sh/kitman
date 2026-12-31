@@ -36,7 +36,22 @@ BEGIN
 
     "workspace_id" := NEW."workspace_id";
     "new_owner" := NEW."trigger_json"->'metadata'->>'requestedByUserId';
-    "recipients" := ARRAY["new_owner"];
+    SELECT array_agg(DISTINCT u) INTO "recipients"
+    FROM (
+      SELECT "new_owner" AS u
+      UNION
+      SELECT earlier."trigger_json"->'metadata'->>'requestedByUserId' AS u
+      FROM "runs" AS earlier
+      WHERE earlier."workspace_id" = NEW."workspace_id"
+        AND earlier."parent_run_id" IS NULL
+        AND earlier."id" <> NEW."id"
+        AND earlier."status" IN ('failed', 'expired', 'canceled')
+        AND (
+          (NEW."task_id" IS NOT NULL AND earlier."task_id" = NEW."task_id")
+          OR (NEW."retried_by_run_id" IS NOT NULL AND earlier."id" = NEW."retried_by_run_id")
+        )
+    ) AS owners
+    WHERE u IS NOT NULL AND u <> '';
   ELSIF TG_OP = 'DELETE' THEN
     IF OLD."parent_run_id" IS NOT NULL THEN
       RETURN NULL;

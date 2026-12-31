@@ -1905,9 +1905,7 @@ export const readDecisionInboxClosed = (
       const application = latestApplicationByProposal.get(proposal.id)
 
       const chosenBy: DecisionChosenBy | undefined =
-        application !== undefined && (application.actorType === 'human' || application.actorType === 'delegated_agent')
-          ? { person: application.actorId }
-          : undefined
+        application !== undefined && application.actorType === 'human' ? { person: application.actorId } : undefined
 
       if (filter === 'mine' && !(chosenBy !== undefined && 'person' in chosenBy && chosenBy.person === viewer.userId))
         return []
