@@ -1100,6 +1100,10 @@ async function submitAction() {
                 :workspace-id="selectedWorkspaceId"
                 :can-change="workspaceAdmin"
               />
+              <SettingsEmbedderStatusUsage
+                v-if="selectedWorkspaceId"
+                :workspace-id="selectedWorkspaceId"
+              />
             </template>
             <template v-if="section.id === 'boundaries'">
               <SettingsAgentBoundaries

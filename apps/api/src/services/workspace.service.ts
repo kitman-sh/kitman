@@ -14,7 +14,11 @@ import {
   ImageUrl,
   type AgentFeedbackBugs,
   type EmbedderDisclosure,
+  type EmbedderKindEnumeration,
   type EmbedderOptedOutTeam,
+  type EmbedderSourceStatusCount,
+  type EmbedderStatusCounts,
+  isValidEmbedderUsageDay,
   type KitmanHosting,
   providerAcceptance,
   type RunnerEmbedderRoute,
@@ -27,11 +31,16 @@ import {
   type WorkspaceAgentFeedback,
   type WorkspaceAgentFeedbackSet,
   type WorkspaceEmbedder,
+  type WorkspaceEmbedderInstanceStatus,
   type WorkspaceEmbedderRunner,
   type WorkspaceEmbedderRunnerStatus,
   type WorkspaceEmbedderSelection,
   type WorkspaceEmbedderSet,
   type WorkspaceEmbedderSpace,
+  type WorkspaceEmbedderStatus,
+  type WorkspaceEmbedderUsage,
+  type WorkspaceEmbedderUsageQuery,
+  type WorkspaceEmbedderUsageRow,
   type WorkspaceFeedbackPolicy,
   type WorkspaceCreate,
   type WorkspaceDelete,
@@ -43,16 +52,21 @@ import {
   type WorkspaceUpdate
 } from '@kitman/core'
 import {
+  attachedToWorkspace,
   EmbeddingSourceRegistry,
   eraseWorkspace,
   KitStore,
   onlineRunnersOf,
+  takesWork,
   workspaceModelRouting,
   workspaceNotificationPreferences,
   workspaceReleaseChannel
 } from '@kitman/application'
 import {
+  embedderKindEnumerations,
   embedders,
+  embeddingSources,
+  embeddingUsage,
   members,
   organizations,
   runnerEmbedderReports,
@@ -72,7 +86,7 @@ import { enqueueTeamEmbeddingSourcesIn, optOutTeamEmbeddingIn } from '@kitman/db
 import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { TeamCommands } from '@kitman/tasks/application'
 import { UserId } from '@kitman/tasks/domain'
-import { and, asc, eq, gt, inArray, ne, notInArray, or } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, gte, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -113,6 +127,12 @@ interface WorkspaceServiceValue {
     input: WorkspaceAgentFeedbackSet
   ) => Effect.Effect<WorkspaceAgentFeedback, Error>
   readonly embedder?: (actor: ActorContext, workspaceId: string) => Effect.Effect<WorkspaceEmbedder, Error>
+  readonly embedderStatus?: (actor: ActorContext, workspaceId: string) => Effect.Effect<WorkspaceEmbedderStatus, Error>
+  readonly embedderUsage?: (
+    actor: ActorContext,
+    workspaceId: string,
+    query?: WorkspaceEmbedderUsageQuery
+  ) => Effect.Effect<WorkspaceEmbedderUsage, Error>
   readonly setEmbedder?: (
     actor: ActorContext,
     workspaceId: string,
@@ -530,7 +550,7 @@ const embedderAuditActor = (actor: ActorContext): AuditActorAttribution => ({
 const runnerStatusOf = (onlineRunnerCount: number): WorkspaceEmbedderRunnerStatus =>
   onlineRunnerCount > 0 ? 'online' : 'no_runner_online'
 
-type WorkspaceEmbedderReader = Pick<DbValue, 'select'>
+type WorkspaceEmbedderReader = Pick<DbValue, 'select' | 'selectDistinct'>
 
 export interface ReadWorkspaceEmbedderOptions {
   readonly sourceKinds?: readonly string[] | undefined
@@ -995,6 +1015,299 @@ export function embedderForActor(deps: WorkspaceEmbedderDeps, actor: ActorContex
       sourceKinds: deps.sourceKinds,
       reader: teamReaderOf(actor)
     })
+  })
+}
+
+const emptyStatusCounts = () => ({
+  pending: 0,
+  active: 0,
+  stale: 0,
+  failed: 0,
+  total: 0
+})
+
+/**
+ * Reads authorized embedding status counts, per-kind enumeration progress, and online Runner replica availability
+ * for a Workspace's `active` and any `backfilling` Embedder.
+ * Private Teams that `reader` cannot read contribute zero to every count (including for non-member admins/owners).
+ */
+export const readWorkspaceEmbedderStatusIn = (
+  db: WorkspaceEmbedderReader,
+  workspaceId: string,
+  now: Date,
+  options: { readonly reader: TeamReaderValue }
+) =>
+  Effect.gen(function* () {
+    const liveEmbedders = yield* db
+      .select({
+        id: embedders.id,
+        spaceKey: embedders.spaceKey,
+        model: embedders.model,
+        revision: embedders.revision,
+        dimensions: embedders.dimensions,
+        state: embedders.state
+      })
+      .from(embedders)
+      .where(and(eq(embedders.workspaceId, workspaceId), inArray(embedders.state, ['active', 'backfilling'])))
+      .orderBy(asc(embedders.createdAt), asc(embedders.id))
+
+    if (liveEmbedders.length === 0) {
+      return {
+        active: null,
+        backfilling: null,
+        onlineRunnerCount: 0,
+        runnerOnline: false,
+        runnerStatus: 'no_runner_online'
+      } satisfies WorkspaceEmbedderStatus
+    }
+
+    const embedderIds = liveEmbedders.map(row => row.id)
+    const spaceKeys = [...new Set(liveEmbedders.map(row => row.spaceKey))]
+
+    const [countRows, enumRows, onlineRows] = yield* Effect.all([
+      db
+        .select({
+          embedderId: embeddingSources.embedderId,
+          sourceType: embeddingSources.sourceType,
+          status: embeddingSources.status,
+          count: sql<string>`count(*)::text`
+        })
+        .from(embeddingSources)
+        .where(
+          and(
+            eq(embeddingSources.workspaceId, workspaceId),
+            inArray(embeddingSources.embedderId, embedderIds),
+            readableTeam(embeddingSources.ownerTeamId, options.reader)
+          )
+        )
+        .groupBy(embeddingSources.embedderId, embeddingSources.sourceType, embeddingSources.status)
+        .orderBy(asc(embeddingSources.embedderId), asc(embeddingSources.sourceType), asc(embeddingSources.status)),
+      db
+        .select({
+          embedderId: embedderKindEnumerations.embedderId,
+          kind: embedderKindEnumerations.kind,
+          cursor: embedderKindEnumerations.cursor,
+          completedAt: embedderKindEnumerations.completedAt
+        })
+        .from(embedderKindEnumerations)
+        .where(inArray(embedderKindEnumerations.embedderId, embedderIds))
+        .orderBy(asc(embedderKindEnumerations.embedderId), asc(embedderKindEnumerations.kind)),
+      db
+        .selectDistinct({
+          spaceKey: runnerEmbedderReports.spaceKey,
+          runnerId: runners.id
+        })
+        .from(runnerEmbedderReports)
+        .innerJoin(runnerReplicas, eq(runnerEmbedderReports.replicaId, runnerReplicas.id))
+        .innerJoin(runners, eq(runnerReplicas.runnerId, runners.id))
+        .where(
+          and(
+            or(eq(runners.workspaceId, workspaceId), attachedToWorkspace(db, workspaceId)),
+            isNull(runners.role),
+            takesWork(now),
+            eq(runnerEmbedderReports.status, 'available'),
+            inArray(runnerEmbedderReports.spaceKey, spaceKeys)
+          )
+        )
+    ])
+
+    const countsByEmbedder = new Map<
+      string,
+      {
+        totals: ReturnType<typeof emptyStatusCounts>
+        byKind: Map<string, ReturnType<typeof emptyStatusCounts>>
+      }
+    >()
+
+    for (const row of countRows) {
+      let bucket = countsByEmbedder.get(row.embedderId)
+
+      if (bucket === undefined) {
+        bucket = { totals: emptyStatusCounts(), byKind: new Map() }
+        countsByEmbedder.set(row.embedderId, bucket)
+      }
+
+      let kindCounts = bucket.byKind.get(row.sourceType)
+
+      if (kindCounts === undefined) {
+        kindCounts = emptyStatusCounts()
+        bucket.byKind.set(row.sourceType, kindCounts)
+      }
+
+      const value = Number(row.count)
+      bucket.totals[row.status] += value
+      bucket.totals.total += value
+      kindCounts[row.status] += value
+      kindCounts.total += value
+    }
+
+    const enumsByEmbedder = new Map<string, EmbedderKindEnumeration[]>()
+
+    for (const row of enumRows) {
+      let list = enumsByEmbedder.get(row.embedderId)
+
+      if (list === undefined) {
+        list = []
+        enumsByEmbedder.set(row.embedderId, list)
+      }
+
+      const completed = row.completedAt !== null
+
+      list.push({
+        kind: row.kind,
+        status: completed ? 'completed' : row.cursor === null ? 'pending' : 'in_progress',
+        completed,
+        completedAt: row.completedAt === null ? null : row.completedAt.toISOString()
+      })
+    }
+
+    const onlineRunnersBySpace = new Map<string, Set<string>>()
+    const allOnlineRunners = new Set<string>()
+
+    for (const row of onlineRows) {
+      let runnersForSpace = onlineRunnersBySpace.get(row.spaceKey)
+
+      if (runnersForSpace === undefined) {
+        runnersForSpace = new Set()
+        onlineRunnersBySpace.set(row.spaceKey, runnersForSpace)
+      }
+
+      runnersForSpace.add(row.runnerId)
+      allOnlineRunners.add(row.runnerId)
+    }
+
+    const toInstance = (row: (typeof liveEmbedders)[number]): WorkspaceEmbedderInstanceStatus | null => {
+      if (row.state !== 'active' && row.state !== 'backfilling') return null
+
+      const bucket = countsByEmbedder.get(row.id)
+      const totals: EmbedderStatusCounts = bucket?.totals ?? emptyStatusCounts()
+
+      const byKind: EmbedderSourceStatusCount[] = [...(bucket?.byKind.entries() ?? [])]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([sourceType, counts]) => ({ sourceType, ...counts }))
+
+      const onlineRunnerCount = onlineRunnersBySpace.get(row.spaceKey)?.size ?? 0
+
+      return {
+        embedderId: row.id,
+        spaceKey: row.spaceKey,
+        model: row.model,
+        revision: row.revision,
+        dimensions: row.dimensions,
+        state: row.state,
+        onlineRunnerCount,
+        runnerOnline: onlineRunnerCount > 0,
+        runnerStatus: runnerStatusOf(onlineRunnerCount),
+        counts: totals,
+        byKind,
+        enumerations: enumsByEmbedder.get(row.id) ?? []
+      }
+    }
+
+    const activeRow = liveEmbedders.find(row => row.state === 'active')
+    const backfillingRow = liveEmbedders.find(row => row.state === 'backfilling')
+    const onlineRunnerCount = allOnlineRunners.size
+
+    return {
+      active: activeRow === undefined ? null : toInstance(activeRow),
+      backfilling: backfillingRow === undefined ? null : toInstance(backfillingRow),
+      onlineRunnerCount,
+      runnerOnline: onlineRunnerCount > 0,
+      runnerStatus: runnerStatusOf(onlineRunnerCount)
+    } satisfies WorkspaceEmbedderStatus
+  }).pipe(Effect.mapError(toError))
+
+/** Reads daily aggregated Workspace embedding usage per day and purpose, with cost always `'unknown'`. */
+export const readWorkspaceEmbedderUsageIn = (
+  db: WorkspaceEmbedderReader,
+  workspaceId: string,
+  query?: WorkspaceEmbedderUsageQuery
+) =>
+  Effect.gen(function* () {
+    const since = query?.since
+
+    if (since !== undefined && !isValidEmbedderUsageDay(since)) {
+      return yield* new BadRequestError(`Expected since as a valid YYYY-MM-DD calendar date, not ${since}`)
+    }
+
+    const aggregated = yield* db
+      .select({
+        day: embeddingUsage.day,
+        purpose: embeddingUsage.purpose,
+        requests: sql<string>`coalesce(sum(${embeddingUsage.requests}), 0)::text`,
+        inputTokens: sql<string>`coalesce(sum(${embeddingUsage.inputTokens}), 0)::text`,
+        unreportedRequests: sql<string>`coalesce(sum(${embeddingUsage.unreportedRequests}), 0)::text`
+      })
+      .from(embeddingUsage)
+      .where(
+        and(
+          eq(embeddingUsage.workspaceId, workspaceId),
+          since === undefined ? undefined : gte(embeddingUsage.day, since)
+        )
+      )
+      .groupBy(embeddingUsage.day, embeddingUsage.purpose)
+      .orderBy(desc(embeddingUsage.day), asc(embeddingUsage.purpose))
+
+    let totalRequests = 0
+    let totalInputTokens = 0
+    let totalUnreportedRequests = 0
+
+    const rows: WorkspaceEmbedderUsageRow[] = aggregated.map(row => {
+      const requests = Number(row.requests)
+      const inputTokens = Number(row.inputTokens)
+      const unreportedRequests = Number(row.unreportedRequests)
+
+      totalRequests += requests
+      totalInputTokens += inputTokens
+      totalUnreportedRequests += unreportedRequests
+
+      return {
+        day: row.day,
+        purpose: row.purpose,
+        requests,
+        inputTokens,
+        unreportedRequests,
+        cost: 'unknown' as const
+      }
+    })
+
+    return {
+      since: since ?? null,
+      rows,
+      totals: {
+        requests: totalRequests,
+        inputTokens: totalInputTokens,
+        unreportedRequests: totalUnreportedRequests,
+        cost: 'unknown' as const
+      }
+    } satisfies WorkspaceEmbedderUsage
+  }).pipe(Effect.mapError(toApiError))
+
+type WorkspaceEmbedderReadDeps = Pick<WorkspaceAccessServiceValue, 'requireWorkspaceMember'> & {
+  readonly db: DbValue
+}
+
+export function embedderStatusForActor(deps: WorkspaceEmbedderReadDeps, actor: ActorContext, workspaceId: string) {
+  return Effect.gen(function* () {
+    yield* deps.requireWorkspaceMember(actor, workspaceId)
+    const now = yield* currentDate
+
+    return yield* readWorkspaceEmbedderStatusIn(deps.db, workspaceId, now, {
+      reader: teamReaderOf(actor)
+    })
+  })
+}
+
+export function embedderUsageForActor(
+  deps: WorkspaceEmbedderReadDeps,
+  actor: ActorContext,
+  workspaceId: string,
+  query?: WorkspaceEmbedderUsageQuery
+) {
+  return Effect.gen(function* () {
+    yield* deps.requireWorkspaceMember(actor, workspaceId)
+
+    return yield* readWorkspaceEmbedderUsageIn(deps.db, workspaceId, query)
   })
 }
 
@@ -1628,6 +1941,10 @@ export const WorkspaceServiceLive = Layer.effect(
           actor,
           workspaceId
         ),
+      embedderStatus: (actor, workspaceId) =>
+        embedderStatusForActor({ requireWorkspaceMember: access.requireWorkspaceMember, db }, actor, workspaceId),
+      embedderUsage: (actor, workspaceId, query) =>
+        embedderUsageForActor({ requireWorkspaceMember: access.requireWorkspaceMember, db }, actor, workspaceId, query),
       setEmbedder: (actor, workspaceId, input) =>
         setEmbedderForActor(
           { requireWorkspaceMember: access.requireWorkspaceMember, db, sourceKinds: embeddingSourceKinds },

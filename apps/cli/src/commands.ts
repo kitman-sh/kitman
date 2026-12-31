@@ -40,6 +40,9 @@ import type {
   RunnerReplicaEmbedders,
   TeamEmbedder,
   WorkspaceEmbedder,
+  WorkspaceEmbedderInstanceStatus,
+  WorkspaceEmbedderStatus,
+  WorkspaceEmbedderUsage,
   ModelProfile,
   ModelProfileDeleted,
   ModelProfileHistory,
@@ -149,6 +152,7 @@ import {
   AgentEfforts,
   canonicalAgentRuleMatch,
   describeEmbedderRoute,
+  isValidEmbedderUsageDay,
   EmbedderQueryDisclosure,
   formatAgentRuleFlags,
   formatAgentRuleMatch,
@@ -882,6 +886,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       const value = args[++index]
 
       if (!value) throw new Error('--since requires a tag')
+      flags.since = value
+    } else if (group === 'embedder' && action === 'usage' && arg === '--since') {
+      const value = args[++index]
+
+      if (!value || value.startsWith('-')) throw new Error('--since requires a YYYY-MM-DD date')
       flags.since = value
     } else if (arg === '--exact' && group === 'agent' && action === 'report') flags.exact = true
     else if (arg === '--by' && group === 'agent' && action === 'report') {
@@ -1937,6 +1946,102 @@ function formatWorkspaceEmbedder(result: WorkspaceEmbedder): string {
   return lines.join('\n')
 }
 
+function formatEmbedderInstanceStatus(label: string, status: WorkspaceEmbedderInstanceStatus): string[] {
+  const availability =
+    status.onlineRunnerCount === 0
+      ? 'no Runner online'
+      : `${status.onlineRunnerCount} Runner${status.onlineRunnerCount === 1 ? '' : 's'} online`
+
+  const lines = [
+    `${label}: ${status.model} (${status.revision}, ${status.dimensions} dimensions) [${status.state}] · ${availability}`,
+    `  spaceKey: ${status.spaceKey}`,
+    `  Counts: total=${status.counts.total} pending=${status.counts.pending} active=${status.counts.active} stale=${status.counts.stale} failed=${status.counts.failed}`
+  ]
+
+  if (status.byKind.length === 0) {
+    lines.push('  By kind: none')
+  } else {
+    lines.push('  By kind:')
+
+    for (const row of status.byKind) {
+      lines.push(
+        `    - ${row.sourceType}: total=${row.total} pending=${row.pending} active=${row.active} stale=${row.stale} failed=${row.failed}`
+      )
+    }
+  }
+
+  if (status.enumerations.length === 0) {
+    lines.push('  Enumeration: none recorded')
+  } else {
+    lines.push('  Enumeration:')
+
+    for (const row of status.enumerations) {
+      const done = row.completedAt === null ? '' : ` (${row.completedAt})`
+      lines.push(`    - ${row.kind}: ${row.status}${done}`)
+    }
+  }
+
+  return lines
+}
+
+function formatWorkspaceEmbedderStatus(status: WorkspaceEmbedderStatus): string {
+  const lines: string[] = []
+
+  const availability = status.runnerOnline
+    ? `${status.onlineRunnerCount} Runner${status.onlineRunnerCount === 1 ? '' : 's'} online`
+    : 'no Runner online'
+
+  lines.push(`Runner status: ${availability}`)
+
+  if (status.active === null && status.backfilling === null) {
+    lines.push('Active: none')
+    lines.push('Backfilling: none')
+
+    return lines.join('\n')
+  }
+
+  if (status.active === null) {
+    lines.push('Active: none')
+  } else {
+    lines.push('')
+    lines.push(...formatEmbedderInstanceStatus('Active', status.active))
+  }
+
+  if (status.backfilling !== null) {
+    lines.push('')
+    lines.push(...formatEmbedderInstanceStatus('Backfilling', status.backfilling))
+  }
+
+  return lines.join('\n')
+}
+
+function formatWorkspaceEmbedderUsage(usage: WorkspaceEmbedderUsage): string {
+  const lines: string[] = []
+
+  if (usage.since !== null) lines.push(`Since: ${usage.since}`)
+
+  if (usage.rows.length === 0) {
+    lines.push('No embedding usage recorded.')
+    lines.push(
+      `Totals: tokens=${usage.totals.inputTokens} requests=${usage.totals.requests} unreported=${usage.totals.unreportedRequests} cost=${usage.totals.cost}`
+    )
+
+    return lines.join('\n')
+  }
+
+  for (const row of usage.rows) {
+    lines.push(
+      `${row.day}  ${row.purpose}  tokens=${row.inputTokens}  requests=${row.requests}  unreported=${row.unreportedRequests}  cost=${row.cost}`
+    )
+  }
+
+  lines.push(
+    `Totals: tokens=${usage.totals.inputTokens} requests=${usage.totals.requests} unreported=${usage.totals.unreportedRequests} cost=${usage.totals.cost}`
+  )
+
+  return lines.join('\n')
+}
+
 function formatTeamEmbedder(teamKey: string, result: TeamEmbedder): string {
   const lines: string[] = []
   const state = result.optedOut ? 'off (opted out)' : 'on'
@@ -2175,17 +2280,26 @@ function profileCommand(args: readonly string[]) {
 
 const embedderOptions = new Set(['--workspace', '--api-url', '--json'])
 
+const embedderUsageOptions = new Set(['--workspace', '--api-url', '--json', '--since'])
+
 function embedderCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
 
-    if (command.action !== 'show' && command.action !== 'set')
+    if (
+      command.action !== 'show' &&
+      command.action !== 'set' &&
+      command.action !== 'status' &&
+      command.action !== 'usage'
+    )
       return yield* new CliError({
-        message: 'Usage: kitman embedder show | set <space-key>|none [--workspace <id>] [--json]'
+        message:
+          'Usage: kitman embedder show | set <space-key>|none | status | usage [--since <YYYY-MM-DD>] [--workspace <id>] [--json]'
       })
 
+    const allowedOptions = command.action === 'usage' ? embedderUsageOptions : embedderOptions
     const options = args.slice(2).filter(arg => arg.startsWith('-'))
-    const unsupported = options.find(option => !embedderOptions.has(option))
+    const unsupported = options.find(option => !allowedOptions.has(option))
     const repeated = options.find((option, index) => options.indexOf(option) !== index)
 
     if (unsupported !== undefined)
@@ -2194,7 +2308,7 @@ function embedderCommand(args: readonly string[]) {
     if (repeated !== undefined)
       return yield* new CliError({ message: `kitman embedder ${command.action} takes ${repeated} once` })
 
-    const { workspace, apiUrl: apiUrlFlag, json } = command.flags
+    const { workspace, apiUrl: apiUrlFlag, json, since } = command.flags
 
     if (workspace?.startsWith('-')) return yield* new CliError({ message: '--workspace requires a value' })
 
@@ -2203,8 +2317,19 @@ function embedderCommand(args: readonly string[]) {
     if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
       return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
 
+    if (since !== undefined && (since.startsWith('-') || !isValidEmbedderUsageDay(since)))
+      return yield* new CliError({ message: `--since expects a valid YYYY-MM-DD date, not ${since}` })
+
     if (command.action === 'show' && command.args.length > 0)
       return yield* new CliError({ message: 'Usage: kitman embedder show [--workspace <id>] [--json]' })
+
+    if (command.action === 'status' && command.args.length > 0)
+      return yield* new CliError({ message: 'Usage: kitman embedder status [--workspace <id>] [--json]' })
+
+    if (command.action === 'usage' && command.args.length > 0)
+      return yield* new CliError({
+        message: 'Usage: kitman embedder usage [--since <YYYY-MM-DD>] [--workspace <id>] [--json]'
+      })
 
     const target = command.action === 'set' ? command.args[0] : undefined
 
@@ -2220,6 +2345,22 @@ function embedderCommand(args: readonly string[]) {
     const session = yield* requiredSessionForApi(apiUrl)
     const client = yield* clientFor(apiUrl, session)
     const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.action === 'status') {
+      const status = yield* client.getWorkspaceEmbedderStatus(workspaceId)
+
+      if (json) return yield* printJson(status)
+
+      return yield* Console.log(formatWorkspaceEmbedderStatus(status))
+    }
+
+    if (command.action === 'usage') {
+      const usage = yield* client.getWorkspaceEmbedderUsage(workspaceId, since === undefined ? undefined : { since })
+
+      if (json) return yield* printJson(usage)
+
+      return yield* Console.log(formatWorkspaceEmbedderUsage(usage))
+    }
 
     const result =
       command.action === 'show'

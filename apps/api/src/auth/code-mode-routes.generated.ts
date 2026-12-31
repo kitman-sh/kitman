@@ -115,6 +115,8 @@ export const generatedCodeModeRoutes: {
   "GET /v1/workspaces/{}/deploy-bindings": {"operation":"kits.bindings.list","readOnly":true},
   "GET /v1/workspaces/{}/deploys": {"operation":"deploys.list","readOnly":true},
   "GET /v1/workspaces/{}/embedder": {"operation":"workspaces.embedder.get","readOnly":true},
+  "GET /v1/workspaces/{}/embedder/status": {"operation":"workspaces.embedder.status","readOnly":true},
+  "GET /v1/workspaces/{}/embedder/usage": {"operation":"workspaces.embedder.usage","readOnly":true},
   "GET /v1/workspaces/{}/feedback": {"operation":"feedback.list","readOnly":true},
   "GET /v1/workspaces/{}/feedback/agents": {"operation":"workspaces.feedback.agents.get","readOnly":true},
   "GET /v1/workspaces/{}/feedback/drafts": {"operation":"feedback.drafts","readOnly":true},

@@ -33,6 +33,23 @@ export const setWorkspaceEmbedderAtom = kitmanRuntime.fn(
     )
 )
 
+export const workspaceEmbedderStatusAtom = Atom.family((workspaceId: string) =>
+  kitmanRuntime.atom(withApi(api => api.getWorkspaceEmbedderStatus(workspaceId)))
+)
+
+const workspaceEmbedderUsageByKey = Atom.family((key: string) => {
+  const separator = key.indexOf('\0')
+  const workspaceId = key.slice(0, separator)
+  const since = key.slice(separator + 1)
+
+  return kitmanRuntime.atom(
+    withApi(api => api.getWorkspaceEmbedderUsage(workspaceId, since.length > 0 ? { since } : undefined))
+  )
+})
+
+export const workspaceEmbedderUsageAtom = (workspaceId: string, since = '') =>
+  workspaceEmbedderUsageByKey(`${workspaceId}\0${since}`)
+
 const teamEmbedderByKey = Atom.family((key: string) => {
   const separator = key.indexOf('\0')
   const workspaceId = key.slice(0, separator)

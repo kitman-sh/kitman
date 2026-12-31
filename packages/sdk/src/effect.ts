@@ -397,6 +397,9 @@ import type {
   TeamEmbedderSet,
   WorkspaceEmbedder,
   WorkspaceEmbedderSet,
+  WorkspaceEmbedderStatus,
+  WorkspaceEmbedderUsage,
+  WorkspaceEmbedderUsageQuery,
   WorkspaceList,
   FeedbackBugSend,
   FeedbackPreview,
@@ -1109,6 +1112,23 @@ export class KitmanEffectClient {
 
   getWorkspaceEmbedder(workspaceId: string): Effect.Effect<WorkspaceEmbedder, KitmanClientError> {
     return this.request('getWorkspaceEmbedder', `/workspaces/${segment(workspaceId)}/embedder`, {
+      headers: this.headers()
+    })
+  }
+
+  getWorkspaceEmbedderStatus(workspaceId: string): Effect.Effect<WorkspaceEmbedderStatus, KitmanClientError> {
+    return this.request('getWorkspaceEmbedderStatus', `/workspaces/${segment(workspaceId)}/embedder/status`, {
+      headers: this.headers()
+    })
+  }
+
+  getWorkspaceEmbedderUsage(
+    workspaceId: string,
+    options: WorkspaceEmbedderUsageQuery = {}
+  ): Effect.Effect<WorkspaceEmbedderUsage, KitmanClientError> {
+    const query = options.since === undefined ? '' : `?since=${encodeURIComponent(options.since)}`
+
+    return this.request('getWorkspaceEmbedderUsage', `/workspaces/${segment(workspaceId)}/embedder/usage${query}`, {
       headers: this.headers()
     })
   }

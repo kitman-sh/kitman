@@ -54701,6 +54701,546 @@ null
 ],
 "additionalProperties": false
 },
+"getWorkspaceEmbedderStatus.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+}
+}
+},
+"getWorkspaceEmbedderStatus.output": {
+"type": "object",
+"properties": {
+"active": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"embedderId": {
+"type": "string",
+"minLength": 1
+},
+"spaceKey": {
+"type": "string",
+"pattern": "^[a-f0-9]{64}$"
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"revision": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"dimensions": {
+"type": "integer",
+"minimum": 1,
+"maximum": 4000
+},
+"state": {
+"type": "string",
+"enum": [
+"active",
+"backfilling"
+]
+},
+"onlineRunnerCount": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"runnerOnline": {
+"type": "boolean"
+},
+"runnerStatus": {
+"type": "string",
+"enum": [
+"online",
+"no_runner_online"
+]
+},
+"counts": {
+"type": "object",
+"properties": {
+"pending": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"active": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"stale": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"failed": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"total": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"pending",
+"active",
+"stale",
+"failed",
+"total"
+],
+"additionalProperties": false
+},
+"byKind": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"sourceType": {
+"type": "string",
+"minLength": 1
+},
+"pending": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"active": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"stale": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"failed": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"total": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"sourceType",
+"pending",
+"active",
+"stale",
+"failed",
+"total"
+],
+"additionalProperties": false
+}
+},
+"enumerations": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"minLength": 1
+},
+"status": {
+"type": "string",
+"enum": [
+"pending",
+"in_progress",
+"completed"
+]
+},
+"completed": {
+"type": "boolean"
+},
+"completedAt": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"status",
+"completed",
+"completedAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"embedderId",
+"spaceKey",
+"model",
+"revision",
+"dimensions",
+"state",
+"onlineRunnerCount",
+"runnerOnline",
+"runnerStatus",
+"counts",
+"byKind",
+"enumerations"
+],
+"additionalProperties": false
+},
+"backfilling": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"embedderId": {
+"type": "string",
+"minLength": 1
+},
+"spaceKey": {
+"type": "string",
+"pattern": "^[a-f0-9]{64}$"
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"revision": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"dimensions": {
+"type": "integer",
+"minimum": 1,
+"maximum": 4000
+},
+"state": {
+"type": "string",
+"enum": [
+"active",
+"backfilling"
+]
+},
+"onlineRunnerCount": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"runnerOnline": {
+"type": "boolean"
+},
+"runnerStatus": {
+"type": "string",
+"enum": [
+"online",
+"no_runner_online"
+]
+},
+"counts": {
+"type": "object",
+"properties": {
+"pending": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"active": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"stale": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"failed": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"total": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"pending",
+"active",
+"stale",
+"failed",
+"total"
+],
+"additionalProperties": false
+},
+"byKind": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"sourceType": {
+"type": "string",
+"minLength": 1
+},
+"pending": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"active": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"stale": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"failed": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"total": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"sourceType",
+"pending",
+"active",
+"stale",
+"failed",
+"total"
+],
+"additionalProperties": false
+}
+},
+"enumerations": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"minLength": 1
+},
+"status": {
+"type": "string",
+"enum": [
+"pending",
+"in_progress",
+"completed"
+]
+},
+"completed": {
+"type": "boolean"
+},
+"completedAt": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"status",
+"completed",
+"completedAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"embedderId",
+"spaceKey",
+"model",
+"revision",
+"dimensions",
+"state",
+"onlineRunnerCount",
+"runnerOnline",
+"runnerStatus",
+"counts",
+"byKind",
+"enumerations"
+],
+"additionalProperties": false
+},
+"onlineRunnerCount": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"runnerOnline": {
+"type": "boolean"
+},
+"runnerStatus": {
+"type": "string",
+"enum": [
+"online",
+"no_runner_online"
+]
+}
+},
+"required": [
+"active",
+"backfilling",
+"onlineRunnerCount",
+"runnerOnline",
+"runnerStatus"
+],
+"additionalProperties": false
+},
+"getWorkspaceEmbedderUsage.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"since": {
+"type": "string",
+"pattern": "^\\\\d{4}-\\\\d{2}-\\\\d{2}$"
+}
+}
+}
+}
+},
+"getWorkspaceEmbedderUsage.output": {
+"type": "object",
+"properties": {
+"since": {
+"type": [
+"string",
+"null"
+],
+"pattern": "^\\\\d{4}-\\\\d{2}-\\\\d{2}$"
+},
+"rows": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"day": {
+"type": "string",
+"pattern": "^\\\\d{4}-\\\\d{2}-\\\\d{2}$"
+},
+"purpose": {
+"type": "string",
+"enum": [
+"index",
+"query"
+]
+},
+"requests": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"inputTokens": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"unreportedRequests": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"cost": {
+"type": "string",
+"enum": [
+"unknown"
+]
+}
+},
+"required": [
+"day",
+"purpose",
+"requests",
+"inputTokens",
+"unreportedRequests",
+"cost"
+],
+"additionalProperties": false
+}
+},
+"totals": {
+"type": "object",
+"properties": {
+"requests": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"inputTokens": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"unreportedRequests": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"cost": {
+"type": "string",
+"enum": [
+"unknown"
+]
+}
+},
+"required": [
+"requests",
+"inputTokens",
+"unreportedRequests",
+"cost"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"since",
+"rows",
+"totals"
+],
+"additionalProperties": false
+},
 "getWorkspaceModelRouting.input": {
 "type": "object",
 "additionalProperties": false,

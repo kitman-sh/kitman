@@ -317,6 +317,26 @@ const operationSpecs: readonly OperationSpec[] = [
       "The Workspace's selected Runner-reported Embedder space (null for none), reported spaces with Runner routes, disclosure of source kinds and query sending, and opted-out Private Teams visible to the caller."
   },
   {
+    name: 'getWorkspaceEmbedderStatus',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'embedder', 'status'],
+    tags: ['workspaces'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      "Authorized embedding source counts per status and kind, per-kind enumeration progress, and online Runner status for the Workspace's active and backfilling Embedders."
+  },
+  {
+    name: 'getWorkspaceEmbedderUsage',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['workspaces', 'embedder', 'usage'],
+    tags: ['workspaces'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Daily embedding token, request, and unreported request counts per purpose for the Workspace (optionally filtered by `options.since` as YYYY-MM-DD). Cost is always `unknown`.'
+  },
+  {
     name: 'setWorkspaceEmbedder',
     parameters: ['workspaceId', 'input'],
     namespacePath: ['workspaces', 'embedder', 'set'],
