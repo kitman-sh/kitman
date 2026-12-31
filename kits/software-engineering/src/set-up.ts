@@ -1,6 +1,7 @@
 import { ask, step, verify, VerifyResult, VerifyTier } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { decisionTable } from './decision-table'
 import { SuggestedCheck } from './suggested-check'
 
 const CheckRun = Schema.Struct({
@@ -40,27 +41,48 @@ export const setUp = step('setUp', {
   run: ({ prompt, run: { check, revision, checks, tier, suggested, extra = [] } }) =>
     Effect.gen(function* () {
       const answer = yield* ask('ask', {
-        prompt,
+        question: prompt,
+        body: [
+          decisionTable(
+            ['Field', 'Value'],
+            [
+              ['Check', check.name],
+              ['Command', check.command],
+              ...(check.workingDirectory === undefined ? [] : [['Directory', check.workingDirectory]]),
+              ...(revision === undefined ? [] : [['Revision', revision]]),
+              ...(tier === undefined ? [] : [['Tier', tier]])
+            ]
+          )
+        ],
         options: [
           {
-            value: 'Run it again',
-            description:
+            id: 'run_again',
+            label: 'Run it again',
+            action: 'Run check again',
+            consequence:
               'Runs the same check, and the checks verified with it, on the same tree once the setup is fixed; the work done so far is kept.'
           },
           {
-            value: 'Stop',
-            description:
+            id: 'stop',
+            label: 'Stop',
+            consequence:
               'Fails the Run for good, so the work starts over in a new one. To fix the setup later, leave this open.'
           }
         ],
-        recommended: 'Run it again',
-        recommendationReason:
-          'The check cannot pass until the checkout has what it runs; once a setup command installs that, the same check shows the fix.',
-        default: null,
+        recommendation: {
+          option: 'run_again',
+          why: 'The check cannot pass until the checkout has what it runs; once a setup command installs that, the same check shows the fix.'
+        },
+        unanswered: { waits: true },
         humanOnly: true
       })
 
-      if (answer === 'Stop') return new NotSetUp()
+      switch (answer) {
+        case 'stop':
+          return new NotSetUp()
+        case 'run_again':
+          break
+      }
 
       return yield* verify('verify', {
         ...(revision === undefined ? undefined : { revision }),

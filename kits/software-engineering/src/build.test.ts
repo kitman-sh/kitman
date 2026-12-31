@@ -24,8 +24,11 @@ import {
   type VerifyResult
 } from '@kitman-sh/sdk/loop'
 import * as Cause from 'effect/Cause'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
+import { TestClock } from 'effect/testing'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import * as kit from '../kitman.config'
@@ -34,6 +37,23 @@ import { type BuildOutput, isNothingToDo } from './build-schemas'
 import { loops } from './index'
 import reviewLoop from './review'
 import { checkFindings } from './change-request-body'
+
+/** Whether `effect` stays open on `unanswered: { waits: true }` after `hours` hours on `TestClock`. */
+const stillWaiting = <A, E>(effect: Effect.Effect<A, E>, hours = 5) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(effect)
+
+    for (let hour = 0; hour < hours && running.pollUnsafe() === undefined; hour++) {
+      yield* Effect.provideService(Effect.sleep(1), Clock.Clock, Clock.Clock.defaultValue())
+      yield* TestClock.adjust('1 hour')
+    }
+
+    const waiting = running.pollUnsafe() === undefined
+
+    yield* Fiber.interrupt(running)
+
+    return waiting
+  }).pipe(Effect.provide(TestClock.layer()))
 
 /** The Output of a Build that opened a ChangeRequest. */
 const changed = (output: BuildOutput) => {
@@ -2478,6 +2498,28 @@ describe('build', () => {
           }
         ])
 
+        const questions: { readonly step: string; readonly prompt: string; readonly humanOnly?: boolean }[] = []
+
+        const waiting = yield* stillWaiting(
+          testLoop(build, {
+            context: buildContext,
+            input: { ...words, outcome: 'bug' },
+            outputs: {
+              ...synced,
+              'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+              'implemented/implement': implemented,
+              'rallied/reviewed/relocate': { command: regression.command, workingDirectory: '.' }
+            },
+            verifications: {
+              'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
+              'rallied/reviewed/verify': missingRunner,
+              'rallied/reviewed/verify-rebound': missingRunner
+            }
+          })
+        )
+
+        expect(waiting).toBe(true)
+
         const run = yield* testLoop(build, {
           context: buildContext,
           input: { ...words, outcome: 'bug' },
@@ -2487,6 +2529,7 @@ describe('build', () => {
             'implemented/implement': implemented,
             'rallied/reviewed/relocate': { command: regression.command, workingDirectory: '.' }
           },
+          answers: { 'rallied/reviewed/setUp/ask': 'stop' },
           verifications: {
             'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
             'rallied/reviewed/verify': missingRunner,
@@ -2494,8 +2537,9 @@ describe('build', () => {
           }
         })
 
+        questions.push(...run.questions)
         const failure = Exit.isFailure(run.result) ? String(Cause.squash(run.result.cause)) : ''
-        const told = [failure, ...run.questions.map(question => question.prompt)].join('\n')
+        const told = [failure, ...questions.map(question => question.prompt)].join('\n')
 
         expect(told).not.toContain('the test moved or is gone')
         expect(told).toContain('vitest: command not found')
@@ -2520,7 +2564,7 @@ describe('build', () => {
             'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
             'implemented/implement': implemented
           },
-          answers: { 'rallied/reviewed/setUp/ask': 'Run it again' },
+          answers: { 'rallied/reviewed/setUp/ask': 'run_again' },
           verifications: {
             'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
             'rallied/reviewed/verify': verified('r1', [
@@ -2559,7 +2603,7 @@ describe('build', () => {
             'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
             'implemented/implement': implemented
           },
-          answers: { 'rallied/reviewed/setUp/ask': 'Run it again', 'rallied/reviewed/setUp#2/ask': 'Run it again' },
+          answers: { 'rallied/reviewed/setUp/ask': 'run_again', 'rallied/reviewed/setUp#2/ask': 'run_again' },
           verifications: {
             'reproduced/verify': verified('r0', [check('regression', 'failed')]),
             'rallied/reviewed/verify': lackingRunner(regression.command),
@@ -2582,6 +2626,24 @@ describe('build', () => {
   it('waits for a person when nobody attends a Run whose checkout lacks the test runner, KIT-1238', () =>
     Effect.runPromise(
       Effect.gen(function* () {
+        const waiting = yield* stillWaiting(
+          testLoop(build, {
+            context: buildContext,
+            input: { ...words, outcome: 'bug' },
+            outputs: {
+              ...synced,
+              'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+              'implemented/implement': implemented
+            },
+            verifications: {
+              'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+              'rallied/reviewed/verify': lackingRunner(regression.command)
+            }
+          })
+        )
+
+        expect(waiting).toBe(true)
+
         const run = yield* testLoop(build, {
           context: buildContext,
           input: { ...words, outcome: 'bug' },
@@ -2590,6 +2652,7 @@ describe('build', () => {
             'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
             'implemented/implement': implemented
           },
+          answers: { 'rallied/reviewed/setUp/ask': 'stop' },
           verifications: {
             'reproduced/verify': verified('r0', [check('regression', 'failed')]),
             'rallied/reviewed/verify': lackingRunner(regression.command)
@@ -2597,9 +2660,9 @@ describe('build', () => {
         })
 
         expect(run.questions.map(question => question.step)).toEqual(['rallied/reviewed/setUp/ask'])
-        expect(run.questions[0]).not.toHaveProperty('default')
+        expect(run.questions[0]?.decision?.unanswered).toEqual({ waits: true })
         expect(run.questions[0]).toMatchObject({ humanOnly: true })
-        expect(run.answers).toEqual([])
+        expect(run.answers).toEqual([{ step: 'rallied/reviewed/setUp/ask', value: 'stop' }])
       })
     ))
 
@@ -2615,7 +2678,7 @@ describe('build', () => {
             'reproduced/rename': { renamed: {} },
             'implemented/implement': implemented
           },
-          answers: { 'reproduced/setUp/ask': 'Run it again' },
+          answers: { 'reproduced/setUp/ask': 'run_again' },
           verifications: {
             'reproduced/verify': lackingRunner(regression.command),
             'reproduced/setUp/verify': verified('r0', [check('regression', 'failed')]),
@@ -2891,6 +2954,7 @@ describe('build', () => {
           context: buildContext,
           input: { taskId: 'task-1' },
           outputs: { ...synced, 'implemented/implement': implemented, 'implemented/criteria': answers },
+          answers: { 'standing/unsettled': 'taken_over' },
           verifications: { 'rallied/reviewed/verify': passing('r1') },
           children: { 'rallied/reviewed/review': review([]) },
           activities
@@ -2929,6 +2993,7 @@ describe('build', () => {
             'implemented/implement': { ...implemented, criteria: [unmet] },
             'implemented/criteria': { criteria: [{ ...unmet, detail: 'out of scope for this repository' }] }
           },
+          answers: { 'standing/unsettled': 'taken_over' },
           verifications: { 'rallied/reviewed/verify': passing('r1') },
           children: { 'rallied/reviewed/review': review([]) },
           activities
@@ -3374,7 +3439,7 @@ describe('build', () => {
           context: buildContext,
           input: { taskId: 'task-1', planReviewed: true, maxRounds: 1 },
           outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
-          answers: { 'standing/unsettled': 'Build again', 'standing#2/unsettled': 'Taken over' },
+          answers: { 'standing/unsettled': 'build_again', 'standing#2/unsettled': 'taken_over' },
           verifications: { 'rallied/reviewed/verify': passing('r1') },
           children: {
             'rallied/reviewed/review': review([merged('major', 'src/cache.ts', 4, 'The key misses the locale')]),
@@ -3626,7 +3691,7 @@ describe('build', () => {
     const blocker = merged('major', 'src/cache.ts', 4, 'The key misses the locale')
 
     const waiting = (answer: string, waited: ReturnType<typeof criteriaNow>) => {
-      const maxRebuilds = answer === 'Mark blocked' ? 0 : 1
+      const maxRebuilds = answer === 'mark_blocked' ? 0 : 1
       const { activities, noted } = host()
       const both = criteriaNow(kept.criterion, moved.criterion)
       const landedConductor = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
@@ -3672,7 +3737,7 @@ describe('build', () => {
     it('judges the change again, given nothing that stood, when a criterion is removed while its Question waits', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          for (const answer of ['Mark blocked', 'Build again']) {
+          for (const answer of ['mark_blocked', 'build_again']) {
             const { run, noted } = yield* waiting(answer, criteriaNow(kept.criterion))
             const rejudge = run.childLaunches.find(child => child.step === 'standing/rejudge')
 
@@ -3757,7 +3822,7 @@ describe('build', () => {
     it('tells a Build again the criteria the review it fixes judged', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const { run } = yield* waiting('Build again', criteriaNow(kept.criterion, moved.criterion))
+          const { run } = yield* waiting('build_again', criteriaNow(kept.criterion, moved.criterion))
 
           expect(inputOf(run, 'standing/rebuild')).toMatchObject({
             judgedCriteria: [kept.criterion, moved.criterion]
@@ -3768,7 +3833,7 @@ describe('build', () => {
     it('acts on the answer when the criteria are as the last review judged them', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const { run, noted } = yield* waiting('Mark blocked', criteriaNow(moved.criterion, kept.criterion))
+          const { run, noted } = yield* waiting('mark_blocked', criteriaNow(moved.criterion, kept.criterion))
 
           expect(run.childLaunches.map(child => child.step)).not.toContain('standing/rejudge')
           expect(noted).toEqual([{ kind: 'blocker', text: expect.stringContaining(moved.criterion) }])
@@ -4471,7 +4536,7 @@ describe('build', () => {
           children: {
             'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')])
           },
-          answers: { 'standing/unsettled': 'Taken over' },
+          answers: { 'standing/unsettled': 'taken_over' },
           activities
         })
 
@@ -4487,21 +4552,20 @@ describe('build', () => {
         expect(run.childLaunches.map(child => child.step)).not.toContain('landed/land')
 
         // Nobody answers an unattended Run's question by default, so it waits for a person rather than finishing.
-        const unattended = yield* testLoop(build, {
-          context: buildContext,
-          input: { ...unsaid, maxRounds: 1 },
-          outputs: { ...synced, 'implemented/implement': implemented },
-          verifications: { 'rallied/reviewed/verify': passing('r1') },
-          children: {
-            'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')])
-          },
-          activities: host().activities
-        })
-
-        expect(Exit.isFailure(unattended.result)).toBe(true)
-        expect(unattended.steps).toContainEqual(
-          expect.objectContaining({ name: 'standing/unsettled', status: 'failed' })
+        const waiting = yield* stillWaiting(
+          testLoop(build, {
+            context: buildContext,
+            input: { ...unsaid, maxRounds: 1 },
+            outputs: { ...synced, 'implemented/implement': implemented },
+            verifications: { 'rallied/reviewed/verify': passing('r1') },
+            children: {
+              'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')])
+            },
+            activities: host().activities
+          })
         )
+
+        expect(waiting).toBe(true)
 
         // A Build told not to land, as Plan's are, leaves its findings to its caller and asks nobody.
         const unlanded = yield* testLoop(build, {
@@ -4825,19 +4889,20 @@ describe('build', () => {
     it('still asks a person who started the Run, and waits for them', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(build, {
-            context: buildContext,
-            input: { ...unsaid, maxRounds: 1 },
-            outputs: { ...synced, 'implemented/implement': implemented },
-            verifications: { 'rallied/reviewed/verify': passing('r1') },
-            children: { 'rallied/reviewed/review': blocked },
-            fullAuto: true,
-            attended: true,
-            activities: host().activities
-          })
+          const waiting = yield* stillWaiting(
+            testLoop(build, {
+              context: buildContext,
+              input: { ...unsaid, maxRounds: 1 },
+              outputs: { ...synced, 'implemented/implement': implemented },
+              verifications: { 'rallied/reviewed/verify': passing('r1') },
+              children: { 'rallied/reviewed/review': blocked },
+              fullAuto: true,
+              attended: true,
+              activities: host().activities
+            })
+          )
 
-          expect(run.steps).toContainEqual(expect.objectContaining({ name: 'standing/unsettled', status: 'failed' }))
-          expect(run.childLaunches.map(child => child.step)).not.toContain('standing/rebuild')
+          expect(waiting).toBe(true)
         })
       ))
   })
@@ -4990,7 +5055,7 @@ describe('build', () => {
               'rallied/reviewed/review': review([], [], { met: false, unmet: ['Locales'] })
             },
             input: { ...unsaid, maxRounds: 1 },
-            answers: { 'standing/unsettled': 'Taken over' },
+            answers: { 'standing/unsettled': 'taken_over' },
             activities: host().activities
           })
 
@@ -5128,14 +5193,11 @@ describe('build', () => {
     it('does not take Build again from a person when refused, and takes it when allowed', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const answers = { 'standing/unsettled': 'Build again' }
-          const { run: refused } = yield* buildWith(counting([6, 9, 10]), { answers })
+          const answers = { 'standing/unsettled': 'build_again' }
+          const refused = yield* Effect.exit(buildWith(counting([6, 9, 10]), { answers }))
 
           // The refused answer's error lists what the Question offered.
-          expect(Exit.isFailure(refused.result) && JSON.stringify(refused.result.cause)).toContain(
-            '"options":["Taken over","Mark blocked"]'
-          )
-          expect(launched(refused)).not.toContain('standing/rebuild')
+          expect(Exit.isFailure(refused) && String(Cause.squash(refused.cause))).toContain('taken_over, mark_blocked')
 
           const { run: allowed } = yield* buildWith(counting([12, 6, 1]), { answers })
 
@@ -6587,7 +6649,7 @@ describe('build, landing a change with criteria shown after merge', () => {
           children: {
             'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')])
           },
-          answers: { 'standing/unsettled': 'Taken over' }
+          answers: { 'standing/unsettled': 'taken_over' }
         })
 
         expect(takenOver.run.childLaunches.map(child => child.step)).not.toContain('landed/land')

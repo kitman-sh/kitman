@@ -6,15 +6,30 @@ import * as Struct from 'effect/Struct'
 import { BuildInput, BuildOutput, Built, isNothingToDo, MinorsTask, NothingToDo } from './build-schemas'
 import { rebuildRefusal } from './convergence'
 import { sameCriteria } from './current-criteria'
+import { decisionTable } from './decision-table'
 import { ownDeliveryTarget } from './delivery'
 import { OutOfScopeFinding } from './out-of-scope'
 import { ReviewedScope } from './reviewed-scope'
 
-const takenOverAnswer = 'Taken over'
+const takenOverOption = {
+  id: 'taken_over',
+  label: 'Taken over',
+  consequence: 'A person fixes, rebuts or steers it from here.'
+} as const
 
-const buildAgainAnswer = 'Build again'
+const buildAgainOption = {
+  id: 'build_again',
+  label: 'Build again',
+  action: 'Build again',
+  consequence: 'Starts one more Build on this branch, with each of these as a constraint.'
+} as const
 
-const blockedAnswer = 'Mark blocked'
+const markBlockedOption = {
+  id: 'mark_blocked',
+  label: 'Mark blocked',
+  action: 'Mark blocked',
+  consequence: 'Fails this Build, recording these as a blocker on its Task, and tells its owner.'
+} as const
 
 const standingConstraint = (item: string) => `Settle what an earlier Build left standing: ${item}`
 
@@ -118,30 +133,27 @@ export const standing = step('standing', {
       const refused = refusal === undefined ? [] : [`Another Build is not offered: ${refusal}.`]
 
       const answer = yield* ask('unsettled', {
-        prompt: [
+        question: [
           `The ChangeRequest ${changeRequest.url} is open, but these still stand: ${unsettled.join('; ')}. Build will not land it.`,
           ...refused
         ].join(' '),
-        options: [
-          { value: takenOverAnswer, description: 'A person fixes, rebuts or steers it from here.' },
-          again
-            ? {
-                value: buildAgainAnswer,
-                description: 'Starts one more Build on this branch, with each of these as a constraint.'
-              }
-            : {
-                value: blockedAnswer,
-                description: 'Fails this Build, recording these as a blocker on its Task, and tells its owner.'
-              }
+        body: [
+          decisionTable(
+            ['#', 'Still standing'],
+            unsettled.map((item, index) => [String(index + 1), item])
+          )
         ],
-        recommended: takenOverAnswer,
-        recommendationReason: 'Build stopped with these unsettled, so the next step is a person’s.',
-        // No default: an unattended Run would take it at once even in a gated Team, and finish as partial.
-        default: null,
-        unattendedAuto: again ? buildAgainAnswer : blockedAnswer
+        options: [takenOverOption, again ? buildAgainOption : markBlockedOption],
+        recommendation: {
+          option: 'taken_over',
+          why: 'Build stopped with these unsettled, so the next step is a person’s.'
+        },
+        // Waits: an unattended Run would take it at once even in a gated Team, and finish as partial.
+        unanswered: { waits: true },
+        unattendedAuto: again ? 'build_again' : 'mark_blocked'
       })
 
-      if (answer === takenOverAnswer) return new TakenOver()
+      if (answer === 'taken_over') return new TakenOver()
 
       const rebuilding = {
         ...(build.words === undefined ? undefined : { words: build.words }),
@@ -166,40 +178,46 @@ export const standing = step('standing', {
         return new Rebuilt({ built: Struct.omit(rejudged, ['changeRequest', 'landed', 'next']), rejudged: true })
       }
 
-      if (answer === blockedAnswer) {
-        if (build.taskId !== undefined)
-          yield* note('blocked', {
-            kind: 'blocker',
-            text: [
-              `Build stopped without landing ${changeRequest.url}, marked blocked on what still stands:`,
-              '',
-              ...unsettled.map(item => `- ${item}`),
-              ...(refused.length === 0 ? [] : ['', ...refused])
-            ].join('\n')
+      switch (answer) {
+        case 'mark_blocked': {
+          if (build.taskId !== undefined)
+            yield* note('blocked', {
+              kind: 'blocker',
+              text: [
+                `Build stopped without landing ${changeRequest.url}, marked blocked on what still stands:`,
+                '',
+                ...unsettled.map(item => `- ${item}`),
+                ...(refused.length === 0 ? [] : ['', ...refused])
+              ].join('\n')
+            })
+
+          return yield* new BuildBlocked({
+            message: `The ChangeRequest ${changeRequest.url} is open, and Build was marked blocked on what still stands: ${unsettled.join('; ')}`
           })
+        }
 
-        return yield* new BuildBlocked({
-          message: `The ChangeRequest ${changeRequest.url} is open, and Build was marked blocked on what still stands: ${unsettled.join('; ')}`
-        })
+        case 'build_again': {
+          const rebuilt = yield* call(
+            'rebuild',
+            { id: 'build', input: BuildInput, output: BuildOutput },
+            {
+              ...rebuilding,
+              // Its first review reviews the fix of what the last review read.
+              reviewed: revision,
+              ...(findings === undefined ? undefined : { earlier: findings }),
+              ...(outOfScopeFindings === undefined || outOfScopeFindings.length === 0
+                ? undefined
+                : { outOfScopeFindings }),
+              ...(scope === undefined ? undefined : { scope }),
+              ...(criteria === undefined ? undefined : { judgedCriteria: criteria })
+            },
+            { constraints: unsettled.map(standingConstraint) }
+          )
+
+          if (isNothingToDo(rebuilt)) return new RebuildUnchanged({ built: { ...rebuilt, changeRequest } })
+
+          return new Rebuilt({ built: Struct.omit(rebuilt, ['changeRequest', 'landed', 'next']) })
+        }
       }
-
-      const rebuilt = yield* call(
-        'rebuild',
-        { id: 'build', input: BuildInput, output: BuildOutput },
-        {
-          ...rebuilding,
-          // Its first review reviews the fix of what the last review read.
-          reviewed: revision,
-          ...(findings === undefined ? undefined : { earlier: findings }),
-          ...(outOfScopeFindings === undefined || outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
-          ...(scope === undefined ? undefined : { scope }),
-          ...(criteria === undefined ? undefined : { judgedCriteria: criteria })
-        },
-        { constraints: unsettled.map(standingConstraint) }
-      )
-
-      if (isNothingToDo(rebuilt)) return new RebuildUnchanged({ built: { ...rebuilt, changeRequest } })
-
-      return new Rebuilt({ built: Struct.omit(rebuilt, ['changeRequest', 'landed', 'next']) })
     })
 })

@@ -37,6 +37,7 @@ import * as Tuple from 'effect/Tuple'
 import build, { BuildInput, BuildOutput } from './build'
 import { isNothingToDo, type NothingToDo } from './build-schemas'
 import { landingTierOf, verifyHead } from './change-request-body'
+import { decisionTable } from './decision-table'
 import { DeliveryFields, ownDeliveryTarget } from './delivery'
 import { caseOf, inCase, listedCases, numberedCases, OutOfScopeFinding, outOfScopeCase } from './out-of-scope'
 import { type CriterionDisposition, ReviewedScope } from './reviewed-scope'
@@ -91,6 +92,28 @@ const panelFor = (input: typeof Input.Type) =>
 const scopeSeat = 'code-review'
 
 const choices = ['Post to the ChangeRequest', 'Fix here', 'Build from it', 'Done'] as const
+
+const nextChoiceId = {
+  'Post to the ChangeRequest': 'post',
+  'Fix here': 'fix_here',
+  'Build from it': 'build_from_it',
+  Done: 'done'
+} as const satisfies Record<(typeof choices)[number], string>
+
+type NextOptionId = (typeof nextChoiceId)[keyof typeof nextChoiceId]
+
+const nextChoiceOf = (id: NextOptionId): (typeof choices)[number] => {
+  switch (id) {
+    case 'post':
+      return 'Post to the ChangeRequest'
+    case 'fix_here':
+      return 'Fix here'
+    case 'build_from_it':
+      return 'Build from it'
+    case 'done':
+      return 'Done'
+  }
+}
 
 const Input = Schema.Struct({
   ...ReviewRoleInput.fields,
@@ -2157,87 +2180,142 @@ export const followedUp = step('followedUp', {
     Effect.gen(function* () {
       const { summary, findings, outOfScopeFindings = [], scope } = reviewed
 
-      const answer =
-        input.next ??
-        (yield* ask('next', {
-          prompt: `${summary}\n\nWhat next?`,
-          options: [
-            { value: 'Post to the ChangeRequest', description: 'Comments the findings on the ChangeRequest.' },
-            { value: 'Fix here', description: 'A Build fixes them and pushes to this ChangeRequest.' },
-            { value: 'Build from it', description: 'A Build fixes them in a new ChangeRequest.' },
-            { value: 'Done', description: 'Keeps the review as an artifact and stops.' }
-          ] satisfies { readonly value: (typeof choices)[number]; readonly description: string }[],
-          recommended: reviewed.blocking ? 'Fix here' : notRun.length > 0 ? 'Post to the ChangeRequest' : 'Done',
-          recommendationReason: reviewed.blocking
-            ? 'A blocking finding stops the merge, and fixing it here is the shortest way through.'
-            : notRun.length > 0
-              ? 'Verify never ran some of its tests, so whoever merges it needs to know to run them first.'
-              : 'Nothing blocks the merge, so the findings can wait in the Run.',
-          default: 'Done',
-          timeout: '1 hour'
-        }))
+      const blockers = findings.filter(finding => finding.severity === 'blocker').length
+      const majors = findings.filter(finding => finding.severity === 'major').length
+      const minors = findings.filter(finding => finding.severity === 'minor').length
+      const unmetCount = scope?.unmet.length ?? 0
 
-      const choice = choices.find(option => option === answer) ?? 'Done'
+      const answer: NextOptionId =
+        input.next !== undefined
+          ? nextChoiceId[input.next]
+          : yield* ask('next', {
+              question: `${summary}\n\nWhat next?`,
+              body: [
+                decisionTable(
+                  ['Metric', 'Count'],
+                  [
+                    ['Blockers', String(blockers)],
+                    ['Majors', String(majors)],
+                    ['Minors', String(minors)],
+                    ['Unmet scope', String(unmetCount)],
+                    ['Tests not run', String(notRun.length)]
+                  ]
+                ),
+                ...(findings.length === 0
+                  ? []
+                  : [
+                      decisionTable(
+                        ['Severity', 'Location', 'Detail'],
+                        findings.map(finding => [finding.severity, finding.id, finding.detail])
+                      )
+                    ]),
+                ...(notRun.length === 0
+                  ? []
+                  : [
+                      decisionTable(
+                        ['Not run'],
+                        notRun.map(item => [item])
+                      )
+                    ])
+              ],
+              options: [
+                {
+                  id: 'post',
+                  label: 'Post to the ChangeRequest',
+                  action: 'Post findings',
+                  consequence: 'Comments the findings on the ChangeRequest.'
+                },
+                {
+                  id: 'fix_here',
+                  label: 'Fix here',
+                  action: 'Fix here',
+                  consequence: 'A Build fixes them and pushes to this ChangeRequest.'
+                },
+                {
+                  id: 'build_from_it',
+                  label: 'Build from it',
+                  action: 'Build from it',
+                  consequence: 'A Build fixes them in a new ChangeRequest.'
+                },
+                {
+                  id: 'done',
+                  label: 'Done',
+                  consequence: 'Keeps the review as an artifact and stops.'
+                }
+              ],
+              recommendation: {
+                option: reviewed.blocking ? 'fix_here' : notRun.length > 0 ? 'post' : 'done',
+                why: reviewed.blocking
+                  ? 'A blocking finding stops the merge, and fixing it here is the shortest way through.'
+                  : notRun.length > 0
+                    ? 'Verify never ran some of its tests, so whoever merges it needs to know to run them first.'
+                    : 'Nothing blocks the merge, so the findings can wait in the Run.'
+              },
+              unanswered: { applies: 'done', on: '1 hour' }
+            })
 
-      if (choice === 'Post to the ChangeRequest') {
-        yield* comment('post', { changeRequestId, body: reviewText(reviewed, notRun), summary: 'kitman-review' })
+      const choice = nextChoiceOf(answer)
 
-        // Earlier findings were anchored by the Run that found them; the summary carries them all.
-        const anchors = findings.flatMap(finding =>
-          !reviewed.fresh.includes(finding.id) || finding.subject !== undefined || finding.line < 1
-            ? []
-            : [{ file: finding.file, line: finding.line, body: `**${finding.severity}:** ${finding.detail}` }]
-        )
+      switch (answer) {
+        case 'post': {
+          yield* comment('post', { changeRequestId, body: reviewText(reviewed, notRun), summary: 'kitman-review' })
 
-        if (anchors.length === 0) return new Posted({ choice })
+          // Earlier findings were anchored by the Run that found them; the summary carries them all.
+          const anchors = findings.flatMap(finding =>
+            !reviewed.fresh.includes(finding.id) || finding.subject !== undefined || finding.line < 1
+              ? []
+              : [{ file: finding.file, line: finding.line, body: `**${finding.severity}:** ${finding.detail}` }]
+          )
 
-        // A line outside the diff refuses the lot; the summary comment still carries every finding.
-        return yield* comment('anchors', { changeRequestId, body: '', anchors }).pipe(
-          Effect.map(() => new Posted({ choice })),
-          Effect.catchTag('StepFailed', error =>
-            Effect.succeed(
-              new Posted({ choice, detail: `Posted the summary; the line comments failed: ${error.reason}` })
+          if (anchors.length === 0) return new Posted({ choice })
+
+          // A line outside the diff refuses the lot; the summary comment still carries every finding.
+          return yield* comment('anchors', { changeRequestId, body: '', anchors }).pipe(
+            Effect.map(() => new Posted({ choice })),
+            Effect.catchTag('StepFailed', error =>
+              Effect.succeed(
+                new Posted({ choice, detail: `Posted the summary; the line comments failed: ${error.reason}` })
+              )
             )
           )
-        )
+        }
+
+        case 'fix_here':
+          return yield* call('fix', buildLoop(), {
+            words: fixBrief(changeRequestId, findings, scope?.unmet ?? []),
+            changeRequestId,
+            maxRounds: 2,
+            reviewed: range.head,
+            ...(findings.length === 0 ? undefined : { earlier: findings }),
+            ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
+            ...(scope === undefined ? undefined : { scope }),
+            ...ownDeliveryTarget(input)
+          }).pipe(
+            Effect.map(fixed =>
+              isNothingToDo(fixed)
+                ? new Done({ choice, detail: nothingNeeded(fixed) })
+                : new Fixed({
+                    choice,
+                    detail: fixed.settled ? 'Fixed and pushed' : `Pushed; left: ${fixed.unsettled.join('; ')}`
+                  })
+            ),
+            Effect.catchTag('ChildFailed', failed => Effect.succeed(new Done({ choice, detail: failed.reason })))
+          )
+        case 'build_from_it':
+          return yield* call('build', buildLoop(), {
+            words: fixBrief(changeRequestId, findings, scope?.unmet ?? []),
+            ...ownDeliveryTarget(input)
+          }).pipe(
+            Effect.map(built =>
+              isNothingToDo(built)
+                ? new Done({ choice, detail: nothingNeeded(built) })
+                : new Built({ choice, detail: built.changeRequest.url })
+            ),
+            Effect.catchTag('ChildFailed', failed => Effect.succeed(new Done({ choice, detail: failed.reason })))
+          )
+        case 'done':
+          return new Done({ choice, detail: 'The review is kept as an artifact' })
       }
-
-      if (choice === 'Fix here')
-        return yield* call('fix', buildLoop(), {
-          words: fixBrief(changeRequestId, findings, scope?.unmet ?? []),
-          changeRequestId,
-          maxRounds: 2,
-          reviewed: range.head,
-          ...(findings.length === 0 ? undefined : { earlier: findings }),
-          ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
-          ...(scope === undefined ? undefined : { scope }),
-          ...ownDeliveryTarget(input)
-        }).pipe(
-          Effect.map(fixed =>
-            isNothingToDo(fixed)
-              ? new Done({ choice, detail: nothingNeeded(fixed) })
-              : new Fixed({
-                  choice,
-                  detail: fixed.settled ? 'Fixed and pushed' : `Pushed; left: ${fixed.unsettled.join('; ')}`
-                })
-          ),
-          Effect.catchTag('ChildFailed', failed => Effect.succeed(new Done({ choice, detail: failed.reason })))
-        )
-
-      if (choice === 'Build from it')
-        return yield* call('build', buildLoop(), {
-          words: fixBrief(changeRequestId, findings, scope?.unmet ?? []),
-          ...ownDeliveryTarget(input)
-        }).pipe(
-          Effect.map(built =>
-            isNothingToDo(built)
-              ? new Done({ choice, detail: nothingNeeded(built) })
-              : new Built({ choice, detail: built.changeRequest.url })
-          ),
-          Effect.catchTag('ChildFailed', failed => Effect.succeed(new Done({ choice, detail: failed.reason })))
-        )
-
-      return new Done({ choice, detail: 'The review is kept as an artifact' })
     })
 })
 

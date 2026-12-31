@@ -5,6 +5,7 @@ import * as Schema from 'effect/Schema'
 import { investigator } from './agents'
 import build from './build'
 import { isNothingToDo } from './build-schemas'
+import { decisionTable } from './decision-table'
 import { OneSentence } from './text-limits'
 
 const Input = Schema.Struct({
@@ -240,22 +241,48 @@ export const fixOffered = step('fixOffered', {
   run: ({ summary, fix, fixRequest, confident, resolvedDuring, autoFix, taskId, repoBindingId }) =>
     Effect.gen(function* () {
       const answer = yield* ask('start-fix', {
-        prompt: `${summary}\n\nStart a Build that fixes it as a bug: ${fix}?`,
-        options: [
-          { value: 'Start a fix', description: 'A Build fixes it as a bug and opens a ChangeRequest.' },
-          { value: 'Not now', description: 'Keeps the finding on the Task.' }
+        question: `${summary}\n\nStart a Build that fixes it as a bug: ${fix}?`,
+        body: [
+          decisionTable(
+            ['Field', 'Value'],
+            [
+              ['Summary', summary],
+              ['Proposed fix', fix],
+              ['Confident', confident ? 'Yes' : 'No'],
+              ['Resolved during investigation', resolvedDuring ? 'Yes' : 'No']
+            ]
+          )
         ],
-        recommended: confident ? 'Start a fix' : 'Not now',
-        recommendationReason: confident
-          ? 'Firewatch is confident of the cause and the alert is still firing.'
-          : resolvedDuring
-            ? 'The alert resolved while Firewatch looked, so a fix can wait for a person to judge.'
-            : 'Firewatch is not confident of the cause, so a fix could aim at the wrong thing.',
-        default: autoFix && confident ? 'Start a fix' : 'Not now',
-        timeout: '1 hour'
+        options: [
+          {
+            id: 'start_fix',
+            label: 'Start a fix',
+            action: 'Start fix',
+            consequence: 'A Build fixes it as a bug and opens a ChangeRequest.'
+          },
+          {
+            id: 'not_now',
+            label: 'Not now',
+            consequence: 'Keeps the finding on the Task.'
+          }
+        ],
+        recommendation: {
+          option: confident ? 'start_fix' : 'not_now',
+          why: confident
+            ? 'Firewatch is confident of the cause and the alert is still firing.'
+            : resolvedDuring
+              ? 'The alert resolved while Firewatch looked, so a fix can wait for a person to judge.'
+              : 'Firewatch is not confident of the cause, so a fix could aim at the wrong thing.'
+        },
+        unanswered: { applies: autoFix && confident ? 'start_fix' : 'not_now', on: '1 hour' }
       })
 
-      if (answer === 'Not now') return new FixDeclined()
+      switch (answer) {
+        case 'not_now':
+          return new FixDeclined()
+        case 'start_fix':
+          break
+      }
 
       return yield* call('fix', build, {
         ...fixRequest,

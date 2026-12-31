@@ -2,6 +2,7 @@ import { approveChangeRequest, ask, call, MergedFinding, step, stepName } from '
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { landingTier, verifyHead } from './change-request-body'
+import { decisionTable } from './decision-table'
 import { OutOfScopeFinding } from './out-of-scope'
 import { ReviewInput, ReviewOutput } from './review'
 import { ReviewedScope } from './reviewed-scope'
@@ -152,30 +153,51 @@ export const approved = step('approved', {
       if (since === head) return new Approved({ head, ...kept(outOfScopeFindings) })
 
       const reviewIt = unasked
-        ? 'Review'
+        ? ('review' as const)
         : yield* ask('unapproved', {
-            prompt: `Nobody has approved ${head}${which === undefined ? '' : `, ${which}`}. Have Kitman review it?`,
+            question: `Nobody has approved ${head}${which === undefined ? '' : `, ${which}`}. Have Kitman review it?`,
+            body: [
+              decisionTable(
+                ['Field', 'Value'],
+                [
+                  ['Head', head],
+                  ...(since === undefined ? [] : [['Last approved', since]]),
+                  ...(which === undefined ? [] : [['State', which]]),
+                  ['Target', target]
+                ]
+              )
+            ],
             options: [
               {
-                value: 'Review',
-                description:
+                id: 'review',
+                label: 'Review',
+                action: 'Review head',
+                consequence:
                   since === undefined
                     ? "Kitman's Review reads the whole change at this head and approves it if nothing blocks."
                     : `Kitman's Review reads what changed since ${since}, the last approved head, and approves it if nothing there blocks.`
               },
-              { value: 'Wait', description: 'Waits for a person to approve this head.' }
+              {
+                id: 'wait',
+                label: 'Wait',
+                consequence: 'Waits for a person to approve this head.'
+              }
             ],
-            recommended: 'Review',
-            recommendationReason: 'A passing Review of the change is what approved the head Build shipped.',
-            default: 'Wait',
+            recommendation: {
+              option: 'review',
+              why: 'A passing Review of the change is what approved the head Build shipped.'
+            },
+            unanswered: { applies: 'wait', on: '1 hour' },
             // A full-auto Team merges what its Review approved, including heads a Loop pushed itself.
-            auto: 'Review',
-            evidence: { head },
-            timeout: '1 hour'
+            auto: 'review'
           })
 
-      if (reviewIt === 'Wait')
-        return yield* new LeftToPerson({ head, why: `A person approves ${head}`, ...kept(outOfScopeFindings) })
+      switch (reviewIt) {
+        case 'wait':
+          return yield* new LeftToPerson({ head, why: `A person approves ${head}`, ...kept(outOfScopeFindings) })
+        case 'review':
+          break
+      }
 
       const tier = yield* landingTier('forge-checks', changeRequestId)
       const { notRun: headNotRun } = yield* verifyHead('verify', head, tier)
