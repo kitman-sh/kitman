@@ -97,6 +97,7 @@ describe('TaskRelationSuggestions', () => {
     const suggestionList: RelationSuggestionList = {
       mode: 'lexical_only',
       lexicalReason: 'no_embedder',
+      impressionId: 'imp-sug-1',
       items: [
         {
           candidateTaskId: 'task-2',
@@ -114,7 +115,8 @@ describe('TaskRelationSuggestions', () => {
           step: 'judge',
           verdict: 'duplicate_of',
           reason: 'Both describe unbounded 502 retries.',
-          state: 'open'
+          state: 'open',
+          rank: 1
         }
       ]
     }
@@ -137,6 +139,7 @@ describe('TaskRelationSuggestions', () => {
             state: 'accepted',
             decidedBy: 'user-1',
             decidedAt: at(5),
+            impressionId: 'imp-sug-1',
             createdAt: at(1),
             updatedAt: at(5)
           },
@@ -158,6 +161,7 @@ describe('TaskRelationSuggestions', () => {
           state: 'dismissed',
           decidedBy: 'user-1',
           decidedAt: at(5),
+          impressionId: 'imp-sug-1',
           createdAt: at(1),
           updatedAt: at(5)
         })
@@ -194,12 +198,15 @@ describe('TaskRelationSuggestions', () => {
     const acceptCall = env.calls.find(call => call.path.endsWith('/accept'))
 
     expect(acceptCall?.method).toBe('POST')
-    expect(acceptCall?.body).toEqual({ kind: 'duplicate' })
+    expect(acceptCall?.body).toEqual({ kind: 'duplicate', impressionId: 'imp-sug-1' })
 
     await dismissButton?.trigger('click')
     await settle()
 
-    expect(env.calls.some(call => call.path.endsWith('/dismiss'))).toBe(true)
+    const dismissCall = env.calls.find(call => call.path.endsWith('/dismiss'))
+
+    expect(dismissCall?.method).toBe('POST')
+    expect(dismissCall?.body).toEqual({ impressionId: 'imp-sug-1' })
   })
 })
 
@@ -279,7 +286,8 @@ describe('TaskCreateModal duplicate candidates', () => {
       scope: { teamId: 'team-1' },
       to: { text: 'Fix webhook retry\n\nGateway returns 502' },
       kinds: ['task'],
-      limit: 5
+      limit: 5,
+      callSite: 'create_dialog'
     })
     expect(document.body.textContent).toContain('Possibly the same work')
     expect(document.body.textContent).toContain('Existing webhook retry fix')

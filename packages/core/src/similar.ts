@@ -26,6 +26,40 @@ export const SimilarMatchedBy = Schema.Literals(SimilarMatchedByValues)
 
 export type SimilarMatchedBy = (typeof SimilarMatchedBy)['Type']
 
+export const SimilarCallSites = [
+  'search',
+  'related',
+  'create_dialog',
+  'task_suggestions',
+  'classifier',
+  'dedupe'
+] as const
+
+export const SimilarCallSite = Schema.Literals(SimilarCallSites)
+
+export type SimilarCallSite = (typeof SimilarCallSite)['Type']
+
+export const SimilarActorTypes = ['human', 'delegated_agent', 'agent'] as const
+
+export const SimilarActorType = Schema.Literals(SimilarActorTypes)
+
+export type SimilarActorType = (typeof SimilarActorType)['Type']
+
+export const SimilarImpressionUnit = Schema.Struct({
+  kind: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
+})
+
+export type SimilarImpressionUnit = (typeof SimilarImpressionUnit)['Type']
+
+export const SimilarImpressionRef = Schema.Struct({
+  kind: SimilarKind,
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  rank: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+export type SimilarImpressionRef = (typeof SimilarImpressionRef)['Type']
+
 /** Matches Global Search's default page size. */
 export const SimilarDefaultLimit = 24
 
@@ -87,7 +121,10 @@ export const SimilarInput = Schema.Struct({
   limit: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(SimilarMaxLimit))
   ),
-  cursor: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)))
+  cursor: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096))),
+  callSite: Schema.optionalKey(SimilarCallSite),
+  unit: Schema.optionalKey(SimilarImpressionUnit),
+  arm: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)))
 })
 
 export type SimilarInput = (typeof SimilarInput)['Type']
@@ -136,17 +173,55 @@ export const SimilarResult = Schema.Union([
   Schema.Struct({
     items: Schema.Array(SimilarItem).check(Schema.isMaxLength(SimilarMaxLimit)),
     mode: Schema.Literal('hybrid'),
-    pageInfo: SimilarPageInfo
+    pageInfo: SimilarPageInfo,
+    impressionId: Schema.optionalKey(Id)
   }),
   Schema.Struct({
     items: Schema.Array(SimilarItem).check(Schema.isMaxLength(SimilarMaxLimit)),
     mode: Schema.Literal('lexical_only'),
     lexicalReason: SimilarLexicalReason,
-    pageInfo: SimilarPageInfo
+    pageInfo: SimilarPageInfo,
+    impressionId: Schema.optionalKey(Id)
   })
 ])
 
 export type SimilarResult = (typeof SimilarResult)['Type']
+
+export const SimilarClickRef = Schema.Struct({
+  kind: SimilarKind,
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
+})
+
+export type SimilarClickRef = (typeof SimilarClickRef)['Type']
+
+export const SimilarClickInput = Schema.Struct({
+  impressionId: Id,
+  ref: SimilarClickRef,
+  rank: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+export type SimilarClickInput = (typeof SimilarClickInput)['Type']
+
+export const SimilarClickRecord = Schema.Struct({
+  id: Id,
+  workspaceId: Id,
+  impressionId: Id,
+  actorType: SimilarActorType,
+  actorId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  refKind: SimilarKind,
+  refId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  rank: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  createdAt: Schema.String
+})
+
+export type SimilarClickRecord = (typeof SimilarClickRecord)['Type']
+
+export const SimilarClickResult = Schema.Struct({
+  click: SimilarClickRecord,
+  recorded: Schema.Boolean
+})
+
+export type SimilarClickResult = (typeof SimilarClickResult)['Type']
 
 /** Fate values returned by the `findingFates` host step for earlier review findings. */
 export const FindingFateValues = ['dismissed', 'fixed', 'open', 'unknown', 'not-found'] as const

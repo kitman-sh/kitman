@@ -466,6 +466,8 @@ import type {
   WorkspaceEmbedderRetryResult,
   WorkspaceEmbedderSet,
   WorkspaceEmbedderStatus,
+  SimilarClickInput,
+  SimilarClickResult,
   SimilarInput,
   SimilarResult,
   RelationSuggestionAcceptInput,
@@ -727,6 +729,10 @@ export class KitmanClient {
 
   findSimilar(workspaceId: string, input: SimilarInput): Promise<SimilarResult> {
     return this.run(this.effectClient.findSimilar(workspaceId, input))
+  }
+
+  recordSimilarClick(workspaceId: string, input: SimilarClickInput): Promise<SimilarClickResult> {
+    return this.run(this.effectClient.recordSimilarClick(workspaceId, input))
   }
 
   getWorkspaceEmbedderUsage(

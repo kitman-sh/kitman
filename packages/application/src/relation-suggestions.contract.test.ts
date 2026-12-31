@@ -1,7 +1,16 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { members, organizations, relationSuggestions, taskRelations, tasks, teams, users } from '@kitman/db'
+import {
+  members,
+  organizations,
+  relationSuggestions,
+  similarImpressions,
+  taskRelations,
+  tasks,
+  teams,
+  users
+} from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
@@ -739,5 +748,104 @@ contract('RelationSuggestionsService on real Postgres (KIT-885)', () => {
         }
       })
     )
+  )
+
+  it.effect(
+    'records a task_suggestions impression on list(), stores impressionId on accept/dismiss, and refuses cross-workspace impressionId (KIT-894)',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const fx = yield* makeFixture('impressions')
+          const otherFx = yield* makeFixture('impressions-other')
+          const service = yield* makeService()
+
+          const source = yield* fx.createTask('Billing webhook timeout', 'Retry timeout on billing webhook')
+          const candAccept = yield* fx.createTask('Billing webhook retry bug', 'Retry timeout on billing webhook')
+          const candDismiss = yield* fx.createTask('Billing webhook backoff', 'Retry timeout on billing webhook')
+
+          const listed = yield* service
+            .list({
+              workspaceId: fx.workspaceId,
+              taskRef: source.id,
+              actor: humanActor(fx.viewerId)
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.viewerId)))
+
+          expect(listed.impressionId).toBeDefined()
+          const impressionId = listed.impressionId ?? ''
+
+          const [impRow] = yield* db.select().from(similarImpressions).where(eq(similarImpressions.id, impressionId))
+
+          expect(impRow).toMatchObject({
+            id: impressionId,
+            workspaceId: fx.workspaceId,
+            callSite: 'task_suggestions',
+            unitKind: 'task',
+            unitId: source.id,
+            actorType: 'human',
+            actorId: fx.viewerId
+          })
+
+          // Cross-workspace impressionId is rejected with 404
+          const otherList = yield* service
+            .list({
+              workspaceId: otherFx.workspaceId,
+              taskRef: (yield* otherFx.createTask('Other task', 'other')).id,
+              actor: humanActor(otherFx.viewerId)
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(otherFx.viewerId)))
+
+          const crossWsExit = yield* Effect.exit(
+            service
+              .accept({
+                workspaceId: fx.workspaceId,
+                taskRef: source.id,
+                candidateRef: candAccept.id,
+                kind: 'related',
+                actor: humanActor(fx.viewerId),
+                impressionId: otherList.impressionId
+              })
+              .pipe(Effect.provideService(TeamReader, asPerson(fx.viewerId)))
+          )
+
+          expect(Exit.isFailure(crossWsExit)).toBe(true)
+
+          if (Exit.isFailure(crossWsExit)) {
+            const err = Cause.findError(crossWsExit.cause)
+
+            expect(Result.isSuccess(err)).toBe(true)
+
+            if (Result.isSuccess(err)) expect(err.success).toBeInstanceOf(ApplicationNotFoundError)
+          }
+
+          // Accept stores impressionId
+          const accepted = yield* service
+            .accept({
+              workspaceId: fx.workspaceId,
+              taskRef: source.id,
+              candidateRef: candAccept.id,
+              kind: 'related',
+              actor: humanActor(fx.viewerId),
+              impressionId
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.viewerId)))
+
+          expect(accepted.suggestion.impressionId).toBe(impressionId)
+
+          // Dismiss stores impressionId
+          const dismissed = yield* service
+            .dismiss({
+              workspaceId: fx.workspaceId,
+              taskRef: source.id,
+              candidateRef: candDismiss.id,
+              actor: humanActor(fx.viewerId),
+              impressionId
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.viewerId)))
+
+          expect(dismissed.impressionId).toBe(impressionId)
+        })
+      )
   )
 })

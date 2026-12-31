@@ -12,7 +12,7 @@ import {
   type SimilarMatchedBy
 } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { relationSuggestions, taskRelations, taskTeams, teams, workflowStates } from '@kitman/db'
+import { relationSuggestions, similarImpressions, taskRelations, taskTeams, teams, workflowStates } from '@kitman/db'
 import type { TaskCommands, TaskQueries, TaskRepository } from '@kitman/tasks/application'
 import { TaskId, type Actor, type TaskChangeCause } from '@kitman/tasks/domain'
 import { and, eq, inArray, or, sql } from 'drizzle-orm'
@@ -86,6 +86,7 @@ const toRecord = (row: SuggestionRow): RelationSuggestionRecord => ({
   state: row.state,
   decidedBy: row.decidedBy,
   decidedAt: row.decidedAt === null ? null : row.decidedAt.toISOString(),
+  impressionId: row.impressionId,
   createdAt: row.createdAt.toISOString(),
   updatedAt: row.updatedAt.toISOString()
 })
@@ -129,6 +130,7 @@ export interface AcceptRelationSuggestionInput {
   readonly candidateRef: string
   readonly kind: RelationSuggestionAcceptKind
   readonly actor: RelationSuggestionActor
+  readonly impressionId?: string | undefined
 }
 
 export interface DismissRelationSuggestionInput {
@@ -136,6 +138,7 @@ export interface DismissRelationSuggestionInput {
   readonly taskRef: string
   readonly candidateRef: string
   readonly actor: RelationSuggestionActor
+  readonly impressionId?: string | undefined
 }
 
 export interface RelationSuggestionsServiceValue {
@@ -227,9 +230,25 @@ export const makeRelationSuggestionsService = (
     return Effect.succeed(actor)
   }
 
+  const verifyImpressionInWorkspace = (workspaceId: string, impressionId: string | undefined) => {
+    if (impressionId === undefined) return Effect.void
+
+    return db
+      .select({ id: similarImpressions.id })
+      .from(similarImpressions)
+      .where(and(eq(similarImpressions.id, impressionId), eq(similarImpressions.workspaceId, workspaceId)))
+      .limit(1)
+      .pipe(
+        Effect.flatMap(([row]) =>
+          row === undefined ? Effect.fail(new ApplicationNotFoundError('Impression not found')) : Effect.void
+        )
+      )
+  }
+
   const dismissExisting = (
     existing: SuggestionRow,
-    decider: Exclude<RelationSuggestionActor, { readonly actorType: 'agent' }>
+    decider: Exclude<RelationSuggestionActor, { readonly actorType: 'agent' }>,
+    impressionId?: string
   ): Effect.Effect<RelationSuggestionRecord, Error> =>
     Effect.gen(function* () {
       if (existing.state === 'dismissed') return toRecord(existing)
@@ -249,6 +268,7 @@ export const makeRelationSuggestionsService = (
           state: 'dismissed',
           decidedBy: decidedByOf(decider),
           decidedAt: now,
+          impressionId: impressionId ?? existing.impressionId,
           updatedAt: now
         })
         .where(and(eq(relationSuggestions.id, existing.id), eq(relationSuggestions.state, 'open')))
@@ -388,8 +408,13 @@ export const makeRelationSuggestionsService = (
           scope: 'workspace',
           to: { kind: 'task', id: task.id },
           kinds: ['task'],
-          limit
+          limit,
+          callSite: 'task_suggestions',
+          unit: { kind: 'task', id: task.id }
         })
+
+        const impressionField =
+          similarResult.impressionId === undefined ? undefined : { impressionId: similarResult.impressionId }
 
         // Re-read the seed Task under the viewer's TeamReader before returning candidates.
         yield* readTaskOrNotFound(input.workspaceId, task.id)
@@ -449,8 +474,8 @@ export const makeRelationSuggestionsService = (
 
         if (candidateIds.length === 0) {
           return similarResult.mode === 'hybrid'
-            ? { items: [], mode: 'hybrid' }
-            : { items: [], mode: 'lexical_only', lexicalReason: similarResult.lexicalReason }
+            ? { items: [], mode: 'hybrid', ...impressionField }
+            : { items: [], mode: 'lexical_only', lexicalReason: similarResult.lexicalReason, ...impressionField }
         }
 
         // Re-read every candidate Task under the viewer's live TeamReader; unreadable ones are omitted.
@@ -464,8 +489,8 @@ export const makeRelationSuggestionsService = (
 
         if (visibleById.size === 0) {
           return similarResult.mode === 'hybrid'
-            ? { items: [], mode: 'hybrid' }
-            : { items: [], mode: 'lexical_only', lexicalReason: similarResult.lexicalReason }
+            ? { items: [], mode: 'hybrid', ...impressionField }
+            : { items: [], mode: 'lexical_only', lexicalReason: similarResult.lexicalReason, ...impressionField }
         }
 
         const visibleTeamIds = [...new Set([...visibleById.values()].map(candidate => candidate.teamId))]
@@ -546,8 +571,8 @@ export const makeRelationSuggestionsService = (
         const cappedItems = items.slice(0, limit)
 
         return similarResult.mode === 'hybrid'
-          ? { items: cappedItems, mode: 'hybrid' }
-          : { items: cappedItems, mode: 'lexical_only', lexicalReason: similarResult.lexicalReason }
+          ? { items: cappedItems, mode: 'hybrid', ...impressionField }
+          : { items: cappedItems, mode: 'lexical_only', lexicalReason: similarResult.lexicalReason, ...impressionField }
       }),
 
     accept: input =>
@@ -566,6 +591,7 @@ export const makeRelationSuggestionsService = (
         // Re-read BOTH Tasks under the actor's live TeamReader; refuse as not-found if either is unreadable.
         const task = yield* readTaskOrNotFound(input.workspaceId, taskId)
         const candidate = yield* readTaskOrNotFound(input.workspaceId, candidateTaskId)
+        yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
 
         return yield* pg.withTransaction(
           Effect.gen(function* () {
@@ -600,6 +626,7 @@ export const makeRelationSuggestionsService = (
                   state: 'accepted',
                   decidedBy,
                   decidedAt: now,
+                  impressionId: input.impressionId ?? existing.impressionId,
                   updatedAt: now
                 })
                 .where(and(eq(relationSuggestions.id, existing.id), eq(relationSuggestions.state, 'open')))
@@ -622,6 +649,7 @@ export const makeRelationSuggestionsService = (
                   state: 'accepted',
                   decidedBy,
                   decidedAt: now,
+                  impressionId: input.impressionId ?? null,
                   createdAt: now,
                   updatedAt: now
                 })
@@ -646,6 +674,7 @@ export const makeRelationSuggestionsService = (
                     state: 'accepted',
                     decidedBy,
                     decidedAt: now,
+                    impressionId: input.impressionId ?? raced.impressionId,
                     updatedAt: now
                   })
                   .where(and(eq(relationSuggestions.id, raced.id), eq(relationSuggestions.state, 'open')))
@@ -691,12 +720,13 @@ export const makeRelationSuggestionsService = (
         // Re-read BOTH Tasks under the actor's live TeamReader; refuse as not-found if either is unreadable.
         const task = yield* readTaskOrNotFound(input.workspaceId, taskId)
         const candidate = yield* readTaskOrNotFound(input.workspaceId, candidateTaskId)
+        yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
 
         return yield* pg.withTransaction(
           Effect.gen(function* () {
             const existing = yield* readSuggestionRow(input.workspaceId, task.id, candidate.id)
 
-            if (existing !== undefined) return yield* dismissExisting(existing, decider)
+            if (existing !== undefined) return yield* dismissExisting(existing, decider, input.impressionId)
 
             const now = toDate(wallClockMillis())
 
@@ -715,6 +745,7 @@ export const makeRelationSuggestionsService = (
                 state: 'dismissed',
                 decidedBy: decidedByOf(decider),
                 decidedAt: now,
+                impressionId: input.impressionId ?? null,
                 createdAt: now,
                 updatedAt: now
               })
@@ -732,7 +763,7 @@ export const makeRelationSuggestionsService = (
               )
             }
 
-            return yield* dismissExisting(raced, decider)
+            return yield* dismissExisting(raced, decider, input.impressionId)
           })
         )
       })

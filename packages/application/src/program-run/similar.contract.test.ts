@@ -131,7 +131,8 @@ contract('similar() host step on real Postgres (KIT-884)', () => {
             spyCalls += 1
 
             return real.find(input)
-          })
+          }),
+        recordClick: real.recordClick
       })
     })
   ).pipe(Layer.provide(Layer.mergeAll(database, tasksLayer)))

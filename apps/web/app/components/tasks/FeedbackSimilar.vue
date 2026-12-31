@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { AsyncResult, Atom, useAtomValue } from '@effect/atom-vue'
-import type { SimilarResult } from '@kitman/core'
+import { AsyncResult, Atom, useAtomSet, useAtomValue } from '@effect/atom-vue'
+import type { SimilarItem, SimilarResult } from '@kitman/core'
 import type { KitmanClientError, TeamTask } from '@kitman-sh/sdk/effect'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import {
@@ -10,7 +10,12 @@ import {
   similarKindLabels,
   similarOwnerLabel
 } from '~/utils/similar'
-import { feedbackSimilarAtom, feedbackSimilarKey, taskFeedbackAtom } from '~/utils/similar-atoms'
+import {
+  feedbackSimilarAtom,
+  feedbackSimilarKey,
+  recordSimilarClickAtom,
+  taskFeedbackAtom
+} from '~/utils/similar-atoms'
 import { teamsAtom } from '~/utils/team-atoms'
 
 const props = defineProps<{
@@ -45,6 +50,25 @@ const view = computed(() => readView(similar.value))
 const safeItems = computed(() =>
   view.value.state === 'ready' ? view.value.value.items.filter(item => isSafeInternalLink(item.link)) : []
 )
+
+const recordClick = useAtomSet(() => recordSimilarClickAtom, { mode: 'promiseExit' })
+
+const onOpenItem = (item: SimilarItem) => {
+  if (view.value.state !== 'ready') return
+
+  const impressionId = view.value.value.impressionId
+
+  if (impressionId === undefined) return
+
+  void recordClick({
+    workspaceId: props.workspaceId,
+    click: {
+      impressionId,
+      ref: { kind: item.kind, id: item.id },
+      rank: item.rank
+    }
+  })
+}
 </script>
 
 <template>
@@ -73,6 +97,7 @@ const safeItems = computed(() =>
         <NuxtLink
           :to="item.link"
           class="flex min-h-8 min-w-0 items-center gap-2 rounded-md px-2 py-1 hover:bg-elevated"
+          @click="onOpenItem(item)"
         >
           <UIcon :name="similarKindIcons[item.kind]" class="size-4 shrink-0 text-muted" aria-hidden="true" />
           <span class="shrink-0 text-xs text-muted">{{ similarKindLabels[item.kind] }}</span>

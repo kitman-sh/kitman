@@ -39,6 +39,7 @@ const sampleRecord: RelationSuggestionRecord = {
   state: 'dismissed',
   decidedBy: 'user-1',
   decidedAt: '2026-12-31T21:00:00.000Z',
+  impressionId: null,
   createdAt: '2026-12-31T21:00:00.000Z',
   updatedAt: '2026-12-31T21:00:00.000Z'
 }
@@ -51,7 +52,11 @@ const decodeErrorCode = Schema.decodeUnknownEffect(ErrorCodeResponse)
 
 const makeTestApp = (actor: ActorContext) =>
   Effect.gen(function* () {
-    const seen: Array<{ readonly action: string; readonly inStep?: boolean | undefined }> = []
+    const seen: Array<{
+      readonly action: string
+      readonly inStep?: boolean | undefined
+      readonly impressionId?: string | undefined
+    }> = []
 
     const workspaceAccessStub = WorkspaceAccessService.of({
       requireWorkspaceMember: () => Effect.succeed({ workspaceRole: 'member' })
@@ -69,17 +74,17 @@ const makeTestApp = (actor: ActorContext) =>
           return Effect.succeed(sampleList)
         },
         accept: input => {
-          seen.push({ action: 'accept', inStep: inStepOf(input.actor) })
+          seen.push({ action: 'accept', inStep: inStepOf(input.actor), impressionId: input.impressionId })
 
           return Effect.succeed({
-            suggestion: { ...sampleRecord, state: 'accepted' },
+            suggestion: { ...sampleRecord, state: 'accepted', impressionId: input.impressionId ?? null },
             relation: { id: 'rel-1', kind: input.kind, taskId: 'task-1', relatedTaskId: 'task-2' }
           })
         },
         dismiss: input => {
-          seen.push({ action: 'dismiss', inStep: inStepOf(input.actor) })
+          seen.push({ action: 'dismiss', inStep: inStepOf(input.actor), impressionId: input.impressionId })
 
-          return Effect.succeed(sampleRecord)
+          return Effect.succeed({ ...sampleRecord, impressionId: input.impressionId ?? null })
         }
       })
     )
@@ -156,7 +161,7 @@ describe('RelationSuggestionRoutes & parity surfaces', () => {
           new Request('http://localhost/workspaces/ws-1/tasks/ENG-1/suggestions/ENG-2/accept', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: encodeJsonStringSync({ kind: 'duplicate' })
+            body: encodeJsonStringSync({ kind: 'duplicate', impressionId: 'imp-1' })
           })
         )
       )
@@ -168,7 +173,7 @@ describe('RelationSuggestionRoutes & parity surfaces', () => {
           new Request('http://localhost/workspaces/ws-1/tasks/ENG-1/suggestions/ENG-2/dismiss', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: encodeJsonStringSync({})
+            body: encodeJsonStringSync({ impressionId: 'imp-1' })
           })
         )
       )
@@ -176,8 +181,8 @@ describe('RelationSuggestionRoutes & parity surfaces', () => {
       expect(dismissRes.status).toBe(200)
       expect(seen).toEqual([
         { action: 'list' },
-        { action: 'accept', inStep: undefined },
-        { action: 'dismiss', inStep: undefined }
+        { action: 'accept', inStep: undefined, impressionId: 'imp-1' },
+        { action: 'dismiss', inStep: undefined, impressionId: 'imp-1' }
       ])
     })
   )

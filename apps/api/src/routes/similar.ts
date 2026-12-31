@@ -1,5 +1,5 @@
 import { ApplicationError, SimilarService } from '@kitman/application'
-import { SimilarInput, SimilarResult } from '@kitman/core'
+import { SimilarClickInput, SimilarClickResult, SimilarInput, SimilarResult } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -35,37 +35,70 @@ const mapSimilarError = (error: Error): Error => {
   return error
 }
 
-export const SimilarRoutes = new Elysia({ tags: ['Search'] }).post(
-  '/workspaces/:workspaceId/similar',
-  ({ params, body, ...context }) => {
-    const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
-    const { actor, run } = parseSimilarRouteContext(actorCandidate, runCandidate)
+const similarActorOf = (actor: ActorContext) => ({
+  actorType: actor.actorType,
+  actorId: actor.actorId,
+  ...(actor.actorType === 'delegated_agent' ? { delegatedByUserId: actor.delegatedByUserId } : undefined)
+})
 
-    return run(
-      Effect.gen(function* () {
-        const workspaceAccess = yield* WorkspaceAccessService
-        const similar = yield* SimilarService
-
-        yield* workspaceAccess.requireWorkspaceMember(actor, params.workspaceId)
-
-        // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
-        return (yield* similar.find({
-          workspaceId: params.workspaceId,
-          actor: {
-            actorType: actor.actorType,
-            actorId: actor.actorId,
-            ...(actor.actorType === 'delegated_agent' ? { delegatedByUserId: actor.delegatedByUserId } : undefined)
-          },
-          ...body
-        })) as never
-      }).pipe(Effect.mapError(mapSimilarError))
-    )
-  },
-  {
-    params: standard(
-      Schema.Struct({ workspaceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)) })
-    ),
-    body: standard(SimilarInput),
-    response: { 200: standardResponse(SimilarResult) }
-  }
+const WorkspaceParams = standard(
+  Schema.Struct({ workspaceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)) })
 )
+
+export const SimilarRoutes = new Elysia({ tags: ['Search'] })
+  .post(
+    '/workspaces/:workspaceId/similar',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseSimilarRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const workspaceAccess = yield* WorkspaceAccessService
+          const similar = yield* SimilarService
+
+          yield* workspaceAccess.requireWorkspaceMember(actor, params.workspaceId)
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* similar.find({
+            workspaceId: params.workspaceId,
+            actor: similarActorOf(actor),
+            ...body
+          })) as never
+        }).pipe(Effect.mapError(mapSimilarError))
+      )
+    },
+    {
+      params: WorkspaceParams,
+      body: standard(SimilarInput),
+      response: { 200: standardResponse(SimilarResult) }
+    }
+  )
+  .post(
+    '/workspaces/:workspaceId/similar/clicks',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseSimilarRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const workspaceAccess = yield* WorkspaceAccessService
+          const similar = yield* SimilarService
+
+          yield* workspaceAccess.requireWorkspaceMember(actor, params.workspaceId)
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* similar.recordClick({
+            workspaceId: params.workspaceId,
+            actor: similarActorOf(actor),
+            ...body
+          })) as never
+        }).pipe(Effect.mapError(mapSimilarError))
+      )
+    },
+    {
+      params: WorkspaceParams,
+      body: standard(SimilarClickInput),
+      response: { 200: standardResponse(SimilarClickResult) }
+    }
+  )

@@ -11,6 +11,8 @@ import {
   runnerReplicas,
   runners,
   runs,
+  similarClicks,
+  similarImpressions,
   tasks,
   teamMembers,
   teams,
@@ -25,12 +27,14 @@ import { TaskCommands, TaskRepository, TeamCommands } from '@kitman/tasks/applic
 import { TeamId, TeamKey, UserId, type Actor } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
+import * as Result from 'effect/Result'
 import { KitmanDb, KitmanDbLive } from './db'
 import { EmbeddingStore, EmbeddingStoreLive, type EmbeddingStoreValue } from './embedding-store'
 import {
@@ -1336,6 +1340,201 @@ contract('similar() over Tasks on real Postgres (KIT-879)', () => {
 
           expect(fullRow?.search).toContain("'seed'")
           expect(fullRow?.search).toContain("'multi'")
+        })
+      )
+  )
+
+  it.effect(
+    'records impressions for person-facing call sites, deduplicates clicks, enforces actor ownership, and skips failed calls (KIT-894)',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const tasksRepo = yield* TaskRepository
+          const embeddingStore = yield* EmbeddingStore
+          const fx = yield* makeFixture('impressions', { withEmbedder: false, withPrivateTeam: false })
+          const otherFx = yield* makeFixture('impressions-other', { withEmbedder: false, withPrivateTeam: false })
+
+          const t1 = yield* insertTask({
+            workspaceId: fx.workspaceId,
+            teamId: fx.publicTeamId,
+            creatorId: fx.ownerId,
+            title: 'Impression search alpha',
+            description: 'unique token zephyr'
+          })
+
+          const t2 = yield* insertTask({
+            workspaceId: fx.workspaceId,
+            teamId: fx.publicTeamId,
+            creatorId: fx.ownerId,
+            title: 'Impression search beta',
+            description: 'unique token zephyr'
+          })
+
+          const similar = makeSimilarService({
+            db,
+            registry: makeSimilarKindRegistry([makeTaskSimilarHandler({ db, tasks: tasksRepo })]),
+            embeddingStore,
+            queryEmbedding: {
+              embed: () => Effect.succeed({ ok: false as const, reason: 'no_embedder' as const })
+            },
+            cursorSecret
+          })
+
+          // Call without callSite records no impression
+          const unrecorded = yield* similar
+            .find({
+              workspaceId: fx.workspaceId,
+              actor: asHumanActor(fx.ownerId),
+              scope: 'workspace',
+              to: { kind: 'task', id: t1.id },
+              kinds: ['task']
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+
+          expect(unrecorded.impressionId).toBeUndefined()
+
+          // Failed call records no impression
+          const failedExit = yield* Effect.exit(
+            similar
+              .find({
+                workspaceId: fx.workspaceId,
+                actor: asHumanActor(fx.ownerId),
+                scope: 'workspace',
+                to: { text: '   ' },
+                kinds: ['task'],
+                callSite: 'search'
+              })
+              .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+          )
+
+          expect(Exit.isFailure(failedExit)).toBe(true)
+
+          const afterFail = yield* db
+            .select()
+            .from(similarImpressions)
+            .where(eq(similarImpressions.workspaceId, fx.workspaceId))
+
+          expect(afterFail).toHaveLength(0)
+
+          // Person-facing call records impression with unit, arm, mode, and ranked refs
+          const recorded = yield* similar
+            .find({
+              workspaceId: fx.workspaceId,
+              actor: asHumanActor(fx.ownerId),
+              scope: 'workspace',
+              to: { kind: 'task', id: t1.id },
+              kinds: ['task'],
+              callSite: 'related',
+              arm: 'treatment-a'
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+
+          expect(recorded.impressionId).toBeDefined()
+          const impressionId = requireDefined(recorded.impressionId, 'impressionId')
+
+          const [impRow] = yield* db.select().from(similarImpressions).where(eq(similarImpressions.id, impressionId))
+
+          expect(impRow).toMatchObject({
+            id: impressionId,
+            workspaceId: fx.workspaceId,
+            actorType: 'human',
+            actorId: fx.ownerId,
+            callSite: 'related',
+            unitKind: 'task',
+            unitId: t1.id,
+            arm: 'treatment-a',
+            mode: 'lexical_only',
+            lexicalReason: 'no_embedder'
+          })
+          expect(impRow?.returnedRefsJson).toEqual([{ kind: 'task', id: t2.id, rank: 1 }])
+
+          // First click succeeds with recorded: true
+          const firstClick = yield* similar.recordClick({
+            workspaceId: fx.workspaceId,
+            actor: asHumanActor(fx.ownerId),
+            impressionId,
+            ref: { kind: 'task', id: t2.id },
+            rank: 1
+          })
+
+          expect(firstClick.recorded).toBe(true)
+
+          // Repeated click on same (impressionId, ref) is stored once with recorded: false
+          const secondClick = yield* similar.recordClick({
+            workspaceId: fx.workspaceId,
+            actor: asHumanActor(fx.ownerId),
+            impressionId,
+            ref: { kind: 'task', id: t2.id },
+            rank: 1
+          })
+
+          expect(secondClick.recorded).toBe(false)
+          expect(secondClick.click.id).toBe(firstClick.click.id)
+
+          const clickRows = yield* db.select().from(similarClicks).where(eq(similarClicks.impressionId, impressionId))
+
+          expect(clickRows).toHaveLength(1)
+
+          // Another actor in the same workspace is refused with forbidden (403)
+          const wrongActorExit = yield* Effect.exit(
+            similar.recordClick({
+              workspaceId: fx.workspaceId,
+              actor: asHumanActor(fx.memberId),
+              impressionId,
+              ref: { kind: 'task', id: t2.id },
+              rank: 1
+            })
+          )
+
+          expect(Exit.isFailure(wrongActorExit)).toBe(true)
+
+          if (Exit.isFailure(wrongActorExit)) {
+            const err = Cause.findError(wrongActorExit.cause)
+
+            expect(Result.isSuccess(err)).toBe(true)
+
+            if (Result.isSuccess(err)) {
+              expect(err.success).toBeInstanceOf(ApplicationError)
+              expect(err.success instanceof ApplicationError ? err.success.code : undefined).toBe('forbidden')
+            }
+          }
+
+          // Cross-workspace click is refused with not_found (404)
+          const crossWsExit = yield* Effect.exit(
+            similar.recordClick({
+              workspaceId: otherFx.workspaceId,
+              actor: asHumanActor(fx.ownerId),
+              impressionId,
+              ref: { kind: 'task', id: t2.id },
+              rank: 1
+            })
+          )
+
+          expect(Exit.isFailure(crossWsExit)).toBe(true)
+
+          if (Exit.isFailure(crossWsExit)) {
+            const err = Cause.findError(crossWsExit.cause)
+
+            expect(Result.isSuccess(err)).toBe(true)
+
+            if (Result.isSuccess(err)) expect(err.success).toBeInstanceOf(ApplicationNotFoundError)
+          }
+
+          // Empty result impression is still recorded (no-click denominator)
+          const emptyRes = yield* similar
+            .find({
+              workspaceId: fx.workspaceId,
+              actor: asHumanActor(fx.ownerId),
+              scope: 'workspace',
+              to: { text: 'zzznomatchtokenzzz' },
+              kinds: ['task'],
+              callSite: 'search'
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+
+          expect(emptyRes.items).toEqual([])
+          expect(emptyRes.impressionId).toBeDefined()
         })
       )
   )
