@@ -494,6 +494,7 @@ const refusedCodes = new Set<unknown>([
   'child_run_settled',
   'question_not_open',
   'run_file_unavailable',
+  'cursor_expired',
   'HumanOnly'
 ])
 
