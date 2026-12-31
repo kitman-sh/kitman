@@ -181,6 +181,15 @@ import type {
   RunnerActivityList,
   RunnerModelsList,
   RunnerModelsQuery,
+  ModelProfile,
+  ModelProfileCreate,
+  ModelProfileDeleted,
+  ModelProfileHistory,
+  ModelProfileList,
+  ModelProfileQuery,
+  ModelProfileRestore,
+  ModelProfileSaved,
+  ModelProfileUpdate,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -1870,6 +1879,38 @@ export class KitmanClient {
 
   listRunnerModels(workspaceId: string, options: RunnerModelsQuery = {}): Promise<RunnerModelsList> {
     return this.run(this.effectClient.listRunnerModels(workspaceId, options))
+  }
+
+  listModelProfiles(workspaceId: string, options: ModelProfileQuery = {}): Promise<ModelProfileList> {
+    return this.run(this.effectClient.listModelProfiles(workspaceId, options))
+  }
+
+  showModelProfile(workspaceId: string, name: string, options: ModelProfileQuery = {}): Promise<ModelProfile> {
+    return this.run(this.effectClient.showModelProfile(workspaceId, name, options))
+  }
+
+  createModelProfile(workspaceId: string, input: ModelProfileCreate): Promise<ModelProfileSaved> {
+    return this.run(this.effectClient.createModelProfile(workspaceId, input))
+  }
+
+  updateModelProfile(workspaceId: string, name: string, input: ModelProfileUpdate): Promise<ModelProfileSaved> {
+    return this.run(this.effectClient.updateModelProfile(workspaceId, name, input))
+  }
+
+  deleteModelProfile(workspaceId: string, name: string, options: ModelProfileQuery = {}): Promise<ModelProfileDeleted> {
+    return this.run(this.effectClient.deleteModelProfile(workspaceId, name, options))
+  }
+
+  modelProfileHistory(
+    workspaceId: string,
+    name: string,
+    options: ModelProfileQuery = {}
+  ): Promise<ModelProfileHistory> {
+    return this.run(this.effectClient.modelProfileHistory(workspaceId, name, options))
+  }
+
+  restoreModelProfile(workspaceId: string, name: string, input: ModelProfileRestore): Promise<ModelProfileSaved> {
+    return this.run(this.effectClient.restoreModelProfile(workspaceId, name, input))
   }
 
   listForegroundRunners(teamId: string): Promise<RunnerList> {

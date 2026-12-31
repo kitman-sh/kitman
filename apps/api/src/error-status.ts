@@ -109,7 +109,8 @@ const ApplicationConflictCodes = new Set([
   'release_repository_moved',
   'feedback_confirm_refused',
   'feedback_confirm_pending',
-  'feedback_evidence_private'
+  'feedback_evidence_private',
+  'model_profile_name_taken'
 ])
 
 const ApplicationBadRequestCodes = new Set([
@@ -199,7 +200,9 @@ const ApplicationBadRequestCodes = new Set([
   'question_addressee_refused',
   'deploy_runner_unknown',
   'deploy_runner_out_of_reach',
-  'deploy_runner_personal'
+  'deploy_runner_personal',
+  'unknown_harness',
+  'model_profile_revision_deleted'
 ])
 
 const ApplicationNotFoundCodes = new Set([

@@ -345,6 +345,15 @@ export interface KitmanSdkNamespaces {
     readonly searchFiles: ClientMethod<'searchRunFiles'>
     readonly testFailures: ClientMethod<'listCheckTestFailures'>
   }
+  readonly profiles: {
+    readonly list: ClientMethod<'listModelProfiles'>
+    readonly show: ClientMethod<'showModelProfile'>
+    readonly create: ClientMethod<'createModelProfile'>
+    readonly update: ClientMethod<'updateModelProfile'>
+    readonly delete: ClientMethod<'deleteModelProfile'>
+    readonly history: ClientMethod<'modelProfileHistory'>
+    readonly restore: ClientMethod<'restoreModelProfile'>
+  }
   readonly runners: {
     readonly list: ClientMethod<'listRunners'>
     readonly activity: ClientMethod<'listRunnerActivity'>

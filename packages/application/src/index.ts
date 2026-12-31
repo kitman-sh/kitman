@@ -238,3 +238,7 @@ export { settleCommandReleaseTagActIn, type CommandReleaseOutcome } from './miss
 export * from './choice-explanation'
 
 export { liveHarnessUsage, liveHolds, recordHarnessUsage, runnerHarnessUsageLeft } from './program-run/quota-wait'
+
+export * from './runner-models'
+
+export * from './model-profile'
