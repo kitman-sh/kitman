@@ -1,14 +1,17 @@
 import {
+  agentRuleClassifierNames,
   agentRuleProfileNames,
   agentRuleSkillNames,
   computeAgentRuleFlags,
   createId,
+  effectiveClassifiers,
   formatAgentRuleFlags,
   formatAgentRuleMatch,
   isKnownHarness,
   normalizeAgentRuleMatch,
   notificationPreferenceOf,
   PinnedHarnessIds,
+  validateAgentRuleFactsAgainstClassifiers,
   type AgentRule,
   type AgentRuleCandidate,
   type AgentRuleDeleted,
@@ -24,6 +27,7 @@ import {
   type AgentRuleSetInput,
   type AgentRuleSetUpdate,
   type AgentRuleSkillsPatch,
+  type Classifier,
   type ModelProfileDeletedRuleRef,
   type ModelProfileHarness
 } from '@kitman/core'
@@ -32,6 +36,7 @@ import { currentDate } from '@kitman/core/time'
 import {
   agentRuleRevisions,
   agentRules,
+  classifiers,
   members,
   modelProfiles,
   notifications as notificationRecords,
@@ -105,6 +110,68 @@ const normalizeInstructionPatches = (
     mode: patch.mode,
     text: patch.text
   }))
+
+const toClassifierRef = (row: typeof classifiers.$inferSelect): Classifier => ({
+  id: row.id,
+  owner: ownerOfRow(row),
+  name: row.name,
+  description: row.description,
+  cardinality: row.cardinality,
+  tags: [...row.tagsJson],
+  stages: [...row.stagesJson],
+  revision: row.revision,
+  createdBy: row.createdBy,
+  createdAt: row.createdAt.toISOString()
+})
+
+const validateMatch = (db: Reader, owner: AgentRuleOwner, match: AgentRuleMatch): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    if (match.facts === undefined) return
+
+    const referencedNames = agentRuleClassifierNames(match)
+
+    let effective: readonly Classifier[] = []
+
+    if (referencedNames.length > 0) {
+      const ownerCondition =
+        owner.teamId === undefined
+          ? isNull(classifiers.teamId)
+          : or(isNull(classifiers.teamId), eq(classifiers.teamId, owner.teamId))
+
+      const foundRows = yield* db
+        .select()
+        .from(classifiers)
+        .where(
+          and(
+            eq(classifiers.workspaceId, owner.workspaceId),
+            ownerCondition,
+            inArray(classifiers.name, referencedNames),
+            isNull(classifiers.deletedAt)
+          )
+        )
+
+      const workspace = foundRows.filter(row => row.teamId === null).map(toClassifierRef)
+      const team = foundRows.filter(row => row.teamId !== null).map(toClassifierRef)
+
+      effective = effectiveClassifiers({ workspace, ...(owner.teamId === undefined ? undefined : { team }) })
+
+      const found = new Set(effective.map(classifier => classifier.name))
+      const missing = referencedNames.filter(name => !found.has(name))
+
+      if (missing.length > 0) {
+        const scope = owner.teamId === undefined ? 'Workspace' : `Team "${owner.teamId}" or its Workspace`
+
+        return yield* new ApplicationError(
+          'classifier_missing',
+          `Classifier(s) not found for ${scope}: ${missing.join(', ')}.`
+        )
+      }
+    }
+
+    const predicateError = validateAgentRuleFactsAgainstClassifiers(match.facts, effective)
+
+    if (predicateError !== undefined) return yield* new ApplicationError('agent_rule_invalid', predicateError)
+  })
 
 const validateSet = (
   db: Reader,
@@ -341,6 +408,105 @@ export const checkModelProfileDeleteAgainstRules = (
     return referencing.length > 0 ? { shadowedRules: referencing } : {}
   })
 
+/**
+ * Checks whether deleting a Classifier is allowed given active Agent Rules.
+ * Must be called inside the transaction holding `lockModelChoiceConfig(tx, owner.workspaceId)`.
+ *
+ * - Workspace Classifier: refused while any Workspace rule references it by name, OR any Team rule
+ *   references it in a Team without its own active shadow Classifier of that name.
+ * - Team Classifier shadowing a Workspace Classifier: allowed; returns the Team rules that now read
+ *   the Workspace's Classifier.
+ * - Team Classifier with no Workspace Classifier of that name: refused while a Team rule references it.
+ */
+export const checkClassifierDeleteAgainstRules = (
+  tx: Transaction,
+  owner: AgentRuleOwner,
+  classifierName: string
+): Effect.Effect<{ readonly shadowedRules?: readonly ModelProfileDeletedRuleRef[] }, Error> =>
+  Effect.gen(function* () {
+    if (owner.teamId === undefined) {
+      const activeRules = yield* tx
+        .select()
+        .from(agentRules)
+        .where(and(eq(agentRules.workspaceId, owner.workspaceId), isNull(agentRules.deletedAt)))
+        .orderBy(asc(agentRules.position), asc(agentRules.createdAt), asc(agentRules.id))
+        .for('update')
+
+      const shadowRows = yield* tx
+        .select({ teamId: classifiers.teamId })
+        .from(classifiers)
+        .where(
+          and(
+            eq(classifiers.workspaceId, owner.workspaceId),
+            eq(classifiers.name, classifierName),
+            isNull(classifiers.deletedAt)
+          )
+        )
+
+      const teamsWithShadow = new Set(shadowRows.flatMap(row => (row.teamId === null ? [] : [row.teamId])))
+
+      const blocking = activeRules
+        .filter(rule => {
+          if (!agentRuleClassifierNames(rule.matchJson).includes(classifierName)) return false
+
+          if (rule.teamId === null) return true
+
+          return !teamsWithShadow.has(rule.teamId)
+        })
+        .map(ruleRefOf)
+
+      if (blocking.length > 0)
+        return yield* new ApplicationError(
+          'classifier_in_use',
+          `Cannot delete Workspace Classifier "${classifierName}" because it is referenced by: ${formatRuleRefs(blocking)}.`
+        )
+
+      return {}
+    }
+
+    const [workspaceClassifier] = yield* tx
+      .select({ id: classifiers.id })
+      .from(classifiers)
+      .where(
+        and(
+          eq(classifiers.workspaceId, owner.workspaceId),
+          isNull(classifiers.teamId),
+          eq(classifiers.name, classifierName),
+          isNull(classifiers.deletedAt)
+        )
+      )
+      .limit(1)
+
+    const teamRules = yield* tx
+      .select()
+      .from(agentRules)
+      .where(
+        and(
+          eq(agentRules.workspaceId, owner.workspaceId),
+          eq(agentRules.teamId, owner.teamId),
+          isNull(agentRules.deletedAt)
+        )
+      )
+      .orderBy(asc(agentRules.position), asc(agentRules.createdAt), asc(agentRules.id))
+      .for('update')
+
+    const referencing = teamRules
+      .filter(rule => agentRuleClassifierNames(rule.matchJson).includes(classifierName))
+      .map(ruleRefOf)
+
+    if (workspaceClassifier === undefined) {
+      if (referencing.length > 0)
+        return yield* new ApplicationError(
+          'classifier_in_use',
+          `Cannot delete Team Classifier "${classifierName}" because it is referenced by: ${formatRuleRefs(referencing)}.`
+        )
+
+      return {}
+    }
+
+    return referencing.length > 0 ? { shadowedRules: referencing } : {}
+  })
+
 /** Lists active unconditional Agent Rules for an Owner in position order. */
 export const listAgentRules = (db: Reader, owner: AgentRuleOwner): Effect.Effect<AgentRuleList, Error> =>
   Effect.gen(function* () {
@@ -389,6 +555,7 @@ export const createAgentRule = (
     return yield* db.transaction(tx =>
       Effect.gen(function* () {
         yield* lockModelChoiceConfig(tx, owner.workspaceId)
+        yield* validateMatch(tx, owner, match)
         const set = yield* validateSet(tx, owner, input.set)
 
         const existing = yield* tx
@@ -676,6 +843,8 @@ export const updateAgentRule = (
         if (current === undefined) return yield* new ApplicationNotFoundError(`Agent Rule "${id}" not found`)
 
         const match = input.match === undefined ? current.matchJson : normalizeAgentRuleMatch(input.match)
+
+        if (input.match !== undefined) yield* validateMatch(tx, owner, match)
         const set = yield* validateSet(tx, owner, mergeRuleSet(current.setJson, input.set))
         const revision = current.revision + 1
         const flags = yield* evaluateFlagsForRule(tx, owner, match, set, current.flagsJson, now)
@@ -956,6 +1125,7 @@ export const restoreAgentRule = (
 
         const set = yield* validateSet(tx, owner, target.setJson)
         const match = normalizeAgentRuleMatch(target.matchJson)
+        yield* validateMatch(tx, owner, match)
         const revision = current.revision + 1
         const flags = yield* evaluateFlagsForRule(tx, owner, match, set, current.flagsJson, now)
 

@@ -16,7 +16,7 @@ import { currentDate } from '@kitman/core/time'
 import { classifierRevisions, classifiers } from '@kitman/db'
 import { and, asc, eq, isNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import { lockModelChoiceConfig } from './agent-rule'
+import { checkClassifierDeleteAgainstRules, lockModelChoiceConfig } from './agent-rule'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
@@ -371,6 +371,8 @@ export const deleteClassifier = (
 
         if (current === undefined) return yield* new ApplicationNotFoundError(`Classifier "${name}" not found`)
 
+        const { shadowedRules } = yield* checkClassifierDeleteAgainstRules(tx, owner, name)
+
         const revision = current.revision + 1
 
         yield* tx
@@ -407,7 +409,8 @@ export const deleteClassifier = (
           revision,
           deleted: true as const,
           createdBy: input.userId,
-          createdAt: now.toISOString()
+          createdAt: now.toISOString(),
+          ...(shadowedRules === undefined ? undefined : { shadowedRules: [...shadowedRules] })
         }
       })
     )

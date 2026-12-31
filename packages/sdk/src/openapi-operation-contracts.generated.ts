@@ -3924,7 +3924,8 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 120
-}
+},
+"facts": {}
 },
 "additionalProperties": false
 },
@@ -19757,7 +19758,8 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 120
-}
+},
+"facts": {}
 },
 "additionalProperties": false
 },
@@ -19934,7 +19936,8 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 120
-}
+},
+"facts": {}
 },
 "additionalProperties": false
 },
@@ -30366,6 +30369,44 @@ true
 "createdAt": {
 "type": "string",
 "format": "date-time"
+},
+"shadowedRules": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"summary": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"owner",
+"summary"
+],
+"additionalProperties": false
+}
 }
 },
 "required": [
@@ -36516,6 +36557,9 @@ true
 ]
 }
 },
+"matched": {
+"type": "boolean"
+},
 "candidatesDropped": {
 "type": "boolean",
 "enum": [
@@ -36580,6 +36624,161 @@ true
 "profileId",
 "revision",
 "owner"
+],
+"additionalProperties": false
+}
+},
+"facts": {
+"type": "object",
+"additionalProperties": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"status": {
+"type": "string",
+"enum": [
+"unknown"
+]
+}
+},
+"required": [
+"status"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"status": {
+"type": "string",
+"enum": [
+"known"
+]
+},
+"value": {
+"anyOf": [
+{
+"type": "string"
+},
+{
+"type": "number"
+},
+{
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+]
+}
+},
+"required": [
+"status",
+"value"
+],
+"additionalProperties": false
+}
+]
+}
+},
+"classifiers": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"classifierId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"stage": {
+"type": "string",
+"enum": [
+"human",
+"static"
+]
+},
+"tags": {
+"anyOf": [
+{
+"type": "string",
+"enum": [
+"unknown"
+]
+},
+{
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+]
+},
+"reasons": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"stage": {
+"type": "string",
+"enum": [
+"human",
+"static"
+]
+},
+"code": {
+"type": "string"
+},
+"labels": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"ignoredLabels": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"entryIndex": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tags": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"facts": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"repoBinding": {
+"type": "string"
+}
+},
+"required": [
+"stage",
+"code"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"classifierId",
+"revision",
+"tags",
+"reasons"
 ],
 "additionalProperties": false
 }
@@ -62804,7 +63003,8 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 120
-}
+},
+"facts": {}
 },
 "additionalProperties": false
 },
@@ -113596,7 +113796,8 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 120
-}
+},
+"facts": {}
 },
 "additionalProperties": false
 },
@@ -120155,7 +120356,8 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 120
-}
+},
+"facts": {}
 },
 "additionalProperties": false
 },
@@ -137311,7 +137513,8 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 120
-}
+},
+"facts": {}
 },
 "additionalProperties": false
 },
@@ -159852,7 +160055,8 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 120
-}
+},
+"facts": {}
 },
 "additionalProperties": false
 },
@@ -160038,7 +160242,8 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 120
-}
+},
+"facts": {}
 },
 "additionalProperties": false
 },

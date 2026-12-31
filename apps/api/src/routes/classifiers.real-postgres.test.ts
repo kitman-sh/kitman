@@ -29,6 +29,7 @@ import { ForbiddenError, NotFoundError } from '../http-error'
 import { Db, DbLive } from '../infra/db'
 import { TeamService } from '../services/team-context.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
+import { AgentRuleRoutes } from './agent-rules'
 import { ClassifierRoutes } from './classifiers'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -142,7 +143,7 @@ contract('classifiers API real-postgres contract', () => {
         run: <A, E>(effect: Effect.Effect<A, E, KitmanDb | TeamService | WorkspaceAccessService>) =>
           runtime.runPromise(effect)
       }))
-      .group('/v1', app => app.use(ClassifierRoutes))
+      .group('/v1', app => app.use(ClassifierRoutes).use(AgentRuleRoutes))
 
   class RequestFailure extends Data.TaggedError('RequestFailure')<{ readonly cause: unknown }> {}
 
@@ -399,6 +400,71 @@ contract('classifiers API real-postgres contract', () => {
       })
 
       expect(removeReferencedTag.status).toBe(400)
+    })
+  )
+
+  it.effect('enforces Agent Rule Classifier references and transactional delete/shadow rules', () =>
+    Effect.gen(function* () {
+      const owner = actorOf(ownerUser)
+
+      // 1. Refuse creating a rule referencing a nonexistent Classifier
+      const missingRef = yield* request(owner, 'POST', `/v1/workspaces/${workspaceA}/agent-rules`, {
+        match: { facts: { fact: 'tag.missing', is: 'frontend' } },
+        set: { effort: 'high' }
+      })
+
+      expect(missingRef.status).toBe(400)
+
+      // 2. Restore Workspace Classifier `area` (or create fresh `route-area`)
+      const wsClf = yield* request(owner, 'POST', `/v1/workspaces/${workspaceA}/classifiers`, {
+        ...areaBody,
+        name: 'route-area'
+      })
+
+      expect(wsClf.status).toBe(200)
+
+      // 3. Create Workspace rule referencing `tag.route-area`
+      const wsRuleRes = yield* request(owner, 'POST', `/v1/workspaces/${workspaceA}/agent-rules`, {
+        match: { facts: { fact: 'tag.route-area', in: ['frontend'] } },
+        set: { effort: 'high' }
+      })
+
+      expect(wsRuleRes.status).toBe(200)
+
+      // 4. Refuse deleting Workspace Classifier while Workspace rule references it
+      const deleteBlocked = yield* request(owner, 'DELETE', `/v1/workspaces/${workspaceA}/classifiers/route-area`)
+
+      expect(deleteBlocked.status).toBe(409)
+
+      // 5. Create Team shadow Classifier and Team rule referencing `tag.route-area`
+      const teamClf = yield* request(owner, 'POST', `/v1/workspaces/${workspaceA}/classifiers`, {
+        ...areaBody,
+        name: 'route-area',
+        teamId: teamOpen
+      })
+
+      expect(teamClf.status).toBe(200)
+
+      const teamRuleRes = yield* request(owner, 'POST', `/v1/workspaces/${workspaceA}/agent-rules`, {
+        teamId: teamOpen,
+        match: { facts: { fact: 'tag.route-area', in: ['backend'] } },
+        set: { effort: 'medium' }
+      })
+
+      expect(teamRuleRes.status).toBe(200)
+
+      // 6. Deleting Team shadow Classifier succeeds and names the Team rule that now reads Workspace's
+      const deleteShadow = yield* request(
+        owner,
+        'DELETE',
+        `/v1/workspaces/${workspaceA}/classifiers/route-area?teamId=${teamOpen}`
+      )
+
+      expect(deleteShadow.status).toBe(200)
+      const deleted = yield* Schema.decodeUnknownEffect(ClassifierDeleted)(deleteShadow.body)
+
+      expect(deleted.shadowedRules).toHaveLength(1)
+      expect(deleted.shadowedRules?.[0]?.owner).toEqual({ workspaceId: workspaceA, teamId: teamOpen })
     })
   )
 })

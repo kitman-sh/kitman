@@ -114,6 +114,7 @@ const ApplicationConflictCodes = new Set([
   'model_profile_name_taken',
   'model_profile_in_use',
   'classifier_name_taken',
+  'classifier_in_use',
   'relation_suggestion_already_decided'
 ])
 
@@ -210,9 +211,11 @@ const ApplicationBadRequestCodes = new Set([
   'unknown_harness',
   'unknown_kit_skill',
   'classifier_invalid',
+  'classifier_missing',
   'classifier_revision_deleted',
   'model_profile_revision_deleted',
   'model_profile_missing',
+  'agent_rule_invalid',
   'agent_rule_revision_deleted',
   'agent_rule_reorder_invalid'
 ])

@@ -14,7 +14,7 @@ import {
   type FactSnapshot,
   type FactValue
 } from './facts'
-import { ModelProfileName, ModelProfileOwner } from './model-profile'
+import { ModelProfileDeletedRuleRef, ModelProfileName, ModelProfileOwner } from './model-profile'
 import * as RuntimeType from './runtime-type'
 
 /** The Owner of a Classifier: the Workspace, or one of its Teams. */
@@ -362,7 +362,9 @@ export const ClassifierDeleted = Schema.Struct({
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   deleted: Schema.Literal(true),
   createdBy: Id,
-  createdAt: Timestamp
+  createdAt: Timestamp,
+  /** When deleting a Team Classifier that shadowed a Workspace Classifier, lists the Team rules that now read the Workspace's Classifier. */
+  shadowedRules: Schema.optionalKey(Schema.Array(ModelProfileDeletedRuleRef))
 })
 
 export type ClassifierDeleted = (typeof ClassifierDeleted)['Type']

@@ -2,16 +2,24 @@ import { describe, expect, it } from 'vitest'
 import * as Schema from 'effect/Schema'
 import {
   AgentRuleCreate,
+  AgentRuleFactPredicate,
+  agentRuleClassifierNames,
   agentRuleMatches,
   agentRuleProfileNames,
   agentRuleSkillNames,
   AgentRuleUpdate,
   canonicalAgentRuleMatch,
+  classify,
+  classifierResultToFactValue,
   formatAgentRuleMatch,
+  knownPathSetFact,
   normalizeAgentRuleMatch,
   resolveAgentRules,
   scopedAgentRulesForAgent,
+  unknownFact,
+  validateAgentRuleFactsAgainstClassifiers,
   type AgentRule,
+  type Classifier,
   type ModelProfile
 } from './index'
 import {
@@ -808,5 +816,346 @@ describe('agent-rule core helpers', () => {
 
     expect(resolved.candidates?.[0]?.effortSource).toBe('effort_rule')
     expect(resolved.candidates?.[1]?.effortSource).toBe('candidate')
+  })
+
+  it('validates AgentRuleFactPredicate and semantic Classifier references', () => {
+    const decode = Schema.decodeUnknownSync(AgentRuleFactPredicate)
+
+    expect(decode({ fact: 'tag.area', in: ['frontend', 'design'] })).toEqual({
+      fact: 'tag.area',
+      in: ['frontend', 'design']
+    })
+    expect(decode({ fact: 'work.diff.lines', gt: 100 })).toEqual({ fact: 'work.diff.lines', gt: 100 })
+    expect(decode({ fact: 'tag.labels', hasAny: ['ui'] })).toEqual({ fact: 'tag.labels', hasAny: ['ui'] })
+    expect(decode({ fact: 'tag.area', unknown: true })).toEqual({ fact: 'tag.area', unknown: true })
+
+    expect(() => decode({ fact: 'tag.Bad_Name', is: 'x' })).toThrow(/Invalid tag Fact/)
+    expect(() => decode({ fact: 'tag.area', lt: 5 })).toThrow(/not supported/)
+    expect(() => decode({ fact: 'tag.area', unknown: false })).toThrow(/literal true/)
+    expect(() => decode({ fact: 'unknown.fact', is: 'x' })).toThrow(/Unknown Fact/)
+    expect(() => decode({ fact: 'step.role', regex: 'foo' })).toThrow(/Unknown operator/)
+
+    expect(
+      agentRuleClassifierNames({
+        facts: {
+          all: [
+            { fact: 'tag.area', in: ['frontend'] },
+            { not: { fact: 'tag.complexity', is: 'deep' } },
+            { fact: 'work.diff.files', gte: 2 }
+          ]
+        }
+      })
+    ).toEqual(['area', 'complexity'])
+
+    const classifiers: readonly Pick<Classifier, 'name' | 'description' | 'cardinality' | 'tags'>[] = [
+      {
+        name: 'area',
+        description: 'Work area',
+        cardinality: 'one',
+        tags: [
+          { name: 'frontend', description: 'Frontend UI' },
+          { name: 'backend', description: 'Backend services' }
+        ]
+      },
+      {
+        name: 'traits',
+        description: 'Traits',
+        cardinality: 'many',
+        tags: [
+          { name: 'ui', description: 'User interface' },
+          { name: 'security', description: 'Security sensitive' }
+        ]
+      }
+    ]
+
+    expect(validateAgentRuleFactsAgainstClassifiers({ fact: 'tag.area', is: 'frontend' }, classifiers)).toBeUndefined()
+    expect(
+      validateAgentRuleFactsAgainstClassifiers({ fact: 'tag.area', in: ['frontend', 'backend'] }, classifiers)
+    ).toBeUndefined()
+    expect(validateAgentRuleFactsAgainstClassifiers({ fact: 'tag.traits', has: 'ui' }, classifiers)).toBeUndefined()
+    expect(validateAgentRuleFactsAgainstClassifiers({ fact: 'tag.missing', is: 'x' }, classifiers)).toContain(
+      'Unknown Fact "tag.missing"'
+    )
+    expect(validateAgentRuleFactsAgainstClassifiers({ fact: 'tag.area', is: 'mobile' }, classifiers)).toContain(
+      'frontend, backend'
+    )
+    expect(validateAgentRuleFactsAgainstClassifiers({ fact: 'tag.area', has: 'frontend' }, classifiers)).toContain(
+      'not supported'
+    )
+    expect(validateAgentRuleFactsAgainstClassifiers({ fact: 'tag.traits', is: 'ui' }, classifiers)).toContain(
+      'not supported'
+    )
+    expect(validateAgentRuleFactsAgainstClassifiers({ fact: 'tag.traits', has: 'perf' }, classifiers)).toContain(
+      'unknown tag "perf"'
+    )
+  })
+
+  it('canonicalizes and formats matches including predicates regardless of key order', () => {
+    const a = { facts: { in: ['frontend', 'design'], fact: 'tag.area' } as const }
+    const b = { facts: { fact: 'tag.area', in: ['frontend', 'design'] } as const }
+
+    expect(canonicalAgentRuleMatch(a)).toBe(canonicalAgentRuleMatch(b))
+    expect(formatAgentRuleMatch({ facts: { fact: 'tag.area', is: 'frontend' } })).toBe(
+      'when {"fact":"tag.area","is":"frontend"}'
+    )
+    expect(formatAgentRuleMatch({ agent: 'reviewer', facts: { fact: 'tag.area', is: 'backend' } })).toBe(
+      'agent=reviewer when {"fact":"tag.area","is":"backend"}'
+    )
+  })
+
+  it('applies ADR-0145 resolution order: WS unconditional, WS conditional, Team unconditional, Team conditional', () => {
+    const wsOwner = { workspaceId: 'ws-1' }
+    const teamOwner = { workspaceId: 'ws-1', teamId: 'team-1' }
+
+    const makeRule = (
+      overrides: Partial<AgentRule> & Pick<AgentRule, 'id' | 'owner' | 'match' | 'set'>
+    ): AgentRule => ({
+      position: 0,
+      revision: 1,
+      flags: [],
+      createdBy: 'u-1',
+      createdAt: '2026-12-31T00:00:00.000Z',
+      ...overrides
+    })
+
+    const profiles: readonly ModelProfile[] = [
+      {
+        id: 'p-ws-uncond',
+        owner: wsOwner,
+        name: 'ws-uncond',
+        harness: 'pi',
+        model: 'm1',
+        revision: 1,
+        createdBy: 'u-1',
+        createdAt: '2026-12-31T00:00:00.000Z'
+      },
+      {
+        id: 'p-ws-cond',
+        owner: wsOwner,
+        name: 'ws-cond',
+        harness: 'claude',
+        model: 'm2',
+        revision: 1,
+        createdBy: 'u-1',
+        createdAt: '2026-12-31T00:00:00.000Z'
+      },
+      {
+        id: 'p-team-uncond',
+        owner: teamOwner,
+        name: 'team-uncond',
+        harness: 'codex',
+        model: 'm3',
+        revision: 1,
+        createdBy: 'u-1',
+        createdAt: '2026-12-31T00:00:00.000Z'
+      },
+      {
+        id: 'p-team-cond',
+        owner: teamOwner,
+        name: 'team-cond',
+        harness: 'antigravity',
+        model: 'gemini-4-neon',
+        revision: 1,
+        createdBy: 'u-1',
+        createdAt: '2026-12-31T00:00:00.000Z'
+      }
+    ]
+
+    // Intentionally place conditional rules at position 0 (before unconditional rules at position 1).
+    const workspaceRules: readonly AgentRule[] = [
+      makeRule({
+        id: 'ws-cond',
+        owner: wsOwner,
+        position: 0,
+        match: { facts: { fact: 'tag.area', is: 'backend' } },
+        set: { candidates: ['ws-cond'], effort: 'medium' }
+      }),
+      makeRule({
+        id: 'ws-uncond',
+        owner: wsOwner,
+        position: 1,
+        match: {},
+        set: { candidates: ['ws-uncond'], effort: 'low' }
+      }),
+      makeRule({
+        id: 'ws-miss',
+        owner: wsOwner,
+        position: 2,
+        match: { facts: { fact: 'work.diff.lines', gt: 1000 } },
+        set: { effort: 'xhigh' }
+      })
+    ]
+
+    const teamRules: readonly AgentRule[] = [
+      makeRule({
+        id: 'team-cond',
+        owner: teamOwner,
+        position: 0,
+        match: { facts: { fact: 'tag.area', is: 'backend' } },
+        set: { candidates: ['team-cond'] }
+      }),
+      makeRule({
+        id: 'team-uncond',
+        owner: teamOwner,
+        position: 1,
+        match: {},
+        set: { candidates: ['team-uncond'], effort: 'high' }
+      })
+    ]
+
+    const resolved = resolveAgentRules({
+      target: { agent: { id: 'implementer', extendsChain: ['implementer'] }, loop: 'build', role: 'coder' },
+      workspaceRules,
+      teamRules,
+      profiles,
+      facts: {
+        'tag.area': { status: 'known', value: 'backend' },
+        'work.diff.lines': unknownFact
+      }
+    })
+
+    // Exact application order: ws-uncond -> ws-cond -> team-uncond -> team-cond
+    expect(resolved.rules.map(rule => rule.ruleId)).toEqual(['ws-uncond', 'ws-cond', 'team-uncond', 'team-cond'])
+    expect(resolved.candidatesRule?.ruleId).toBe('team-cond')
+    expect(resolved.candidates?.[0]?.choice).toEqual({
+      harness: 'antigravity',
+      model: 'gemini-4-neon',
+      effort: 'high'
+    })
+    expect(resolved.effort).toBe('high')
+    expect(resolved.effortRule?.ruleId).toBe('team-uncond')
+    expect(resolved.hasConditionalRules).toBe(true)
+    expect(resolved.evaluatedRules.map(rule => ({ id: rule.ruleId, matched: rule.matched }))).toEqual([
+      { id: 'ws-uncond', matched: undefined },
+      { id: 'ws-cond', matched: true },
+      { id: 'ws-miss', matched: false },
+      { id: 'team-uncond', matched: undefined },
+      { id: 'team-cond', matched: true }
+    ])
+    expect(resolved.readFacts).toEqual({
+      'tag.area': { status: 'known', value: 'backend' },
+      'work.diff.lines': { status: 'unknown' }
+    })
+
+    // Without a Fact snapshot, conditional rules are skipped and only unconditional rules apply.
+    const staticOnly = resolveAgentRules({
+      target: { agent: { id: 'implementer', extendsChain: ['implementer'] } },
+      workspaceRules,
+      teamRules,
+      profiles
+    })
+
+    expect(staticOnly.rules.map(rule => rule.ruleId)).toEqual(['ws-uncond', 'team-uncond'])
+    expect(staticOnly.hasConditionalRules).toBe(false)
+    expect(staticOnly.candidatesRule?.ruleId).toBe('team-uncond')
+  })
+
+  it('routes the worked case: Workspace area Classifier + two agent-less conditional rules', () => {
+    const wsOwner = { workspaceId: 'ws-1' }
+
+    const areaClassifier: Classifier = {
+      id: 'clf-area',
+      owner: wsOwner,
+      name: 'area',
+      description: 'Area of the repository',
+      cardinality: 'one',
+      tags: [
+        { name: 'frontend', description: 'UI' },
+        { name: 'design', description: 'Design system' },
+        { name: 'backend', description: 'API and domain' },
+        { name: 'systems', description: 'Runtime' },
+        { name: 'devops', description: 'Infra' }
+      ],
+      stages: [
+        { kind: 'human' },
+        {
+          kind: 'static',
+          entries: [
+            { when: { fact: 'work.paths.planned', matchesAny: ['apps/web/**'] }, tags: ['frontend'] },
+            { when: { fact: 'work.paths.planned', matchesAny: ['apps/api/**'] }, tags: ['backend'] }
+          ]
+        }
+      ],
+      revision: 3,
+      createdBy: 'u-1',
+      createdAt: '2026-12-31T00:00:00.000Z'
+    }
+
+    const profiles: readonly ModelProfile[] = [
+      {
+        id: 'p-opus',
+        owner: wsOwner,
+        name: 'opus',
+        harness: 'claude',
+        model: 'opus',
+        revision: 1,
+        createdBy: 'u-1',
+        createdAt: '2026-12-31T00:00:00.000Z'
+      },
+      {
+        id: 'p-neon',
+        owner: wsOwner,
+        name: 'neon',
+        harness: 'antigravity',
+        model: 'gemini-4-neon',
+        revision: 1,
+        createdBy: 'u-1',
+        createdAt: '2026-12-31T00:00:00.000Z'
+      }
+    ]
+
+    const rules: readonly AgentRule[] = [
+      {
+        id: 'rule-fe',
+        owner: wsOwner,
+        match: { facts: { fact: 'tag.area', in: ['frontend', 'design'] } },
+        set: { candidates: ['opus'] },
+        position: 0,
+        revision: 1,
+        flags: [],
+        createdBy: 'u-1',
+        createdAt: '2026-12-31T00:00:00.000Z'
+      },
+      {
+        id: 'rule-be',
+        owner: wsOwner,
+        match: { facts: { fact: 'tag.area', in: ['backend', 'systems', 'devops'] } },
+        set: { candidates: ['neon'] },
+        position: 1,
+        revision: 1,
+        flags: [],
+        createdBy: 'u-1',
+        createdAt: '2026-12-31T00:00:00.000Z'
+      }
+    ]
+
+    const routeFor = (plannedPaths: readonly string[], agentId: string, loop: string) => {
+      const baseFacts = { 'work.paths.planned': knownPathSetFact(plannedPaths) }
+      const classified = classify(areaClassifier, baseFacts)
+
+      return resolveAgentRules({
+        target: { agent: { id: agentId, extendsChain: [agentId] }, loop },
+        workspaceRules: rules,
+        teamRules: [],
+        profiles,
+        facts: { ...baseFacts, 'tag.area': classifierResultToFactValue(classified) }
+      })
+    }
+
+    const fe = routeFor(['apps/web/app/pages/index.vue'], 'planned-implementer', 'build')
+
+    expect(fe.candidates?.map(c => c.choice)).toEqual([{ harness: 'claude', model: 'opus' }])
+    expect(fe.evaluatedRules.map(r => ({ id: r.ruleId, matched: r.matched }))).toEqual([
+      { id: 'rule-fe', matched: true },
+      { id: 'rule-be', matched: false }
+    ])
+
+    const be = routeFor(['apps/api/src/routes/agent-rules.ts'], 'code-reviewer', 'review')
+
+    expect(be.candidates?.map(c => c.choice)).toEqual([{ harness: 'antigravity', model: 'gemini-4-neon' }])
+    expect(be.evaluatedRules.map(r => ({ id: r.ruleId, matched: r.matched }))).toEqual([
+      { id: 'rule-fe', matched: false },
+      { id: 'rule-be', matched: true }
+    ])
   })
 })

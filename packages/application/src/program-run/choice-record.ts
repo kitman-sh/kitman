@@ -5,8 +5,10 @@ import {
   type ChoiceRecord,
   type ChoiceRecordCandidate,
   type ChoiceRecordClaim,
+  type ChoiceRecordClassifier,
   type ChoiceRecordProfile,
   type ChoiceRecordRule,
+  type FactSnapshot,
   type KitAgentChoiceFields,
   type ResolvedAgentWithProvenance,
   type ResolvedRuleCandidate,
@@ -87,10 +89,14 @@ export interface BuildChoiceRecordInput {
   readonly routing?: StepRoutingProvenance | undefined
   /** True when `run.triggerJson.metadata.{harness,model}Override` rewrote `choices[0]`. */
   readonly hasRunOverride?: boolean
-  /** Applied Agent Rules in order, when any matched. */
+  /** Applied Agent Rules (and evaluated conditional rules) in resolution order, when any existed. */
   readonly rules?: readonly ChoiceRecordRule[] | undefined
   /** Model Profiles expanded into the Step's final candidates. */
   readonly profiles?: readonly ChoiceRecordProfile[] | undefined
+  /** Facts read by conditional Agent Rule predicates at Step start. */
+  readonly facts?: FactSnapshot | undefined
+  /** Classifiers evaluated at Step start because a considered rule referenced them. */
+  readonly classifiers?: readonly ChoiceRecordClassifier[] | undefined
   /** Parallel rule/Profile candidate provenance when an Agent Rule's `candidates` won. */
   readonly ruleCandidates?: readonly ResolvedRuleCandidate[] | undefined
   /** True when an Agent Rule set `effort` (without replacing `candidates`). */
@@ -219,18 +225,26 @@ export const buildChoiceRecord = (input: BuildChoiceRecordInput): ChoiceRecord =
       ? [...input.profiles]
       : undefined
 
+  const facts = input.facts !== undefined && Object.keys(input.facts).length > 0 ? { ...input.facts } : undefined
+
+  const classifiers =
+    input.classifiers !== undefined && input.classifiers.length > 0 ? [...input.classifiers] : undefined
+
   return {
     version: 1,
     agent,
     candidates: buildCandidates(),
     ...(rules === undefined ? undefined : { rules }),
-    ...(profiles === undefined ? undefined : { profiles })
+    ...(profiles === undefined ? undefined : { profiles }),
+    ...(facts === undefined ? undefined : { facts }),
+    ...(classifiers === undefined ? undefined : { classifiers })
   }
 }
 
 /**
- * Strips any prior `claim` while keeping the Step's `agent`, `candidates`, `rules`, and `profiles` intact,
- * for retry and send-back attempts. Returns `null` for pre-KIT-799 attempts with no record.
+ * Strips any prior `claim` while keeping the Step's `agent`, `candidates`, `rules`, `profiles`,
+ * `facts`, and `classifiers` intact, for retry and send-back attempts. Returns `null` for
+ * pre-KIT-799 attempts with no record.
  */
 export const freshChoiceRecord = (record: ChoiceRecord | null): ChoiceRecord | null => {
   if (record === null) return null
@@ -240,7 +254,9 @@ export const freshChoiceRecord = (record: ChoiceRecord | null): ChoiceRecord | n
     agent: record.agent,
     candidates: record.candidates,
     ...(record.rules === undefined ? undefined : { rules: record.rules }),
-    ...(record.profiles === undefined ? undefined : { profiles: record.profiles })
+    ...(record.profiles === undefined ? undefined : { profiles: record.profiles }),
+    ...(record.facts === undefined ? undefined : { facts: record.facts }),
+    ...(record.classifiers === undefined ? undefined : { classifiers: record.classifiers })
   }
 }
 
