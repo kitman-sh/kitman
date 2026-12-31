@@ -197,6 +197,7 @@ describe('a rerun of failed jobs the forge refuses', () => {
           releaseTrigger: { trigger: 'merge', layer: 'workspace' }
         },
         outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed locally twice' } },
+        answers: { 'stopAsked/stopped': 'stop' },
         activities: {
           changeRequestRead: { pipeline: () => Effect.succeed(failedPipeline) },
           mergeChangeRequest: { rerun }

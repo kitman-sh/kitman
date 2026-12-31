@@ -2,6 +2,7 @@ import {
   approveChangeRequest,
   artifact,
   ask,
+  blocks,
   branchPipeline,
   call,
   type CalledLoop,
@@ -70,7 +71,9 @@ import backport from './backport'
 import { BackportInput, BackportOutput } from './backport-schemas'
 import { approved } from './approved'
 import { landingTier } from './change-request-body'
-import { ConductorInput } from './conductor-input'
+import { ConductorInput, SettledFinding } from './conductor-input'
+import { clipDecisionText, decisionTable, maxDecisionActionLength } from './decision-table'
+import { SurfaceLook } from './look'
 import { epicOf, ownDeliveryTarget } from './delivery'
 import { isGrantRefusal } from './delivery-grant-refusal'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
@@ -188,12 +191,6 @@ const roundLimits = { 'ci-fix': 1, 'head-fix': 2 } as const
 const ciFixRunLimit = 3
 
 type RoundKind = keyof typeof roundLimits
-
-const handBackAnswer = 'Hand back to Build'
-
-const tryAgainAnswer = 'Try again'
-
-const stopAnswer = 'Stop here'
 
 /** How long a stop waits for a person before it asks them anew. */
 const stopLook = '30 days' as const
@@ -411,6 +408,14 @@ const threadKey = (thread: ReviewThreads['threads'][number]) => `${thread.id}:${
 /** What a Run sees through, the same at every look. */
 export const Charge = Schema.Struct({
   changeRequestId: Schema.String,
+  /** The forge's number for the ChangeRequest, when the caller or `runContext` gave one. */
+  changeRequestNumber: Schema.optionalKey(Schema.String),
+  /** The head revision built by the calling Build, gating `look` pairs and `findings` in the merge decision. */
+  builtHead: Schema.optionalKey(Schema.String),
+  /** Look results from the calling Build, shown only while `pipeline.head` matches `builtHead`. */
+  look: Schema.optionalKey(Schema.Array(SurfaceLook)),
+  /** Settled Look + review findings from the calling Build, shown only while `pipeline.head` matches `builtHead`. */
+  findings: Schema.optionalKey(Schema.Array(SettledFinding)),
   /** The ChangeRequest's own target: an offer's `branch` may be the offering Run's branch, which is this one. */
   target: Schema.String,
   hold: Schema.Boolean,
@@ -767,11 +772,112 @@ const readsBehind = (charge: Charge) => (charge.hold || charge.level === true ? 
 const approvedToMerge = (charge: Charge, at: Conducting, head: string) =>
   charge.head === undefined || charge.head === head || (at.caughtUpFrom ?? []).includes(head)
 
-/** What an answer to merge or release relies on, whoever gives it: the approval of the ChangeRequest head, and `head`. */
-const evidenceAt = (review: string | undefined, head: string) => ({
-  ...(review === undefined ? undefined : { review }),
-  head
-})
+const providerOf = (context: Effect.Success<typeof runContext>) =>
+  Object.keys(context).includes('repository') ? context.repository?.repoBinding.provider : undefined
+
+/** Formats a ChangeRequest reference (`!N` on GitLab, `#N` on GitHub) for decision copy and action labels. */
+const changeRequestRef = (provider: string | undefined, number: string | undefined, fallbackId: string): string => {
+  if (number === undefined) return fallbackId
+
+  return provider === 'github' ? `#${number}` : `!${number}`
+}
+
+const sameHead = (a: string | undefined, b: string) => a !== undefined && a.toLowerCase() === b.toLowerCase()
+
+const mergeDecisionBlocks = ({
+  charge,
+  asking,
+  pipeline,
+  approvalId,
+  unapproved,
+  notRun,
+  target
+}: {
+  readonly charge: Charge
+  readonly asking: Conducting
+  readonly pipeline: PipelineStatus
+  readonly approvalId: string | undefined
+  readonly unapproved: typeof UnranReview.Type | undefined
+  readonly notRun: readonly string[]
+  readonly target: string
+}) => {
+  const { head } = pipeline
+  const headMatchesBuilt = sameHead(charge.builtHead, head)
+
+  const checksTable = decisionTable(
+    ['Check', 'Result'],
+    [
+      ...pipeline.jobs.map(job => [job.name, job.status] as const),
+      ['Head', head],
+      ...(notRun.length === 0 ? [] : [['Not verified', notRun.join('; ')] as const]),
+      ...(asking.unrequired?.length
+        ? [['Unrequired failures', unrequiredWords(asking.unrequired, target)] as const]
+        : [])
+    ]
+  )
+
+  const verdict =
+    unapproved === undefined
+      ? notRun.length === 0
+        ? 'Approved'
+        : 'Approved (with unverified tests)'
+      : 'Reviewed with nothing blocking, not approved'
+
+  const reviewTable = decisionTable(
+    ['Field', 'Value'],
+    [
+      ['Verdict', verdict],
+      ...(approvalId === undefined ? [] : [['Approval', approvalId] as const]),
+      ['Head', head],
+      ['Target', target]
+    ]
+  )
+
+  const lookPairs = headMatchesBuilt
+    ? (charge.look ?? []).flatMap(entry =>
+        entry.pairs.map(pair => ({
+          target: clipDecisionText(pair.target, 240),
+          variant: clipDecisionText(pair.variant, 240),
+          ...(pair.before === undefined ? undefined : { before: { id: pair.before } }),
+          ...(pair.after === undefined ? undefined : { after: { id: pair.after } }),
+          ...(pair.cause === undefined ? undefined : { note: pair.cause })
+        }))
+      )
+    : []
+
+  const seenFindings = new Set<string>()
+  const findingRows: (readonly string[])[] = []
+
+  const addFindingRow = (id: string, source: string, severity: string, detail: string, settlement: string) => {
+    if (seenFindings.has(id)) return
+    seenFindings.add(id)
+    findingRows.push([`${id}: ${detail}`, source, severity, settlement])
+  }
+
+  if (headMatchesBuilt) {
+    for (const finding of charge.findings ?? [])
+      addFindingRow(finding.id, finding.source, finding.severity, finding.detail, finding.settlement)
+  }
+
+  for (const finding of asking.headFindings)
+    addFindingRow(
+      finding.id,
+      finding.subject?.kind === 'surface' ? 'look' : 'review',
+      finding.severity,
+      finding.detail,
+      'open'
+    )
+
+  for (const finding of asking.outOfScopeFindings)
+    addFindingRow(finding.id, 'review', finding.severity, finding.detail, 'out of scope')
+
+  return [
+    checksTable,
+    reviewTable,
+    ...(lookPairs.length === 0 ? [] : [blocks.beforeAfter(lookPairs)]),
+    ...(findingRows.length === 0 ? [] : [decisionTable(['Finding', 'Source', 'Severity', 'Settlement'], findingRows)])
+  ]
+}
 
 const syncedKey = (head: string, targetHead: string) => `${head}@${targetHead}`
 
@@ -948,29 +1054,53 @@ export const stopAsked = step('stopAsked', {
   run: ({ charge, at, reason, handsBack }) =>
     Effect.gen(function* () {
       const answered = ask('stopped', {
-        prompt: `Conductor stopped on this ChangeRequest: ${reason}\n\nNo PM drives its Task, so nothing goes on until you say how.`,
+        question: `Conductor stopped on this ChangeRequest: ${reason}\n\nNo PM drives its Task, so nothing goes on until you say how.`,
+        body: [
+          decisionTable(
+            ['Field', 'Value'],
+            [
+              ['ChangeRequest', charge.changeRequestId],
+              ['Target', charge.target],
+              ['Reason', reason],
+              ['Hands back to Build', handsBack ? 'yes' : 'no']
+            ]
+          )
+        ],
         options: [
-          { value: tryAgainAnswer, description: 'Looks at the ChangeRequest afresh, with new fix rounds.' },
           {
-            value: stopAnswer,
-            description: handsBack
+            id: 'try_again',
+            label: 'Try again',
+            action: 'Look afresh',
+            consequence: 'Looks at the ChangeRequest afresh, with new fix rounds.'
+          },
+          {
+            id: 'stop',
+            label: 'Stop here',
+            consequence: handsBack
               ? 'Ends the Run; the ChangeRequest stays open, with a Build offer that carries what is open.'
               : 'Ends the Run; the ChangeRequest stays open.'
           }
         ],
-        recommended: handsBack ? stopAnswer : tryAgainAnswer,
-        recommendationReason: handsBack
-          ? 'Conductor could not settle it here, and Build fixes and reviews the change as a whole.'
-          : 'Once what stopped it is settled, a new look takes the ChangeRequest on to merge.',
+        recommendation: {
+          option: handsBack ? 'stop' : 'try_again',
+          why: handsBack
+            ? 'Conductor could not settle it here, and Build fixes and reviews the change as a whole.'
+            : 'Once what stopped it is settled, a new look takes the ChangeRequest on to merge.'
+        },
         // No default: one is taken at once in a Run nobody attends, so nobody would be asked.
-        default: null
+        unanswered: { waits: true }
       })
 
       const settled = yield* answeredOrClosed(charge, at, answered)
 
       if (!('answer' in settled)) return settled
 
-      return settled.answer === tryAgainAnswer ? new TryAgain() : new LeftStopped()
+      switch (settled.answer) {
+        case 'try_again':
+          return new TryAgain()
+        case 'stop':
+          return new LeftStopped()
+      }
     })
 })
 
@@ -1129,21 +1259,40 @@ export const roundAllowed = step('roundAllowed', {
       if (taken < limit) return new RoundTaken({ limit })
 
       const answered = ask('rounds', {
-        prompt: `Conductor has run ${taken} ${kind} rounds, its limit, and ${standing} still stands. Hand the ChangeRequest back to Build?`,
+        question: `Conductor has run ${taken} ${kind} rounds, its limit, and ${standing} still stands. Hand the ChangeRequest back to Build?`,
+        body: [
+          decisionTable(
+            ['Field', 'Value'],
+            [
+              ['Round kind', kind],
+              ['Taken', String(taken)],
+              ['Limit', String(limit)],
+              ['Still standing', standing]
+            ]
+          )
+        ],
         options: [
           {
-            value: handBackAnswer,
-            description: 'Stops here; the ChangeRequest stays open, with a Build offer that carries what is open.'
+            id: 'hand_back',
+            label: 'Hand back to Build',
+            action: 'Hand back',
+            consequence: 'Stops here; the ChangeRequest stays open, with a Build offer that carries what is open.'
           },
-          { value: 'One more round', description: `Runs one more ${kind} round here.` }
+          {
+            id: 'one_more_round',
+            label: 'One more round',
+            action: 'Run one more',
+            consequence: `Runs one more ${kind} round here.`
+          }
         ],
-        recommended: handBackAnswer,
-        recommendationReason:
-          'More rounds here have not settled it, and Build fixes and reviews the change as a whole.',
+        recommendation: {
+          option: 'hand_back',
+          why: 'More rounds here have not settled it, and Build fixes and reviews the change as a whole.'
+        },
         // A full-auto Team stops the loop rather than going round again.
         ...(waits === undefined
-          ? { default: handBackAnswer, auto: handBackAnswer, timeout: '1 hour' }
-          : { default: null })
+          ? { unanswered: { applies: 'hand_back', on: '1 hour' }, auto: 'hand_back' }
+          : { unanswered: { waits: true } })
       })
 
       const settled =
@@ -1151,9 +1300,12 @@ export const roundAllowed = step('roundAllowed', {
 
       if (!('answer' in settled)) return settled._tag === 'Unanswered' ? new RoundsSpent() : settled
 
-      return settled.answer === handBackAnswer
-        ? new RoundsSpent(waits === undefined ? {} : { byPerson: true })
-        : new RoundTaken({ limit: limit + 1 })
+      switch (settled.answer) {
+        case 'hand_back':
+          return new RoundsSpent(waits === undefined ? {} : { byPerson: true })
+        case 'one_more_round':
+          return new RoundTaken({ limit: limit + 1 })
+      }
     })
 })
 
@@ -2419,28 +2571,56 @@ const mergeUngranted = (charge: Charge, before: Conducting, pipeline: PipelineSt
         reason: `A person said to merge ${head}, but Kitman refused it again: ${refused.reason}`
       })
 
+    const context = yield* runContext
+
+    const crRef = changeRequestRef(
+      providerOf(context),
+      charge.changeRequestNumber ?? context.continuing?.number,
+      charge.changeRequestId
+    )
+
     const answer = yield* ask('merge-grant-fallback', {
-      prompt: `The ChangeRequest is ready to merge into ${charge.target} at ${head}, but the Mission's delivery grant no longer covers the merge: ${refused.reason}\n\nMerge now?`,
-      options: [
-        { value: 'Merge', description: 'Merges this head, once it still passes against its target.' },
-        { value: 'Wait', description: 'Leaves the merge to a person.' }
+      question: `The ChangeRequest is ready to merge into ${charge.target} at ${head}, but the Mission's delivery grant no longer covers the merge: ${refused.reason}\n\nMerge now?`,
+      body: [
+        decisionTable(
+          ['Field', 'Value'],
+          [
+            ['ChangeRequest', crRef],
+            ['Target', charge.target],
+            ['Head', head],
+            ['Refusal', refused.reason]
+          ]
+        )
       ],
-      recommended: 'Merge',
-      recommendationReason: 'It passed everything a merge waits for; only the delivery grant is missing.',
-      default: 'Wait',
-      humanOnly: true,
-      evidence: { head }
+      options: [
+        {
+          id: 'merge',
+          label: 'Merge',
+          action: clipDecisionText(`Merge ${crRef}`, maxDecisionActionLength),
+          consequence: 'Merges this head, once it still passes against its target.'
+        },
+        { id: 'wait', label: 'Wait', consequence: 'Leaves the merge to a person.' }
+      ],
+      recommendation: {
+        option: 'merge',
+        why: 'It passed everything a merge waits for; only the delivery grant is missing.'
+      },
+      unanswered: { waits: true },
+      humanOnly: true
     })
 
-    return answer === 'Merge'
-      ? new Again({ at: { ...at, mergeAgreed: head } })
-      : yield* targetWatched({
+    switch (answer) {
+      case 'merge':
+        return new Again({ at: { ...at, mergeAgreed: head } })
+      case 'wait':
+        return yield* targetWatched({
           charge,
           at,
           pipeline,
           ready:
             "Ready to merge, but the Mission's delivery grant no longer covers the merge; left for a person to merge"
         })
+    }
   })
 
 const EpicLanding = Schema.Struct({ status: Schema.String, reason: Schema.String })
@@ -2515,20 +2695,44 @@ export const released = step('released', {
       const { releaseWhen } = charge
 
       const ship = yield* ask('ship', {
-        prompt: `Merged at ${revision}. Release it now?`,
-        options: [
-          { value: 'Release', description: 'Starts Release on the merge: it gates, tags, publishes and deploys it.' },
-          { value: 'Not now', description: 'Leaves the release to a person or a later Release.' }
+        question: `Merged at ${revision}. Release it now?`,
+        body: [
+          decisionTable(
+            ['Field', 'Value'],
+            [
+              ['Revision', revision],
+              ['Target', charge.target],
+              ...(approval === undefined ? [] : [['Approval', approval] as const])
+            ]
+          )
         ],
-        recommended: 'Release',
-        recommendationReason: 'The merge is approved and green, so it is ready to ship.',
-        default: 'Not now',
-        auto: 'Release',
-        evidence: evidenceAt(approval, revision),
-        timeout: '1 hour'
+        options: [
+          {
+            id: 'release',
+            label: 'Release',
+            action: 'Release',
+            consequence: 'Starts Release on the merge: it gates, tags, publishes and deploys it.'
+          },
+          {
+            id: 'not_now',
+            label: 'Not now',
+            consequence: 'Leaves the release to a person or a later Release.'
+          }
+        ],
+        recommendation: {
+          option: 'release',
+          why: 'The merge is approved and green, so it is ready to ship.'
+        },
+        unanswered: { waits: true },
+        auto: 'release'
       })
 
-      if (ship === 'Not now') return done(charge, at, fixRounds, 'merged', `Merged at ${revision}`, revision)
+      switch (ship) {
+        case 'not_now':
+          return done(charge, at, fixRounds, 'merged', `Merged at ${revision}`, revision)
+        case 'release':
+          break
+      }
 
       const releasing = yield* call('release', release, {
         revision,
@@ -2546,21 +2750,38 @@ export const released = step('released', {
       const handedOn =
         releasing.status === 'gate_failed' &&
         (yield* ask('release-gate-failed', {
-          prompt: `Merged at ${revision}, but its Release gate failed: ${releasing.reason}`,
+          question: `Merged at ${revision}, but its Release gate failed: ${releasing.reason}`,
+          body: [
+            decisionTable(
+              ['Field', 'Value'],
+              [
+                ['Revision', revision],
+                ['Release status', releasing.status],
+                ['Reason', releasing.reason]
+              ]
+            )
+          ],
           options: [
             {
-              value: 'Next Release',
-              description: 'Leaves the revision to the next Release, which gates it with the next merge.'
+              id: 'next_release',
+              label: 'Next Release',
+              action: 'Next Release',
+              consequence: 'Leaves the revision to the next Release, which gates it with the next merge.'
             },
-            { value: 'Taken over', description: 'A person looks at the failing checks from here.' }
+            {
+              id: 'taken_over',
+              label: 'Taken over',
+              consequence: 'A person looks at the failing checks from here.'
+            }
           ],
-          recommended: 'Next Release',
-          recommendationReason:
-            'Nothing was tagged or deployed, and the gate already ran the failure again in a fresh checkout.',
+          recommendation: {
+            option: 'next_release',
+            why: 'Nothing was tagged or deployed, and the gate already ran the failure again in a fresh checkout.'
+          },
           // No default: outside full auto a person decides.
-          default: null,
-          auto: 'Next Release'
-        })) === 'Next Release'
+          unanswered: { waits: true },
+          auto: 'next_release'
+        })) === 'next_release'
 
       if (handedOn)
         return {
@@ -2587,12 +2808,30 @@ export const released = step('released', {
         releasing.status !== 'nothing_to_release'
       )
         yield* ask('release-failed', {
-          prompt: `Merged at ${revision}, but its Release ended ${releasing.status}: ${releasing.reason}`,
-          options: [{ value: 'Taken over', description: 'A person looks at the release and production from here.' }],
-          recommended: 'Taken over',
-          recommendationReason: 'The merge is in, but production may not run it, or may be broken.',
+          question: `Merged at ${revision}, but its Release ended ${releasing.status}: ${releasing.reason}`,
+          body: [
+            decisionTable(
+              ['Field', 'Value'],
+              [
+                ['Revision', revision],
+                ['Release status', releasing.status],
+                ['Reason', releasing.reason]
+              ]
+            )
+          ],
+          options: [
+            {
+              id: 'taken_over',
+              label: 'Taken over',
+              consequence: 'A person looks at the release and production from here.'
+            }
+          ],
+          recommendation: {
+            option: 'taken_over',
+            why: 'The merge is in, but production may not run it, or may be broken.'
+          },
           // No default: full auto runs unattended, and would take it at once and finish as merged.
-          default: null
+          unanswered: { waits: true }
         })
 
       return {
@@ -3921,11 +4160,35 @@ export const looked = step('looked', {
 
       if (pastLimit) {
         const answered = ask('continue', {
-          prompt: `Conductor has looked at this ChangeRequest ${looks} times without ${goal}. Keep going?`,
-          options: ['Keep going', 'Stop'],
-          recommended: 'Stop',
-          recommendationReason: `${looks} looks have not ${hold ? 'held it ready' : 'landed it'}, so something needs a person rather than another look.`,
-          ...(waits ? { default: null } : { default: 'Stop', timeout: '1 hour' })
+          question: `Conductor has looked at this ChangeRequest ${looks} times without ${goal}. Keep going?`,
+          body: [
+            decisionTable(
+              ['Field', 'Value'],
+              [
+                ['Looks', String(looks)],
+                ['Target', target],
+                ['Goal', goal]
+              ]
+            )
+          ],
+          options: [
+            {
+              id: 'keep_going',
+              label: 'Keep going',
+              action: 'Keep going',
+              consequence: `Continues looking at the ChangeRequest until ${goal}.`
+            },
+            {
+              id: 'stop',
+              label: 'Stop',
+              consequence: 'Stops Conductor here; the ChangeRequest stays open.'
+            }
+          ],
+          recommendation: {
+            option: 'stop',
+            why: `${looks} looks have not ${hold ? 'held it ready' : 'landed it'}, so something needs a person rather than another look.`
+          },
+          unanswered: waits ? { waits: true } : { applies: 'stop', on: '1 hour' }
         })
 
         const settled = waits ? yield* answeredOrClosed(charge, begun, answered) : { answer: yield* answered }
@@ -3938,7 +4201,7 @@ export const looked = step('looked', {
             : new NeedsYou({ ...ended, byPerson: true })
         }
 
-        if (!('answer' in settled) || settled.answer === 'Stop')
+        if (!('answer' in settled) || settled.answer === 'stop')
           return new NeedsYou({
             at: begun,
             reason: stoppedReason(charge, looks),
@@ -4311,48 +4574,85 @@ export const looked = step('looked', {
       // The merge takes the turn again.
       const asking = mergesUnasked ? at : yield* passTurnToAsk(at, notRun.length === 0)
 
-      const unrequired = asking.unrequired?.length ? ` ${unrequiredWords(asking.unrequired, target)}.` : ''
+      const context = yield* runContext
+
+      const crRef = changeRequestRef(
+        providerOf(context),
+        charge.changeRequestNumber ?? context.continuing?.number,
+        charge.changeRequestId
+      )
+
+      const approvalId = notRun.length === 0 ? (approvalAt(asking, head) ?? approvalRef(approvedBy)) : undefined
 
       // A head with tests verify never ran merges only on a person's say.
       const merge = mergesUnasked
-        ? 'Merge'
-        : yield* ask('merge', {
-            prompt:
-              notRun.length === 0
-                ? `The ChangeRequest is approved, green and mergeable.${unrequired} Merge now?`
-                : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but ${unrun}:\n${notRun.map(item => `- ${item}`).join('\n')}\n\n${unrequired.trimStart()}${unrequired === '' ? '' : ' '}Merge now?`,
-            options: [
-              { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
-              { value: 'Wait', description: 'Leaves the merge to a person.' }
-            ],
-            // pm-mission hands a merge on to a person unless this is `Merge`.
-            recommended: notRun.length === 0 ? 'Merge' : 'Wait',
-            recommendationReason:
-              notRun.length === 0
-                ? 'It is approved, green and mergeable, which is everything a merge waits for.'
-                : rerunFailedOnly
-                  ? 'The rerun failed tests that skipped on the first run, so check them before it lands.'
-                  : 'Nobody has seen those tests pass, so run them by hand before it lands.',
-            default: 'Wait',
-            // A full-auto Team merges what its Review approved and its checks passed.
-            ...(notRun.length === 0 ? { auto: 'Merge' } : undefined),
-            evidence: evidenceAt(
-              notRun.length === 0 ? (approvalAt(asking, head) ?? approvalRef(approvedBy)) : undefined,
-              head
+        ? ('merge' as const)
+        : yield* Effect.map(
+            answeredOrClosed(
+              charge,
+              asking,
+              ask('merge', {
+                question: `Merge ${crRef} into ${target}?`,
+                body: mergeDecisionBlocks({
+                  charge,
+                  asking,
+                  pipeline,
+                  approvalId,
+                  unapproved,
+                  notRun,
+                  target
+                }),
+                options: [
+                  {
+                    id: 'merge',
+                    label: 'Merge',
+                    action: clipDecisionText(`Merge ${crRef}`, maxDecisionActionLength),
+                    consequence:
+                      notRun.length === 0
+                        ? `Merges the head whose pipeline passed into ${target}.`
+                        : `Merges ${head} into ${target} even though ${unrun}.`
+                  },
+                  { id: 'wait', label: 'Wait', consequence: 'Leaves the merge to a person.' }
+                ],
+                // pm-mission hands a merge on to a person unless this is `merge`.
+                recommendation: {
+                  option: notRun.length === 0 ? 'merge' : 'wait',
+                  why:
+                    notRun.length === 0
+                      ? 'It is approved, green and mergeable, which is everything a merge waits for.'
+                      : rerunFailedOnly
+                        ? 'The rerun failed tests that skipped on the first run, so check them before it lands.'
+                        : 'Nobody has seen those tests pass, so run them by hand before it lands.'
+                },
+                // Never applies on a merge.
+                unanswered: { waits: true },
+                // A full-auto Team merges what its Review approved and its checks passed.
+                ...(notRun.length === 0 ? { auto: 'merge' } : undefined)
+              })
             ),
-            timeout: '1 hour'
-          })
+            settled => {
+              if (!('answer' in settled)) return settled._tag === 'Unanswered' ? ('wait' as const) : settled
 
-      if (merge === 'Wait')
-        return yield* targetWatched({
-          charge,
-          at: asking,
-          pipeline,
-          ready:
-            unapproved === undefined
-              ? 'Approved, green and mergeable; left for a person to merge'
-              : 'Reviewed, green and mergeable, but verify never ran some of its tests; left for a person to merge'
-        }).pipe(endedOn(charge, asking))
+              return settled.answer
+            }
+          )
+
+      if (merge !== 'merge' && merge !== 'wait') return merge
+
+      switch (merge) {
+        case 'wait':
+          return yield* targetWatched({
+            charge,
+            at: asking,
+            pipeline,
+            ready:
+              unapproved === undefined
+                ? 'Approved, green and mergeable; left for a person to merge'
+                : 'Reviewed, green and mergeable, but verify never ran some of its tests; left for a person to merge'
+          }).pipe(endedOn(charge, asking))
+        case 'merge':
+          break
+      }
 
       // A head pushed while waiting has passed nothing this look checked, so it goes round again.
       return yield* mergedOnTurn({ charge, at: asking, pipeline, approvedBy }).pipe(endedOn(charge, asking))
@@ -4448,6 +4748,10 @@ export default defineLoop({
 
       const charge: Charge = {
         changeRequestId: input.changeRequestId,
+        ...(input.changeRequestNumber === undefined ? undefined : { changeRequestNumber: input.changeRequestNumber }),
+        ...(input.builtHead === undefined ? undefined : { builtHead: input.builtHead }),
+        ...(input.look === undefined ? undefined : { look: input.look }),
+        ...(input.findings === undefined ? undefined : { findings: input.findings }),
         target: continuing?.targetBranch ?? input.branch ?? 'HEAD',
         hold: input.hold === true,
         merge: input.merge === true,

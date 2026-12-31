@@ -4453,7 +4453,7 @@ describe('build', () => {
 
           const run = yield* landing(
             {
-              answers: { 'landed/relanded/unpublished': 'Try again' },
+              answers: { 'landed/relanded/unpublished': 'try_again' },
               refusedChildren: { 'landed/land': notPublished }
             },
             landed
@@ -4469,7 +4469,7 @@ describe('build', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const run = yield* landing({
-            answers: { 'landed/relanded/unpublished': 'Try again', 'landed/relanded#2/unpublished': 'Taken over' },
+            answers: { 'landed/relanded/unpublished': 'try_again', 'landed/relanded#2/unpublished': 'taken_over' },
             refusedChildren: { 'landed/land': notPublished, 'landed/relanded/land': notPublished }
           })
 
@@ -4488,7 +4488,7 @@ describe('build', () => {
 
           const run = yield* landing(
             {
-              answers: { 'landed/relanded/unpublished': 'Try again' },
+              answers: { 'landed/relanded/unpublished': 'try_again' },
               refusedChildren: { 'landed/land': notPublished }
             },
             landed
@@ -4504,12 +4504,21 @@ describe('build', () => {
           const refusedChildren = { 'landed/land': notPublished }
 
           for (const fullAuto of [false, true]) {
-            const run = yield* landing({ refusedChildren, fullAuto })
+            const waiting = yield* stillWaiting(landing({ refusedChildren, fullAuto }))
 
-            expect(run.questions).toMatchObject([{ step: 'landed/relanded/unpublished' }])
-            expect(run.answers).toEqual([])
+            expect(waiting).toBe(true)
           }
-        })
+
+          const answered = yield* landing({
+            refusedChildren,
+            fullAuto: true,
+            answers: { 'landed/relanded/unpublished': 'taken_over' }
+          })
+
+          expect(answered.questions).toMatchObject([
+            { step: 'landed/relanded/unpublished', decision: { unanswered: { waits: true } } }
+          ])
+        }).pipe(Effect.provide(TestClock.layer()))
       ))
 
     it('fails as before when Kitman refuses Conductor for another reason', () =>
@@ -4814,6 +4823,8 @@ describe('build', () => {
           })
           expect(inputOf('landed/land')).toEqual({
             changeRequestId: 'cr-1',
+            changeRequestNumber: '7',
+            builtHead: 'r2',
             notRun,
             taskId: 'task-1',
             deliveryTarget: 'default_branch'

@@ -225,8 +225,8 @@ describe('backport', () => {
         })
       )
 
-    const takenOver = await backporting('Taken over')
-    const again = await backporting('Try again')
+    const takenOver = await backporting('taken_over')
+    const again = await backporting('try_again')
 
     expect(output(takenOver.result)).toMatchObject({
       status: 'opened',

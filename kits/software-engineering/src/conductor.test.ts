@@ -22,6 +22,7 @@ import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
+import type * as Schema from 'effect/Schema'
 import { TestClock } from 'effect/testing'
 import conductor, { ciFixed, stopLeftToPerson } from './conductor'
 import { timedOutAt } from './overload.test-support'
@@ -157,6 +158,10 @@ const conductorOn = (
   script: Omit<Parameters<typeof testLoop>[1], 'input' | 'activities'> & {
     readonly input?: {
       readonly changeRequestId?: string
+      readonly changeRequestNumber?: string
+      readonly builtHead?: string
+      readonly look?: readonly Schema.Json[]
+      readonly findings?: readonly Schema.Json[]
       readonly taskId?: string
       readonly merge?: boolean
       readonly hold?: boolean
@@ -216,6 +221,9 @@ const conductorOn = (
 
   return testLoop(loop, {
     ...scripted,
+    ...(scripted.fullAuto !== true && scripted.answers?.['released/ship'] === undefined
+      ? { answers: { 'released/ship': 'not_now', ...scripted.answers } }
+      : undefined),
     ...(pmDrives ? { steps: { stopLeftToPerson: stopLeftToPerson.succeeded(false), ...script.steps } } : undefined),
     input: { changeRequestId: 'cr-1', ...script.input },
     context: { continuing: undefined, team: undefined, releaseTrigger: mergeTrigger, ...script.context },
@@ -427,7 +435,7 @@ describe('conductor', () => {
     const run = await Effect.runPromise(
       conductorOn([running], {
         input: { maxCycles: 1 },
-        answers: { 'looked#2/continue': 'Keep going', 'looked#3/continue': 'Stop' },
+        answers: { 'looked#2/continue': 'keep_going', 'looked#3/continue': 'stop' },
         events: { 'looked/green/moved:1': pipelineEvent, 'looked#2/green/moved:1': pipelineEvent }
       })
     )
@@ -464,7 +472,7 @@ describe('conductor', () => {
           })
         },
         children: { 'released/release': { status: 'export_failed', reason, tag: 'v1.4.0' } },
-        answers: { 'released/release-failed': 'Taken over' }
+        answers: { 'released/release-failed': 'taken_over' }
       })
     )
 
@@ -487,7 +495,7 @@ describe('conductor', () => {
           })
         },
         children: { 'released/release': { status: 'rolled_back', reason: 'Rolled back to v1.3.2', tag: 'v1.4.0' } },
-        answers: { 'released/release-failed': 'Taken over' }
+        answers: { 'released/release-failed': 'taken_over' }
       })
     )
 
@@ -496,22 +504,25 @@ describe('conductor', () => {
     expect(run.steps.map(step => step.name)).toContain('released/release-failed')
 
     // Nobody answers it by default, so an unattended full-auto Run waits for a person.
-    const unanswered = await Effect.runPromise(
-      conductorOn([green('h1')], {
-        fullAuto: true,
-        events: {
-          'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
-          'looked/approved': event('change_request.approval', {
-            changeRequestId: 'cr-1',
-            approved: true,
-            source: 'kitman'
-          })
-        },
-        children: { 'released/release': { status: 'rolled_back', reason: 'Rolled back to v1.3.2', tag: 'v1.4.0' } }
-      })
+    const unanswered = await Effect.runPromiseExit(
+      timed(
+        conductorOn([green('h1')], {
+          fullAuto: true,
+          events: {
+            'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
+            'looked/approved': event('change_request.approval', {
+              changeRequestId: 'cr-1',
+              approved: true,
+              source: 'kitman'
+            })
+          },
+          children: { 'released/release': { status: 'rolled_back', reason: 'Rolled back to v1.3.2', tag: 'v1.4.0' } }
+        }),
+        2
+      )
     )
 
-    expect(Exit.isFailure(unanswered.result)).toBe(true)
+    expect(Exit.isFailure(unanswered)).toBe(true)
   })
 
   it('asks nobody when a person rejected the Release it started', async () => {
@@ -622,30 +633,28 @@ describe('conductor', () => {
 
   it('hands a revision whose Release gate failed to the next Release in full auto, with nobody asked', async () => {
     const gateFailed = (fullAuto: boolean) =>
-      Effect.runPromise(
-        conductorOn([green('h1')], {
-          fullAuto,
-          input: { merge: true },
-          answers: { 'released/ship': 'Release' },
-          events: {
-            'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
-            'looked/approved': event('change_request.approval', {
-              changeRequestId: 'cr-1',
-              approved: true,
-              source: 'kitman'
-            })
-          },
-          children: {
-            'released/release': {
-              status: 'gate_failed',
-              reason: 'The checks fail at merged-1, and again in a fresh checkout: test',
-              revision: 'merged-1'
-            }
+      conductorOn([green('h1')], {
+        fullAuto,
+        input: { merge: true },
+        answers: { 'released/ship': 'release' },
+        events: {
+          'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
+          'looked/approved': event('change_request.approval', {
+            changeRequestId: 'cr-1',
+            approved: true,
+            source: 'kitman'
+          })
+        },
+        children: {
+          'released/release': {
+            status: 'gate_failed',
+            reason: 'The checks fail at merged-1, and again in a fresh checkout: test',
+            revision: 'merged-1'
           }
-        })
-      )
+        }
+      })
 
-    const run = await gateFailed(true)
+    const run = await Effect.runPromise(gateFailed(true))
 
     expect(output(run.result)).toMatchObject({
       status: 'merged',
@@ -656,10 +665,9 @@ describe('conductor', () => {
     expect(run.steps.map(step => step.name)).not.toContain('released/release-failed')
 
     // Outside full auto it waits for a person, as before.
-    const attended = await gateFailed(false)
+    const attended = await Effect.runPromiseExit(timed(gateFailed(false), 2))
 
-    expect(Exit.isFailure(attended.result)).toBe(true)
-    expect(attended.steps.map(step => step.name).at(-1)).toBe('released/release-gate-failed')
+    expect(Exit.isFailure(attended)).toBe(true)
   })
 
   it.each([true, false])(
@@ -668,11 +676,34 @@ describe('conductor', () => {
       const reason =
         'The services the checks need did not start in 3 tries, so the code at merged-1 was not tested: docker is not running'
 
-      const run = await Effect.runPromise(
+      const run = await Effect.runPromiseExit(
+        timed(
+          conductorOn([green('h1')], {
+            fullAuto,
+            input: { merge: true },
+            answers: { 'released/ship': 'release' },
+            events: {
+              'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
+              'looked/approved': event('change_request.approval', {
+                changeRequestId: 'cr-1',
+                approved: true,
+                source: 'kitman'
+              })
+            },
+            children: { 'released/release': { status: 'services_not_started', reason, revision: 'merged-1' } }
+          }),
+          2
+        )
+      )
+
+      // Nobody answered it, full auto included.
+      expect(Exit.isFailure(run)).toBe(true)
+
+      const asked = await Effect.runPromise(
         conductorOn([green('h1')], {
           fullAuto,
           input: { merge: true },
-          answers: { 'released/ship': 'Release' },
+          answers: { 'released/ship': 'release', 'released/release-failed': 'taken_over' },
           events: {
             'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
             'looked/approved': event('change_request.approval', {
@@ -685,11 +716,9 @@ describe('conductor', () => {
         })
       )
 
-      // Nobody answered it, full auto included.
-      expect(Exit.isFailure(run.result)).toBe(true)
-      expect(run.steps.at(-1)?.name).toBe('released/release-failed')
-      expect(run.steps.map(step => step.name)).not.toContain('released/release-gate-failed')
-      expect(run.questions.find(question => question.step === 'released/release-failed')?.prompt).toBe(
+      expect(asked.steps.map(step => step.name)).toContain('released/release-failed')
+      expect(asked.steps.map(step => step.name)).not.toContain('released/release-gate-failed')
+      expect(asked.questions.find(question => question.step === 'released/release-failed')?.prompt).toBe(
         `Merged at merged-1, but its Release ended services_not_started: ${reason}`
       )
     }
@@ -748,7 +777,7 @@ describe('conductor', () => {
     const run = await Effect.runPromise(
       conductorOn([green('h1')], {
         input: { merge: true },
-        answers: { 'released/ship': 'Release' },
+        answers: { 'released/ship': 'release' },
         events: {
           'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
           'looked/approved': event('change_request.approval', {
@@ -807,11 +836,37 @@ describe('conductor', () => {
     expect(run.childLaunches).toEqual([
       { step: 'released/release', loop: 'release', input: { revision: 'merged-1', review: 'review-9' } }
     ])
-    // Full auto's merge and release record the Kitman review that approved the head, and the head each relied on.
+    // Full auto's merge and release record the Kitman review that approved the head, and the head each relied on, in blocks.
     expect(run.answers).toEqual([
-      { step: 'looked/merge', value: 'Merge', byAuto: true, evidence: { review: 'review-9', head: 'h1' } },
-      { step: 'released/ship', value: 'Release', byAuto: true, evidence: { review: 'review-9', head: 'merged-1' } }
+      { step: 'looked/merge', value: 'merge', byAuto: true },
+      { step: 'released/ship', value: 'release', byAuto: true }
     ])
+    expect(run.questions.find(q => q.step === 'looked/merge')?.decision?.blocks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'table',
+          rows: expect.arrayContaining([['Head', 'h1']])
+        }),
+        expect.objectContaining({
+          kind: 'table',
+          rows: expect.arrayContaining([
+            ['Approval', 'review-9'],
+            ['Head', 'h1']
+          ])
+        })
+      ])
+    )
+    expect(run.questions.find(q => q.step === 'released/ship')?.decision?.blocks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'table',
+          rows: expect.arrayContaining([
+            ['Revision', 'merged-1'],
+            ['Approval', 'review-9']
+          ])
+        })
+      ])
+    )
   })
 
   it('starts Release on the merge of a Task in no Project under a milestone trigger, keeping what was set', async () => {
@@ -1285,7 +1340,7 @@ describe('conductor', () => {
       // Its own Conductor stops once the backport is ready, so this Run does not wait on a person.
       [
         'a gated Team, once a person merged',
-        { answers: { 'looked/merge': 'Merge' }, context: { team: { id: 'team-1', key: 'KIT', delivery: 'gated' } } },
+        { answers: { 'looked/merge': 'merge' }, context: { team: { id: 'team-1', key: 'KIT', delivery: 'gated' } } },
         { hold: true }
       ]
     ] as const)
@@ -1472,7 +1527,7 @@ describe('conductor', () => {
 
     // Full auto does not answer it, so unanswered it falls back to Wait.
     expect(output(run.result)).toMatchObject({ status: 'ready' })
-    expect(run.steps.map(step => step.name)).toContain('looked/merge')
+    expect(run.questions.map(question => question.step)).toContain('looked/merge')
     expect(run.merges).toEqual([])
 
     const answered = await Effect.runPromise(
@@ -1480,7 +1535,7 @@ describe('conductor', () => {
         fullAuto: true,
         input: { notRun },
         events: landed,
-        answers: { 'looked/merge': 'Merge' },
+        answers: { 'looked/merge': 'merge' },
         children: { 'released/release': { status: 'deployed', reason: 'v1.4.0 deployed', tag: 'v1.4.0' } }
       })
     )
@@ -1619,7 +1674,7 @@ describe('conductor', () => {
         })
       ])
       // The head the catch-up pushed is asked about again, not merged by Conductor.
-      expect(names).toContain('looked#2/merge')
+      expect(run.questions.map(question => question.step)).toContain('looked#2/merge')
       expect(run.merges).toEqual([])
     })
 
@@ -1938,7 +1993,7 @@ describe('conductor', () => {
         status: 'ready',
         reason: expect.stringContaining('verify never ran some of its tests')
       })
-      expect(unattended.steps.map(step => step.name)).toContain('looked/merge')
+      expect(unattended.questions.map(question => question.step)).toContain('looked/merge')
       expect(unattended.approvals).toEqual([])
       expect(unattended.merges).toEqual([])
 
@@ -1946,7 +2001,7 @@ describe('conductor', () => {
         conductorOn([green(before)], {
           fullAuto: true,
           verifications: { 'looked/headReviewed/approved/verify': skippedNew(before) },
-          answers: { 'looked/merge': 'Merge' },
+          answers: { 'looked/merge': 'merge' },
           events: { 'looked/mergeable': landed['looked/mergeable'] },
           children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released }
         })
@@ -2004,12 +2059,13 @@ describe('conductor', () => {
       expect(output(cleared.result)).toMatchObject({ status: 'merged' })
       expect(cleared.merges).toEqual([{ changeRequestId: 'cr-1', head: before }])
       expect(cleared.answers).toContainEqual(
-        expect.objectContaining({ step: 'looked/merge', value: 'Merge', byAuto: true })
+        expect.objectContaining({ step: 'looked/merge', value: 'merge', byAuto: true })
       )
 
       const stillSkipped = await Effect.runPromise(
         conductorOn([green(before)], {
           fullAuto: true,
+          answers: { 'looked/merge': 'wait' },
           verifications: {
             'looked/headReviewed/approved/verify': checkAt({
               skippedSinceBaseline: ['db > my-teams > reads', 'db > runner-eligibility > claims'],
@@ -2027,15 +2083,29 @@ describe('conductor', () => {
       expect(stillSkipped.merges).toEqual([])
       expect(stillSkipped.answers.find(answer => answer.step === 'looked/merge')).toEqual({
         step: 'looked/merge',
-        value: 'Wait'
+        value: 'wait'
       })
-      expect(skippedQuestion?.prompt).toContain(
-        'test skipped 2 tests on the tree t that ran on the baseline, and the rerun still skipped them: db > my-teams > reads; db > runner-eligibility > claims'
+      expect(skippedQuestion?.decision?.auto).toBeUndefined()
+      expect(skippedQuestion?.decision?.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([
+              [
+                'Not verified',
+                expect.stringContaining(
+                  'test skipped 2 tests on the tree t that ran on the baseline, and the rerun still skipped them: db > my-teams > reads; db > runner-eligibility > claims'
+                )
+              ]
+            ])
+          })
+        ])
       )
 
       const rerunFailed = await Effect.runPromise(
         conductorOn([green(before)], {
           fullAuto: true,
+          answers: { 'looked/merge': 'wait' },
           verifications: {
             'looked/headReviewed/approved/verify': checkAt(
               {
@@ -2055,16 +2125,32 @@ describe('conductor', () => {
       expect(rerunFailed.merges).toEqual([])
       expect(rerunFailed.answers.find(answer => answer.step === 'looked/merge')).toEqual({
         step: 'looked/merge',
-        value: 'Wait'
+        value: 'wait'
       })
-      expect(failedQuestion?.prompt).toContain('rerunning tests that skipped on the first run failed')
-      expect(failedQuestion?.prompt).toContain(
-        'test skipped 2 tests on the tree t that ran on the baseline, and the rerun failed them: db > my-teams > reads; db > runner-eligibility > claims'
+      expect(failedQuestion?.decision?.recommendation).toMatchObject({
+        option: 'wait',
+        why: expect.stringContaining('The rerun failed tests')
+      })
+      expect(failedQuestion?.decision?.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([
+              [
+                'Not verified',
+                expect.stringContaining(
+                  'test skipped 2 tests on the tree t that ran on the baseline, and the rerun failed them: db > my-teams > reads; db > runner-eligibility > claims'
+                )
+              ]
+            ])
+          })
+        ])
       )
 
       const couldNotRerun = await Effect.runPromise(
         conductorOn([green(before)], {
           fullAuto: true,
+          answers: { 'looked/merge': 'wait' },
           verifications: {
             'looked/headReviewed/approved/verify': checkAt({
               skippedSinceBaseline: ['db > my-teams > reads'],
@@ -2079,14 +2165,26 @@ describe('conductor', () => {
       const couldNotRerunQuestion = couldNotRerun.questions.find(question => question.step === 'looked/merge')
 
       expect(output(couldNotRerun.result)).toMatchObject({ status: 'ready' })
-      expect(couldNotRerunQuestion?.prompt).toContain('verify never ran some of its tests')
-      expect(couldNotRerunQuestion?.prompt).toContain(
-        'test skipped 1 test on the tree t that ran on the baseline, and the rerun could not run it: db > my-teams > reads'
+      expect(couldNotRerunQuestion?.decision?.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([
+              [
+                'Not verified',
+                expect.stringContaining(
+                  'test skipped 1 test on the tree t that ran on the baseline, and the rerun could not run it: db > my-teams > reads'
+                )
+              ]
+            ])
+          })
+        ])
       )
 
       const partialMixed = await Effect.runPromise(
         conductorOn([green(before)], {
           fullAuto: true,
+          answers: { 'looked/merge': 'wait' },
           verifications: {
             'looked/headReviewed/approved/verify': checkAt(
               {
@@ -2108,8 +2206,20 @@ describe('conductor', () => {
       const partialMixedQuestion = partialMixed.questions.find(question => question.step === 'looked/merge')
 
       expect(output(partialMixed.result)).toMatchObject({ status: 'ready' })
-      expect(partialMixedQuestion?.prompt).toContain(
-        'test skipped tests on the tree t that ran on the baseline; the rerun still skipped 1 (db > a), failed 1 (db > b) and could not run 1 (db > c)'
+      expect(partialMixedQuestion?.decision?.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([
+              [
+                'Not verified',
+                expect.stringContaining(
+                  'test skipped tests on the tree t that ran on the baseline; the rerun still skipped 1 (db > a), failed 1 (db > b) and could not run 1 (db > c)'
+                )
+              ]
+            ])
+          })
+        ])
       )
     })
 
@@ -2276,12 +2386,34 @@ describe('conductor', () => {
       expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
       expect(run.approvals.map(approval => approval.review)).toEqual(['looked/headReviewed/approved/review'])
       expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: before }])
-      // Each of full auto's answers records the head it relied on, and the merge and release the approval its review made.
+      // Each of full auto's answers records the head it relied on in its body, and the merge and release the approval its review made.
       expect(run.answers).toEqual([
         { step: 'looked/headReviewed/approved/unapproved', value: 'review', byAuto: true },
-        { step: 'looked/merge', value: 'Merge', byAuto: true, evidence: { review: 'approval-1', head: before } },
-        { step: 'released/ship', value: 'Release', byAuto: true, evidence: { review: 'approval-1', head: 'merged-1' } }
+        { step: 'looked/merge', value: 'merge', byAuto: true },
+        { step: 'released/ship', value: 'release', byAuto: true }
       ])
+      expect(run.questions.find(q => q.step === 'looked/merge')?.decision?.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([
+              ['Approval', 'approval-1'],
+              ['Head', before]
+            ])
+          })
+        ])
+      )
+      expect(run.questions.find(q => q.step === 'released/ship')?.decision?.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([
+              ['Revision', 'merged-1'],
+              ['Approval', 'approval-1']
+            ])
+          })
+        ])
+      )
       expect(run.childLaunches[1]).toEqual({
         step: 'released/release',
         loop: 'release',
@@ -2378,9 +2510,8 @@ describe('conductor', () => {
       expect(run.steps.some(step => step.name.endsWith('/approved/unapproved'))).toBe(false)
       expect(run.answers).toContainEqual({
         step: 'looked/merge',
-        value: 'Merge',
-        byAuto: true,
-        evidence: { review: 'approval-1', head: before }
+        value: 'merge',
+        byAuto: true
       })
       expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: before }])
     })
@@ -2448,13 +2579,23 @@ describe('conductor', () => {
           input: { merge: true },
           fullAuto: true,
           events: { 'looked#2/mergeable': landed['looked/mergeable'] },
-          answers: { 'looked#2/merge': 'Wait' }
+          answers: { 'looked#2/merge': 'wait' }
         })
       )
 
       const asked = run.questions.find(question => question.step === 'looked#2/merge')
-      expect(asked?.prompt).toContain('reviewed with nothing blocking but not approved')
-      expect(asked?.prompt).toContain('e2e: not configured')
+      expect(asked?.decision?.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([['Verdict', 'Reviewed with nothing blocking, not approved']])
+          }),
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([['Not verified', expect.stringContaining('e2e: not configured')]])
+          })
+        ])
+      )
       expect(run.childLaunches.some(launch => launch.step.endsWith('/approved/review'))).toBe(false)
       expect(run.approvals).toEqual([])
       expect(run.merges).toEqual([])
@@ -2468,7 +2609,7 @@ describe('conductor', () => {
         conductorOn([unran, unran], {
           input: { merge: true },
           events: { 'looked#2/mergeable': landed['looked/mergeable'] },
-          answers: { 'looked#2/merge': 'Merge' }
+          answers: { 'looked#2/merge': 'merge' }
         })
       )
 
@@ -2677,7 +2818,7 @@ describe('conductor', () => {
               { ...green(before), readAt, approved: before }
             ],
             {
-              answers: { 'looked#2/merge': 'Merge', 'released/ship': 'Release' },
+              answers: { 'looked#2/merge': 'merge', 'released/ship': 'release' },
               events: {
                 'looked/mergeable': landed['looked/mergeable'],
                 'looked/approval': event('change_request.comment', { changeRequestId: 'cr-1', state: 'commented' }),
@@ -2917,7 +3058,7 @@ describe('conductor', () => {
 
     const run = await Effect.runPromise(
       conductorOn([failed], {
-        answers: { 'roundAllowed#2/rounds': 'One more round' },
+        answers: { 'roundAllowed#2/rounds': 'one_more_round' },
         outputs: {
           'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed here' },
           'ciFixed#2/ci-fix': { verdict: 'flaky', summary: 'Passed here again' }
@@ -3131,7 +3272,7 @@ describe('conductor', () => {
   it('leaves a job that fails again after its rerun and one more round to a person', async () => {
     const run = await Effect.runPromise(
       conductorOn([red('h1')], {
-        answers: { 'roundAllowed#2/rounds': 'One more round' },
+        answers: { 'roundAllowed#2/rounds': 'one_more_round' },
         outputs: {
           'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed locally' },
           'ciFixed#2/ci-fix': { verdict: 'flaky', summary: 'Passed locally again' }
@@ -3210,7 +3351,7 @@ describe('conductor', () => {
 
     const run = await Effect.runPromise(
       conductorOn([failed], {
-        answers: { 'roundAllowed#2/rounds': 'One more round' },
+        answers: { 'roundAllowed#2/rounds': 'one_more_round' },
         outputs: {
           'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' },
           'ciFixed#2/ci-fix': { verdict: 'fixed', summary: 'Tried again' }
@@ -3357,7 +3498,8 @@ describe('conductor', () => {
   it('asks a person, naming the reason, when it stops for good on the ChangeRequest of a Task no PM drives', async () => {
     const stopped = {
       input: { branch: 'main', taskId: 'task-1' },
-      attended: true
+      attended: true,
+      answers: { 'stopAsked/stopped': 'stop' }
     }
 
     const handedBack = await Effect.runPromise(
@@ -3415,10 +3557,13 @@ describe('conductor', () => {
       )
 
     it('waits for a person in a Run nobody attends, in full auto too, and ends as it stopped when they leave it', async () => {
-      const run = await stoppingOn({ fullAuto: true, answers: { 'stopAsked/stopped': 'Stop here' } })
+      const run = await stoppingOn({ fullAuto: true, answers: { 'stopAsked/stopped': 'stop' } })
 
       expect(run.questions).toEqual([
-        { step: 'stopAsked/stopped', prompt: expect.stringContaining('conflicts on a.ts, b.ts') }
+        expect.objectContaining({
+          step: 'stopAsked/stopped',
+          prompt: expect.stringContaining('conflicts on a.ts, b.ts')
+        })
       ])
       expect(output(run.result)).toMatchObject({
         status: 'handed_back',
@@ -3431,7 +3576,7 @@ describe('conductor', () => {
       const run = await stoppingOn(
         {
           input: { merge: true },
-          answers: { 'stopAsked/stopped': 'Try again' },
+          answers: { 'stopAsked/stopped': 'try_again' },
           events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt('h1') }
         },
         [conflicting, green('h1')]
@@ -3442,7 +3587,7 @@ describe('conductor', () => {
 
     it('asks again when it stops again', async () => {
       const run = await stoppingOn({
-        answers: { 'stopAsked/stopped': 'Try again', 'stopAsked#2/stopped': 'Stop here' },
+        answers: { 'stopAsked/stopped': 'try_again', 'stopAsked#2/stopped': 'stop' },
         outputs: { 'looked#2/caughtUp/level/sync': unsettled }
       })
 
@@ -3462,7 +3607,7 @@ describe('conductor', () => {
       })
 
       expect(output(run.result)).toMatchObject(ended)
-      expect(run.stopped.map(launch => launch.step)).toEqual(['stopAsked/stopped'])
+      expect(new Set(run.stopped.map(launch => launch.step))).toEqual(new Set(['stopAsked/stopped']))
       expect(run.questions).toHaveLength(1)
     })
 
@@ -3480,7 +3625,7 @@ describe('conductor', () => {
     it('asks a person when Kitman cannot tell whether a PM drives its Task', async () => {
       const run = await stoppingOn({
         hostSteps: { 'stopLeftToPerson/pm': scriptedFailure('Kitman could not be reached') },
-        answers: { 'stopAsked/stopped': 'Stop here' }
+        answers: { 'stopAsked/stopped': 'stop' }
       })
 
       expect(run.questions.map(question => question.step)).toEqual(['stopAsked/stopped'])
@@ -3491,13 +3636,16 @@ describe('conductor', () => {
         {
           fullAuto: true,
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } },
-          answers: { 'roundAllowed#2/rounds': 'Hand back to Build' }
+          answers: { 'roundAllowed#2/rounds': 'hand_back' }
         },
         [red('h1'), red('h2')]
       )
 
       expect(run.questions).toEqual([
-        { step: 'roundAllowed#2/rounds', prompt: expect.stringContaining('the failing pipeline at h2 still stands') }
+        expect.objectContaining({
+          step: 'roundAllowed#2/rounds',
+          prompt: expect.stringContaining('the failing pipeline at h2 still stands')
+        })
       ])
       expect(output(run.result)).toMatchObject({ status: 'handed_back', fixRounds: 1 })
     })
@@ -3519,7 +3667,7 @@ describe('conductor', () => {
         )
 
         expect(output(run.result)).toMatchObject({ ...ended, fixRounds: 1, passes: 2 })
-        expect(run.stopped.map(launch => launch.step)).toEqual(['roundAllowed#2/rounds'])
+        expect(new Set(run.stopped.map(launch => launch.step))).toEqual(new Set(['roundAllowed#2/rounds']))
         expect(run.questions).toHaveLength(1)
       })
 
@@ -3532,7 +3680,7 @@ describe('conductor', () => {
         })
 
         expect(output(run.result)).toMatchObject({ ...ended, passes: 1 })
-        expect(run.stopped.map(launch => launch.step)).toEqual(['looked#2/continue'])
+        expect(new Set(run.stopped.map(launch => launch.step))).toEqual(new Set(['looked#2/continue']))
         expect(run.questions).toHaveLength(1)
       })
     })
@@ -3542,7 +3690,7 @@ describe('conductor', () => {
         {
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } },
           first: { 'roundAllowed#2/answeredOrClosed': 'closed' },
-          answers: { 'stopAsked/stopped': 'Stop here' }
+          answers: { 'stopAsked/stopped': 'stop' }
         },
         [red('h1'), red('h2')]
       )
@@ -3556,7 +3704,7 @@ describe('conductor', () => {
         input: { maxCycles: 1 },
         outputs: { 'looked/caughtUp/level/sync': { status: 'up_to_date' } },
         first: { 'looked#2/answeredOrClosed': 'closed' },
-        answers: { 'stopAsked/stopped': 'Stop here' }
+        answers: { 'stopAsked/stopped': 'stop' }
       })
 
       expect(run.questions.map(question => question.step)).toEqual(['looked#2/continue', 'stopAsked/stopped'])
@@ -3574,9 +3722,9 @@ describe('conductor', () => {
             'ciFixed#3/ci-fix': fixed
           },
           answers: {
-            'roundAllowed#2/rounds': 'One more round',
-            'stopAsked/stopped': 'Try again',
-            'roundAllowed#4/rounds': 'Hand back to Build'
+            'roundAllowed#2/rounds': 'one_more_round',
+            'stopAsked/stopped': 'try_again',
+            'roundAllowed#4/rounds': 'hand_back'
           }
         },
         [red('h1'), red('h2'), red('h2'), red('h3')]
@@ -3594,11 +3742,14 @@ describe('conductor', () => {
       const run = await stoppingOn({
         input: { maxCycles: 1 },
         outputs: { 'looked/caughtUp/level/sync': { status: 'up_to_date' } },
-        answers: { 'looked#2/continue': 'Stop' }
+        answers: { 'looked#2/continue': 'stop' }
       })
 
       expect(run.questions).toEqual([
-        { step: 'looked#2/continue', prompt: expect.stringContaining('looked at this ChangeRequest 1 times') }
+        expect.objectContaining({
+          step: 'looked#2/continue',
+          prompt: expect.stringContaining('looked at this ChangeRequest 1 times')
+        })
       ])
       expect(output(run.result)).toMatchObject({ status: 'needs_you', passes: 1 })
     })
@@ -3630,7 +3781,9 @@ describe('conductor', () => {
   })
 
   it('asks before merging, and leaves it to a person by default', async () => {
-    const run = await Effect.runPromise(conductorOn([green('h1')], { events: landed }))
+    const run = await Effect.runPromise(
+      conductorOn([green('h1')], { events: landed, answers: { 'looked/merge': 'wait' } })
+    )
 
     expect(output(run.result)).toMatchObject({ status: 'ready' })
     expect(run.steps.map(step => step.name)).toContain('looked/merge')
@@ -3640,7 +3793,7 @@ describe('conductor', () => {
 
   it("merges on a person's answer and writes back merged", async () => {
     const run = await Effect.runPromise(
-      conductorOn([green('h1')], { events: landed, answers: { 'looked/merge': 'Merge' } })
+      conductorOn([green('h1')], { events: landed, answers: { 'looked/merge': 'merge' } })
     )
 
     expect(output(run.result)).toMatchObject({ status: 'merged' })
@@ -3660,7 +3813,7 @@ describe('conductor', () => {
             source: 'kitman'
           })
         },
-        answers: { 'looked/merge': 'Merge', 'looked#2/merge': 'Merge' },
+        answers: { 'looked/merge': 'merge', 'looked#2/merge': 'merge' },
         mergeResults: [
           { status: 'moved', head: 'h2' },
           { status: 'merged', revision: 'merged-2' }
@@ -4227,12 +4380,38 @@ describe('conductor', () => {
         'looked#2/caughtUp/level/sync',
         'looked#5/caughtUp/level/sync'
       ])
-      // Each merge and the Release name the approval that stood for the head they relied on: the carried one after a
+      // Each merge and the Release name the approval that stood for the head they relied on in their body: the carried one after a
       // catch-up.
-      expect(run.answers.filter(answer => answer.step.endsWith('/merge')).map(answer => answer.evidence)).toEqual([
-        { review: 'review-9', head: before },
-        { review: 'approval-1', head: after },
-        { review: 'approval-2', head: fixed }
+      expect(
+        run.questions.filter(question => question.step.endsWith('/merge')).map(question => question.decision?.blocks)
+      ).toEqual([
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([
+              ['Approval', 'review-9'],
+              ['Head', before]
+            ])
+          })
+        ]),
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([
+              ['Approval', 'approval-1'],
+              ['Head', after]
+            ])
+          })
+        ]),
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([
+              ['Approval', 'approval-2'],
+              ['Head', fixed]
+            ])
+          })
+        ])
       ])
       expect(run.childLaunches[0]).toMatchObject({
         input: { revision: 'merged-1', review: 'approval-2' }
@@ -4332,7 +4511,7 @@ describe('conductor', () => {
       const run = await Effect.runPromise(
         conductorOn([green(before), green(before), green(after)], {
           input: { branch: 'main' },
-          answers: { 'looked/merge': 'Merge', 'looked#3/merge': 'Merge' },
+          answers: { 'looked/merge': 'merge', 'looked#3/merge': 'merge' },
           mergeResults: [{ status: 'conflict' }, { status: 'merged', revision: 'merged-1' }],
           outputs: { 'looked#2/caughtUp/level/sync': caughtUp({}) },
           events: {
@@ -4799,9 +4978,11 @@ describe('conductor', () => {
 
     it('hands back by default in a gated Team too, and runs another round only when a person says so', async () => {
       const gated = await Effect.runPromise(
-        conductorOn([red(before), red(fixed)], {
-          outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } }
-        })
+        timed(
+          conductorOn([red(before), red(fixed)], {
+            outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } }
+          })
+        )
       )
 
       expect(output(gated.result)).toMatchObject({ status: 'handed_back' })
@@ -4809,7 +4990,7 @@ describe('conductor', () => {
       const another = await Effect.runPromise(
         conductorOn([red(before), red(fixed), green(after)], {
           input: { merge: true },
-          answers: { 'roundAllowed#2/rounds': 'One more round' },
+          answers: { 'roundAllowed#2/rounds': 'one_more_round' },
           outputs: {
             'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' },
             'ciFixed#2/ci-fix': { verdict: 'fixed', summary: 'Fixed' }
@@ -4834,7 +5015,7 @@ describe('conductor', () => {
         conductorOn([failed, failed, { ...green(fixed), source: 'reported', runnerChecks: ['platform-quality'] }], {
           fullAuto: true,
           input: { merge: true },
-          answers: { 'released/ship': 'Not now' },
+          answers: { 'released/ship': 'not_now' },
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Removed the unused imports' } },
           verifications: {
             'looked/failureRechecked/failing-again': failsAgainAt(before),
@@ -4898,7 +5079,7 @@ describe('conductor', () => {
         conductorOn([red(before), stale, stale, green(fixed)], {
           fullAuto: true,
           input: { merge: true },
-          answers: { 'released/ship': 'Not now' },
+          answers: { 'released/ship': 'not_now' },
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Removed the unused imports' } },
           events: {
             'looked#2/pushSeen/fix-pushed': event('change_request.pipeline', {
@@ -4928,7 +5109,7 @@ describe('conductor', () => {
         conductorOn([red(before), stale, stale, green(fixed)], {
           fullAuto: true,
           input: { merge: true },
-          answers: { 'released/ship': 'Not now' },
+          answers: { 'released/ship': 'not_now' },
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Removed the unused imports' } },
           events: {
             'looked#4/mergeable': landed['looked/mergeable'],
@@ -5059,7 +5240,7 @@ describe('conductor', () => {
         conductorOn([green(before), { ...green(before), readAt: read }, green(fixed)], {
           fullAuto: true,
           input: { merge: true },
-          answers: { 'released/ship': 'Not now' },
+          answers: { 'released/ship': 'not_now' },
           outputs: { 'headFixed/head-fix': { summary: 'Fixed it', changed: true } },
           events: {
             'looked/mergeable': landed['looked/mergeable'],
@@ -5934,13 +6115,15 @@ describe('conductor', () => {
       }
 
       const run = await Effect.runPromise(
-        conductorOn([redAt], {
-          input: { merge: true, branch: 'main', maxCycles: 2 },
-          verifications: {
-            'looked/targetChecked/target-check': atTarget('failed'),
-            'looked#2/targetChecked/target-check': atTarget('failed')
-          }
-        })
+        timed(
+          conductorOn([redAt], {
+            input: { merge: true, branch: 'main', maxCycles: 2 },
+            verifications: {
+              'looked/targetChecked/target-check': atTarget('failed'),
+              'looked#2/targetChecked/target-check': atTarget('failed')
+            }
+          })
+        )
       )
 
       const names = run.steps.map(step => step.name)
@@ -6027,10 +6210,12 @@ describe('conductor', () => {
 
     it("reads a target check that failed as a failure the target shares, whatever its tool's output says", async () => {
       const run = await Effect.runPromise(
-        conductorOn([redAtTarget], {
-          input: { merge: true, branch: 'main', maxCycles: 1 },
-          verifications: { 'looked/targetChecked/target-check': timedOutAtTarget }
-        })
+        timed(
+          conductorOn([redAtTarget], {
+            input: { merge: true, branch: 'main', maxCycles: 1 },
+            verifications: { 'looked/targetChecked/target-check': timedOutAtTarget }
+          })
+        )
       )
 
       expect(run.notes[0]).toMatch(
@@ -6115,14 +6300,16 @@ describe('conductor', () => {
 
       // The target moved on since it was checked, or a ci-fix called the failure pre-existing: its head passes now.
       const run = await Effect.runPromise(
-        conductorOn([redAtTarget], {
-          input: { merge: true, branch: 'main', maxCycles: 1 },
-          commits: { 'origin/main': targetHead },
-          verifications: {
-            'looked/targetChecked/target-check': atTarget('failed'),
-            [`${traced}/belowChecked/below`]: atTarget('passed')
-          }
-        })
+        timed(
+          conductorOn([redAtTarget], {
+            input: { merge: true, branch: 'main', maxCycles: 1 },
+            commits: { 'origin/main': targetHead },
+            verifications: {
+              'looked/targetChecked/target-check': atTarget('failed'),
+              [`${traced}/belowChecked/below`]: atTarget('passed')
+            }
+          })
+        )
       )
 
       expect(run.verifyLaunches.map(launch => [launch.step, launch.revision])).toContainEqual([
@@ -6142,18 +6329,20 @@ describe('conductor', () => {
       const traced = 'looked/waitedOut/redTargetRaised/redTargetTraced'
 
       const run = await Effect.runPromise(
-        conductorOn([redAtTarget], {
-          input: { merge: true, branch: 'main', maxCycles: 1 },
-          commits: { 'origin/main': targetHead },
-          followUpRefused: true,
-          verifications: {
-            'looked/targetChecked/target-check': atTarget('failed'),
-            [`${traced}/belowChecked/below`]: atTarget('failed'),
-            [`${traced}/belowChecked#2/below`]: atTarget('failed'),
-            [`${traced}/belowChecked#3/below`]: atTarget('failed'),
-            [`${traced}/belowChecked#4/below`]: atTarget('failed')
-          }
-        })
+        timed(
+          conductorOn([redAtTarget], {
+            input: { merge: true, branch: 'main', maxCycles: 1 },
+            commits: { 'origin/main': targetHead },
+            followUpRefused: true,
+            verifications: {
+              'looked/targetChecked/target-check': atTarget('failed'),
+              [`${traced}/belowChecked/below`]: atTarget('failed'),
+              [`${traced}/belowChecked#2/below`]: atTarget('failed'),
+              [`${traced}/belowChecked#3/below`]: atTarget('failed'),
+              [`${traced}/belowChecked#4/below`]: atTarget('failed')
+            }
+          })
+        )
       )
 
       expect(run.verifyLaunches.map(launch => launch.step)).toContain(`${traced}/belowChecked#4/below`)
@@ -6197,14 +6386,16 @@ describe('conductor', () => {
       const steer = event('run.steered', { steerId: 'steer-1' })
 
       const run = await Effect.runPromise(
-        conductorOn([redAtTarget], {
-          input: { merge: true, branch: 'main', maxCycles: 2 },
-          verifications: {
-            'looked/targetChecked/target-check': atTarget('failed'),
-            'looked#2/targetChecked/target-check': atTarget('failed')
-          },
-          events: { 'looked/waitedOut/targetReread/target-moved': steer }
-        })
+        timed(
+          conductorOn([redAtTarget], {
+            input: { merge: true, branch: 'main', maxCycles: 2 },
+            verifications: {
+              'looked/targetChecked/target-check': atTarget('failed'),
+              'looked#2/targetChecked/target-check': atTarget('failed')
+            },
+            events: { 'looked/waitedOut/targetReread/target-moved': steer }
+          })
+        )
       )
 
       const names = run.steps.map(step => step.name)
@@ -6272,7 +6463,7 @@ describe('conductor', () => {
     const ready = { ...mergeableAt(before), approved: before }
 
     const refusedThen = (
-      answer: 'Merge' | 'Wait',
+      answer: 'merge' | 'wait',
       script: Parameters<typeof conductorOn>[1] = {},
       pipelines: readonly PipelineStatus[] = [ready]
     ) =>
@@ -6289,24 +6480,30 @@ describe('conductor', () => {
       run.questions.filter(({ step }) => step.endsWith('/merge-grant-fallback'))
 
     it('passes the turn, then asks a person alone about the exact head, saying why', async () => {
-      const run = await refusedThen('Merge')
+      const run = await refusedThen('merge')
       const names = run.steps.map(({ name }) => name)
 
       expect(fallbacksOf(run)).toEqual([
-        {
+        expect.objectContaining({
           step: fallback,
           prompt: expect.stringContaining(why),
-          default: 'Wait',
-          humanOnly: true,
-          evidence: { head: before }
-        }
+          humanOnly: true
+        })
       ])
+      expect(fallbacksOf(run)[0]?.decision?.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([['Head', before]])
+          })
+        ])
+      )
       expect(names.indexOf('looked/mergedOnTurn/pass-turn')).toBeGreaterThan(-1)
       expect(names.indexOf('looked/mergedOnTurn/pass-turn')).toBeLessThan(names.indexOf(fallback))
     })
 
     it('merges the same head on a new turn once the person says Merge', async () => {
-      const run = await refusedThen('Merge')
+      const run = await refusedThen('merge')
 
       expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
       expect(run.merges.map(({ head }) => head)).toEqual([before, before])
@@ -6314,9 +6511,9 @@ describe('conductor', () => {
     })
 
     it('asks nothing more about that head, even where it asks before each merge', async () => {
-      const run = await refusedThen('Merge', {
+      const run = await refusedThen('merge', {
         input: { branch: 'main', releaseTrigger: 'manual' },
-        answers: { 'looked/merge': 'Merge', [fallback]: 'Merge' }
+        answers: { 'looked/merge': 'merge', [fallback]: 'merge' }
       })
 
       expect(output(run.result)).toMatchObject({ status: 'merged' })
@@ -6327,7 +6524,7 @@ describe('conductor', () => {
     })
 
     it('leaves it to a person on Wait, and merges nothing', async () => {
-      const run = await refusedThen('Wait')
+      const run = await refusedThen('wait')
 
       expect(output(run.result)).toMatchObject({ status: 'ready', reason: expect.stringContaining('delivery grant') })
       expect(run.merges).toHaveLength(1)
@@ -6335,7 +6532,7 @@ describe('conductor', () => {
     })
 
     it('stops for a person when the merge they agreed to is refused again', async () => {
-      const run = await refusedThen('Merge', { mergeResults: [ungranted] })
+      const run = await refusedThen('merge', { mergeResults: [ungranted] })
 
       expect(output(run.result)).toMatchObject({ status: 'needs_you', reason: expect.stringContaining(why) })
       expect(run.merges).toHaveLength(2)
@@ -6347,17 +6544,30 @@ describe('conductor', () => {
       const again = 'looked#2/mergedOnTurn/merge-grant-fallback'
 
       const run = await refusedThen(
-        'Merge',
-        { mergeResults: [ungranted, ungranted, merged], answers: { [fallback]: 'Merge', [again]: 'Merge' } },
+        'merge',
+        { mergeResults: [ungranted, ungranted, merged], answers: { [fallback]: 'merge', [again]: 'merge' } },
         [ready, { ...mergeableAt(after), approved: after }]
       )
 
       expect(output(run.result)).toMatchObject({ status: 'merged' })
-      expect(fallbacksOf(run).map(({ evidence }) => evidence)).toEqual([{ head: before }, { head: after }])
+      expect(fallbacksOf(run).map(({ decision }) => decision?.blocks)).toEqual([
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([['Head', before]])
+          })
+        ]),
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([['Head', after]])
+          })
+        ])
+      ])
     })
 
     it('fails, asking nobody, on a merge refused for anything else', async () => {
-      const run = await refusedThen('Merge', {
+      const run = await refusedThen('merge', {
         mergeResults: [new StepFailed({ step: 'merge', reason: 'The forge is down' })]
       })
 
@@ -6366,9 +6576,16 @@ describe('conductor', () => {
     })
 
     it.each([
-      { why: 'every test ran', notRun: [], evidence: { review: 'review-9', head: before } },
-      { why: 'verify never ran some', notRun: ['billing: skipped'], evidence: { head: before } }
-    ])('records the head on its merge Question when $why', async ({ notRun, evidence }) => {
+      {
+        why: 'every test ran',
+        notRun: [],
+        reviewRows: [
+          ['Approval', 'review-9'],
+          ['Head', before]
+        ]
+      },
+      { why: 'verify never ran some', notRun: ['billing: skipped'], reviewRows: [['Head', before]] }
+    ])('records the head on its merge Question when $why', async ({ notRun, reviewRows }) => {
       const run = await Effect.runPromise(
         conductorOn([mergeableAt(before)], {
           input: { branch: 'main', releaseTrigger: 'manual', notRun },
@@ -6378,11 +6595,18 @@ describe('conductor', () => {
               reviewId: 'review-9'
             })
           },
-          answers: { 'looked/merge': 'Wait' }
+          answers: { 'looked/merge': 'wait' }
         })
       )
 
-      expect(run.questions.find(({ step }) => step === 'looked/merge')?.evidence).toEqual(evidence)
+      expect(run.questions.find(({ step }) => step === 'looked/merge')?.decision?.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining(reviewRows)
+          })
+        ])
+      )
     })
   })
 
@@ -6508,7 +6732,11 @@ describe('conductor', () => {
       })
 
       const run = await Effect.runPromise(
-        site === 'looked#3/answered/comments' || site === 'looked#3/approval' ? timed(effect) : effect
+        site === 'looked#3/answered/comments' || site === 'looked#3/approval'
+          ? timed(effect)
+          : site === 'looked#3/waitedOut/target-moved'
+            ? timed(effect, 24)
+            : effect
       )
 
       const names = run.steps.map(step => step.name)
@@ -6527,8 +6755,10 @@ describe('conductor', () => {
     ) => {
       const held = new Set<string>()
 
+      const stepName = question.endsWith('/merge') ? question.replace(/\/merge$/, '/answeredOrClosed') : question
+
       for (const { name } of steps) {
-        if (name === question) return [...held]
+        if (name === stepName) return [...held]
 
         if (name.endsWith('/turn')) held.add(name)
 
@@ -6588,7 +6818,7 @@ describe('conductor', () => {
           conductorOn(pipelines, {
             input,
             mergeResults: mergesOnceLevel,
-            answers: { 'looked/merge': 'Merge' },
+            answers: { 'looked/merge': 'merge' },
             ...(fullAuto === undefined
               ? undefined
               : { fullAuto, context: { team: { id: 'team-1', key: 'KIT', delivery: 'auto' as const } } }),
@@ -6633,7 +6863,7 @@ describe('conductor', () => {
 
     it.each([
       ['in full auto', { fullAuto: true }],
-      ["in a gated Team on a person's say", { answers: { 'looked/merge': 'Merge' } }]
+      ["in a gated Team on a person's say", { answers: { 'looked/merge': 'merge' } }]
     ])(
       'waits, ready to merge, for a turn a person holds, claiming it for its ChangeRequest so it can be let through, %s',
       async (_, gate) => {
@@ -7154,12 +7384,18 @@ describe('conductor', () => {
         conductorOn([read], {
           input: { branch: 'main' },
           events: { 'looked/approved': kitmanApprovedAt('h1') },
-          answers: { 'looked/merge': 'Wait' }
+          answers: { 'looked/merge': 'wait' }
         })
       )
 
-      expect(run.questions.find(question => question.step === 'looked/merge')?.prompt).toBe(
-        'The ChangeRequest is approved, green and mergeable. DCO failed at h1, which main does not require. Merge now?'
+      expect(run.questions.find(question => question.step === 'looked/merge')?.prompt).toBe('Merge cr-1 into main?')
+      expect(run.questions.find(question => question.step === 'looked/merge')?.decision?.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'table',
+            rows: expect.arrayContaining([['Unrequired failures', 'DCO failed at h1, which main does not require']])
+          })
+        ])
       )
     })
 
@@ -7610,6 +7846,172 @@ describe('conductor', () => {
       )
 
       expect(run.merges).toEqual([])
+    })
+  })
+
+  describe('merge decision schema, Look pairs and withdrawal', () => {
+    const look = [
+      {
+        surface: 'web',
+        commit: 'h1',
+        outcome: 'looked' as const,
+        pairs: [
+          {
+            target: 'inbox-empty',
+            variant: 'desktop',
+            before: 'file-before-1',
+            after: 'file-after-1'
+          },
+          {
+            target: 'header',
+            variant: 'mobile',
+            after: 'file-after-2',
+            cause: 'expected_absent' as const
+          }
+        ],
+        findings: []
+      }
+    ]
+
+    const findings = [
+      {
+        id: 'look:inbox-empty',
+        severity: 'minor',
+        source: 'look' as const,
+        detail: 'Padding is tight on mobile',
+        settlement: 'filed in KIT-999'
+      },
+      {
+        id: 'src/a.ts:12',
+        severity: 'major',
+        source: 'review' as const,
+        detail: 'Missing null guard',
+        settlement: 'withdrawn'
+      }
+    ]
+
+    const jobs = [
+      { name: 'test', status: 'success' as const },
+      { name: 'lint', status: 'success' as const }
+    ]
+
+    it('asks "Merge !N into <branch>?" with checks, review verdict, Look before-after pairs and findings', async () => {
+      const run = await Effect.runPromise(
+        conductorOn([{ ...green('h1'), jobs, approved: 'h1' }], {
+          input: {
+            branch: 'main',
+            changeRequestNumber: '42',
+            builtHead: 'h1',
+            look,
+            findings
+          },
+          events: {
+            'looked/mergeable': landed['looked/mergeable'],
+            'looked/approved': event('change_request.approval', {
+              changeRequestId: 'cr-1',
+              approved: true,
+              source: 'kitman',
+              head: 'h1',
+              reviewId: 'review-42'
+            })
+          },
+          answers: { 'looked/merge': 'wait' }
+        })
+      )
+
+      const asked = run.questions.find(question => question.step === 'looked/merge')
+
+      expect(asked?.prompt).toBe('Merge !42 into main?')
+      expect(asked?.decision?.options).toEqual([
+        expect.objectContaining({ id: 'merge', action: 'Merge !42' }),
+        expect.objectContaining({ id: 'wait' })
+      ])
+      expect(asked?.decision?.recommendation).toMatchObject({ option: 'merge' })
+      expect(asked?.decision?.unanswered).toEqual({ waits: true })
+      expect(asked?.decision?.blocks).toEqual([
+        {
+          kind: 'table',
+          columns: ['Check', 'Result'],
+          rows: [
+            ['test', 'success'],
+            ['lint', 'success'],
+            ['Head', 'h1']
+          ]
+        },
+        {
+          kind: 'table',
+          columns: ['Field', 'Value'],
+          rows: [
+            ['Verdict', 'Approved'],
+            ['Approval', 'review-42'],
+            ['Head', 'h1'],
+            ['Target', 'main']
+          ]
+        },
+        {
+          kind: 'before-after',
+          pairs: [
+            { target: 'inbox-empty', variant: 'desktop', before: 'file-before-1', after: 'file-after-1' },
+            { target: 'header', variant: 'mobile', after: 'file-after-2', note: 'expected_absent' }
+          ]
+        },
+        {
+          kind: 'table',
+          columns: ['Finding', 'Source', 'Severity', 'Settlement'],
+          rows: [
+            ['look:inbox-empty: Padding is tight on mobile', 'look', 'minor', 'filed in KIT-999'],
+            ['src/a.ts:12: Missing null guard', 'review', 'major', 'withdrawn']
+          ]
+        }
+      ])
+    })
+
+    it('omits the before-after block and Build findings when the head moved past builtHead or no Look pairs exist', async () => {
+      const stale = await Effect.runPromise(
+        conductorOn([{ ...green('h2'), jobs, approved: 'h2' }], {
+          input: { branch: 'main', changeRequestNumber: '42', builtHead: 'h1', look, findings },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          answers: { 'looked/merge': 'wait' }
+        })
+      )
+
+      const staleBlocks = stale.questions.find(question => question.step === 'looked/merge')?.decision?.blocks ?? []
+
+      expect(staleBlocks.some(block => block.kind === 'before-after')).toBe(false)
+      expect(staleBlocks.some(block => block.kind === 'table' && block.columns[0] === 'Finding')).toBe(false)
+
+      const noLook = await Effect.runPromise(
+        conductorOn([{ ...green('h1'), jobs, approved: 'h1' }], {
+          input: { branch: 'main', changeRequestNumber: '42', builtHead: 'h1' },
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          answers: { 'looked/merge': 'wait' }
+        })
+      )
+
+      const noLookBlocks = noLook.questions.find(question => question.step === 'looked/merge')?.decision?.blocks ?? []
+
+      expect(noLookBlocks.some(block => block.kind === 'before-after')).toBe(false)
+    })
+
+    it.each([
+      [{ merged: true }, { status: 'merged', reason: 'Someone else merged the ChangeRequest' }],
+      [{ merged: false }, { status: 'needs_you', reason: 'The ChangeRequest was closed' }]
+    ])('withdraws the merge Question when the ChangeRequest closes with %o', async (closing, ended) => {
+      const run = await Effect.runPromise(
+        conductorOn([green('h1')], {
+          input: { branch: 'main', changeRequestNumber: '42' },
+          first: { 'looked/answeredOrClosed': 'closed' },
+          events: {
+            'looked/mergeable': landed['looked/mergeable'],
+            'looked/approved': kitmanApprovedAt('h1'),
+            'looked/closed': event('change_request.closed', { changeRequestId: 'cr-1', ...closing })
+          }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject(ended)
+      expect(new Set(run.stopped.map(launch => launch.step))).toEqual(new Set(['looked/merge']))
+      expect(run.questions.map(question => question.step)).toEqual(['looked/merge'])
     })
   })
 })

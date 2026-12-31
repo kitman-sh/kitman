@@ -1769,9 +1769,13 @@ describe("pm-mission and a work Run's Question", () => {
           ...withoutTask,
           question: {
             id: 'merge-1',
-            prompt: 'The ChangeRequest is approved, green and mergeable. Merge now?',
-            options: ['Merge', 'Wait'],
-            recommended: 'Merge',
+            prompt: 'Merge !879 into master?',
+            options: ['merge', 'wait'],
+            optionDetails: [
+              { id: 'merge', label: 'Merge', consequence: 'Merges the head whose pipeline passed.' },
+              { id: 'wait', label: 'Wait', consequence: 'Leaves the merge to a person.' }
+            ],
+            recommended: 'merge',
             recommendationReason: 'It is approved, green and mergeable, which is everything a merge waits for.'
           },
           run: { id: 'conductor-1', loop: 'conductor', steps: [{ name: 'looked/merge', status: 'running' }] },
@@ -1830,9 +1834,13 @@ describe("pm-mission and a work Run's Question", () => {
       ...withoutTask,
       question: {
         id: 'merge-1',
-        prompt: 'The ChangeRequest is approved, green and mergeable. Merge now?',
-        options: ['Merge', 'Wait'],
-        recommended: 'Merge'
+        prompt: 'Merge !879 into master?',
+        options: ['merge', 'wait'],
+        optionDetails: [
+          { id: 'merge', label: 'Merge', consequence: 'Merges the head whose pipeline passed.' },
+          { id: 'wait', label: 'Wait', consequence: 'Leaves the merge to a person.' }
+        ],
+        recommended: 'merge'
       },
       run: { id: 'conductor-1', loop: 'conductor', steps: [{ name: 'looked/merge', status: 'running' }] },
       ...(changeRequest === undefined ? undefined : { changeRequest }),
@@ -1851,7 +1859,7 @@ describe("pm-mission and a work Run's Question", () => {
         completed()
       ],
       hostSteps: { 'grounds:merge-1': mergeGround, 'settings:merge-1': settled },
-      outputs: { 'answer:merge-1': answered('Merge', 'A person already chose to land these through Conductors.') }
+      outputs: { 'answer:merge-1': answered('merge', 'A person already chose to land these through Conductors.') }
     })
 
   const intoMaster = {
@@ -1901,7 +1909,7 @@ describe("pm-mission and a work Run's Question", () => {
 
   const unrun = (ground: PmQuestionGrounds): PmQuestionGrounds => ({
     ...ground,
-    question: { ...ground.question, recommended: 'Wait' }
+    question: { ...ground.question, recommended: 'wait' }
   })
 
   const outsideIntegration = { ...intoIntegration, targetBranch: 'release/1' }

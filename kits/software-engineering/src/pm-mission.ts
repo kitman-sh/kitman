@@ -775,8 +775,8 @@ const mergeQuestionName = /(^|\/)merge$/
 export const mergeReservedBecause = ({ question, changeRequest, mission, deliveryGrant }: PmQuestionGrounds) => {
   if (changeRequest === undefined) return 'Kitman could not say which branch it merges into'
 
-  // Conductor recommends `Wait` only on a head with tests verify never ran.
-  if (question.recommended !== 'Merge')
+  // Conductor recommends `wait` only on a head with tests verify never ran.
+  if (question.recommended !== 'merge')
     return 'its Run does not recommend it, as when verify never ran some of its tests'
 
   if (deliveryGrant !== undefined) return undefined
