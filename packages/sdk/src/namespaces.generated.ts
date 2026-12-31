@@ -26,6 +26,10 @@ export interface KitmanSdkNamespaces {
       readonly get: ClientMethod<'getTranscriptRetention'>
       readonly set: ClientMethod<'setTranscriptRetention'>
     }
+    readonly embedder: {
+      readonly get: ClientMethod<'getWorkspaceEmbedder'>
+      readonly set: ClientMethod<'setWorkspaceEmbedder'>
+    }
     readonly modelRouting: ClientMethod<'getWorkspaceModelRouting'>
     readonly setup: ClientMethod<'getWorkspaceSetup'>
     readonly storage: ClientMethod<'getWorkspaceStorage'>

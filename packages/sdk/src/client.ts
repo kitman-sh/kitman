@@ -418,6 +418,8 @@ import type {
   WorkspaceUpdate,
   WorkspaceAgentFeedback,
   WorkspaceAgentFeedbackSet,
+  WorkspaceEmbedder,
+  WorkspaceEmbedderSet,
   WorkspaceList,
   FeedbackBugSend,
   FeedbackPreview,
@@ -654,6 +656,14 @@ export class KitmanClient {
 
   setAgentFeedback(workspaceId: string, input: WorkspaceAgentFeedbackSet): Promise<WorkspaceAgentFeedback> {
     return this.run(this.effectClient.setAgentFeedback(workspaceId, input))
+  }
+
+  getWorkspaceEmbedder(workspaceId: string): Promise<WorkspaceEmbedder> {
+    return this.run(this.effectClient.getWorkspaceEmbedder(workspaceId))
+  }
+
+  setWorkspaceEmbedder(workspaceId: string, input: WorkspaceEmbedderSet): Promise<WorkspaceEmbedder> {
+    return this.run(this.effectClient.setWorkspaceEmbedder(workspaceId, input))
   }
 
   previewFeedback(workspaceId: string, input: FeedbackPreviewRequest): Promise<FeedbackPreview> {

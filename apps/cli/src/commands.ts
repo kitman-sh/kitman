@@ -36,6 +36,7 @@ import type {
   Runner,
   RunnerEmbedderReport,
   RunnerReplicaEmbedders,
+  WorkspaceEmbedder,
   RunnerRole,
   RunnerOwnership,
   RunnerRescope,
@@ -663,6 +664,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'workspace') return yield* workspaceCommand(args)
 
     if (command === 'routing') return yield* routingCommand(rest)
+
+    if (command === 'embedder') return yield* embedderCommand(args)
 
     if (command === 'feedback') return yield* feedbackCommand(args)
 
@@ -1693,6 +1696,125 @@ function routingCommand(args: readonly string[]) {
     if (json) return yield* printJson(routing)
 
     return yield* Console.log(formatWorkspaceModelRouting(routing))
+  })
+}
+
+const embedderSpaceKeyPattern = /^[a-f0-9]{64}$/u
+
+function formatEmbedderRoute(route: { readonly kind: string; readonly host: string }) {
+  return route.kind === 'runner_host' ? `runner_host:${route.host}` : `network:${route.host}`
+}
+
+function formatWorkspaceEmbedder(result: WorkspaceEmbedder): string {
+  const lines: string[] = []
+
+  if (result.selected === null) {
+    lines.push('Selected: none')
+  } else {
+    const { selected } = result
+
+    const availability =
+      selected.onlineRunnerCount === 0
+        ? 'no Runner online'
+        : `${selected.onlineRunnerCount} Runner${selected.onlineRunnerCount === 1 ? '' : 's'} online`
+
+    lines.push(
+      `Selected: ${selected.model} (${selected.revision}, ${selected.dimensions} dimensions) [${selected.state}] · ${availability}`
+    )
+    lines.push(`  spaceKey: ${selected.spaceKey}`)
+  }
+
+  lines.push('')
+
+  if (result.spaces.length === 0) {
+    lines.push('Catalogue: no Embedder spaces reported by attached Runners.')
+
+    return lines.join('\n')
+  }
+
+  lines.push('Catalogue:')
+
+  for (const space of result.spaces) {
+    const availability =
+      space.onlineRunnerCount === 0
+        ? 'no Runner online'
+        : `${space.onlineRunnerCount} of ${space.runnerCount} Runner${space.runnerCount === 1 ? '' : 's'} online`
+
+    const routes = space.routes.map(formatEmbedderRoute).join(', ')
+    const marker = result.selected?.spaceKey === space.spaceKey ? '* ' : '  '
+
+    lines.push(
+      `${marker}${space.model} (${space.revision}, ${space.dimensions} dimensions) · ${availability}${routes ? ` · routes: ${routes}` : ''}`
+    )
+    lines.push(`    spaceKey: ${space.spaceKey}`)
+
+    for (const runner of space.runners) {
+      const runnerRoutes = runner.routes.map(formatEmbedderRoute).join(', ')
+      lines.push(
+        `    - ${runner.runnerName} (${runner.online ? 'online' : 'offline'})${runnerRoutes ? ` · ${runnerRoutes}` : ''}`
+      )
+    }
+  }
+
+  return lines.join('\n')
+}
+
+const embedderOptions = new Set(['--workspace', '--api-url', '--json'])
+
+function embedderCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+
+    if (command.action !== 'show' && command.action !== 'set')
+      return yield* new CliError({
+        message: 'Usage: kitman embedder show | set <space-key>|none [--workspace <id>] [--json]'
+      })
+
+    const options = args.slice(2).filter(arg => arg.startsWith('-'))
+    const unsupported = options.find(option => !embedderOptions.has(option))
+    const repeated = options.find((option, index) => options.indexOf(option) !== index)
+
+    if (unsupported !== undefined)
+      return yield* new CliError({ message: `kitman embedder ${command.action} does not take ${unsupported}` })
+
+    if (repeated !== undefined)
+      return yield* new CliError({ message: `kitman embedder ${command.action} takes ${repeated} once` })
+
+    const { workspace, apiUrl: apiUrlFlag, json } = command.flags
+
+    if (workspace?.startsWith('-')) return yield* new CliError({ message: '--workspace requires a value' })
+
+    if (apiUrlFlag?.startsWith('-')) return yield* new CliError({ message: '--api-url requires a value' })
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    if (command.action === 'show' && command.args.length > 0)
+      return yield* new CliError({ message: 'Usage: kitman embedder show [--workspace <id>] [--json]' })
+
+    const target = command.action === 'set' ? command.args[0] : undefined
+
+    if (command.action === 'set' && (command.args.length !== 1 || target === undefined))
+      return yield* new CliError({ message: 'Usage: kitman embedder set <space-key>|none [--workspace <id>] [--json]' })
+
+    if (target !== undefined && target !== 'none' && !embedderSpaceKeyPattern.test(target))
+      return yield* new CliError({
+        message: `Expected a 64-character hex Embedder space key or "none", not ${target}`
+      })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    const result =
+      command.action === 'show'
+        ? yield* client.getWorkspaceEmbedder(workspaceId)
+        : yield* client.setWorkspaceEmbedder(workspaceId, { spaceKey: target === 'none' ? null : (target ?? null) })
+
+    if (json) return yield* printJson(result)
+
+    return yield* Console.log(formatWorkspaceEmbedder(result))
   })
 }
 

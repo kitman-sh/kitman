@@ -307,6 +307,23 @@ const operationSpecs: readonly OperationSpec[] = [
       'Turn `agentFeedbackBugs` `on` or `off`; only an owner or admin acting as a person, never an agent. Agents never send ideas.'
   },
   {
+    name: 'getWorkspaceEmbedder',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'embedder', 'get'],
+    tags: ['workspaces'],
+    summary:
+      "The Workspace's selected Runner-reported Embedder space (null for none) and the catalogue of reported spaces with reporting Runners, online counts, and routes."
+  },
+  {
+    name: 'setWorkspaceEmbedder',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['workspaces', 'embedder', 'set'],
+    tags: ['workspaces'],
+    idempotent: true,
+    summary:
+      'Select a Runner-reported Embedder space key from the Workspace catalogue, or null for none. Only Workspace owners and admins may change it; members read it.'
+  },
+  {
     name: 'previewFeedback',
     parameters: ['workspaceId', 'input'],
     namespacePath: ['feedback', 'preview'],

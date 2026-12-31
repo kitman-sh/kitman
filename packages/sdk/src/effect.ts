@@ -364,6 +364,8 @@ import type {
   WorkspaceUpdate,
   WorkspaceAgentFeedback,
   WorkspaceAgentFeedbackSet,
+  WorkspaceEmbedder,
+  WorkspaceEmbedderSet,
   WorkspaceList,
   FeedbackBugSend,
   FeedbackPreview,
@@ -1068,6 +1070,23 @@ export class KitmanEffectClient {
     input: WorkspaceAgentFeedbackSet
   ): Effect.Effect<WorkspaceAgentFeedback, KitmanClientError> {
     return this.request('setAgentFeedback', `/workspaces/${segment(workspaceId)}/feedback/agents`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getWorkspaceEmbedder(workspaceId: string): Effect.Effect<WorkspaceEmbedder, KitmanClientError> {
+    return this.request('getWorkspaceEmbedder', `/workspaces/${segment(workspaceId)}/embedder`, {
+      headers: this.headers()
+    })
+  }
+
+  setWorkspaceEmbedder(
+    workspaceId: string,
+    input: WorkspaceEmbedderSet
+  ): Effect.Effect<WorkspaceEmbedder, KitmanClientError> {
+    return this.request('setWorkspaceEmbedder', `/workspaces/${segment(workspaceId)}/embedder`, {
       method: 'PUT',
       headers: this.headers(true),
       body: JSON.stringify(input)
