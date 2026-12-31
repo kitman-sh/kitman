@@ -28,7 +28,9 @@ export * from './run.store'
 
 export * from './run.service'
 
-export { heldTasks } from './held-tasks'
+export { heldTasks, readQuestion } from './held-tasks'
+
+export { questionFromRow } from './run.service'
 
 export * from './run-failure'
 

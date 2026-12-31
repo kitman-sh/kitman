@@ -2497,6 +2497,35 @@ const operationSpecs: readonly OperationSpec[] = [
       'Everything waiting on you across your Teams, oldest first: ChangeRequests a Run waits on a person to approve, plans to review, open Run Questions and, for owners and admins, proposed Memory. Each item names its Task, Run, when it was asked and who asked.'
   },
   {
+    name: 'getDecisionInboxNeedsYou',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['decisionInbox', 'needsYou'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Open Questions whose PM turn ended (or that had no PM), Proposals and Mission drafts waiting on you, ranked by held Tasks descending then askedAt ascending, with header metrics.'
+  },
+  {
+    name: 'getDecisionInboxDecision',
+    parameters: ['workspaceId', 'ref', 'id', ['options', false]],
+    namespacePath: ['decisionInbox', 'decision'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'One decision in full by DecisionRef (question or proposal): its schema, acceptsDrafts, askerWriting, first page of conversation, hand-on reasons, viewer-only pending answer, and held Tasks with projected status.'
+  },
+  {
+    name: 'getDecisionInboxCount',
+    parameters: ['workspaceId'],
+    namespacePath: ['decisionInbox', 'count'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'Exact Needs you count for the viewer (for rail badge and desktop app).'
+  },
+  {
     name: 'markInboxRead',
     parameters: ['workspaceId', 'input'],
     namespacePath: ['inbox', 'read'],

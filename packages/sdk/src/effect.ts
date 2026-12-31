@@ -264,6 +264,10 @@ import type {
   RunList,
   MyTeams,
   ReviewQueue,
+  DecisionInboxCount,
+  DecisionInboxDecision,
+  DecisionInboxNeedsYou,
+  DecisionRef,
   LatestLoopRuns,
   LatestTaskRuns,
   TaskLoopAssignment,
@@ -4013,6 +4017,39 @@ export class KitmanEffectClient {
     })
   }
 
+  /** Open Questions whose PM turn ended (or that had no PM), Proposals and Mission drafts waiting on you. */
+  getDecisionInboxNeedsYou(
+    workspaceId: string,
+    options: DecisionInboxNeedsYouOptions = {}
+  ): Effect.Effect<DecisionInboxNeedsYou, KitmanClientError> {
+    return this.request(
+      'getDecisionInboxNeedsYou',
+      `/workspaces/${segment(workspaceId)}/decision-inbox/needs-you${decisionInboxNeedsYouQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Reads one decision in full by DecisionRef with viewer-only pending answer and projected held Tasks. */
+  getDecisionInboxDecision(
+    workspaceId: string,
+    ref: DecisionRef['ref'],
+    id: string,
+    options: DecisionInboxDecisionOptions = {}
+  ): Effect.Effect<DecisionInboxDecision, KitmanClientError> {
+    return this.request(
+      'getDecisionInboxDecision',
+      `/workspaces/${segment(workspaceId)}/decision-inbox/decisions/${segment(ref)}/${segment(id)}${decisionInboxDecisionQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Exact Needs you count for the viewer. */
+  getDecisionInboxCount(workspaceId: string): Effect.Effect<DecisionInboxCount, KitmanClientError> {
+    return this.request('getDecisionInboxCount', `/workspaces/${segment(workspaceId)}/decision-inbox/count`, {
+      headers: this.headers()
+    })
+  }
+
   markInboxRead(workspaceId: string, input: InboxSubjects): Effect.Effect<InboxCounts, KitmanClientError> {
     return this.request('markInboxRead', `/workspaces/${segment(workspaceId)}/inbox/read`, {
       method: 'POST',
@@ -5486,6 +5523,10 @@ export type RunWaitOptions = { readonly until?: RunWaitUntil; readonly timeoutSe
 
 export type InboxListOptions = { readonly filter?: InboxFilter }
 
+export type DecisionInboxNeedsYouOptions = { readonly limit?: number; readonly cursor?: string }
+
+export type DecisionInboxDecisionOptions = { readonly messagesLimit?: number }
+
 export type LoopScopeOptions = { readonly teamId?: string }
 
 /** Where a Loop's offered Schedule turns on or off: a team-repository Schedule names its Team and RepoBinding. */
@@ -5570,6 +5611,23 @@ function latestLoopRunsQuery({ loops, teamId }: LatestLoopRunsOptions): string {
 
 function inboxQuery(options: InboxListOptions): string {
   return options.filter === undefined ? '' : `?${new URLSearchParams({ filter: options.filter }).toString()}`
+}
+
+function decisionInboxNeedsYouQuery(options: DecisionInboxNeedsYouOptions): string {
+  const params = new URLSearchParams()
+
+  if (options.limit !== undefined) params.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) params.set('cursor', options.cursor)
+  const query = params.toString()
+
+  return query === '' ? '' : `?${query}`
+}
+
+function decisionInboxDecisionQuery(options: DecisionInboxDecisionOptions): string {
+  return options.messagesLimit === undefined
+    ? ''
+    : `?${new URLSearchParams({ messagesLimit: String(options.messagesLimit) }).toString()}`
 }
 
 function replacementQuery(input: WorkflowStateReplacement): string {

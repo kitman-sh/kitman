@@ -192,6 +192,8 @@ export * from './step-question'
 
 export * from './decision-ref'
 
+export * from './decision-inbox'
+
 export * from './question-thread'
 
 export * from './run-file'

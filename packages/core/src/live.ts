@@ -187,6 +187,7 @@ export const LivePayloadKinds = [
   'task_settings',
   'decision_asker_writing',
   'decision_message',
+  'decision_inbox',
   'pairing',
   'change_request'
 ] as const
@@ -466,6 +467,13 @@ const DecisionMessageLiveEventPayload = Schema.Struct({
   messageId: Id
 })
 
+/** A person's Needs you queue or count changed; details are read from `decisionInbox`. */
+const DecisionInboxLiveEventPayload = Schema.Struct({
+  kind: Schema.Literal('decision_inbox'),
+  ...LivePayloadBase,
+  count: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
+})
+
 /** A joining machine reported how far it is; the report stays in the Pairing Code's status. */
 const PairingLiveEventPayload = Schema.Struct({ kind: Schema.Literal('pairing'), ...LivePayloadBase, pairingId: Id })
 
@@ -501,6 +509,7 @@ export const LiveEventPayload = Schema.Union([
   TaskSettingsLiveEventPayload,
   DecisionAskerWritingLiveEventPayload,
   DecisionMessageLiveEventPayload,
+  DecisionInboxLiveEventPayload,
   PairingLiveEventPayload,
   ChangeRequestLiveEventPayload
 ])
@@ -610,6 +619,7 @@ export const LiveEventTypes = {
   TaskSettingsChanged: 'dev.kitman.task_settings.changed.v1',
   DecisionAskerWriting: 'dev.kitman.decision.asker_writing.v1',
   DecisionMessageCreated: 'dev.kitman.decision.message.created.v1',
+  DecisionInboxChanged: 'dev.kitman.decision_inbox.changed.v1',
   PairingReported: 'dev.kitman.pairing.reported.v1'
 } as const
 
@@ -750,6 +760,7 @@ export const LiveWebEvent = Schema.Union([
   liveWebEvent(LiveEventTypes.TaskSettingsChanged, TaskSettingsLiveEventPayload),
   liveWebEvent(LiveEventTypes.DecisionAskerWriting, DecisionAskerWritingLiveEventPayload),
   liveWebEvent(LiveEventTypes.DecisionMessageCreated, DecisionMessageLiveEventPayload),
+  liveWebEvent(LiveEventTypes.DecisionInboxChanged, DecisionInboxLiveEventPayload),
   liveWebEvent(LiveEventTypes.PairingReported, PairingLiveEventPayload),
   ...changeRequestWebEventTypes.map(type => liveWebEvent(type, ChangeRequestLiveEventPayload))
 ])

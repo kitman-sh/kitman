@@ -304,6 +304,11 @@ export interface KitmanSdkNamespaces {
     readonly unsnooze: ClientMethod<'unsnoozeInbox'>
     readonly unsubscribe: ClientMethod<'unsubscribeFromTasks'>
   }
+  readonly decisionInbox: {
+    readonly needsYou: ClientMethod<'getDecisionInboxNeedsYou'>
+    readonly decision: ClientMethod<'getDecisionInboxDecision'>
+    readonly count: ClientMethod<'getDecisionInboxCount'>
+  }
   readonly runs: {
     readonly get: ClientMethod<'getRun'>
     readonly listStepAttempts: ClientMethod<'listStepAttempts'>

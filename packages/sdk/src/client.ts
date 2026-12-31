@@ -56,6 +56,8 @@ import {
   type CheckTestFailuresOptions,
   type MarketplaceListOptions,
   type InboxListOptions,
+  type DecisionInboxNeedsYouOptions,
+  type DecisionInboxDecisionOptions,
   type LoopScopeOptions,
   type SetLoopScheduleInput,
   type SetScheduleVersionEnabledInput,
@@ -336,6 +338,10 @@ import type {
   RunList,
   MyTeams,
   ReviewQueue,
+  DecisionInboxCount,
+  DecisionInboxDecision,
+  DecisionInboxNeedsYou,
+  DecisionRef,
   LatestLoopRuns,
   LatestTaskRuns,
   TaskLoopAssignment,
@@ -2125,6 +2131,26 @@ export class KitmanClient {
 
   showReviewQueue(workspaceId: string): Promise<ReviewQueue> {
     return this.run(this.effectClient.showReviewQueue(workspaceId))
+  }
+
+  getDecisionInboxNeedsYou(
+    workspaceId: string,
+    options: DecisionInboxNeedsYouOptions = {}
+  ): Promise<DecisionInboxNeedsYou> {
+    return this.run(this.effectClient.getDecisionInboxNeedsYou(workspaceId, options))
+  }
+
+  getDecisionInboxDecision(
+    workspaceId: string,
+    ref: DecisionRef['ref'],
+    id: string,
+    options: DecisionInboxDecisionOptions = {}
+  ): Promise<DecisionInboxDecision> {
+    return this.run(this.effectClient.getDecisionInboxDecision(workspaceId, ref, id, options))
+  }
+
+  getDecisionInboxCount(workspaceId: string): Promise<DecisionInboxCount> {
+    return this.run(this.effectClient.getDecisionInboxCount(workspaceId))
   }
 
   markInboxRead(workspaceId: string, input: InboxSubjects): Promise<InboxCounts> {
