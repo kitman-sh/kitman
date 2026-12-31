@@ -1,14 +1,21 @@
 <script setup lang="ts">
-import { injectRegistry, useAtomValue } from '@effect/atom-vue'
+import { injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
 import type { TableColumn } from '@nuxt/ui'
 import type {
+  EmbedderFailedSource,
   EmbedderKindEnumerationState,
   EmbedderSourceStatusCount,
   WorkspaceEmbedderInstanceStatus,
   WorkspaceEmbedderUsageRow
 } from '@kitman/core'
-import { readValue, readView } from '~/utils/kitman-atoms'
-import { workspaceEmbedderStatusAtom, workspaceEmbedderUsageAtom } from '~/utils/workspace-embedder'
+import * as Exit from 'effect/Exit'
+import { failureMessage, readValue, readView } from '~/utils/kitman-atoms'
+import {
+  retryWorkspaceEmbedderAtom,
+  workspaceEmbedderFailedAtom,
+  workspaceEmbedderStatusAtom,
+  workspaceEmbedderUsageAtom
+} from '~/utils/workspace-embedder'
 
 const props = defineProps<{ workspaceId: string }>()
 
@@ -18,19 +25,70 @@ const since = ref('')
 
 const statusAtom = useAtomValue(() => workspaceEmbedderStatusAtom(props.workspaceId))
 
+const failedAtom = useAtomValue(() => workspaceEmbedderFailedAtom(props.workspaceId))
+
 const usageAtom = useAtomValue(() => workspaceEmbedderUsageAtom(props.workspaceId, since.value))
 
+const retryEmbedder = useAtomSet(() => retryWorkspaceEmbedderAtom, { mode: 'promiseExit' })
+
 const statusView = computed(() => readView(statusAtom.value))
+
+const failedView = computed(() => readView(failedAtom.value))
 
 const usageView = computed(() => readView(usageAtom.value))
 
 const statusData = computed(() => readValue(statusView.value))
 
+const failedData = computed(() => readValue(failedView.value))
+
 const usageData = computed(() => readValue(usageView.value))
+
+const retryingKey = ref<string | null>(null)
+
+const retryNotice = ref<string | null>(null)
+
+const retryError = ref<string | null>(null)
 
 const reloadStatus = () => registry.refresh(workspaceEmbedderStatusAtom(props.workspaceId))
 
+const reloadFailed = () => registry.refresh(workspaceEmbedderFailedAtom(props.workspaceId))
+
 const reloadUsage = () => registry.refresh(workspaceEmbedderUsageAtom(props.workspaceId, since.value))
+
+const formatRetrySummary = (result: { readonly requeued: number; readonly removed: number; readonly skipped: number }) => {
+  const parts = [`Re-queued ${formatCount(result.requeued)}`, `removed ${formatCount(result.removed)}`]
+
+  if (result.skipped > 0) parts.push(`skipped ${formatCount(result.skipped)}`)
+
+  return `${parts.join(', ')}.`
+}
+
+const runRetry = async (source?: Pick<EmbedderFailedSource, 'sourceType' | 'sourceId'>) => {
+  const key = source === undefined ? '__all__' : `${source.sourceType}:${source.sourceId}`
+
+  retryingKey.value = key
+  retryNotice.value = null
+  retryError.value = null
+
+  try {
+    const exit = await retryEmbedder({
+      workspaceId: props.workspaceId,
+      request: source === undefined ? {} : { source: { sourceType: source.sourceType, sourceId: source.sourceId } }
+    })
+
+    if (Exit.isFailure(exit)) {
+      retryError.value = failureMessage(exit.cause)
+
+      return
+    }
+
+    retryNotice.value = formatRetrySummary(exit.value)
+    reloadFailed()
+    reloadStatus()
+  } finally {
+    retryingKey.value = null
+  }
+}
 
 const instances = computed<WorkspaceEmbedderInstanceStatus[]>(() => {
   const data = statusData.value
@@ -186,6 +244,110 @@ const runnerBadgeLabel = (online: boolean, count: number) =>
         </div>
       </div>
     </template>
+
+    <div class="space-y-3 pt-2" aria-labelledby="embedding-failed-heading">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 id="embedding-failed-heading" class="text-sm font-medium text-highlighted">Failed sources</h3>
+          <p class="text-xs text-muted">
+            Lists only failed sources you may read. Retrying removes sources that are no longer eligible and re-queues
+            the rest.
+          </p>
+        </div>
+        <UButton
+          v-if="failedData?.canRetryAll"
+          color="neutral"
+          variant="outline"
+          size="xs"
+          icon="i-lucide-rotate-cw"
+          label="Retry all failed"
+          :loading="retryingKey === '__all__'"
+          :disabled="retryingKey !== null"
+          @click="runRetry()"
+        />
+      </div>
+
+      <UAlert
+        v-if="retryNotice !== null"
+        color="success"
+        variant="soft"
+        icon="i-lucide-circle-check"
+        :title="retryNotice"
+        role="status"
+      />
+      <UAlert
+        v-if="retryError !== null"
+        color="error"
+        variant="soft"
+        icon="i-lucide-circle-alert"
+        title="Retry failed"
+        :description="retryError"
+        role="alert"
+      />
+
+      <p v-if="failedView.state === 'loading'" class="text-sm text-muted" role="status">
+        Reading failed sources…
+      </p>
+      <UAlert
+        v-else-if="failedView.state === 'failed' || failedView.state === 'stale'"
+        :color="failedView.state === 'failed' ? 'error' : 'warning'"
+        variant="soft"
+        icon="i-lucide-circle-alert"
+        :title="
+          failedView.state === 'failed'
+            ? 'Failed sources could not be read'
+            : 'Failed sources could not be read again'
+        "
+        :description="failedView.message"
+        :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reloadFailed }]"
+        role="alert"
+      />
+
+      <template v-if="failedData !== undefined">
+        <p v-if="failedData.byKind.length === 0" class="text-sm text-muted">
+          No readable failed embedding sources.
+        </p>
+        <div
+          v-for="group in failedData.byKind"
+          :key="group.kind"
+          class="rounded-md border border-default p-3 space-y-2 text-sm"
+        >
+          <h4 class="font-medium text-highlighted">
+            {{ group.kind }} ({{ formatCount(group.sources.length) }})
+          </h4>
+          <ul class="divide-y divide-default">
+            <li
+              v-for="source in group.sources"
+              :key="`${source.embedderId}:${source.sourceType}:${source.sourceId}`"
+              class="flex flex-wrap items-start justify-between gap-3 py-2 first:pt-0 last:pb-0"
+            >
+              <div class="min-w-0 space-y-0.5">
+                <div class="flex flex-wrap items-center gap-2">
+                  <NuxtLink :to="source.link" class="font-medium text-highlighted hover:underline">
+                    {{ source.title }}
+                  </NuxtLink>
+                  <UBadge color="neutral" variant="subtle" size="xs" :label="source.embedderState" />
+                  <span class="text-xs text-muted">{{ source.sourceType }}:{{ source.sourceId }}</span>
+                </div>
+                <p class="text-xs text-error">
+                  {{ source.error ?? 'Unknown error' }}
+                </p>
+              </div>
+              <UButton
+                color="neutral"
+                variant="outline"
+                size="xs"
+                icon="i-lucide-rotate-cw"
+                label="Retry"
+                :loading="retryingKey === `${source.sourceType}:${source.sourceId}`"
+                :disabled="retryingKey !== null"
+                @click="runRetry(source)"
+              />
+            </li>
+          </ul>
+        </div>
+      </template>
+    </div>
 
     <div class="space-y-3 pt-2">
       <div class="flex flex-wrap items-end justify-between gap-3">

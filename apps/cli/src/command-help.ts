@@ -234,6 +234,8 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
       '  kitman embedder set <space-key>|none [--json]   (select a catalogued Embedder space or none; only Workspace owners and admins change it)',
       '  kitman embedder status [--json]   (authorized source counts per status and kind, enumeration progress, and online Runner status for active and backfilling Embedders)',
       '  kitman embedder usage [--since <YYYY-MM-DD>] [--json]   (daily embedding tokens, requests, and unreported requests by purpose; cost is unknown)',
+      '  kitman embedder failed [--json]   (failed embedding sources you may read, grouped by kind with their errors)',
+      '  kitman embedder retry [<kind>:<id>] [--json]   (re-queue eligible failed sources or remove ineligible ones; omit <kind>:<id> for all Workspace failed sources, owner/admin only)',
       '  kitman team list',
       '  kitman team use <team> [--local]'
     ]
@@ -582,6 +584,8 @@ const examples: readonly string[] = [
   'kitman embedder set none',
   'kitman embedder status',
   'kitman embedder usage --since 2026-12-01',
+  'kitman embedder failed',
+  'kitman embedder retry task:01a24bdb-0dcb-7686-9a3a-1326da9e0995',
   'kitman mcp',
   'kitman mcp setup --name codex',
   'kitman sync --harness codex',

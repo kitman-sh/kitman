@@ -42,6 +42,8 @@ import type {
   WorkspaceEmbedder,
   WorkspaceEmbedderInstanceStatus,
   WorkspaceEmbedderStatus,
+  WorkspaceEmbedderFailed,
+  WorkspaceEmbedderRetryResult,
   WorkspaceEmbedderUsage,
   ModelProfile,
   ModelProfileDeleted,
@@ -2042,6 +2044,50 @@ function formatWorkspaceEmbedderUsage(usage: WorkspaceEmbedderUsage): string {
   return lines.join('\n')
 }
 
+function formatWorkspaceEmbedderFailed(failed: WorkspaceEmbedderFailed): string {
+  if (failed.byKind.length === 0) return 'No failed embedding sources.'
+
+  const lines: string[] = []
+
+  for (const group of failed.byKind) {
+    lines.push(`${group.kind} (${group.sources.length}):`)
+
+    for (const source of group.sources) {
+      const errorText = source.error === null ? 'unknown error' : source.error
+      lines.push(
+        `  ${source.sourceType}:${source.sourceId}  [${source.embedderState}]  gen=${source.generation}  ${source.title}  — ${errorText}`
+      )
+    }
+  }
+
+  lines.push(`Total: ${failed.total}`)
+
+  return lines.join('\n')
+}
+
+function formatWorkspaceEmbedderRetryResult(result: WorkspaceEmbedderRetryResult): string {
+  const parts = [`Re-queued: ${result.requeued}`, `Removed: ${result.removed}`]
+
+  if (result.skipped > 0) parts.push(`Skipped: ${result.skipped}`)
+
+  return parts.join('  ')
+}
+
+function parseEmbedderSourceTarget(
+  value: string
+): { readonly sourceType: string; readonly sourceId: string } | undefined {
+  const separator = value.indexOf(':')
+
+  if (separator <= 0 || separator === value.length - 1) return undefined
+
+  const sourceType = value.slice(0, separator).trim()
+  const sourceId = value.slice(separator + 1).trim()
+
+  if (sourceType.length === 0 || sourceId.length === 0) return undefined
+
+  return { sourceType, sourceId }
+}
+
 function formatTeamEmbedder(teamKey: string, result: TeamEmbedder): string {
   const lines: string[] = []
   const state = result.optedOut ? 'off (opted out)' : 'on'
@@ -2290,11 +2336,13 @@ function embedderCommand(args: readonly string[]) {
       command.action !== 'show' &&
       command.action !== 'set' &&
       command.action !== 'status' &&
-      command.action !== 'usage'
+      command.action !== 'usage' &&
+      command.action !== 'failed' &&
+      command.action !== 'retry'
     )
       return yield* new CliError({
         message:
-          'Usage: kitman embedder show | set <space-key>|none | status | usage [--since <YYYY-MM-DD>] [--workspace <id>] [--json]'
+          'Usage: kitman embedder show | set <space-key>|none | status | usage [--since <YYYY-MM-DD>] | failed | retry [<kind>:<id>] [--workspace <id>] [--json]'
       })
 
     const allowedOptions = command.action === 'usage' ? embedderUsageOptions : embedderOptions
@@ -2331,6 +2379,20 @@ function embedderCommand(args: readonly string[]) {
         message: 'Usage: kitman embedder usage [--since <YYYY-MM-DD>] [--workspace <id>] [--json]'
       })
 
+    if (command.action === 'failed' && command.args.length > 0)
+      return yield* new CliError({ message: 'Usage: kitman embedder failed [--workspace <id>] [--json]' })
+
+    if (command.action === 'retry' && command.args.length > 1)
+      return yield* new CliError({ message: 'Usage: kitman embedder retry [<kind>:<id>] [--workspace <id>] [--json]' })
+
+    const retryTargetArg = command.action === 'retry' ? command.args[0] : undefined
+    const retryTarget = retryTargetArg === undefined ? undefined : parseEmbedderSourceTarget(retryTargetArg)
+
+    if (retryTargetArg !== undefined && retryTarget === undefined)
+      return yield* new CliError({
+        message: `Expected <kind>:<id>, not ${retryTargetArg}`
+      })
+
     const target = command.action === 'set' ? command.args[0] : undefined
 
     if (command.action === 'set' && (command.args.length !== 1 || target === undefined))
@@ -2360,6 +2422,25 @@ function embedderCommand(args: readonly string[]) {
       if (json) return yield* printJson(usage)
 
       return yield* Console.log(formatWorkspaceEmbedderUsage(usage))
+    }
+
+    if (command.action === 'failed') {
+      const failed = yield* client.getWorkspaceEmbedderFailed(workspaceId)
+
+      if (json) return yield* printJson(failed)
+
+      return yield* Console.log(formatWorkspaceEmbedderFailed(failed))
+    }
+
+    if (command.action === 'retry') {
+      const retried = yield* client.retryWorkspaceEmbedder(
+        workspaceId,
+        retryTarget === undefined ? {} : { source: retryTarget }
+      )
+
+      if (json) return yield* printJson(retried)
+
+      return yield* Console.log(formatWorkspaceEmbedderRetryResult(retried))
     }
 
     const result =

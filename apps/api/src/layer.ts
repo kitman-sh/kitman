@@ -28,6 +28,7 @@ import {
   QueryEmbedding,
   QueryEmbeddingLive,
   QueryEmbeddingWaitersLive,
+  SimilarKindRegistry,
   SimilarService,
   makeDecisionSimilarHandler,
   makeMemorySimilarHandler,
@@ -180,6 +181,22 @@ const ApiEmbeddingSourceRegistryLive = EmbeddingSourceRegistryLive([
   reviewFindingEmbeddingSource
 ])
 
+const ApiSimilarKindRegistryLive = Layer.effect(
+  SimilarKindRegistry,
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const tasks = yield* TaskRepository
+
+    return makeSimilarKindRegistry([
+      makeTaskSimilarHandler({ db, tasks }),
+      makeMemorySimilarHandler({ db }),
+      makeDecisionSimilarHandler({ db }),
+      makeRunOutputSimilarHandler({ db }),
+      makeReviewFindingSimilarHandler({ db })
+    ])
+  })
+).pipe(Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive)))
+
 const WorkspaceServiceAppLive = WorkspaceServiceLive.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -188,7 +205,8 @@ const WorkspaceServiceAppLive = WorkspaceServiceLive.pipe(
       TasksAppLive,
       KitStoreAppLive,
       WorkspaceAccessAppLive,
-      ApiEmbeddingSourceRegistryLive
+      ApiEmbeddingSourceRegistryLive,
+      ApiSimilarKindRegistryLive
     )
   ),
   Layer.provide(AppConfigLive)
@@ -450,20 +468,14 @@ const SimilarServiceAppLive = Layer.effect(
   Effect.gen(function* () {
     const config = yield* AppConfig
     const db = yield* KitmanDb
-    const tasks = yield* TaskRepository
+    const registry = yield* SimilarKindRegistry
     const embeddingStore = yield* EmbeddingStore
     const queryEmbedding = yield* QueryEmbedding
     const cursorSecret = hmacSha256(Redacted.value(config.betterAuthSecret), 'kitman:similar-cursor:v1', 'base64url')
 
     return makeSimilarService({
       db,
-      registry: makeSimilarKindRegistry([
-        makeTaskSimilarHandler({ db, tasks }),
-        makeMemorySimilarHandler({ db }),
-        makeDecisionSimilarHandler({ db }),
-        makeRunOutputSimilarHandler({ db }),
-        makeReviewFindingSimilarHandler({ db })
-      ]),
+      registry,
       embeddingStore,
       queryEmbedding,
       cursorSecret
@@ -471,7 +483,13 @@ const SimilarServiceAppLive = Layer.effect(
   })
 ).pipe(
   Layer.provide(
-    Layer.mergeAll(AppConfigLive, ApplicationDbLive, TasksAppLive, EmbeddingStoreAppLive, QueryEmbeddingAppLive)
+    Layer.mergeAll(
+      AppConfigLive,
+      ApplicationDbLive,
+      ApiSimilarKindRegistryLive,
+      EmbeddingStoreAppLive,
+      QueryEmbeddingAppLive
+    )
   )
 )
 

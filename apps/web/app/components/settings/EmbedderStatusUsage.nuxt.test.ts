@@ -1,6 +1,7 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
-import type { WorkspaceEmbedderStatus, WorkspaceEmbedderUsage } from '@kitman/core'
+import type { WorkspaceEmbedderFailed, WorkspaceEmbedderStatus, WorkspaceEmbedderUsage } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test } from 'vitest'
@@ -58,15 +59,54 @@ const usageFixture: WorkspaceEmbedderUsage = {
   totals: { requests: 18, inputTokens: 2320, unreportedRequests: 3, cost: 'unknown' }
 }
 
-const mountSection = async (status: WorkspaceEmbedderStatus, usage: WorkspaceEmbedderUsage) => {
-  const requests: string[] = []
+const failedFixture: WorkspaceEmbedderFailed = {
+  canRetryAll: true,
+  total: 1,
+  byKind: [
+    {
+      kind: 'task',
+      sources: [
+        {
+          embedderId: 'emb-active',
+          embedderState: 'active',
+          sourceType: 'task',
+          sourceId: 'task-1',
+          title: 'Failed task title',
+          link: '/work/tasks/KIT-1',
+          error: 'rate limited',
+          generation: '2',
+          enqueuedAt: '2026-12-30T10:00:00.000Z'
+        }
+      ]
+    }
+  ]
+}
 
-  const fetchFake = async (input: RequestInfo | URL) => {
+const mountSection = async (
+  status: WorkspaceEmbedderStatus,
+  usage: WorkspaceEmbedderUsage,
+  failed: WorkspaceEmbedderFailed = failedFixture
+) => {
+  const requests: string[] = []
+  const retryBodies: string[] = []
+
+  const fetchFake = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input)
     requests.push(`${url.pathname}${url.search}`)
 
     if (url.pathname.endsWith('/embedder/status')) {
       return new Response(encodeJsonStringSync(status))
+    }
+
+    if (url.pathname.endsWith('/embedder/failed')) {
+      return new Response(encodeJsonStringSync(failed))
+    }
+
+    if (url.pathname.endsWith('/embedder/retry')) {
+      const body = RuntimeType.isString(init?.body) ? init.body : input instanceof Request ? await input.text() : ''
+      retryBodies.push(body)
+
+      return new Response(encodeJsonStringSync({ requeued: 1, removed: 0, skipped: 0 }))
     }
 
     if (url.pathname.endsWith('/embedder/usage')) {
@@ -102,7 +142,7 @@ const mountSection = async (status: WorkspaceEmbedderStatus, usage: WorkspaceEmb
 
   await flushPromises()
 
-  return { wrapper, requests }
+  return { wrapper, requests, retryBodies }
 }
 
 describe('Settings › Embedding status & usage', () => {
@@ -144,12 +184,44 @@ describe('Settings › Embedding status & usage', () => {
         runnerOnline: false,
         runnerStatus: 'no_runner_online'
       },
-      { since: null, rows: [], totals: { requests: 0, inputTokens: 0, unreportedRequests: 0, cost: 'unknown' } }
+      { since: null, rows: [], totals: { requests: 0, inputTokens: 0, unreportedRequests: 0, cost: 'unknown' } },
+      { canRetryAll: false, byKind: [], total: 0 }
     )
 
     expect(wrapper.text()).toContain('no Runner online')
     expect(wrapper.text()).toContain('No active or backfilling Embedder is configured for this Workspace.')
+    expect(wrapper.text()).toContain('No readable failed embedding sources.')
+    expect(wrapper.text()).not.toContain('Retry all failed')
     expect(wrapper.text()).toContain('No embedding usage recorded for this range.')
     expect(wrapper.text()).toContain('unknown')
+  })
+
+  test('lists failed sources grouped by kind and retries one or all', async () => {
+    const { wrapper, requests, retryBodies } = await mountSection(statusFixture, usageFixture, failedFixture)
+
+    expect(requests).toContain('/v1/workspaces/ws-1/embedder/failed')
+    expect(wrapper.text()).toContain('Failed task title')
+    expect(wrapper.text()).toContain('task:task-1')
+    expect(wrapper.text()).toContain('rate limited')
+
+    const retryAllButton = wrapper.findAll('button').find(button => button.text().includes('Retry all failed'))
+    expect(retryAllButton).toBeDefined()
+    await retryAllButton?.trigger('click')
+    await flushPromises()
+
+    const retryOneButton = wrapper.findAll('button').find(button => button.text().trim() === 'Retry')
+    expect(retryOneButton).toBeDefined()
+    await retryOneButton?.trigger('click')
+    await flushPromises()
+
+    expect(retryBodies).toEqual(['{}', '{"source":{"sourceType":"task","sourceId":"task-1"}}'])
+    expect(wrapper.text()).toContain('Re-queued 1, removed 0.')
+  })
+
+  test('hides Retry all failed for non-admin members while keeping single Retry', async () => {
+    const { wrapper } = await mountSection(statusFixture, usageFixture, { ...failedFixture, canRetryAll: false })
+
+    expect(wrapper.text()).not.toContain('Retry all failed')
+    expect(wrapper.findAll('button').some(button => button.text().trim() === 'Retry')).toBe(true)
   })
 })

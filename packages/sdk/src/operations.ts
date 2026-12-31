@@ -347,6 +347,25 @@ const operationSpecs: readonly OperationSpec[] = [
       'Daily embedding token, request, and unreported request counts per purpose for the Workspace (optionally filtered by `options.since` as YYYY-MM-DD). Cost is always `unknown`.'
   },
   {
+    name: 'getWorkspaceEmbedderFailed',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'embedder', 'failed'],
+    tags: ['workspaces'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      "Failed embedding sources readable by the caller, grouped by source kind with each source's error. Each source is re-read through its kind's `similar()` reader."
+  },
+  {
+    name: 'retryWorkspaceEmbedder',
+    parameters: ['workspaceId', ['input', false]],
+    namespacePath: ['workspaces', 'embedder', 'retry'],
+    tags: ['workspaces'],
+    idempotent: true,
+    summary:
+      'Retry failed embedding sources: omit `input.source` to retry every failed source in the Workspace (owner/admin only), or pass `input.source` to retry one readable source. Ineligible sources are removed; eligible ones become pending with a new generation.'
+  },
+  {
     name: 'setWorkspaceEmbedder',
     parameters: ['workspaceId', 'input'],
     namespacePath: ['workspaces', 'embedder', 'set'],

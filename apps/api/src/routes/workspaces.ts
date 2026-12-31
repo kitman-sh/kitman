@@ -11,6 +11,9 @@ import {
   WorkspaceDelete,
   WorkspaceDeleteResult,
   WorkspaceEmbedder,
+  WorkspaceEmbedderFailed,
+  WorkspaceEmbedderRetryInput,
+  WorkspaceEmbedderRetryResult,
   WorkspaceEmbedderSet,
   WorkspaceEmbedderStatus,
   WorkspaceEmbedderUsage,
@@ -508,6 +511,51 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       query: standard(WorkspaceEmbedderUsageQuery),
       response: { 200: standardResponse(WorkspaceEmbedderUsage) }
+    }
+  )
+  .get(
+    '/:workspaceId/embedder/failed',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.embedderFailed === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder failed sources are unavailable' })
+
+          return yield* service.embedderFailed(actor, params.workspaceId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceEmbedderFailed) }
+    }
+  )
+  .post(
+    '/:workspaceId/embedder/retry',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.retryEmbedder === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder retry is unavailable' })
+
+          return yield* service.retryEmbedder(actor, params.workspaceId, body)
+        })
+      )
+    },
+    {
+      body: standard(WorkspaceEmbedderRetryInput),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceEmbedderRetryResult) }
     }
   )
   .put(
