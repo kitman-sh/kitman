@@ -830,18 +830,29 @@ contract('EmbeddingStore and EmbedderIndex on real Postgres', () => {
                 { embedderId: emb3Id, dimensions: 3, slicerVersion: 's1' },
                 [{ sliceKind: 'body', sliceId: 's0', contentHash: 'hm', embedding: [1, 0, 0] }]
               )
-              yield* db.insert(embeddingSources).values({
-                workspaceId,
-                embedderId: emb3Id,
-                sourceType,
-                sourceId,
-                parentType: sourceType,
-                parentId: sourceId,
-                ownerTeamId,
-                status: 'active',
-                generation: 1n,
-                enqueuedAt: now
-              })
+              yield* db
+                .insert(embeddingSources)
+                .values({
+                  workspaceId,
+                  embedderId: emb3Id,
+                  sourceType,
+                  sourceId,
+                  parentType: sourceType,
+                  parentId: sourceId,
+                  ownerTeamId,
+                  status: 'active',
+                  generation: 1n,
+                  enqueuedAt: now
+                })
+                .onConflictDoUpdate({
+                  target: [embeddingSources.embedderId, embeddingSources.sourceType, embeddingSources.sourceId],
+                  set: {
+                    parentType: sourceType,
+                    parentId: sourceId,
+                    ownerTeamId,
+                    status: 'active'
+                  }
+                })
             })
 
           const ownersOf = (sourceType: string, sourceId: string) =>
@@ -863,6 +874,7 @@ contract('EmbeddingStore and EmbedderIndex on real Postgres', () => {
                 .where(
                   and(
                     eq(embeddingSources.workspaceId, workspaceId),
+                    eq(embeddingSources.embedderId, emb3Id),
                     eq(embeddingSources.sourceType, sourceType),
                     eq(embeddingSources.sourceId, sourceId)
                   )

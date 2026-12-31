@@ -80,22 +80,12 @@ export const enqueueEmbeddingSourceIn = (db: EmbeddingDb, input: EnqueueEmbeddin
   })
 
 /**
- * Updates `owner_team_id` for a source in both `context_embeddings` and `embedding_sources`.
+ * Updates `owner_team_id` for a source in both `embedding_sources` and `context_embeddings`.
+ * Updates `embedding_sources` first to match the lock order used by claim/complete/delete paths.
  * Call inside the same transaction as the source's own owner update.
  */
 export const retargetEmbeddingSourceIn = (db: EmbeddingDb, source: EmbeddingSourceRef, ownerTeamId: string | null) =>
   Effect.gen(function* () {
-    yield* db
-      .update(contextEmbeddings)
-      .set({ ownerTeamId })
-      .where(
-        and(
-          eq(contextEmbeddings.workspaceId, source.workspaceId),
-          eq(contextEmbeddings.sourceType, source.sourceType),
-          eq(contextEmbeddings.sourceId, source.sourceId)
-        )
-      )
-
     yield* db
       .update(embeddingSources)
       .set({ ownerTeamId })
@@ -104,6 +94,17 @@ export const retargetEmbeddingSourceIn = (db: EmbeddingDb, source: EmbeddingSour
           eq(embeddingSources.workspaceId, source.workspaceId),
           eq(embeddingSources.sourceType, source.sourceType),
           eq(embeddingSources.sourceId, source.sourceId)
+        )
+      )
+
+    yield* db
+      .update(contextEmbeddings)
+      .set({ ownerTeamId })
+      .where(
+        and(
+          eq(contextEmbeddings.workspaceId, source.workspaceId),
+          eq(contextEmbeddings.sourceType, source.sourceType),
+          eq(contextEmbeddings.sourceId, source.sourceId)
         )
       )
   })

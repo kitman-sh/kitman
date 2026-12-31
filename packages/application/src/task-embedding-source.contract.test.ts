@@ -506,6 +506,58 @@ contract('Task embedding enqueue, slicing, content hash, and settlement on real 
       })
     ))
 
+  it('does not skip a pending source with a matching content_hash when it has no vectors', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const taskCommands = yield* TaskCommands
+        const ws = yield* makeWorkspace('pending-matching-hash')
+        const embedderId = requireDefined(ws.activeEmbedderId, 'activeEmbedderId')
+
+        const created = yield* taskCommands.create({
+          workspaceId: ws.workspaceId,
+          teamId: ws.teamA,
+          title: 'Pending with stale hash',
+          description: 'Needs vectors.',
+          acceptanceCriteria: ['Still claimed'],
+          origin: { kind: 'manual' },
+          actor: ws.actor
+        })
+
+        const read = yield* db.transaction(tx => taskEmbeddingSource.read(tx, created.id))
+
+        expect(read.status).toBe('found')
+
+        const matchingHash = read.status === 'found' ? (read.contentHash ?? null) : null
+
+        yield* db
+          .update(embeddingSources)
+          .set({ status: 'pending', contentHash: matchingHash })
+          .where(and(eq(embeddingSources.embedderId, embedderId), eq(embeddingSources.sourceId, created.id)))
+
+        const claim = yield* db.transaction(tx =>
+          claimEmbeddingIn(
+            tx,
+            {
+              runnerId: ws.runnerId,
+              runnerReplicaId: ws.replicaId,
+              workspaceId: ws.workspaceId,
+              teamIds: [ws.teamA],
+              wholeWorkspace: false,
+              spaceKeys: [space3],
+              maxInputs: 20
+            },
+            registry
+          )
+        )
+
+        const unit = requireDefined(claim.workUnit, 'claim.workUnit')
+
+        expect(unit.sources?.[0]?.sourceId).toBe(created.id)
+        expect(unit.sources?.[0]?.sourceType).toBe('task')
+      })
+    ))
+
   it('keeps Task queued with newer generation when edited while leased, and next claim embeds edited text', () =>
     run(
       Effect.gen(function* () {

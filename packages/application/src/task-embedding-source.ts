@@ -26,16 +26,20 @@ export interface TaskSliceResult {
 
 const headingPattern = /^#{1,6}[ \t]+\S/
 
-const fencePattern = /^[ \t]{0,3}(`{3,}|~{3,})/
+const fencePattern = /^[ \t]{0,3}(`{3,}(?=[^`]*$)|~{3,})/
 
 const sliceContentHash = (slicerVersion: string, text: string): string =>
   digestSha256(JSON.stringify([slicerVersion, text]), 'hex')
 
-/** Computes the source-level content hash from the slicer version and ordered slice texts. */
+/** Computes the source-level content hash from the slicer version and ordered slice metadata and texts. */
 export const computeTaskContentHash = (
   slicerVersion: string,
-  slices: readonly Pick<EmbeddingSliceText, 'text'>[]
-): string => digestSha256(JSON.stringify([slicerVersion, ...slices.map(slice => slice.text)]), 'hex')
+  slices: readonly Pick<EmbeddingSliceText, 'sliceKind' | 'sliceId' | 'text'>[]
+): string =>
+  digestSha256(
+    JSON.stringify([slicerVersion, ...slices.map(slice => [slice.sliceKind, slice.sliceId, slice.text])]),
+    'hex'
+  )
 
 /** Splits Markdown text into heading sections if any heading exists outside code fences, else paragraphs. */
 const splitDescriptionSections = (rawDescription: string): readonly string[] => {
@@ -133,12 +137,14 @@ export const sliceTaskContent = (input: TaskSliceInput, slicerVersion: string = 
   const promise = input.promise?.trim() ?? ''
   const titleText = promise.length > 0 ? `${title}\n${promise}` : title
 
-  slices.push({
-    sliceKind: 'title',
-    sliceId: 'title',
-    contentHash: sliceContentHash(slicerVersion, titleText),
-    text: titleText
-  })
+  if (titleText.length > 0) {
+    slices.push({
+      sliceKind: 'title',
+      sliceId: 'title',
+      contentHash: sliceContentHash(slicerVersion, titleText),
+      text: titleText
+    })
+  }
 
   if (input.description !== undefined && input.description !== null) {
     const sections = splitDescriptionSections(input.description)

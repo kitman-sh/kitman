@@ -466,6 +466,7 @@ const claimWorkspaceIndexIn = (
           }
 
           if (
+            candidate.source.status === 'stale' &&
             readResult.contentHash !== undefined &&
             candidate.source.contentHash !== null &&
             candidate.source.contentHash === readResult.contentHash

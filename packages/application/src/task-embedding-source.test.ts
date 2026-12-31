@@ -16,7 +16,9 @@ describe('sliceTaskContent', () => {
     expect(result.slices[0]?.sliceKind).toBe('title')
     expect(result.slices[0]?.sliceId).toBe('title')
     expect(result.slices[0]?.text).toBe('Ship semantic search\nUsers can find related Tasks by meaning.')
-    expect(result.contentHash).toBe(digestSha256(JSON.stringify([SLICER_VERSION, result.slices[0]?.text]), 'hex'))
+    expect(result.contentHash).toBe(
+      digestSha256(JSON.stringify([SLICER_VERSION, ['title', 'title', result.slices[0]?.text]]), 'hex')
+    )
   })
 
   it('uses title alone when Promise is absent or blank', () => {
@@ -122,5 +124,53 @@ describe('sliceTaskContent', () => {
     expect(v1a.slices.map(s => s.sliceId)).toEqual(v1b.slices.map(s => s.sliceId))
     expect(v2.contentHash).not.toBe(v1a.contentHash)
     expect(v2.slices[0]?.contentHash).not.toBe(v1a.slices[0]?.contentHash)
+  })
+
+  it('changes contentHash when identical text moves between slice kinds or ids', () => {
+    const asDescription = sliceTaskContent({
+      title: 'Move text',
+      description: 'Same text',
+      acceptanceCriteria: []
+    })
+
+    const asCriterion = sliceTaskContent({
+      title: 'Move text',
+      description: '',
+      acceptanceCriteria: ['Same text']
+    })
+
+    expect(asDescription.slices.map(s => s.text)).toEqual(asCriterion.slices.map(s => s.text))
+    expect(asDescription.contentHash).not.toBe(asCriterion.contentHash)
+  })
+
+  it('omits the title slice when both title and promise are whitespace-only', () => {
+    const result = sliceTaskContent({
+      title: '   \t ',
+      promise: '  \n ',
+      description: 'Body only.',
+      acceptanceCriteria: []
+    })
+
+    expect(result.slices.map(s => ({ kind: s.sliceKind, id: s.sliceId }))).toEqual([
+      { kind: 'description', id: 'description:0' }
+    ])
+  })
+
+  it('does not treat inline backtick strings with backticks in the info string as code fences', () => {
+    const description = ['Intro with ```foo``` inline marker.', '', '## Real heading', 'Section body.'].join('\n')
+
+    const result = sliceTaskContent({
+      title: 'Inline backticks',
+      description,
+      acceptanceCriteria: []
+    })
+
+    expect(result.slices.map(s => ({ kind: s.sliceKind, id: s.sliceId }))).toEqual([
+      { kind: 'title', id: 'title' },
+      { kind: 'description', id: 'description:0' },
+      { kind: 'description', id: 'description:1' }
+    ])
+    expect(result.slices[1]?.text).toBe('Intro with ```foo``` inline marker.')
+    expect(result.slices[2]?.text).toBe('## Real heading\nSection body.')
   })
 })
