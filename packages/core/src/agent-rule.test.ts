@@ -218,6 +218,56 @@ describe('agent-rule core helpers', () => {
     ])
   })
 
+  it('does not attach inherited effort to Antigravity effort-suffixed or unsupported models', () => {
+    const wsOwner = { workspaceId: 'ws-1' }
+
+    const resolved = resolveAgentRules({
+      target: { agent: { id: 'coder', extendsChain: ['coder'] } },
+      workspaceRules: [
+        {
+          id: 'r-1',
+          owner: wsOwner,
+          match: {},
+          set: {
+            candidates: [
+              'agy-suffixed',
+              { harness: 'antigravity', model: 'gemini-4-neon-low' },
+              { harness: 'antigravity', model: 'gemini-pro-orchestrator-neon' },
+              { harness: 'antigravity', model: 'gemini-4-neon' },
+              { harness: 'claude', model: 'sonnet' }
+            ],
+            effort: 'xhigh'
+          },
+          position: 0,
+          revision: 1,
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T00:00:00.000Z'
+        }
+      ],
+      teamRules: [],
+      profiles: [
+        {
+          id: 'p-1',
+          owner: wsOwner,
+          name: 'agy-suffixed',
+          harness: 'antigravity',
+          model: 'gemini-4-neon-medium',
+          revision: 1,
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T00:00:00.000Z'
+        }
+      ]
+    })
+
+    expect(resolved.candidates?.map(candidate => candidate.choice)).toEqual([
+      { harness: 'antigravity', model: 'gemini-4-neon-medium' },
+      { harness: 'antigravity', model: 'gemini-4-neon-low' },
+      { harness: 'antigravity', model: 'gemini-pro-orchestrator-neon' },
+      { harness: 'antigravity', model: 'gemini-4-neon', effort: 'xhigh' },
+      { harness: 'claude', model: 'sonnet', effort: 'xhigh' }
+    ])
+  })
+
   it('returns only loop/role-scoped rules matching the agent family via scopedAgentRulesForAgent', () => {
     const wsOwner = { workspaceId: 'ws-1' }
 

@@ -2,6 +2,7 @@ import {
   AgentCapabilities,
   AgentEfforts,
   AgentSandboxNetwork,
+  antigravityRejectsEffort,
   LoopDescription,
   LoopLayers,
   resolveAgentRules,
@@ -606,17 +607,20 @@ const buildProgramAgent = (
   if (ruleResolution.effort !== undefined) {
     const { effort: _el, ...restFieldLayers } = merged.fieldLayers
     const effort = ruleResolution.effort
+    const primaryRejectsEffort = antigravityRejectsEffort(merged.agent.harness, merged.agent.model)
 
     const fallbacks = merged.agent.fallbacks?.map(fallback =>
-      fallback.effort === undefined ? { ...fallback, effort } : fallback
+      fallback.effort === undefined && !antigravityRejectsEffort(fallback.harness, fallback.model)
+        ? { ...fallback, effort }
+        : fallback
     )
 
     return {
       ...merged.agent,
-      effort,
+      ...(primaryRejectsEffort ? undefined : { effort }),
       ...(fallbacks === undefined ? undefined : { fallbacks }),
       ...baseMeta,
-      fieldLayers: restFieldLayers,
+      fieldLayers: primaryRejectsEffort ? merged.fieldLayers : restFieldLayers,
       rules
     }
   }

@@ -37,6 +37,7 @@ import {
   type HarnessSupply,
   type HarnessUsageReading,
   type HarnessWayIn,
+  type LeftOutChoice,
   type VmLogins,
   type PassOverReason,
   type ProgramCrash,
@@ -1048,9 +1049,6 @@ export const agentStepsStore = ({
             `Model Profile(s) not found for Step "${launch.step}": ${ruleResolution.missingProfiles.join(', ')}.`
           )
 
-        const ruleEffortApplied =
-          ruleResolution !== undefined && ruleResolution.effort !== undefined && ruleResolution.candidates === undefined
-
         const effectiveAgent =
           ruleResolution?.effort !== undefined
             ? agent === undefined
@@ -1077,56 +1075,116 @@ export const agentStepsStore = ({
                   explicitDomain: launch.domain
                 })
 
+                const ruleLeftOut: LeftOutChoice[] = []
+
                 if (ruleResolution?.candidates !== undefined) {
                   const policy = yield* loadWorkspaceModelRoutingPolicy(tx, run.workspaceId)
 
-                  const accepted = ruleResolution.candidates.filter(
-                    candidate => !choiceNeedsAcceptance(candidate.choice, policy)
-                  )
+                  const accepted = ruleResolution.candidates.filter(candidate => {
+                    if (!choiceNeedsAcceptance(candidate.choice, policy)) return true
 
-                  if (accepted.length > 0) {
-                    const usedProfileIds = new Set(
-                      accepted.flatMap(candidate =>
-                        candidate.source.kind === 'profile' ? [candidate.source.profileId] : []
+                    if (
+                      !ruleLeftOut.some(
+                        ({ harness, model }) => harness === candidate.choice.harness && model === candidate.choice.model
                       )
                     )
+                      ruleLeftOut.push({
+                        harness: candidate.choice.harness,
+                        ...(candidate.choice.model === undefined ? undefined : { model: candidate.choice.model }),
+                        ...(candidate.choice.effort === undefined ? undefined : { effort: candidate.choice.effort }),
+                        reason: 'not_accepted'
+                      })
 
+                    return false
+                  })
+
+                  if (accepted.length > 0) {
                     const ruleResult = yield* routedThatCanRun(
                       launch.agentId,
                       {
-                        ...routed,
                         choices: accepted.map(candidate => candidate.choice),
                         provenance: {
                           ...routed.provenance,
                           source: 'workspace-override',
                           ...(ruleResolution.effort === undefined ? undefined : { effort: ruleResolution.effort })
-                        }
+                        },
+                        leftOut: ruleLeftOut
                       },
                       {}
+                    )
+
+                    const remainingCandidates = [...accepted]
+
+                    const runnableCandidates = ruleResult.choices.flatMap(choice => {
+                      const matchedIndex = remainingCandidates.findIndex(
+                        candidate =>
+                          candidate.choice.harness === choice.harness &&
+                          candidate.choice.model === choice.model &&
+                          candidate.choice.effort === choice.effort
+                      )
+
+                      if (matchedIndex === -1) return []
+                      const [matched] = remainingCandidates.splice(matchedIndex, 1)
+
+                      return matched === undefined ? [] : [matched]
+                    })
+
+                    const usedProfileIds = new Set(
+                      runnableCandidates.flatMap(candidate =>
+                        candidate.source.kind === 'profile' ? [candidate.source.profileId] : []
+                      )
                     )
 
                     return {
                       choices: ruleResult.choices,
                       domain: ruleResult.provenance.domain,
                       routing: ruleResult.provenance,
-                      ruleCandidates: accepted,
+                      ruleCandidates: runnableCandidates,
                       rules: ruleResolution.rules,
                       profiles: ruleResolution.profiles.filter(profile => usedProfileIds.has(profile.profileId))
                     }
                   }
                 }
 
-                const result = yield* routedThatCanRun(launch.agentId, routed, {})
+                const mergedLeftOut: readonly LeftOutChoice[] =
+                  ruleLeftOut.length === 0
+                    ? routed.leftOut
+                    : [
+                        ...ruleLeftOut,
+                        ...routed.leftOut.filter(
+                          entry =>
+                            !ruleLeftOut.some(
+                              ({ harness, model }) => harness === entry.harness && model === entry.model
+                            )
+                        )
+                      ]
+
+                const result = yield* routedThatCanRun(launch.agentId, { ...routed, leftOut: mergedLeftOut }, {})
+
+                const rules =
+                  ruleResolution === undefined
+                    ? undefined
+                    : ruleResolution.candidates !== undefined && ruleLeftOut.length > 0
+                      ? ruleResolution.rules.map(rule =>
+                          rule.ruleId === ruleResolution.candidatesRule?.ruleId &&
+                          rule.revision === ruleResolution.candidatesRule.revision
+                            ? { ...rule, candidatesDropped: true as const }
+                            : rule
+                        )
+                      : ruleResolution.rules
 
                 return {
                   choices: result.choices,
                   domain: result.provenance.domain,
                   routing: result.provenance,
                   ruleCandidates: undefined,
-                  rules: ruleResolution?.rules,
+                  rules,
                   profiles: undefined
                 }
               })
+
+        const ruleEffortApplied =
+          ruleResolution !== undefined && ruleResolution.effort !== undefined && resolved.ruleCandidates === undefined
 
         const metadata = run.triggerJson.metadata
 
@@ -1198,9 +1256,9 @@ export const agentStepsStore = ({
                 routing,
                 hasRunOverride: hasOverride,
                 ruleCandidates: hasOverride ? undefined : resolved.ruleCandidates,
-                rules: resolved.rules,
+                rules: hasOverride ? undefined : resolved.rules,
                 profiles: hasOverride ? undefined : resolved.profiles,
-                ruleEffortApplied
+                ruleEffortApplied: hasOverride ? false : ruleEffortApplied
               })
 
         const stepAttemptId = createId()

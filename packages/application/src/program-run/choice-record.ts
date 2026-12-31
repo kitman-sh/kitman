@@ -124,15 +124,19 @@ export const buildChoiceRecord = (input: BuildChoiceRecordInput): ChoiceRecord =
         source: { kind: 'run_override' }
       }))
 
-    if (input.ruleCandidates !== undefined)
-      return input.choices.map((choice, index) => {
-        const matched = input.ruleCandidates?.[index]
+    if (input.ruleCandidates !== undefined) {
+      const remaining = [...input.ruleCandidates]
+
+      return input.choices.map(choice => {
+        const matchedIndex = remaining.findIndex(candidate => sameChoice(candidate.choice, choice))
+        const matched = matchedIndex === -1 ? undefined : remaining.splice(matchedIndex, 1)[0]
 
         return {
           ...choiceFieldsOf(choice),
           source: matched === undefined ? { kind: 'unknown' } : matched.source
         }
       })
+    }
 
     if (input.routing !== undefined && input.routing.source !== 'kit-pin') {
       const source = {

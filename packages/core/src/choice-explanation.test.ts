@@ -361,6 +361,72 @@ describe('explainChoiceRecord', () => {
     })
   })
 
+  test('renders Rules and Profiles section for rules-only (including candidatesDropped) and profiles-only records', () => {
+    const rulesOnly: ChoiceRecord = {
+      version: 1,
+      agent: baseRecord.agent,
+      candidates: [
+        {
+          harness: 'claude',
+          model: 'opus',
+          effort: 'high',
+          source: {
+            kind: 'kit_agent',
+            kit: baseRecord.agent.kit,
+            agent: baseRecord.agent.id,
+            fields: { harness: baseRecord.agent.id, model: baseRecord.agent.id }
+          }
+        }
+      ],
+      rules: [
+        {
+          ruleId: 'rule-drop',
+          revision: 1,
+          owner: { workspaceId: 'ws-1' },
+          fields: ['candidates', 'effort'],
+          candidatesDropped: true
+        }
+      ]
+    }
+
+    expect(explainChoiceRecord({ record: rulesOnly }).sections[1]).toEqual({
+      kind: 'rules_and_profiles',
+      title: 'Rules and Profiles',
+      items: [
+        {
+          label: 'Rule rule-drop (rev 1)',
+          detail: 'Workspace · set candidates, effort (candidates dropped: provider terms not accepted)'
+        }
+      ]
+    })
+
+    const profilesOnly: ChoiceRecord = {
+      version: 1,
+      agent: baseRecord.agent,
+      candidates: [
+        {
+          harness: 'claude',
+          model: 'opus',
+          source: { kind: 'profile', profileId: 'prof-2', revision: 1 }
+        }
+      ],
+      profiles: [
+        {
+          name: 'opus',
+          profileId: 'prof-2',
+          revision: 1,
+          owner: { workspaceId: 'ws-1' }
+        }
+      ]
+    }
+
+    expect(explainChoiceRecord({ record: profilesOnly }).sections[1]).toEqual({
+      kind: 'rules_and_profiles',
+      title: 'Rules and Profiles',
+      items: [{ label: 'Profile opus (prof-2, rev 1)', detail: 'Workspace' }]
+    })
+  })
+
   test('decodes unknown future ChoiceSource kinds and renders them cleanly', () => {
     const decoded = Schema.decodeUnknownSync(ChoiceRecord)({
       version: 1,

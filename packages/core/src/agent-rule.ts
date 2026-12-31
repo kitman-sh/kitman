@@ -2,7 +2,13 @@ import * as Schema from 'effect/Schema'
 import * as RuntimeType from './runtime-type'
 import { Id, Timestamp } from './common'
 import { AgentEfforts, matchesAgentFamily, type AgentChoice, type AgentEffort } from './loop-layers'
-import { ModelProfileHarness, ModelProfileName, ModelProfileOwner, type ModelProfile } from './model-profile'
+import {
+  antigravityRejectsEffort,
+  ModelProfileHarness,
+  ModelProfileName,
+  ModelProfileOwner,
+  type ModelProfile
+} from './model-profile'
 
 /** The Owner of an Agent Rule: the Workspace, or one of its Teams. */
 export const AgentRuleOwner = ModelProfileOwner
@@ -332,7 +338,8 @@ export const resolveAgentRules = (input: {
         })
       }
 
-      const effort = profile.effort ?? effectiveEffort
+      const effort =
+        profile.effort ?? (antigravityRejectsEffort(profile.harness, profile.model) ? undefined : effectiveEffort)
 
       candidates.push({
         choice: {
@@ -347,7 +354,8 @@ export const resolveAgentRules = (input: {
         }
       })
     } else {
-      const effort = entry.effort ?? effectiveEffort
+      const effort =
+        entry.effort ?? (antigravityRejectsEffort(entry.harness, entry.model) ? undefined : effectiveEffort)
 
       candidates.push({
         choice: {

@@ -165,7 +165,9 @@ export const ChoiceRecordRule = Schema.Struct({
   ruleId: Schema.String,
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   owner: ModelProfileOwner,
-  fields: Schema.Array(ChoiceRecordRuleField)
+  fields: Schema.Array(ChoiceRecordRuleField),
+  /** True when all candidates declared by this rule were dropped for data-terms consent (ADR-0117). */
+  candidatesDropped: Schema.optionalKey(Schema.Literal(true))
 })
 
 export type ChoiceRecordRule = (typeof ChoiceRecordRule)['Type']

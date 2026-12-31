@@ -35294,6 +35294,12 @@ true
 "effort"
 ]
 }
+},
+"candidatesDropped": {
+"type": "boolean",
+"enum": [
+true
+]
 }
 },
 "required": [

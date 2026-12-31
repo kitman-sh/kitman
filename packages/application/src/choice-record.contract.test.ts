@@ -12,7 +12,7 @@ import * as Schema from 'effect/Schema'
 import { createAgentRule, deleteAgentRule } from './agent-rule'
 import { createModelProfile, deleteModelProfile } from './model-profile'
 import { judgeLauncherOn } from './oversight'
-import { recordChoiceClaim, updateChoiceCandidates } from './program-run/choice-record'
+import { buildChoiceRecord, recordChoiceClaim, updateChoiceCandidates } from './program-run/choice-record'
 import { failedRunner } from './program-run/lost-runners'
 import { contract, createProgramRunHarness, withDb, withStore } from './program-run.store.test-support'
 import { resumeIn } from './run-operations'
@@ -980,4 +980,141 @@ contract('Choice Record on StepAttempt against Postgres', () => {
       }).pipe(Effect.ensuring(cleanup))
     })
   )
+
+  it.live(
+    'KIT-809: when all rule candidates are rejected by ADR-0117 and an effort rule also matched, keeps kit_agent provenance with rule effort and marks candidatesDropped',
+    () =>
+      Effect.gen(function* () {
+        const userId = `${id}-consent-fallthrough-author`
+        const createdRules: string[] = []
+
+        const cleanup = run(
+          withDb(db =>
+            Effect.gen(function* () {
+              for (const ruleId of createdRules)
+                yield* deleteAgentRule(db, { workspaceId }, ruleId, { userId }).pipe(Effect.ignore)
+              yield* db.update(organizations).set({ metadata: null }).where(eq(organizations.id, workspaceId))
+            })
+          )
+        )
+
+        yield* Effect.gen(function* () {
+          const admitted = yield* run(admit())
+          const agentId = `agent-${createId()}`
+
+          yield* declareAgents(admitted.id, {
+            [agentId]: {
+              harness: 'claude',
+              model: 'sonnet',
+              effort: 'medium',
+              fallbacks: [{ harness: 'pi' }]
+            }
+          })
+
+          const candidatesRule = yield* run(
+            withDb(db =>
+              createAgentRule(
+                db,
+                { workspaceId },
+                {
+                  match: { agent: agentId },
+                  set: {
+                    candidates: [{ harness: 'opencode', model: 'google-ai-plan/gemini-3-pro' }]
+                  },
+                  userId
+                }
+              )
+            )
+          )
+
+          createdRules.push(candidatesRule.id)
+
+          const effortRule = yield* run(
+            withDb(db =>
+              createAgentRule(
+                db,
+                { workspaceId },
+                {
+                  match: { agent: agentId },
+                  set: { effort: 'high' },
+                  userId
+                }
+              )
+            )
+          )
+
+          createdRules.push(effortRule.id)
+
+          const stepAttemptId = yield* startStep(admitted.id, agentId)
+          const record = yield* decodeRecord((yield* attemptOf(stepAttemptId))?.choiceRecordJson)
+          const kitName = (yield* kitInfoOf(admitted.id))?.kitName ?? ''
+
+          expect(record.rules).toEqual([
+            {
+              ruleId: candidatesRule.id,
+              revision: candidatesRule.revision,
+              owner: { workspaceId },
+              fields: ['candidates'],
+              candidatesDropped: true
+            },
+            {
+              ruleId: effortRule.id,
+              revision: effortRule.revision,
+              owner: { workspaceId },
+              fields: ['effort']
+            }
+          ])
+          expect('profiles' in record).toBe(false)
+          expect(record.candidates).toEqual([
+            {
+              harness: 'claude',
+              model: 'sonnet',
+              effort: 'high',
+              source: {
+                kind: 'kit_agent',
+                kit: kitName,
+                agent: agentId,
+                fields: { harness: agentId, model: agentId }
+              }
+            },
+            {
+              harness: 'pi',
+              effort: 'high',
+              source: {
+                kind: 'kit_fallback',
+                kit: kitName,
+                agent: agentId,
+                index: 0
+              }
+            }
+          ])
+        }).pipe(Effect.ensuring(cleanup))
+      })
+  )
+
+  it('KIT-809: buildChoiceRecord matches ruleCandidates by choice instead of index when a candidate is dropped', () => {
+    const record = buildChoiceRecord({
+      agentId: 'implementer',
+      choices: [{ harness: 'codex', model: 'gpt-6.3-astra', effort: 'high' }],
+      ruleCandidates: [
+        {
+          choice: { harness: 'claude', model: 'opus', effort: 'high' },
+          source: { kind: 'profile', profileId: 'prof-dropped', revision: 1 }
+        },
+        {
+          choice: { harness: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
+          source: { kind: 'agent_rule', ruleId: 'rule-kept', revision: 2 }
+        }
+      ]
+    })
+
+    expect(record.candidates).toEqual([
+      {
+        harness: 'codex',
+        model: 'gpt-6.3-astra',
+        effort: 'high',
+        source: { kind: 'agent_rule', ruleId: 'rule-kept', revision: 2 }
+      }
+    ])
+  })
 })
