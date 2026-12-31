@@ -56,6 +56,7 @@ import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { KitmanDb, type KitmanDbValue } from './db'
 import { checkAgentRulesAfterKitChange } from './agent-rule'
+import { replaceKitDocSectionsIn } from './doc-embedding-source'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { requireServedHostSteps } from './kit-compatibility'
 import type { Transaction } from './program-journal'
@@ -666,6 +667,15 @@ const switchVersion = (
           ...(current === undefined ? [] : [current.bundleDigest, ...current.setupDigests])
         ])
       )
+
+    if (row.layer !== 'personal') {
+      yield* replaceKitDocSectionsIn(tx, {
+        kit: row,
+        version,
+        declarations: input.next,
+        now
+      })
+    }
 
     return version
   })

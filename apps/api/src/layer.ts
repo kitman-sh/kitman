@@ -7,6 +7,7 @@ import { hmacSha256 } from '@kitman/core/crypto'
 import * as Redacted from 'effect/Redacted'
 import { TaskCommands, TaskQueries, TaskRepository } from '@kitman/tasks/application'
 import { PgClient } from '@effect/sql-pg'
+import { docsIndex } from '@kitman/mcp/docs'
 import {
   CitedProposalAccessLive,
   EmbeddingSourceRegistryLive,
@@ -34,6 +35,8 @@ import {
   RelationSuggestionsService,
   makeRelationSuggestionsService,
   makeDecisionSimilarHandler,
+  makeDocEmbeddingSource,
+  makeDocSimilarHandler,
   makeKitmanFeedbackEmbeddingSource,
   makeKitmanFeedbackSimilarHandler,
   makeMemorySimilarHandler,
@@ -187,7 +190,8 @@ const ApiEmbeddingSourceRegistryLive = Layer.unwrap(
       decisionEmbeddingSource,
       runOutputEmbeddingSource,
       reviewFindingEmbeddingSource,
-      makeKitmanFeedbackEmbeddingSource({ destination: config.feedback })
+      makeKitmanFeedbackEmbeddingSource({ destination: config.feedback }),
+      makeDocEmbeddingSource({ guides: docsIndex, kitmanVersion: config.build?.version })
     ])
   )
 ).pipe(Layer.provide(AppConfigLive))
@@ -205,7 +209,8 @@ const ApiSimilarKindRegistryLive = Layer.effect(
       makeDecisionSimilarHandler({ db }),
       makeRunOutputSimilarHandler({ db }),
       makeReviewFindingSimilarHandler({ db }),
-      makeKitmanFeedbackSimilarHandler({ db, destination: config.feedback })
+      makeKitmanFeedbackSimilarHandler({ db, destination: config.feedback }),
+      makeDocSimilarHandler({ db })
     ])
   })
 ).pipe(Layer.provide(Layer.mergeAll(AppConfigLive, ApplicationDbLive, TasksAppLive)))

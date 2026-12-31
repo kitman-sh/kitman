@@ -84,7 +84,7 @@ export const similarClicks = pgTable(
     check('similar_clicks_actor_type_check', sql`${table.actorType} IN ('human', 'delegated_agent', 'agent')`),
     check(
       'similar_clicks_ref_kind_check',
-      sql`${table.refKind} IN ('task', 'memory', 'decision', 'run_output', 'review_finding', 'kitman_feedback')`
+      sql`${table.refKind} IN ('task', 'memory', 'decision', 'run_output', 'review_finding', 'kitman_feedback', 'doc')`
     ),
     check('similar_clicks_rank_check', sql`${table.rank} >= 1`)
   ]

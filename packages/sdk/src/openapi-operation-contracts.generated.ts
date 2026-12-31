@@ -21109,7 +21109,8 @@ false
 "decision",
 "run_output",
 "review_finding",
-"kitman_feedback"
+"kitman_feedback",
+"doc"
 ]
 },
 "id": {
@@ -37078,7 +37079,8 @@ true
 "decision",
 "run_output",
 "review_finding",
-"kitman_feedback"
+"kitman_feedback",
+"doc"
 ]
 },
 "id": {
@@ -37119,11 +37121,12 @@ true
 "decision",
 "run_output",
 "review_finding",
-"kitman_feedback"
+"kitman_feedback",
+"doc"
 ]
 },
 "minItems": 1,
-"maxItems": 6,
+"maxItems": 7,
 "uniqueItems": true
 },
 "filter": {
@@ -37214,7 +37217,8 @@ true
 "decision",
 "run_output",
 "review_finding",
-"kitman_feedback"
+"kitman_feedback",
+"doc"
 ]
 },
 "id": {
@@ -37384,7 +37388,8 @@ true
 "decision",
 "run_output",
 "review_finding",
-"kitman_feedback"
+"kitman_feedback",
+"doc"
 ]
 },
 "id": {
@@ -38443,7 +38448,8 @@ true
 "decision",
 "run_output",
 "review_finding",
-"kitman_feedback"
+"kitman_feedback",
+"doc"
 ]
 },
 "id": {
@@ -41374,7 +41380,8 @@ true
 "decision",
 "run_output",
 "review_finding",
-"kitman_feedback"
+"kitman_feedback",
+"doc"
 ]
 },
 "id": {
@@ -104786,7 +104793,8 @@ null
 "decision",
 "run_output",
 "review_finding",
-"kitman_feedback"
+"kitman_feedback",
+"doc"
 ]
 },
 "id": {
@@ -104855,7 +104863,8 @@ null
 "decision",
 "run_output",
 "review_finding",
-"kitman_feedback"
+"kitman_feedback",
+"doc"
 ]
 },
 "refId": {

@@ -2,7 +2,15 @@ import * as Schema from 'effect/Schema'
 import { Id } from './common'
 
 /** Source kinds served by `similar()`. */
-export const SimilarKinds = ['task', 'memory', 'decision', 'run_output', 'review_finding', 'kitman_feedback'] as const
+export const SimilarKinds = [
+  'task',
+  'memory',
+  'decision',
+  'run_output',
+  'review_finding',
+  'kitman_feedback',
+  'doc'
+] as const
 
 export const SimilarKind = Schema.Literals(SimilarKinds)
 

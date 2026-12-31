@@ -1,4 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
+import { docsIndex } from '@kitman/mcp/docs'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import * as Config from 'effect/Config'
@@ -30,10 +31,12 @@ import {
   StorageDisposerLive,
   decisionEmbeddingSource,
   feedbackDestinationConfig,
+  makeDocEmbeddingSource,
   makeKitmanFeedbackEmbeddingSource,
   memoryEmbeddingSource,
   reviewFindingEmbeddingSource,
   runOutputEmbeddingSource,
+  runningKitmanVersionConfig,
   taskEmbeddingSource,
   TaskEventAdmissionLive,
   MissionEventsLive,
@@ -122,14 +125,15 @@ export const WorkerObjectStorageLive = Layer.effect(
 ).pipe(Layer.provide([FetchHttpClient.layer, BunServices.layer]))
 
 const WorkerEmbeddingSourceRegistryLive = Layer.unwrap(
-  Effect.map(feedbackDestinationConfig, destination =>
+  Effect.map(Effect.all([feedbackDestinationConfig, runningKitmanVersionConfig]), ([destination, kitmanVersion]) =>
     EmbeddingSourceRegistryLive([
       taskEmbeddingSource,
       memoryEmbeddingSource,
       decisionEmbeddingSource,
       runOutputEmbeddingSource,
       reviewFindingEmbeddingSource,
-      makeKitmanFeedbackEmbeddingSource({ destination: Option.getOrUndefined(destination) })
+      makeKitmanFeedbackEmbeddingSource({ destination: Option.getOrUndefined(destination) }),
+      makeDocEmbeddingSource({ guides: docsIndex, kitmanVersion })
     ])
   )
 )

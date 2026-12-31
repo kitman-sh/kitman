@@ -1,3 +1,4 @@
+import { docsIndex } from '@kitman/mcp/docs'
 import { getProcessTelemetry, layerProcessTelemetryExport } from '@kitman/core'
 import { kitmanConfig } from '@kitman/core/config-provider'
 import { currentDate, toDate } from '@kitman/core/time'
@@ -11,6 +12,7 @@ import {
   reconcileFeedbackFixes,
   runEmbedderLifecyclePass,
   runningKitmanVersionConfig,
+  syncGuideDocsForEmbedderWorkspaces,
   KitmanDb,
   KitStore,
   ProgramRunStore,
@@ -364,6 +366,20 @@ const reconcileFixes = (scope?: FeedbackFixScope) =>
     return yield* reconcileFeedbackFixes(version, scope)
   })
 
+/** As the control plane starts, maybe on a new version: sync Kitman guides for every Workspace with an Embedder. */
+export const syncGuideDocsOnStart = Effect.gen(function* () {
+  const db = yield* KitmanDb
+  const kitmanVersion = yield* runningKitmanVersionConfig
+  const result = yield* syncGuideDocsForEmbedderWorkspaces(db, { guides: docsIndex, kitmanVersion })
+
+  if (result.enqueued > 0 || result.deleted > 0) {
+    yield* Effect.logInfo('doc_guides.synced').pipe(Effect.annotateLogs(result))
+  }
+}).pipe(
+  Effect.catch(error => Effect.logWarning('doc_guides_sync_failed', error.message)),
+  logDefect('doc_guides_sync_failed')
+)
+
 /** As the control plane starts, maybe on a new version: the statuses are read first, then every open blocker checked. */
 export const reconcileFeedbackFixesOnStart = Effect.andThen(
   refreshForwardedFeedbackStatus,
@@ -474,6 +490,7 @@ export function runWorker<Error>(
         Effect.forever(Effect.andThen(dispatchHeldEvents, Effect.sleep(heldEventDispatchIntervalMs)))
       )
       yield* Effect.forkScoped(reconcileFeedbackFixesOnStart)
+      yield* Effect.forkScoped(syncGuideDocsOnStart)
       yield* Effect.forkScoped(watchFeedbackReceipts)
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(forwardFeedback, Effect.sleep(feedbackForwardIntervalMs))))
 
