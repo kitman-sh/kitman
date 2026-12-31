@@ -39,3 +39,5 @@ export * from './repo-token'
 export * from './model-profile'
 
 export * from './agent-rule'
+
+export * from './classifier'

@@ -113,6 +113,7 @@ const ApplicationConflictCodes = new Set([
   'feedback_evidence_private',
   'model_profile_name_taken',
   'model_profile_in_use',
+  'classifier_name_taken',
   'relation_suggestion_already_decided'
 ])
 
@@ -208,6 +209,8 @@ const ApplicationBadRequestCodes = new Set([
   'deploy_runner_personal',
   'unknown_harness',
   'unknown_kit_skill',
+  'classifier_invalid',
+  'classifier_revision_deleted',
   'model_profile_revision_deleted',
   'model_profile_missing',
   'agent_rule_revision_deleted',
