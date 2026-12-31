@@ -443,6 +443,7 @@ contract('KIT-876 team embedder disclosure and Private Team opt-out (real Postgr
 
         expect(ws.disclosure.sourceKinds).toEqual([
           'decision',
+          'doc',
           'kitman_feedback',
           'memory',
           'review_finding',
@@ -470,6 +471,7 @@ contract('KIT-876 team embedder disclosure and Private Team opt-out (real Postgr
         expect(secret.canChangeOptOut).toBe(true)
         expect(secret.disclosure.sourceKinds).toEqual([
           'decision',
+          'doc',
           'kitman_feedback',
           'memory',
           'review_finding',

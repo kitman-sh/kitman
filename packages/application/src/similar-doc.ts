@@ -1,9 +1,9 @@
-import { docSections } from '@kitman/db'
+import { docSections, taskTeams } from '@kitman/db'
 import { readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, eq, inArray, ne, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
-import { DOC_SOURCE_TYPE } from './doc-embedding-source'
+import { DOC_SOURCE_TYPE, kitDocLink } from './doc-embedding-source'
 import {
   formatSimilarTitle,
   similarOrTsQuery,
@@ -15,6 +15,8 @@ import {
 interface DocSectionReadRow {
   readonly id: string
   readonly ownerTeamId: string | null
+  readonly sourceKind: 'guide' | 'kit'
+  readonly teamKey: string | null
   readonly title: string
   readonly link: string
   readonly body: string
@@ -26,7 +28,7 @@ const docToSimilarRecord = (row: DocSectionReadRow): SimilarSourceRecord => ({
   title: formatSimilarTitle(row.title, 'Doc'),
   owner: row.ownerTeamId === null ? { kind: 'workspace' } : { kind: 'team', teamId: row.ownerTeamId },
   ownerTeamId: row.ownerTeamId,
-  link: row.link,
+  link: row.sourceKind === 'kit' ? kitDocLink(row.ownerTeamId, row.teamKey) : row.link,
   text: [row.title, row.body].filter(part => part.trim().length > 0).join('\n')
 })
 
@@ -42,11 +44,17 @@ const readAuthorizedDocs = (
     .select({
       id: docSections.id,
       ownerTeamId: docSections.ownerTeamId,
+      sourceKind: docSections.sourceKind,
+      teamKey: taskTeams.key,
       title: docSections.title,
       link: docSections.link,
       body: docSections.body
     })
     .from(docSections)
+    .leftJoin(
+      taskTeams,
+      and(eq(taskTeams.teamId, docSections.ownerTeamId), eq(taskTeams.workspaceId, docSections.workspaceId))
+    )
     .where(
       and(
         eq(docSections.workspaceId, workspaceId),

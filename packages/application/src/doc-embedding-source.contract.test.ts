@@ -19,6 +19,7 @@ import {
   organizations,
   runnerReplicas,
   runners,
+  taskTeams,
   teamMembers,
   teams,
   users,
@@ -666,7 +667,30 @@ contract('doc embedding source and similar() reader on real Postgres', () => {
         expect(bobGuide.items.length).toBeGreaterThan(0)
         expect(bobGuide.items[0]?.owner).toEqual({ kind: 'workspace' })
 
-        // Member Owner CAN read private Team Kit docs.
+        // Member Owner CAN read private Team Kit docs. Without a task_teams key, link falls back to /work/teams.
+        const ownerPrivateNoKey = yield* similar
+          .find({
+            workspaceId: ws.workspaceId,
+            actor: { actorType: 'human', actorId: ws.ownerId },
+            scope: 'workspace',
+            to: { text: 'sapphire-otter-888' },
+            kinds: ['doc']
+          })
+          .pipe(Effect.provideService(TeamReader, { person: ws.ownerId }))
+
+        expect(ownerPrivateNoKey.items.length).toBeGreaterThan(0)
+        expect(ownerPrivateNoKey.items[0]?.owner).toEqual({ kind: 'team', teamId: ws.privateTeamId })
+        expect(ownerPrivateNoKey.items[0]?.link).toBe('/work/teams')
+        expect(ownerPrivateNoKey.items[0]?.link).not.toContain(ws.privateTeamId)
+
+        // With a task_teams key, the link resolves to /work/teams/<key>, not the Team UUID.
+        yield* db.insert(taskTeams).values({
+          teamId: ws.privateTeamId,
+          workspaceId: ws.workspaceId,
+          key: 'PRIV',
+          defaultStateId: `${ws.privateTeamId}-todo`
+        })
+
         const ownerPrivate = yield* similar
           .find({
             workspaceId: ws.workspaceId,
@@ -679,6 +703,24 @@ contract('doc embedding source and similar() reader on real Postgres', () => {
 
         expect(ownerPrivate.items.length).toBeGreaterThan(0)
         expect(ownerPrivate.items[0]?.owner).toEqual({ kind: 'team', teamId: ws.privateTeamId })
+        expect(ownerPrivate.items[0]?.link).toBe('/work/teams/PRIV')
+        expect(ownerPrivate.items[0]?.link).not.toContain(ws.privateTeamId)
+
+        // Renaming the Team key immediately updates the returned link.
+        yield* db.update(taskTeams).set({ key: 'PRV2' }).where(eq(taskTeams.teamId, ws.privateTeamId))
+
+        const ownerPrivateRenamed = yield* similar
+          .find({
+            workspaceId: ws.workspaceId,
+            actor: { actorType: 'human', actorId: ws.ownerId },
+            scope: 'workspace',
+            to: { text: 'sapphire-otter-888' },
+            kinds: ['doc']
+          })
+          .pipe(Effect.provideService(TeamReader, { person: ws.ownerId }))
+
+        expect(ownerPrivateRenamed.items[0]?.link).toBe('/work/teams/PRV2')
+        expect(ownerPrivateRenamed.items[0]?.link).not.toContain(ws.privateTeamId)
       })
     ))
 

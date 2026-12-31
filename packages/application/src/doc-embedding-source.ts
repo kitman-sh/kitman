@@ -5,6 +5,7 @@ import { SetupArchive } from '@kitman/core/kit-setup'
 import { currentDate } from '@kitman/core/time'
 import { contextEmbeddings, docSections, embedders, embeddingSources, kitBundles, kits, kitVersions } from '@kitman/db'
 import {
+  deleteAndCancelSourcesIn,
   enqueueEmbeddingSourcesIn,
   lockTeamsForShareIn,
   type EmbeddingDb,
@@ -108,10 +109,17 @@ const guideDocLink = (guide: GuideDocInput): string => {
   return guide.link
 }
 
-const kitDocLink = (teamId: string | null): string =>
-  teamId === null ? '/marketplace' : `/work/teams/${encodeURIComponent(teamId)}`
+export const kitDocLink = (teamId: string | null, teamKey?: string | null): string => {
+  if (teamId === null) return '/marketplace'
+
+  const trimmedKey = teamKey?.trim() ?? ''
+
+  return trimmedKey.length === 0 ? '/work/teams' : `/work/teams/${encodeURIComponent(trimmedKey)}`
+}
 
 const readUtf8File = (archive: SetupArchive, filePath: string): string | undefined => {
+  if (!Object.hasOwn(archive.files, filePath)) return undefined
+
   const file = archive.files[filePath]
 
   if (file === undefined || !('utf8' in file)) return undefined
@@ -143,6 +151,7 @@ export const extractKitDocSections = (input: {
   const slicerVersion = input.slicerVersion ?? DOC_SLICER_VERSION
   const link = kitDocLink(input.ownerTeamId)
   const sections: PreparedDocSection[] = []
+  const seenIds = new Set<string>()
 
   const pushSection = (sectionKey: string, title: string, rawBody: string) => {
     const normalizedTitle = normalizeText(title)
@@ -150,10 +159,15 @@ export const extractKitDocSections = (input: {
 
     if (normalizedTitle.length === 0 && normalizedBody.length === 0) return
 
+    const id = kitDocSectionId(input.workspaceId, input.kitVersionId, sectionKey)
+
+    if (seenIds.has(id)) return
+    seenIds.add(id)
+
     const docKey = `${input.kitVersionId}:${sectionKey}`
 
     sections.push({
-      id: kitDocSectionId(input.workspaceId, input.kitVersionId, sectionKey),
+      id,
       workspaceId: input.workspaceId,
       ownerTeamId: input.ownerTeamId,
       sourceKind: 'kit',
@@ -287,8 +301,10 @@ const insertDocSectionsIn = (
   now: Date
 ): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
-    for (let offset = 0; offset < rows.length; offset += DOC_INSERT_CHUNK_SIZE) {
-      const chunk = rows.slice(offset, offset + DOC_INSERT_CHUNK_SIZE)
+    const sortedRows = rows.toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+
+    for (let offset = 0; offset < sortedRows.length; offset += DOC_INSERT_CHUNK_SIZE) {
+      const chunk = sortedRows.slice(offset, offset + DOC_INSERT_CHUNK_SIZE)
 
       yield* db
         .insert(docSections)
@@ -376,31 +392,26 @@ export const replaceKitDocSectionsIn = (
 
     const now = input.now ?? (yield* currentDate)
 
-    // Maintain lock order: teams (FOR SHARE) -> embedding_sources -> context_embeddings.
+    // Maintain lock order: teams (FOR SHARE) -> work_units -> embedding_sources -> context_embeddings.
     if (input.kit.teamId !== null) {
       yield* lockTeamsForShareIn(tx, input.kit.workspaceId, [input.kit.teamId])
     }
 
-    // Remove previous version's embedding sources and vectors before deleting doc_sections.
-    yield* tx
-      .delete(embeddingSources)
-      .where(
-        and(
-          eq(embeddingSources.workspaceId, input.kit.workspaceId),
-          eq(embeddingSources.parentType, DOC_PARENT_TYPE_KIT),
-          eq(embeddingSources.parentId, input.kit.id)
-        )
-      )
-
-    yield* tx
-      .delete(contextEmbeddings)
-      .where(
-        and(
-          eq(contextEmbeddings.workspaceId, input.kit.workspaceId),
-          eq(contextEmbeddings.parentType, DOC_PARENT_TYPE_KIT),
-          eq(contextEmbeddings.parentId, input.kit.id)
-        )
-      )
+    // Cancel any leased embedding work units and remove previous version's sources and vectors before deleting doc_sections.
+    yield* deleteAndCancelSourcesIn(
+      tx,
+      and(
+        eq(embeddingSources.workspaceId, input.kit.workspaceId),
+        eq(embeddingSources.parentType, DOC_PARENT_TYPE_KIT),
+        eq(embeddingSources.parentId, input.kit.id)
+      ),
+      and(
+        eq(contextEmbeddings.workspaceId, input.kit.workspaceId),
+        eq(contextEmbeddings.parentType, DOC_PARENT_TYPE_KIT),
+        eq(contextEmbeddings.parentId, input.kit.id)
+      ),
+      now
+    )
 
     const deletedRows = yield* tx
       .delete(docSections)
@@ -561,25 +572,20 @@ export const syncWorkspaceGuideDocsIn = (
     }
 
     if (removedIds.length > 0) {
-      yield* tx
-        .delete(embeddingSources)
-        .where(
-          and(
-            eq(embeddingSources.workspaceId, input.workspaceId),
-            eq(embeddingSources.sourceType, DOC_SOURCE_TYPE),
-            inArray(embeddingSources.sourceId, removedIds)
-          )
-        )
-
-      yield* tx
-        .delete(contextEmbeddings)
-        .where(
-          and(
-            eq(contextEmbeddings.workspaceId, input.workspaceId),
-            eq(contextEmbeddings.sourceType, DOC_SOURCE_TYPE),
-            inArray(contextEmbeddings.sourceId, removedIds)
-          )
-        )
+      yield* deleteAndCancelSourcesIn(
+        tx,
+        and(
+          eq(embeddingSources.workspaceId, input.workspaceId),
+          eq(embeddingSources.sourceType, DOC_SOURCE_TYPE),
+          inArray(embeddingSources.sourceId, removedIds)
+        ),
+        and(
+          eq(contextEmbeddings.workspaceId, input.workspaceId),
+          eq(contextEmbeddings.sourceType, DOC_SOURCE_TYPE),
+          inArray(contextEmbeddings.sourceId, removedIds)
+        ),
+        now
+      )
 
       yield* tx
         .delete(docSections)
