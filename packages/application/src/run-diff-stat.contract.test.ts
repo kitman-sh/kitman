@@ -2,7 +2,7 @@ import { beforeAll, expect, it } from '@effect/vitest'
 import { createId, type RunDiffStatListing } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { changeRequests, repoBindings, runDiffStatJobs, runDiffStats, runs, stepAttempts } from '@kitman/db'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { KitmanDb } from './db'
 import { ApplicationError } from './errors'
@@ -419,7 +419,6 @@ contract('run_diff_stats', () => {
       const forkCrId = createId()
       const forkBase = 'f'.repeat(40)
       const forkHead = '0'.repeat(40)
-      const mergedBase = 'b'.repeat(40)
       const now = toDate(wallClockMillis())
       const calls: { base: string; head: string }[] = []
 
@@ -480,19 +479,143 @@ contract('run_diff_stats', () => {
             calls.push(input)
 
             return Effect.succeed({
-              baseSha: mergedBase,
+              baseSha: forkBase,
               files: [{ path: 'src/run.ts', added: 2, removed: 0 }]
             })
           })
         )
       )
 
-      expect(calls).toEqual([{ base: 'main', head: forkHead }])
-      expect(yield* readCurrent({ id: target.id, headRevision: forkHead })).toMatchObject({
-        baseSha: mergedBase,
-        headSha: forkHead,
-        complete: true
+      expect(calls).toEqual([])
+      expect(yield* readStoredRow(target.id, forkHead)).toBeUndefined()
+      expect(yield* readJob(target.id, forkHead)).toMatchObject({
+        status: 'failed',
+        lastError: 'change_request_forked'
       })
+    })
+  )
+
+  it.effect('enqueues ChangeRequests when forked is false or null', () =>
+    Effect.gen(function* () {
+      const now = toDate(wallClockMillis())
+      const falseBranch = `feat/not-fork-false-${createId()}`
+      const nullBranch = `feat/not-fork-null-${createId()}`
+      const falseRun = yield* makeRun({ branch: falseBranch, baseBranch: 'main' })
+      const nullRun = yield* makeRun({ branch: nullBranch, baseBranch: 'main' })
+      const falseCrId = createId()
+      const nullCrId = createId()
+      const falseHead = 'a'.repeat(39) + '1'
+      const nullHead = 'a'.repeat(39) + '2'
+      const baseSha = 'b'.repeat(40)
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.transaction(tx =>
+            Effect.gen(function* () {
+              yield* tx.insert(changeRequests).values([
+                {
+                  id: falseCrId,
+                  workspaceId,
+                  teamId,
+                  repoBindingId: repoId,
+                  provider: 'github',
+                  host: 'github.com',
+                  owner: 'acme',
+                  repositoryName: 'app',
+                  providerRepositoryId: 'acme/app',
+                  url: 'https://github.com/acme/app/pull/101',
+                  externalId: `101-${falseCrId}`,
+                  title: 'Not Forked PR',
+                  sourceBranch: falseBranch,
+                  targetBranch: 'develop',
+                  status: 'open',
+                  draft: false,
+                  providerMetadataJson: { headCommitSha: falseHead, baseCommitSha: baseSha, forked: false },
+                  lastObservedAt: now,
+                  createdByActorType: 'human',
+                  createdByActorId: 'user-1',
+                  createdAt: now,
+                  updatedAt: now
+                },
+                {
+                  id: nullCrId,
+                  workspaceId,
+                  teamId,
+                  repoBindingId: repoId,
+                  provider: 'github',
+                  host: 'github.com',
+                  owner: 'acme',
+                  repositoryName: 'app',
+                  providerRepositoryId: 'acme/app',
+                  url: 'https://github.com/acme/app/pull/102',
+                  externalId: `102-${nullCrId}`,
+                  title: 'Null Forked PR',
+                  sourceBranch: nullBranch,
+                  targetBranch: 'develop',
+                  status: 'open',
+                  draft: false,
+                  providerMetadataJson: { headCommitSha: nullHead, baseCommitSha: baseSha },
+                  lastObservedAt: now,
+                  createdByActorType: 'human',
+                  createdByActorId: 'user-1',
+                  createdAt: now,
+                  updatedAt: now
+                }
+              ])
+
+              // Store explicit JSON null to verify cast-safe notForked filtering.
+              yield* tx
+                .update(changeRequests)
+                .set({
+                  providerMetadataJson: sql`jsonb_set(${changeRequests.providerMetadataJson}, '{forked}', 'null'::jsonb)`
+                })
+                .where(eq(changeRequests.id, nullCrId))
+
+              expect(
+                yield* enqueueChangeRequestDiffStatsIn(tx, {
+                  workspaceId,
+                  repoBindingId: repoId,
+                  sourceBranch: falseBranch,
+                  changeRequestId: falseCrId,
+                  headSha: falseHead
+                })
+              ).toBe(1)
+
+              expect(
+                yield* enqueueChangeRequestDiffStatsIn(tx, {
+                  workspaceId,
+                  repoBindingId: repoId,
+                  sourceBranch: nullBranch,
+                  changeRequestId: nullCrId,
+                  headSha: nullHead
+                })
+              ).toBe(1)
+            })
+          )
+        )
+      )
+
+      const calls: { base: string; head: string }[] = []
+
+      yield* run(
+        processPendingRunDiffStats(
+          fakeForges(input => {
+            calls.push(input)
+
+            return Effect.succeed({ baseSha, files: [{ path: 'src/ok.ts', added: 1, removed: 0 }] })
+          })
+        )
+      )
+
+      expect(calls).toHaveLength(2)
+      expect(calls).toEqual(
+        expect.arrayContaining([
+          { base: baseSha, head: falseHead },
+          { base: baseSha, head: nullHead }
+        ])
+      )
+      expect((yield* readJob(falseRun.id, falseHead))?.status).toBe('done')
+      expect((yield* readJob(nullRun.id, nullHead))?.status).toBe('done')
     })
   )
 

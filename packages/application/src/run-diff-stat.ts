@@ -64,7 +64,7 @@ export const enqueueRunDiffStatIn = (
     return inserted.length > 0
   })
 
-const notForked = sql`coalesce((${changeRequests.providerMetadataJson} ->> 'forked')::boolean, false) = false`
+const notForked = sql`coalesce(${changeRequests.providerMetadataJson} -> 'forked', 'false'::jsonb) <> 'true'::jsonb`
 
 /**
  * Enqueues a diff stat job for every Run whose repository and branch match a non-forked ChangeRequest whose head changed.
@@ -171,15 +171,18 @@ const resolveChangeRequest = (db: KitmanDbValue, job: DiffStatJobRow, run: typeo
       const [explicit] = yield* db
         .select()
         .from(changeRequests)
-        .where(
-          and(eq(changeRequests.id, job.changeRequestId), eq(changeRequests.workspaceId, run.workspaceId), notForked)
-        )
+        .where(and(eq(changeRequests.id, job.changeRequestId), eq(changeRequests.workspaceId, run.workspaceId)))
         .limit(1)
 
-      if (explicit !== undefined) return explicit
+      if (explicit !== undefined) {
+        if (explicit.providerMetadataJson.forked === true) return { kind: 'forked' as const }
+
+        return { kind: 'resolved' as const, changeRequest: explicit }
+      }
     }
 
-    if (run.repoBindingId === null || run.branch === null) return undefined
+    if (run.repoBindingId === null || run.branch === null)
+      return { kind: 'resolved' as const, changeRequest: undefined }
 
     const [found] = yield* db
       .select()
@@ -199,7 +202,7 @@ const resolveChangeRequest = (db: KitmanDbValue, job: DiffStatJobRow, run: typeo
       )
       .limit(1)
 
-    return found
+    return { kind: 'resolved' as const, changeRequest: found }
   })
 
 const processOne = (db: KitmanDbValue, forges: DiffStatReaders, job: DiffStatJobRow) =>
@@ -234,7 +237,15 @@ const processOne = (db: KitmanDbValue, forges: DiffStatReaders, job: DiffStatJob
       return false
     }
 
-    const changeRequest = yield* resolveChangeRequest(db, job, run)
+    const resolved = yield* resolveChangeRequest(db, job, run)
+
+    if (resolved.kind === 'forked') {
+      yield* markJobFailed(db, job, 'change_request_forked')
+
+      return false
+    }
+
+    const { changeRequest } = resolved
 
     const base =
       changeRequest !== undefined

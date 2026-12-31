@@ -991,6 +991,7 @@ export const ChangeRequestServiceLive = Layer.effect(
             const nextHead = updated.providerMetadataJson.headCommitSha
 
             if (
+              changeRequest.providerMetadataJson.forked !== true &&
               updated.providerMetadataJson.forked !== true &&
               nextHead !== undefined &&
               nextHead.toLowerCase() !== previousHead?.toLowerCase()
