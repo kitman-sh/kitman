@@ -627,6 +627,8 @@ export {
   FindingFateEntry,
   FindingFatesRequest,
   FindingFatesResult,
+  RelationSuggestionState,
+  RelationSuggestionVerdict,
   SimilarFilter,
   SimilarInput,
   SimilarItem,

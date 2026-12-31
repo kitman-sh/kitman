@@ -1,5 +1,14 @@
-import { RelationSuggestionState, RelationSuggestionVerdict, type SimilarItem } from '@kitman/core'
-import { agent, defineLoop, runContext, similar, suggestRelations, type RunContext } from '@kitman-sh/sdk/loop'
+import {
+  agent,
+  defineLoop,
+  RelationSuggestionState,
+  RelationSuggestionVerdict,
+  runContext,
+  similar,
+  suggestRelations,
+  type RunContext,
+  type SimilarItem
+} from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 

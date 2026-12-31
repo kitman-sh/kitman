@@ -349,6 +349,7 @@ contract('KIT-886 suggestRelations host step and triage events on real Postgres'
       return {
         db,
         store,
+        teamCommands,
         taskCommands,
         workspaceId,
         teamId: team.id,
@@ -879,30 +880,59 @@ contract('KIT-886 suggestRelations host step and triage events on real Postgres'
               actor: fx.adaActor
             })
 
-            // 4) Triage -> Triage state change starts NO Run.
-            const [otherTriageState] = yield* fx.db
-              .insert(workflowStates)
-              .values({
-                id: createId(),
-                teamId: fx.teamId,
-                name: 'Triage Review',
-                category: 'triage',
-                position: 99,
-                color: '#888888',
-                createdAt: now,
-                updatedAt: now
-              })
-              .returning({ id: workflowStates.id })
+            // 4) Triage -> Triage state change (moving a Task already in Triage to this Team's Triage) starts NO Run.
+            const sourceTeam = yield* fx.teamCommands.create({
+              workspaceId: fx.workspaceId,
+              key: randomTeamKey('S'),
+              name: 'Source Triage Team',
+              creator: UserId.make(fx.ada),
+              actor: fx.adaActor
+            })
 
-            if (otherTriageState === undefined) {
-              return yield* Effect.die('Expected inserted second triage workflow state')
+            const [sourceTriageState] = yield* fx.db
+              .select({ id: workflowStates.id })
+              .from(workflowStates)
+              .where(and(eq(workflowStates.teamId, sourceTeam.id), eq(workflowStates.category, 'triage')))
+              .limit(1)
+
+            if (sourceTriageState === undefined) {
+              return yield* Effect.die('Expected source team to have a triage workflow state')
             }
 
-            yield* fx.taskCommands.changeState({
+            const alreadyInTriage = yield* fx.taskCommands.create({
               workspaceId: fx.workspaceId,
-              taskId: fx.candDup.id,
-              stateId: WorkflowStateId.make(otherTriageState.id),
+              teamId: sourceTeam.id,
+              title: 'Already in triage on source team',
+              stateId: WorkflowStateId.make(sourceTriageState.id),
+              origin: { kind: 'manual' },
               actor: fx.adaActor
+            })
+
+            const movedAcrossTeams = yield* fx.taskCommands.moveToTeam({
+              workspaceId: fx.workspaceId,
+              taskId: alreadyInTriage.id,
+              teamId: fx.teamId,
+              actor: fx.adaActor
+            })
+
+            expect(movedAcrossTeams.teamId).toBe(fx.teamId)
+            expect(movedAcrossTeams.stateCategory).toBe('triage')
+
+            const hasTaskId = Schema.is(Schema.Struct({ taskId: Schema.String }))
+
+            const triageToTriageEvents = (yield* fx.db
+              .select({ data: events.payloadJson })
+              .from(events)
+              .where(and(eq(events.workspaceId, fx.workspaceId), eq(events.eventType, 'task.state_changed')))).filter(
+              row => hasTaskId(row.data) && row.data.taskId === alreadyInTriage.id
+            )
+
+            expect(triageToTriageEvents).toHaveLength(1)
+            expect(triageToTriageEvents[0]?.data).toMatchObject({
+              taskId: alreadyInTriage.id,
+              teamId: fx.teamId,
+              previousCategory: 'triage',
+              stateCategory: 'triage'
             })
 
             // 5) Task created outside Triage starts NO Run.
