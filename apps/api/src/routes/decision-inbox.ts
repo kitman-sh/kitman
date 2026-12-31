@@ -9,6 +9,7 @@ import {
   DecisionInboxDecision,
   DecisionInboxInProgress,
   DecisionInboxNeedsYou,
+  DecisionInboxShipped,
   DecisionRef
 } from '@kitman/core'
 import type { TaskQueries } from '@kitman/tasks/application'
@@ -23,6 +24,7 @@ import {
   readDecisionInboxDecision,
   readDecisionInboxInProgress,
   readDecisionInboxNeedsYou,
+  readDecisionInboxShipped,
   resolveDecisionInboxViewer
 } from '../services/decision-inbox.service'
 import type { ForgeContentAccess } from '../services/forge-content-access.service'
@@ -194,6 +196,29 @@ export const DecisionInboxRoutes = new Elysia({ tags: ['Decision Inbox'] })
       detail: {
         description:
           'Settled Questions and Proposals you could have decided, newest first, with cursor pagination, optional filter (pm, mine, or no_longer_needed), precedent names, write-backs, closedBecause, and overturnable flag.'
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/decision-inbox/shipped',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const viewer = yield* resolveDecisionInboxViewer(actor, params.workspaceId)
+
+          return yield* readDecisionInboxShipped(viewer)
+        })
+      )
+    },
+    {
+      params: standard(WorkspaceParams),
+      response: { 200: standardResponse(DecisionInboxShipped) },
+      detail: {
+        description:
+          'Merged Tasks per day by visible Mission across the Workspace caughtUpDays window in your time zone, with decided set on days you settled a decision.'
       }
     }
   )

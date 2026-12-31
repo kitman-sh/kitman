@@ -274,6 +274,7 @@ import type {
   DecisionInboxDecision,
   DecisionInboxInProgress,
   DecisionInboxNeedsYou,
+  DecisionInboxShipped,
   DecisionRef,
   LatestLoopRuns,
   LatestTaskRuns,
@@ -4111,6 +4112,13 @@ export class KitmanEffectClient {
       `/workspaces/${segment(workspaceId)}/decision-inbox/closed${decisionInboxClosedQuery(options)}`,
       { headers: this.headers() }
     )
+  }
+
+  /** Merged Tasks per day by visible Mission for the Workspace caughtUpDays window in the viewer's time zone. */
+  getDecisionInboxShipped(workspaceId: string): Effect.Effect<DecisionInboxShipped, KitmanClientError> {
+    return this.request('getDecisionInboxShipped', `/workspaces/${segment(workspaceId)}/decision-inbox/shipped`, {
+      headers: this.headers()
+    })
   }
 
   markInboxRead(workspaceId: string, input: InboxSubjects): Effect.Effect<InboxCounts, KitmanClientError> {

@@ -139,4 +139,34 @@ contract('Workspace settings real PostgreSQL', () => {
       expect(taken).toBeInstanceOf(ConflictError)
     })
   )
+
+  it.live('defaults caughtUpDays to 14 and updates it without clobbering metadata', () =>
+    Effect.gen(function* () {
+      const [before] = yield* inDb(db =>
+        db
+          .select({ caughtUpDays: organizations.caughtUpDays })
+          .from(organizations)
+          .where(eq(organizations.id, workspaceId))
+      )
+
+      expect(before?.caughtUpDays).toBe(14)
+
+      const updated = yield* inDb(db => updateOrganizationIn(db, { organizationId: workspaceId, caughtUpDays: 30 }))
+
+      expect(updated.caughtUpDays).toBe(30)
+
+      const [stored] = yield* inDb(db =>
+        db
+          .select({ caughtUpDays: organizations.caughtUpDays, metadata: organizations.metadata })
+          .from(organizations)
+          .where(eq(organizations.id, workspaceId))
+      )
+
+      expect(stored?.caughtUpDays).toBe(30)
+      expect(Option.getOrUndefined(decodeJsonStringOption(stored?.metadata ?? ''))).toMatchObject({
+        plan: 'team_starter',
+        releaseChannel: 'next'
+      })
+    })
+  )
 })

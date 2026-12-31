@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "2a01c3cb-9697-4829-a64d-77b075a07551",
+  "prevIds": [
+    "2522f6c3-4781-43ad-a0a3-1987e8243e20"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "organizations",
+        "caught_up_days"
+      ],
+      "writes": [
+        "s|col|public.organizations.caught_up_days",
+        "n|col|public.organizations.caught_up_days",
+        "e|col|public.organizations.caught_up_days"
+      ],
+      "reads": [
+        "n|tbl|public.organizations",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "organizations"
+      ],
+      "writes": [
+        "s|ck|public.organizations.organizations_caught_up_days_check",
+        "n|ck|public.organizations.organizations_caught_up_days_check",
+        "e|ck|public.organizations.organizations_caught_up_days_check",
+        "n|con|public.organizations.organizations_caught_up_days_check"
+      ],
+      "reads": [
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.organizations.caught_up_days"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "organizations",
+        "name": "caught_up_days",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "14",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "organizations",
+        "name": "organizations_caught_up_days_check",
+        "value": "\"caught_up_days\" BETWEEN 1 AND 365",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

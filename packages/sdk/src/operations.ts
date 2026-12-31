@@ -2585,6 +2585,16 @@ const operationSpecs: readonly OperationSpec[] = [
       'Settled Questions and Proposals you could have decided, newest first, with cursor pagination, optional filter (pm | mine | no_longer_needed), precedent names, write-backs, closedBecause, and overturnable flag.'
   },
   {
+    name: 'getDecisionInboxShipped',
+    parameters: ['workspaceId'],
+    namespacePath: ['decisionInbox', 'shipped'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Merged Tasks per day by visible Mission across the Workspace caughtUpDays window in the viewer time zone, with decided set on days the viewer settled a decision.'
+  },
+  {
     name: 'markInboxRead',
     parameters: ['workspaceId', 'input'],
     namespacePath: ['inbox', 'read'],

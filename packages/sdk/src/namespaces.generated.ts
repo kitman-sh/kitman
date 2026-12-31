@@ -320,6 +320,7 @@ export interface KitmanSdkNamespaces {
     readonly count: ClientMethod<'getDecisionInboxCount'>
     readonly inProgress: ClientMethod<'getDecisionInboxInProgress'>
     readonly closed: ClientMethod<'getDecisionInboxClosed'>
+    readonly shipped: ClientMethod<'getDecisionInboxShipped'>
   }
   readonly runs: {
     readonly get: ClientMethod<'getRun'>

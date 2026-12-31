@@ -113,6 +113,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/workspaces/{}/decision-inbox/decisions/{}/{}": {"operation":"decisionInbox.decision","readOnly":true},
   "GET /v1/workspaces/{}/decision-inbox/in-progress": {"operation":"decisionInbox.inProgress","readOnly":true},
   "GET /v1/workspaces/{}/decision-inbox/needs-you": {"operation":"decisionInbox.needsYou","readOnly":true},
+  "GET /v1/workspaces/{}/decision-inbox/shipped": {"operation":"decisionInbox.shipped","readOnly":true},
   "GET /v1/workspaces/{}/delivery-target": {"operation":"workspaces.deliveryTarget.get","readOnly":true},
   "GET /v1/workspaces/{}/deploy-bindings": {"operation":"kits.bindings.list","readOnly":true},
   "GET /v1/workspaces/{}/deploys": {"operation":"deploys.list","readOnly":true},

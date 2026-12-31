@@ -34665,6 +34665,11 @@ true
 "off"
 ]
 },
+"caughtUpDays": {
+"type": "integer",
+"minimum": 1,
+"maximum": 365
+},
 "createdByUserId": {
 "type": "string",
 "minLength": 1
@@ -48659,6 +48664,74 @@ true
 "required": [
 "header",
 "items"
+],
+"additionalProperties": false
+},
+"getDecisionInboxShipped.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId"
+],
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+}
+}
+},
+"getDecisionInboxShipped.output": {
+"type": "object",
+"properties": {
+"days": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"date": {
+"type": "string"
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+},
+"merged": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"id",
+"name",
+"merged"
+],
+"additionalProperties": false
+}
+},
+"decided": {
+"type": "boolean"
+}
+},
+"required": [
+"date",
+"missions",
+"decided"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"days"
 ],
 "additionalProperties": false
 },
@@ -115304,6 +115377,11 @@ false
 "on",
 "off"
 ]
+},
+"caughtUpDays": {
+"type": "integer",
+"minimum": 1,
+"maximum": 365
 },
 "createdByUserId": {
 "type": "string",
@@ -249377,6 +249455,11 @@ null
 }
 },
 "additionalProperties": false
+},
+"caughtUpDays": {
+"type": "integer",
+"minimum": 1,
+"maximum": 365
 }
 },
 "additionalProperties": false
@@ -249671,6 +249754,11 @@ null
 "on",
 "off"
 ]
+},
+"caughtUpDays": {
+"type": "integer",
+"minimum": 1,
+"maximum": 365
 },
 "createdByUserId": {
 "type": "string",
