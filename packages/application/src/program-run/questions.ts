@@ -2074,15 +2074,27 @@ const validateAnswerForQuestion = (question: QuestionRow, answer: Answer) =>
     const drafted = draftedAnswerOf(question, answer.value)
 
     if (question.contract === 'decision' && drafted === undefined) {
+      const optionIds = decisionOptionIds(question)
+
       const problem = decisionAnswerProblem(
         {
-          optionIds: decisionOptionIds(question),
+          optionIds,
           ...(question.answerSchemaJson === null ? undefined : { answerSchema: question.answerSchemaJson })
         },
         answer.value
       )
 
       if (problem !== undefined) return yield* new ApplicationError('answer_not_accepted', problem)
+
+      if (question.pmTargetDate !== null && !optionIds.includes(answer.value)) {
+        const targetDate = targetDateAnswered(answer.value)
+
+        if (targetDate === undefined || targetDate <= question.pmTargetDate)
+          return yield* new ApplicationError(
+            'answer_not_accepted',
+            `A new target date must be a valid calendar day after ${question.pmTargetDate}, as YYYY-MM-DD`
+          )
+      }
     }
 
     if (

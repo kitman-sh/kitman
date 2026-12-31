@@ -2,7 +2,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { defineStep } from './host-step'
 
-export { moveTargetDateOption } from '@kitman/core/target-date-answer'
+export { moveTargetDateOption, moveTargetDateOptionId } from '@kitman/core/target-date-answer'
 
 /** The Mission, and the answered deadline Question about it that names its new target date. */
 export const MoveTargetDateRequest = Schema.Struct({ missionId: Schema.String, questionId: Schema.String })

@@ -148,6 +148,7 @@ export {
 export {
   moveTargetDate,
   moveTargetDateOption,
+  moveTargetDateOptionId,
   MoveTargetDateRequest,
   MoveTargetDateStep,
   TargetDateMove,

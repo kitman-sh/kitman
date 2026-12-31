@@ -35,6 +35,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { action, refusedCause } from './pm-action'
 import { applyMove, askAboutDeadline, type AskedDeadlines, followDeadlineAnswer } from './pm-deadline'
+import { clipDecisionText, decisionTable, maxDecisionActionLength } from './decision-table'
 import { hostFailureOf, recordHostFailure } from './pm-host-outage'
 import { pm } from './agents'
 import build from './build'
@@ -229,25 +230,87 @@ const leftToUnsettledRun = (step: string, stalled: Stalled, refused: StepFailed)
     fact: { kind: 'not_needed', ...aboutStalled(stalled), cause: refusedCause(refused) }
   })
 
+/** What the PM does on a person's answer about stalled work. */
+export const AnswerAction = Schema.Literals(['park', 'shepherd', 'again', 'hand_on'])
+
+export type AnswerAction = typeof AnswerAction.Type
+
+type StalledRecommendation = { readonly option: AnswerAction; readonly why?: string }
+
 /**
  * Asks a person how a Run's stalled work goes on, remembering the Question in `asked`, and journals `asked`, or
  * `not_asked` when Kitman refuses. `situation` tells the person what `cause` tells the PM's readers.
  */
-const askAboutStalled = (stalled: Stalled, situation: string, cause: PmCause, asked: Asked, recommendation?: string) =>
+const askAboutStalled = (
+  stalled: Stalled,
+  situation: string,
+  cause: PmCause,
+  asked: Asked,
+  recommended?: StalledRecommendation
+) =>
   Effect.gen(function* () {
     const { runId, taskId, changeRequestId, why, at } = stalled
     const subject = stalledSubject(stalled)
     const ended = stalled.ended.kind
+    const defaultOption: AnswerAction = taskId === undefined ? 'hand_on' : 'park'
+    const option: AnswerAction = recommended?.option ?? defaultOption
+    const reason = clipped(recommended?.why ?? `${situation}, so a person decides how its work goes on`)
+
+    const options = [
+      {
+        id: 'park',
+        label: 'Park it',
+        action: 'Park Task',
+        consequence:
+          taskId === undefined
+            ? 'No Task is linked to park; records a finding.'
+            : `Moves Task ${taskId} to Backlog with a finding${changeRequestId === undefined ? '' : `, leaving ChangeRequest ${changeRequestId} open`}.`
+      },
+      ...(changeRequestId === undefined
+        ? []
+        : [
+            {
+              id: 'shepherd',
+              label: 'Shepherd it',
+              action: clipDecisionText(`Shepherd ${changeRequestId}`, maxDecisionActionLength),
+              consequence: `Starts a Conductor on ChangeRequest ${changeRequestId} to land it.`
+            } as const
+          ]),
+      {
+        id: 'again',
+        label: 'Start it again',
+        action: 'Retry Run',
+        consequence: `Retries ${stalled.what} ${runId} once.`
+      },
+      {
+        id: 'hand_on',
+        label: 'Hand it on',
+        action: 'Hand on',
+        consequence:
+          taskId === undefined ? 'Records the hand-on for diagnosis.' : `Hands Task ${taskId} on to diagnosis.`
+      }
+    ] as const
 
     const opened = yield* pmAsk(`ask_${ended}:${stalled.key}`, {
       kind: 'person_approval',
-      prompt: `${stalled.what} ${runId}${taskId === undefined ? '' : ` for Task ${taskId}`} ended ${ended}: ${why}. ${situation}. How should its work go on? Answer "park it", "conductor it", "start it again" or "hand it on", or say what to do.`,
-      recommendation:
-        recommendation ??
-        (taskId === undefined
-          ? `Hand it on to diagnosis`
-          : `Park it: move its Task to Backlog with a finding${changeRequestId === undefined ? '' : `, leaving ChangeRequest ${changeRequestId} open`}`),
-      reason: clipped(`${situation}, so a person decides how its work goes on`),
+      question: `${stalled.what} ${runId}${taskId === undefined ? '' : ` for Task ${taskId}`} ended ${ended}: ${why}. ${situation}. How should its work go on?`,
+      body: [
+        decisionTable(
+          ['Field', 'Value'],
+          [
+            ['Run', `${stalled.what} ${runId}`],
+            ...(taskId === undefined ? [] : [['Task', taskId]]),
+            ...(changeRequestId === undefined ? [] : [['ChangeRequest', changeRequestId]]),
+            ['Ended', ended],
+            ['Why', why],
+            ['Situation', situation]
+          ]
+        )
+      ],
+      options,
+      recommendation: { option, why: reason },
+      unanswered: { waits: true },
+      ...(taskId === undefined ? undefined : { holds: [taskId] }),
       subject,
       missionId: stalled.missionId
     }).pipe(
@@ -472,7 +535,10 @@ const followFailedRun = (
         { kind: pmConductor ? 'conductor-failed' : 'not-automatic' }
       )
 
-    const again = `Start it again: ${infraClass} is a failure of its infrastructure, which may well pass on another attempt`
+    const again: StalledRecommendation = {
+      option: 'again',
+      why: `${infraClass} is a failure of its infrastructure, which may well pass on another attempt`
+    }
 
     if (!pmConductor && !landingLoops.has(loop ?? '')) return yield* retryOnce(data, stalled, infraClass, ask)
 
@@ -533,7 +599,11 @@ const refusedAnswerCause = ({
 
 const stepFailedCause = (detail: string): PmCause => ({ kind: 'step-failed', detail: clipped(detail) })
 
-type Ask = (situation: string, cause: PmCause, recommendation?: string) => ReturnType<typeof askAboutStalled>
+type Ask = (
+  situation: string,
+  cause: PmCause,
+  recommendation?: StalledRecommendation
+) => ReturnType<typeof askAboutStalled>
 
 type FailedRun = {
   readonly stalled: Stalled
@@ -559,11 +629,10 @@ const retryOnce = (data: RecordedEvent['data'], stalled: Stalled, cause: string,
     const retried = yield* retryRun(`retry:${key}`, runId, retryRunReason(reason, data)).pipe(
       Effect.as(true),
       Effect.catchTag('StepFailed', refused =>
-        ask(
-          `Kitman refused its retry: ${refused.reason}`,
-          refusedCause(refused),
-          `Start it again: ${cause} is a failure of its infrastructure, which may well pass on another attempt`
-        ).pipe(Effect.as(false))
+        ask(`Kitman refused its retry: ${refused.reason}`, refusedCause(refused), {
+          option: 'again',
+          why: `${cause} is a failure of its infrastructure, which may well pass on another attempt`
+        }).pipe(Effect.as(false))
       )
     )
 
@@ -1710,33 +1779,6 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
     return round
   })
 
-/** What the PM does on a person's answer about stalled work. */
-export const AnswerAction = Schema.Literals(['park', 'conductor', 'again', 'hand_on'])
-
-export type AnswerAction = typeof AnswerAction.Type
-
-/** The pm agent's reading of a person's free-text answer: one action, or none when the answer asks for no such action. */
-export const PmAnswerReading = Schema.Struct({
-  action: Schema.Union([AnswerAction, Schema.Literal('none')]),
-  reason: Reason
-})
-
-const readAnswerPrompt = (stalled: Stalled, answer: string) =>
-  [
-    `You asked a person how the work of ${stalled.what} ${stalled.runId}${stalled.taskId === undefined ? '' : ` for Task ${stalled.taskId}`} goes on, after it ended ${stalled.ended.kind}: ${stalled.why}.`,
-    '## Their answer',
-    answer,
-    '## Decide',
-    [
-      'Read the one action their answer asks for:',
-      '- park: move its Task to Backlog and write a finding',
-      `- conductor: start a Conductor on its ChangeRequest${stalled.changeRequestId === undefined ? ' (it has none)' : ` ${stalled.changeRequestId}`}`,
-      `- again: start ${stalled.what} ${stalled.runId} again`,
-      '- hand_on: hand its Task on to diagnosis',
-      '- none: it asks for none of these, or you cannot tell which; say why in one sentence.'
-    ].join('\n')
-  ].join('\n\n')
-
 /** The actions the PM journals on a person's answer about stalled work, at least one for each answer it followed. */
 const answerOutcomes = ['finding', 'parked', 'conductor_started', 'retried', 'handed_on'] as const
 
@@ -1744,10 +1786,9 @@ type AnswerOutcome = (typeof answerOutcomes)[number]
 
 /**
  * Carries out a person's answer to the PM's Question about stalled work, on the turn its `question.settled` is read:
- * parks the Task in Backlog with a finding, starts a Conductor, starts the Run again, or hands the Task on to diagnosis,
- * journaling each. The pm agent reads which one the answer asks for; one the PM cannot carry out is journaled as a
- * finding with why, and asked again unless another unsettled Run has the Task. A Question of another Run, or one canceled,
- * is left alone.
+ * parks the Task in Backlog with a finding, starts a Conductor to shepherd its ChangeRequest, starts the Run again, or
+ * hands the Task on to diagnosis, journaling each. One the PM cannot carry out is journaled as a finding with why, and
+ * asked again unless another unsettled Run has the Task. A Question of another Run, or one canceled, is left alone.
  */
 const followAnswer = (event: RecordedEvent, asked: Asked) =>
   Effect.gen(function* () {
@@ -1792,7 +1833,6 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
       ...found
     })
 
-    /** `reason` is what the pm agent said of the answer, when it is why. */
     const notCarriedOut = (why: string, reason?: string) =>
       Effect.gen(function* () {
         const outcome = 'not-carried-out'
@@ -1829,25 +1869,11 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
     if (taskClosed(standingNow))
       return yield* journal('finding', finding({ outcome: 'not-carried-out', settled: settledCause(standingNow) }))
 
-    const reading = yield* pm(`read_answer:${questionId}`, {
-      prompt: readAnswerPrompt(stalled, answer),
-      output: PmAnswerReading
-    }).pipe(
-      Effect.catchTags({
-        StepFailed: failed =>
-          Effect.succeed({ action: 'unread' as const, why: `its reading of the answer failed: ${failed.reason}` }),
-        OutputInvalid: invalid =>
-          Effect.succeed({ action: 'unread' as const, why: `its reading of the answer gave none: ${invalid.message}` })
-      })
-    )
+    const chosen = Option.getOrUndefined(Schema.decodeUnknownOption(AnswerAction)(answer))
 
-    switch (reading.action) {
-      case 'unread':
-        return yield* notCarriedOut(reading.why)
+    if (chosen === undefined) return yield* notCarriedOut(`"${firstSentence(answer)}" is not one of the options`)
 
-      case 'none':
-        return yield* notCarriedOut(reading.reason, reading.reason)
-
+    switch (chosen) {
       case 'park': {
         if (taskId === undefined) return yield* notCarriedOut(`${stalled.what} ${runId} works for no Task to park`)
 
@@ -1869,7 +1895,7 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
         return
       }
 
-      case 'conductor': {
+      case 'shepherd': {
         if (changeRequestId === undefined)
           return yield* notCarriedOut(`${stalled.what} ${runId} left no open ChangeRequest for a Conductor`)
 

@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { pm } from './agents'
+import { clipDecisionText, decisionTable, maxDecisionActionLength } from './decision-table'
 import { action, type PmActionRequest, refusedCause } from './pm-action'
 import { pmAsk } from './pm-ask'
 import { clipped } from './pm-reason'
@@ -29,7 +30,13 @@ export type FailedRelease =
       readonly deploys: readonly { readonly runId: string; readonly status: string }[]
     }
 
-export const handleIt = 'I will handle it'
+export const handleIt = 'handle_it'
+
+export const retryRelease = 'retry_release'
+
+export const deployAgain = 'deploy_again'
+
+type RetryOptionId = typeof retryRelease | typeof deployAgain
 
 type JsonObject = { readonly [field: string]: Schema.Json }
 
@@ -46,7 +53,7 @@ export type ReleaseQuestion = {
   readonly at: string
   readonly questionId: string
   readonly failed: FailedRelease
-  readonly retry: string
+  readonly retry: RetryOptionId
   readonly plan: RetryPlan
   /** The failed Run's own Task and Team, which its retry stays in, so a private Team's Release stays private. */
   readonly within: { readonly taskId?: string; readonly teamId?: string }
@@ -183,7 +190,20 @@ const aboutRelease = (failed: FailedRelease) => ({
   ...(failed._tag === 'DeployFailed' ? { tag: failed.tag } : undefined)
 })
 
-const retryOptionOf = (plan: RetryPlan) => (plan._tag === 'Deploy' ? `Deploy ${plan.tag} again` : 'Retry the Release')
+const retryOptionOf = (plan: RetryPlan) =>
+  plan._tag === 'Deploy'
+    ? ({
+        id: deployAgain,
+        label: `Deploy ${plan.tag} again`,
+        action: clipDecisionText(`Deploy ${plan.tag}`, maxDecisionActionLength),
+        consequence: `Starts one Release Run that only deploys ${plan.tag} and cuts nothing.`
+      } as const)
+    : ({
+        id: retryRelease,
+        label: 'Retry the Release',
+        action: 'Retry Release',
+        consequence: 'Starts one Release Run for the same scope, which cuts the release again.'
+      } as const)
 
 const what = (failed: FailedRelease) =>
   failed._tag === 'ReleaseFailed'
@@ -266,20 +286,42 @@ export const askAboutFailedRelease = (key: string, missionId: string, failed: Fa
       })
     )
 
-    const retry = retryOptionOf(plan)
-    const recommendation = judged.recommendation === 'retry' && plan._tag !== 'None' ? retry : handleIt
+    const retryOption = retryOptionOf(plan)
+    const handleOption = { id: handleIt, label: 'I will handle it', consequence: 'Leaves it to you.' } as const
+
+    const recommendation = judged.recommendation === 'retry' && plan._tag !== 'None' ? retryOption.id : handleIt
+
+    const options = plan._tag === 'None' ? [handleOption] : [retryOption, handleOption]
 
     const asked = yield* pmAsk(releaseQuestionStep(key), {
       kind: 'irreversible',
-      prompt: [
+      question: [
         judged.summary,
         ...(said === undefined ? [] : [said]),
-        retryLine(plan, retry),
-        `"${handleIt}" leaves it to you.`
+        retryLine(plan, retryOption.label),
+        `"${handleOption.label}" leaves it to you.`
       ].join('\n\n'),
-      options: [retry, handleIt],
-      recommendation,
-      reason: judged.reason,
+      body: [
+        decisionTable(
+          ['Field', 'Value'],
+          [
+            ['Release Run', failed.runId],
+            ...(failed._tag === 'DeployFailed'
+              ? [
+                  ['Tag', failed.tag],
+                  ['Failed Deploys', failed.deployIds.join(', ')]
+                ]
+              : failed.failure === undefined
+                ? []
+                : [['Failure', failed.failure]]),
+            ...(said === undefined ? [] : [['Release says', said]]),
+            ['Retry plan', plan._tag]
+          ]
+        )
+      ],
+      options,
+      recommendation: { option: recommendation, why: judged.reason },
+      unanswered: { waits: true },
       subject: { type: 'mission', id: missionId }
     }).pipe(
       Effect.catchTags({
@@ -324,7 +366,7 @@ export const askAboutFailedRelease = (key: string, missionId: string, failed: Fa
       at,
       questionId: asked.questionId,
       failed,
-      retry,
+      retry: retryOption.id,
       plan,
       within: {
         ...(result?.taskId === undefined ? undefined : { taskId: result.taskId }),
@@ -362,7 +404,13 @@ export const answerReleaseQuestion = (
 
     if (settled.status === 'no_longer_needed') return yield* left({ kind: 'question-canceled' })
 
-    if (settled.answer !== retry) return yield* left(answered)
+    switch (settled.answer) {
+      case retry:
+        break
+      case handleIt:
+      default:
+        return yield* left(answered)
+    }
 
     if (plan._tag === 'None') return yield* notRetried({ kind: 'not-retryable', detail: plan.why })
 

@@ -32,6 +32,7 @@ import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import conductor from './conductor'
+import { decisionTable } from './decision-table'
 import plan, { newestKeptPlan } from './plan'
 import { action } from './pm-action'
 import { pmAnswerOf, pmAsk } from './pm-ask'
@@ -48,7 +49,8 @@ import {
   newerVersionStepBetween,
   nextVersionCheck,
   startAgain,
-  versionCheckedAt
+  versionCheckedAt,
+  waitForVersion
 } from './pm-mission-restart'
 import { standingOf } from './pm-standing'
 
@@ -179,11 +181,13 @@ const filedBesidesGate = (output: Schema.Json | undefined, gateTaskId: string) =
 
 const settledStatuses: ReadonlySet<string> = new Set(['completed', 'failed', 'canceled', 'expired'])
 
-const planAgain = 'Plan again'
+const planAgain = 'plan_again'
 
-const planItYourself = 'I will plan it'
+const planItYourself = 'plan_myself'
 
-type Advice = { readonly recommendation: string; readonly reason: string }
+type PlanOptionId = typeof planAgain | typeof planItYourself
+
+type Advice = { readonly recommendation: PlanOptionId; readonly reason: string }
 
 const retry: Advice = {
   recommendation: planAgain,
@@ -826,10 +830,36 @@ export default defineLoop({
 
           const opened = yield* pmAsk(`plan_again:${attempt}`, {
             kind: 'mission_scope',
-            prompt: `Planning Mission ${missionId} failed${gained ? '' : ' again'}: ${summary}${noCloser}. It stays planned.${earlier} Plan it again, or will you plan it?`,
-            options: [planAgain, planItYourself],
-            recommendation: advice.recommendation,
-            reason: `${advice.reason} ${nextPlanStart(accepted.goingOn)}`,
+            question: `Planning Mission ${missionId} failed${gained ? '' : ' again'}: ${summary}${noCloser}. It stays planned.${earlier} Plan it again, or will you plan it?`,
+            body: [
+              decisionTable(
+                ['Field', 'Value'],
+                [
+                  ['Mission', missionId],
+                  ...(runId === undefined ? [] : [['Plan Run', runId]]),
+                  ['Failure', summary],
+                  ['Next start', nextPlanStart(accepted.goingOn)]
+                ]
+              )
+            ],
+            options: [
+              {
+                id: planAgain,
+                label: 'Plan again',
+                action: 'Plan again',
+                consequence: nextPlanStart(accepted.goingOn)
+              },
+              {
+                id: planItYourself,
+                label: 'I will plan it',
+                consequence: 'Leaves the Mission planned for you to plan.'
+              }
+            ],
+            recommendation: {
+              option: advice.recommendation,
+              why: `${advice.reason} ${nextPlanStart(accepted.goingOn)}`
+            },
+            unanswered: { waits: true },
             subject: { type: 'mission', id: missionId }
           }).pipe(
             Effect.catchTags({
@@ -1113,7 +1143,13 @@ export default defineLoop({
 
                 for (const [runId, accepted] of planning) if (accepted.missionId === id) planning.delete(runId)
 
-                for (const [questionId, { accepted }] of asked) if (accepted.missionId === id) asked.delete(questionId)
+                for (const [questionId, { accepted }] of asked)
+                  if (accepted.missionId === id) {
+                    asked.delete(questionId)
+                    yield* withdrawQuestion(`withdraw:${questionId}`, questionId).pipe(
+                      Effect.catchTag('StepFailed', () => Effect.void)
+                    )
+                  }
               }
 
               if (text(data.to) === visionId && !ours.has(id)) {
@@ -1221,7 +1257,15 @@ export default defineLoop({
 
                 given.questionId = undefined
 
-                if (answer.status === 'no_longer_needed' || answer.answer !== startAgain) return
+                if (answer.status === 'no_longer_needed') return
+
+                switch (answer.answer) {
+                  case startAgain:
+                    break
+                  case waitForVersion:
+                  default:
+                    return
+                }
 
                 const name = yield* activeName(`again_mission:${questionId}`, id, driver, event)
 
@@ -1237,7 +1281,15 @@ export default defineLoop({
 
               asked.delete(questionId)
 
-              if (answer.status === 'no_longer_needed' || answer.answer !== planAgain) return
+              if (answer.status === 'no_longer_needed') return
+
+              switch (answer.answer) {
+                case planAgain:
+                  break
+                case planItYourself:
+                default:
+                  return
+              }
 
               const { accepted } = about
 

@@ -8,10 +8,16 @@ import { type PmAsk, pmAnswerOf, pmAsk } from './pm-ask'
 
 const scope: PmAsk = {
   kind: 'mission_scope',
-  prompt: 'Mission Checkout can ship without saved carts. Narrow it?',
-  options: ['Narrow', 'Keep'],
-  recommendation: 'Narrow',
-  reason: 'Saved carts would add two weeks and no measure needs them.',
+  question: 'Mission Checkout can ship without saved carts. Narrow it?',
+  options: [
+    { id: 'narrow', label: 'Narrow', action: 'Narrow scope', consequence: 'Ships Checkout without saved carts.' },
+    { id: 'keep', label: 'Keep', consequence: 'Keeps saved carts in Mission Checkout.' }
+  ],
+  recommendation: {
+    option: 'narrow',
+    why: 'Saved carts would add two weeks and no measure needs them.'
+  },
+  unanswered: { waits: true },
   subject: { type: 'mission', id: 'mission-1' }
 }
 
@@ -28,22 +34,29 @@ const asking = (question: PmAsk) =>
   })
 
 describe('pmAsk', () => {
-  it('records its kind, recommendation, reason and the Mission, and returns the asking Run at once', () =>
+  it('records its decision, kind, recommendation, reason and the Mission, and returns the asking Run at once', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const ran = yield* testLoop(asking(scope), { input: {}, attended: true })
 
         expect(ran.result).toEqual(Exit.succeed({ questionId: 'test-question/scope', runId: 'test-run' }))
-        expect(ran.openedQuestions).toEqual([
+        expect(ran.openedQuestions).toEqual([])
+        expect(ran.openedDecisions).toEqual([
           {
             questionId: 'test-question/scope',
             step: 'scope',
-            request: {
-              prompt: scope.prompt,
-              options: ['Narrow', 'Keep'],
-              recommended: 'Narrow',
-              recommendationReason: scope.reason,
-              pm: { kind: 'mission_scope', recommendation: 'Narrow', reason: scope.reason, missionId: 'mission-1' }
+            prompt: scope.question,
+            decision: {
+              kind: 'mission_scope',
+              options: scope.options,
+              recommendation: scope.recommendation,
+              unanswered: { waits: true }
+            },
+            pm: {
+              kind: 'mission_scope',
+              recommendation: 'Narrow',
+              reason: scope.recommendation.why,
+              missionId: 'mission-1'
             },
             settled: false
           }
@@ -51,38 +64,37 @@ describe('pmAsk', () => {
       })
     ))
 
-  it('refuses a Question without a recommendation, or without a reason, and opens none', () =>
+  it('refuses a Question without a reason, and opens none', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        for (const missing of [{ recommendation: ' ' }, { reason: '' }]) {
-          const ran = yield* testLoop(asking({ ...scope, ...missing }), { input: {}, attended: true })
+        for (const why of [' ', '']) {
+          const ran = yield* testLoop(asking({ ...scope, recommendation: { option: 'narrow', why } }), {
+            input: {},
+            attended: true
+          })
 
           expect(Exit.isFailure(ran.result)).toBe(true)
           expect(String(ran.result)).toContain('PmQuestionRefused')
-          expect(ran.openedQuestions).toEqual([])
+          expect(ran.openedDecisions).toEqual([])
         }
       })
     ))
 
-  it('asks in free text when it offers no options', () =>
+  it('supports taste and direction kinds on the decision schema', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const { options: _options, ...open } = scope
-
-        const ran = yield* testLoop(
-          asking({ ...open, kind: 'deadline', subject: { type: 'vision', id: 'vision-1' } }),
-          {
+        for (const kind of ['taste', 'direction'] as const) {
+          const ran = yield* testLoop(asking({ ...scope, kind, subject: { type: 'vision', id: 'vision-1' } }), {
             input: {},
             attended: true
-          }
-        )
+          })
 
-        expect(ran.openedQuestions[0]?.request).toEqual({
-          prompt: scope.prompt,
-          recommended: 'Narrow',
-          recommendationReason: scope.reason,
-          pm: { kind: 'deadline', recommendation: 'Narrow', reason: scope.reason }
-        })
+          expect(ran.openedDecisions[0]).toMatchObject({
+            decision: { kind },
+            pm: { kind, recommendation: 'Narrow', reason: scope.recommendation.why }
+          })
+          expect(ran.openedDecisions[0]?.pm?.missionId).toBeUndefined()
+        }
       })
     ))
 
@@ -98,7 +110,7 @@ describe('pmAsk', () => {
         runId: 'pm-run',
         name: 'scope',
         status: 'answered' as const,
-        answer: 'Narrow',
+        answer: 'narrow',
         by: 'person' as const
       }
     }

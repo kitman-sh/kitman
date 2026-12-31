@@ -10,6 +10,7 @@ import {
   DeployTargetName,
   DeployTargetRunning,
   DecisionDeclaration,
+  PmQuestionRequest,
   UnusableSshAgent,
   ForgeAccessPurpose,
   FurtherRepositories,
@@ -649,7 +650,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       /** The Run may ask nobody: Kitman refuses the Question with NeedsDecision before storing it. */
       questions: Schema.optionalKey(Schema.Literal('refuse')),
       /** The one person it is addressed to, who must be able to see the Run. */
-      to: Schema.optionalKey(Schema.String)
+      to: Schema.optionalKey(Schema.String),
+      /** A PM's Question metadata, which only a PM's own Run may ask. */
+      pm: Schema.optionalKey(PmQuestionRequest)
     },
     success: Schema.Struct({ questionId: Schema.String, runId: Schema.String }),
     error: RunnerRpcError

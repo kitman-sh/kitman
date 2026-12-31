@@ -32,7 +32,7 @@ import pmMission, {
   retryRunReason
 } from './pm-mission'
 import land from './land'
-import { handleIt } from './pm-release-failure'
+import { deployAgain, handleIt, retryRelease } from './pm-release-failure'
 import release from './release'
 import conductor from './conductor'
 import { workActionsOf, workStepsOf, workLaunchesOf } from './pm-update.test-support'
@@ -555,7 +555,10 @@ describe('pm-mission and a failed Build', () => {
     const ran = await run({ recordedEvents: [event('run.failed', neither), completed()] })
 
     expect(pmActions(ran)).toEqual(['open_question'])
-    expect(ran.openedQuestions[0]?.request.recommended).toContain('Start it again: ForgeUnreachable')
+    expect(ran.openedDecisions[0]?.decision.recommendation).toMatchObject({
+      option: 'again',
+      why: expect.stringContaining('ForgeUnreachable')
+    })
   })
 
   it('retries once any other Run that failed on its infrastructure, and asks when it fails again', async () => {
@@ -611,10 +614,10 @@ describe('pm-mission and a failed Build', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(pmActions(ran)).toEqual(['open_question'])
 
-    const asked = ran.openedQuestions[0]?.request
+    const asked = ran.openedDecisions[0]
 
     expect(asked?.prompt).toContain('unknown')
-    expect(asked?.recommended?.trim()).toBeTruthy()
+    expect(asked?.decision.recommendation.why.trim()).toBeTruthy()
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['asked'])
   })
 
@@ -805,7 +808,7 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
     const ran = await run({ recordedEvents: [partial, completed()] })
 
     expect(ran.steps.filter(step => step.kind === 'start_run')).toEqual([])
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
     expect(actions(ran.journal.activities).map(entry => entry.fact)).toEqual([
       {
         kind: 'not_retried',
@@ -824,7 +827,7 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
         hostSteps: { 'standing_host:review-1:1': { needed: false, why: 'task_done' } }
       })
 
-      expect(ran.openedQuestions).toEqual([])
+      expect(ran.openedDecisions).toEqual([])
       expect(actions(ran.journal.activities)).toEqual([
         {
           kind: 'not_needed',
@@ -1163,7 +1166,7 @@ describe('pm-mission and a partial Build', () => {
         }
       }
     ])
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
   })
 
   it('goes on following its Mission when a retried Build attempt fails, is resumed and then ends partial', async () => {
@@ -1216,7 +1219,7 @@ describe('pm-mission and a partial Build', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
     expect(actions(ran.journal.activities)).toMatchObject([
       { fact: { kind: 'not_needed', ended: { summary: 'ci-fix budget spent' }, cause: { kind: 'task-done' } } }
     ])
@@ -1279,7 +1282,7 @@ describe('pm-mission and a partial Build', () => {
         })
 
         expect(Exit.isSuccess(ran.result)).toBe(true)
-        expect(ran.openedQuestions).toEqual([])
+        expect(ran.openedDecisions).toEqual([])
         expect(pmActions(ran)).toEqual([])
         expect(ran.hostRequests.filter(({ kind }) => kind === 'park_task')).toEqual([])
         expect(actions(ran.journal.activities)).toEqual([
@@ -1310,7 +1313,7 @@ describe('pm-mission and a partial Build', () => {
 
       expect(Exit.isSuccess(ran.result)).toBe(true)
       expect(pmActions(ran)).toEqual(['open_question'])
-      expect(ran.openedQuestions.map(({ step }) => step)).toEqual(['ask_partial:review-1:1'])
+      expect(ran.openedDecisions.map(({ step }) => step)).toEqual(['ask_partial:review-1:1'])
       expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['asked'])
     })
   })
@@ -1366,7 +1369,7 @@ describe('pm-mission and a partial Build', () => {
       outputs: { 'landing_move:landing:partial:build-1:1': askingToMerge }
     })
 
-    expect(ran.openedQuestions[0]?.request.pm?.missionId).toBe(missionId)
+    expect(ran.openedDecisions[0]?.pm?.missionId).toBe(missionId)
   })
 
   it("asks nobody when the PM's own Conductor for the Task fails", async () => {
@@ -2223,10 +2226,13 @@ describe("pm-mission and a work Run's Question", () => {
         Effect.gen(function* () {
           const own = yield* pmAsk('scope', {
             kind: 'mission_scope',
-            prompt: 'Narrow the Mission?',
-            options: ['Narrow', 'Keep'],
-            recommendation: 'Narrow',
-            reason: 'Saved carts add two weeks.',
+            question: 'Narrow the Mission?',
+            options: [
+              { id: 'narrow', label: 'Narrow', consequence: 'Drops saved carts.' },
+              { id: 'keep', label: 'Keep', consequence: 'Keeps saved carts.' }
+            ],
+            recommendation: { option: 'narrow', why: 'Saved carts add two weeks.' },
+            unanswered: { waits: true },
             subject: { type: 'mission', id: missionId }
           })
 
@@ -2252,7 +2258,7 @@ describe("pm-mission and a work Run's Question", () => {
     )
 
     expect(ran.result).toEqual(Exit.succeed({ questionId: 'test-question/scope', runId: 'test-run' }))
-    expect(ran.openedQuestions.map(question => [question.step, question.settled])).toEqual([['scope', false]])
+    expect(ran.openedDecisions.map(question => [question.step, question.settled])).toEqual([['scope', false]])
     expect(kinds(ran, 'pm_answer')).toEqual(['decide:question-1'])
   })
 })
@@ -2465,7 +2471,7 @@ describe('pm-mission turned on mid-Mission', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
     expect(ran.steps.filter(step => step.kind === 'park_task')).toEqual([])
     expect(actions(ran.journal.activities).map(action => action.kind)).not.toContain('asked')
   })
@@ -2995,17 +3001,14 @@ describe("pm-mission and a person's answer to its own Question", () => {
 
     const ran = await run({
       recordedEvents: [stalled],
-      answers: { 'ask_partial:conductor-1:1': 'park it' },
-      outputs: {
-        ...outOfMoves.outputs,
-        'read_answer:test-question/ask_partial:conductor-1:1': { action: 'park', reason: 'It asks to park the Task' }
-      },
+      answers: { 'ask_partial:conductor-1:1': 'park' },
+      outputs: outOfMoves.outputs,
       // Its Mission completes only after the turn the answer is recorded in.
       hostSteps: { ...outOfMoves.hostSteps, 'events:3': { events: [done], cursor: done.sequence } }
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.openedQuestions.map(question => [question.step, question.settled])).toEqual([
+    expect(ran.openedDecisions.map(question => [question.step, question.settled])).toEqual([
       ['ask_partial:conductor-1:1', true]
     ])
 
@@ -3050,20 +3053,36 @@ describe("pm-mission and a person's answer to its own Question", () => {
     return journaled.slice(journaled.findIndex(action => action.kind === 'asked') + 1)
   }
 
-  const readAs = (action: string) => ({
-    outputs: { 'read_answer:test-question/ask_partial:conductor-1:1': { action, reason: 'It asks for it' } }
-  })
+  it('switches directly on the option id without running a read_answer Step', async () => {
+    const ran = await answered('park')
 
-  it("has the pm agent read every answer, and matches none of the answer's words itself", async () => {
-    const ran = await answered("Again, I'd park it", readAs('park'))
-
-    expect(ran.steps.map(step => step.name)).toContain('read_answer:test-question/ask_partial:conductor-1:1')
+    expect(ran.steps.map(step => step.name)).not.toContain('read_answer:test-question/ask_partial:conductor-1:1')
     expect(retries(ran)).toEqual([])
     expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['parked', 'finding'])
   })
 
-  it('starts a Conductor on its ChangeRequest on the answer "conductor it"', async () => {
-    const ran = await answered('conductor it', readAs('conductor'))
+  it('offers shepherd only when a ChangeRequest is open', async () => {
+    const withCr = await run({ recordedEvents: [stalledConductor(), completed()], ...outOfMoves })
+    expect(withCr.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual([
+      'park',
+      'shepherd',
+      'again',
+      'hand_on'
+    ])
+    expect(withCr.openedDecisions[0]?.decision.holds).toEqual(['task-1'])
+
+    const { changeRequestId: _, ...noCr } = stalledConductor().data
+    const withoutCr = await run({ recordedEvents: [event('run.partial', noCr), completed()], ...outOfMoves })
+    expect(withoutCr.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual([
+      'park',
+      'again',
+      'hand_on'
+    ])
+    expect(withoutCr.openedDecisions[0]?.decision.holds).toEqual(['task-1'])
+  })
+
+  it('starts a Conductor on its ChangeRequest on the answer "shepherd"', async () => {
+    const ran = await answered('shepherd')
 
     expect(ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)).toEqual([
       'conductor_answer:test-question/ask_partial:conductor-1:1'
@@ -3072,8 +3091,7 @@ describe("pm-mission and a person's answer to its own Question", () => {
   })
 
   it('journals a finding and asks nothing again when another unsettled Run of the Task has its Conductor refused', async () => {
-    const ran = await answered('conductor it', {
-      ...readAs('conductor'),
+    const ran = await answered('shepherd', {
       hostSteps: {
         'conductor_answer:test-question/ask_partial:conductor-1:1': scriptedFailure(
           taskRunUnsettled,
@@ -3095,32 +3113,38 @@ describe("pm-mission and a person's answer to its own Question", () => {
         })
       }
     ])
-    expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
+    expect(ran.openedDecisions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
   })
 
-  it('starts the stalled Run again on the answer "start it again"', async () => {
-    const ran = await answered('start it again', readAs('again'))
+  it('starts the stalled Run again on the answer "again"', async () => {
+    const ran = await answered('again')
 
     expect(retries(ran)).toEqual(['retry_answer:test-question/ask_partial:conductor-1:1'])
     expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['retried'])
   })
 
-  it('has the pm agent read an answer in other words, and carries out what it reads', async () => {
-    const ran = await answered('Leave the MR alone and stop working on it for now', {
-      outputs: {
-        'read_answer:test-question/ask_partial:conductor-1:1': { action: 'park', reason: 'It asks to stop the work' }
-      }
-    })
+  it('journals a finding with why, and asks again, on an answer that is not an offered option', async () => {
+    const stalled = stalledConductor()
+    const done = completed()
 
-    expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['parked', 'finding'])
-  })
-
-  it('journals a finding with why, and asks again, on an answer it cannot carry out', async () => {
-    const ran = await answered('land it by hand', {
-      outputs: {
-        'read_answer:test-question/ask_partial:conductor-1:1': {
-          action: 'none',
-          reason: 'Landing by hand is for a person, not the PM'
+    const ran = await run({
+      recordedEvents: [stalled],
+      outputs: outOfMoves.outputs,
+      hostSteps: {
+        ...outOfMoves.hostSteps,
+        'events:3': {
+          events: [
+            event('question.settled', {
+              questionId: 'test-question/ask_partial:conductor-1:1',
+              runId: 'test-run',
+              name: 'ask_partial:conductor-1:1',
+              status: 'answered',
+              answer: 'land it by hand',
+              by: 'person'
+            }),
+            done
+          ],
+          cursor: done.sequence
         }
       }
     })
@@ -3137,23 +3161,22 @@ describe("pm-mission and a person's answer to its own Question", () => {
           questionId: 'test-question/ask_partial:conductor-1:1',
           changeRequestId: 'cr-1091',
           outcome: 'not-carried-out',
-          detail: 'Landing by hand is for a person, not the PM'
-        },
-        reason: 'Landing by hand is for a person, not the PM'
+          detail: '"land it by hand" is not one of the options'
+        }
       },
       expect.objectContaining({ kind: 'asked', subject: { type: 'task', id: 'task-1' } })
     ])
-    expect(ran.openedQuestions.map(question => question.step)).toEqual([
+    expect(ran.openedDecisions.map(question => question.step)).toEqual([
       'ask_partial:conductor-1:1',
       'ask_partial:conductor-1:1:again'
     ])
   })
 
-  it('hands the Task on to diagnosis, and carries out what that returns, when the answer says so', async () => {
+  it('hands the Task on to diagnosis, and carries out what that returns, when the answer says "hand_on"', async () => {
     const handedOn = 'handed_on:test-question/ask_partial:conductor-1:1'
 
-    const ran = await answered('find out why', {
-      outputs: { ...readAs('hand_on').outputs, [`diagnose:${handedOn}`]: parking }
+    const ran = await answered('hand_on', {
+      outputs: { [`diagnose:${handedOn}`]: parking }
     })
 
     expect(ran.steps.map(step => step.name)).toContain(`diagnosis_grounds:${handedOn}`)
@@ -3162,8 +3185,7 @@ describe("pm-mission and a person's answer to its own Question", () => {
   })
 
   it('journals a finding with the refusal, and asks again, when Kitman refuses to park the Task', async () => {
-    const ran = await answered('park it', {
-      ...readAs('park'),
+    const ran = await answered('park', {
       hostSteps: {
         'park:test-question/ask_partial:conductor-1:1': scriptedFailure('no Backlog state', 'no_backlog_state')
       }
@@ -3180,8 +3202,7 @@ describe("pm-mission and a person's answer to its own Question", () => {
   })
 
   it('journals a finding and asks nothing again when its Task closed before it could park it', async () => {
-    const ran = await answered('park it', {
-      ...readAs('park'),
+    const ran = await answered('park', {
       hostSteps: {
         'park:test-question/ask_partial:conductor-1:1': scriptedFailure(
           'Task task-1 is completed, so it is not parked',
@@ -3191,14 +3212,13 @@ describe("pm-mission and a person's answer to its own Question", () => {
     })
 
     expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['finding'])
-    expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
+    expect(ran.openedDecisions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
   })
 
-  it.each(['conductor', 'again', 'hand_on', 'park'])(
+  it.each(['shepherd', 'again', 'hand_on', 'park'])(
     'carries out no answer, such as %s, once its Task is Done, and journals a finding',
     async action => {
-      const ran = await answered('go on with it', {
-        ...readAs(action),
+      const ran = await answered(action, {
         hostSteps: {
           'standing_answer:test-question/ask_partial:conductor-1:1': { needed: false, why: 'task_done' }
         }
@@ -3211,16 +3231,15 @@ describe("pm-mission and a person's answer to its own Question", () => {
       expect(onTheAnswer(ran)).toMatchObject([
         { kind: 'finding', fact: { outcome: 'not-carried-out', settled: { kind: 'task-done' } } }
       ])
-      expect(ran.openedQuestions).toHaveLength(1)
+      expect(ran.openedDecisions).toHaveLength(1)
     }
   )
 
   it.each([
-    ['conductor', ['conductor_started']],
+    ['shepherd', ['conductor_started']],
     ['again', ['retried']],
     ['hand_on', ['handed_on', 'parked']],
-    ['park', ['parked', 'finding']],
-    ['none', ['finding', 'asked']]
+    ['park', ['parked', 'finding']]
   ])(
     'records nothing more of an answer an earlier Loop version followed, such as %s, once its Task is Done',
     async (action, kinds) => {
@@ -3229,10 +3248,9 @@ describe("pm-mission and a person's answer to its own Question", () => {
 
       const script = {
         recordedEvents: [stalledConductor()],
-        answers: { 'ask_partial:conductor-1:1': 'go on with it' },
+        answers: { 'ask_partial:conductor-1:1': action },
         outputs: {
           ...outOfMoves.outputs,
-          ...readAs(action).outputs,
           'diagnose:handed_on:test-question/ask_partial:conductor-1:1': parking
         },
         hostSteps: { ...outOfMoves.hostSteps, 'events:3': { events: [done], cursor: done.sequence } }
@@ -3255,8 +3273,7 @@ describe("pm-mission and a person's answer to its own Question", () => {
   )
 
   it('asks nothing again, recommending no park, when its Task is Done by the time an answer cannot be carried out', async () => {
-    const ran = await answered('start it again', {
-      ...readAs('again'),
+    const ran = await answered('again', {
       hostSteps: {
         'retry_answer:test-question/ask_partial:conductor-1:1': scriptedFailure(
           'Run conductor-1 is not failed',
@@ -3272,16 +3289,21 @@ describe("pm-mission and a person's answer to its own Question", () => {
         fact: expect.objectContaining({ outcome: 'not-carried-out', settled: { kind: 'task-done' } })
       })
     ])
-    expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
+    expect(ran.openedDecisions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
   })
 
   it('still asks again on an answer it cannot carry out about a failure from before its Loop version', async () => {
-    const ran = await answered('land it by hand', {
-      ...readAs('none'),
-      hostSteps: { 'standing:test-question/ask_partial:conductor-1:1': { needed: false, why: 'before_version' } }
+    const ran = await answered('again', {
+      hostSteps: {
+        'retry_answer:test-question/ask_partial:conductor-1:1': scriptedFailure(
+          'Run conductor-1 is not failed',
+          'not_failed'
+        ),
+        'standing:test-question/ask_partial:conductor-1:1': { needed: false, why: 'before_version' }
+      }
     })
 
-    expect(ran.openedQuestions.map(question => question.step)).toEqual([
+    expect(ran.openedDecisions.map(question => question.step)).toEqual([
       'ask_partial:conductor-1:1',
       'ask_partial:conductor-1:1:again'
     ])
@@ -3566,36 +3588,41 @@ describe('pm-mission and a failed Release', () => {
     ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)
 
   it.each([
-    ['a DeployFailed', deployFailed, 'Deploy 1.2.3 again', { tag: '1.2.3' }],
-    ['a ReleaseFailed with no Deploys', releaseFailed, 'Retry the Release', {}]
-  ])('asks the lead about %s, irreversible, with a recommendation and reason', async (_, failure, retry, published) => {
-    const { ran, key } = await failing(failure())
+    ['a DeployFailed', deployFailed, deployAgain, 'Deploy 1.2.3 again', { tag: '1.2.3' }],
+    ['a ReleaseFailed with no Deploys', releaseFailed, retryRelease, 'Retry the Release', {}]
+  ])(
+    'asks the lead about %s, irreversible, with a recommendation and reason',
+    async (_, failure, retry, label, published) => {
+      const { ran, key } = await failing(failure())
 
-    expect(workLaunchesOf(ran.agentLaunches).map(launch => launch.step)).toEqual([`judgeRelease:${key}`])
-    expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain('r-1')
-    expect(ran.openedQuestions).toHaveLength(1)
-    expect(ran.openedQuestions[0]?.request).toMatchObject({
-      options: [retry, handleIt],
-      recommended: retry,
-      recommendationReason: 'It was transient.',
-      pm: { kind: 'irreversible', recommendation: retry, reason: 'It was transient.', missionId }
-    })
-    expect(releaseStarts(ran)).toEqual([])
-    expect(actions(ran.journal.activities).filter(action => action.kind === 'asked')).toEqual([
-      {
-        kind: 'asked',
-        subject: { type: 'release', id: 'r-1' },
-        fact: {
-          kind: 'release_asked',
-          runId: 'r-1',
-          ...published,
-          questionId: `test-question/ask_release:${key}`,
-          recommendation: retry
+      expect(workLaunchesOf(ran.agentLaunches).map(launch => launch.step)).toEqual([`judgeRelease:${key}`])
+      expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain('r-1')
+      expect(ran.openedDecisions).toHaveLength(1)
+      expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual([retry, handleIt])
+      expect(ran.openedDecisions[0]).toMatchObject({
+        decision: {
+          recommendation: { option: retry, why: 'It was transient.' },
+          unanswered: { waits: true }
         },
-        reason: 'It was transient.'
-      }
-    ])
-  })
+        pm: { kind: 'irreversible', recommendation: label, reason: 'It was transient.', missionId }
+      })
+      expect(releaseStarts(ran)).toEqual([])
+      expect(actions(ran.journal.activities).filter(action => action.kind === 'asked')).toEqual([
+        {
+          kind: 'asked',
+          subject: { type: 'release', id: 'r-1' },
+          fact: {
+            kind: 'release_asked',
+            runId: 'r-1',
+            ...published,
+            questionId: `test-question/ask_release:${key}`,
+            recommendation: retry
+          },
+          reason: 'It was transient.'
+        }
+      ])
+    }
+  )
 
   it("tells the lead in the Release's own words that the services did not start, whatever the PM's agent makes of it", async () => {
     const reason =
@@ -3608,9 +3635,9 @@ describe('pm-mission and a failed Release', () => {
     )
 
     expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain(reason)
-    expect(ran.openedQuestions).toHaveLength(1)
-    expect(ran.openedQuestions[0]?.request.prompt).toContain(`The Release says: ${reason}`)
-    expect(ran.openedQuestions[0]?.request.options).toEqual(['Retry the Release', handleIt])
+    expect(ran.openedDecisions).toHaveLength(1)
+    expect(ran.openedDecisions[0]?.prompt).toContain(`The Release says: ${reason}`)
+    expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual([retryRelease, handleIt])
   })
 
   it('recommends leaving it to the lead when the PM cannot judge it', async () => {
@@ -3618,7 +3645,7 @@ describe('pm-mission and a failed Release', () => {
 
     const ran = await run({ recordedEvents: [recorded, completed()] })
 
-    expect(ran.openedQuestions[0]?.request).toMatchObject({ recommended: handleIt })
+    expect(ran.openedDecisions[0]?.decision.recommendation).toMatchObject({ option: handleIt })
   })
 
   it('asks once about a failed Release whose own run.failed or run.partial follows it', async () => {
@@ -3636,7 +3663,7 @@ describe('pm-mission and a failed Release', () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(retries(ran)).toEqual([])
-    expect(ran.openedQuestions.map(question => question.request.pm?.kind)).toEqual(['irreversible', 'irreversible'])
+    expect(ran.openedDecisions.map(question => question.pm?.kind)).toEqual(['irreversible', 'irreversible'])
   })
 
   it.each(['release', 'release-set'])(
@@ -3662,7 +3689,7 @@ describe('pm-mission and a failed Release', () => {
 
       expect(Exit.isSuccess(ran.result)).toBe(true)
       expect(retries(ran)).toEqual([])
-      expect(ran.openedQuestions).toEqual([])
+      expect(ran.openedDecisions).toEqual([])
       expect(
         actions(ran.journal.activities)
           .filter(action => action.kind === 'not_followed')
@@ -3689,14 +3716,14 @@ describe('pm-mission and a failed Release', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.openedQuestions.map(question => question.settled)).toEqual([false])
+    expect(ran.openedDecisions.map(question => question.settled)).toEqual([false])
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(
       expect.arrayContaining(['handed_on', 'asked', 'retried', 'gate_started'])
     )
   })
 
-  it('starts one Release Run for the same scope with no continues on "Retry the Release"', async () => {
-    const { ran, key, started } = await failing(releaseFailed(), 'Retry the Release')
+  it('starts one Release Run for the same scope with no continues on "retry_release"', async () => {
+    const { ran, key, started } = await failing(releaseFailed(), retryRelease)
 
     expect(releaseStarts(ran)).toEqual([`release_retry:${key}`])
     expect(started).toEqual([
@@ -3717,8 +3744,8 @@ describe('pm-mission and a failed Release', () => {
   })
 
   it.each([
-    ['Retry the Release', releaseFailed],
-    ['Deploy 1.2.3 again', deployFailed]
+    [retryRelease, releaseFailed],
+    [deployAgain, deployFailed]
   ])('keeps the Release in its own Team and Task on "%s"', async (answer, failure) => {
     const ofTeam = await failing(failure(), answer, { ...failedRun, teamId: 'team-private' })
 
@@ -3730,8 +3757,8 @@ describe('pm-mission and a failed Release', () => {
     expect(ofTask.started[0]).not.toHaveProperty('missionId')
   })
 
-  it('starts one Release Run continuing the published tag on "Deploy <tag> again"', async () => {
-    const { ran, key, started } = await failing(deployFailed(), 'Deploy 1.2.3 again')
+  it('starts one Release Run continuing the published tag on "deploy_again"', async () => {
+    const { ran, key, started } = await failing(deployFailed(), deployAgain)
 
     expect(releaseStarts(ran)).toEqual([`release_retry:${key}`])
     expect(started).toHaveLength(1)
@@ -3747,7 +3774,7 @@ describe('pm-mission and a failed Release', () => {
   })
 
   it('deploys without promoting after an export failed, as Release now does', async () => {
-    const { started } = await failing(deployFailed(), 'Deploy 1.2.3 again', {
+    const { started } = await failing(deployFailed(), deployAgain, {
       ...failedRun,
       input: { ...failedRun.input, deployPromote: true, deployEvent: 'push' },
       output: { ...failedRun.output, status: 'export_failed' }
@@ -3761,12 +3788,12 @@ describe('pm-mission and a failed Release', () => {
 
     const { output: _, ...unfinished } = failedRun
 
-    const { ran, started } = await failing(releaseFailed(), 'Deploy 1.2.3 again', {
+    const { ran, started } = await failing(releaseFailed(), deployAgain, {
       ...unfinished,
       input: { ...failedRun.input, continues }
     })
 
-    expect(ran.openedQuestions[0]?.request).toMatchObject({ options: ['Deploy 1.2.3 again', handleIt] })
+    expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual([deployAgain, handleIt])
     expect(started[0]).toMatchObject({ input: { releaseScope: scope, continues } })
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['handed_on', 'asked', 'deploy_retried'])
   })
@@ -3795,9 +3822,9 @@ describe('pm-mission and a failed Release', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(ran.openedQuestions[0]?.request).toMatchObject({
-      recommended: handleIt,
-      recommendationReason: 'The PM could not judge it: its agent gave no reason'
+    expect(ran.openedDecisions[0]?.decision.recommendation).toMatchObject({
+      option: handleIt,
+      why: 'The PM could not judge it: its agent gave no reason'
     })
   })
 
@@ -3808,7 +3835,7 @@ describe('pm-mission and a failed Release', () => {
     const ran = await run({
       recordedEvents: [recorded],
       outputs: { [`judgeRelease:${key}`]: judged },
-      answers: { [`ask_release:${key}`]: 'Retry the Release' },
+      answers: { [`ask_release:${key}`]: retryRelease },
       hostSteps: {
         [`release_result:${key}`]: failedRun,
         [`release_retry:${key}`]: scriptedFailure('Admissions are held', 'admissions_held'),
@@ -3851,7 +3878,7 @@ describe('pm-mission and a failed Release', () => {
     })
 
     expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
     expect(actions(ran.journal.activities).at(-1)).toMatchObject({
       kind: 'not_needed',
       fact: { kind: 'not_needed', runId: 'r-1', cause }
@@ -3868,7 +3895,7 @@ describe('pm-mission and a failed Release', () => {
     const ran = await run({
       recordedEvents: [recorded],
       outputs: { [`judgeRelease:${key}`]: judged },
-      answers: { [`ask_release:${key}`]: 'Retry the Release' },
+      answers: { [`ask_release:${key}`]: retryRelease },
       hostSteps: {
         [`release_result:${key}`]: failedRun,
         [`retry_standing:${key}`]: standing,
@@ -3885,13 +3912,13 @@ describe('pm-mission and a failed Release', () => {
     const { output: _, ...unfinished } = failedRun
     const published = { runId: 'r-1', tag: '1.2.3', revision: 'rev-1', previousTag: '1.2.2' }
 
-    const { ran, started } = await failing(releaseFailed(), 'Deploy 1.2.3 again', { ...unfinished, published })
+    const { ran, started } = await failing(releaseFailed(), deployAgain, { ...unfinished, published })
 
-    expect(ran.openedQuestions[0]?.request).toMatchObject({ options: ['Deploy 1.2.3 again', handleIt] })
+    expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual([deployAgain, handleIt])
     expect(started[0]).toMatchObject({ input: { continues: published } })
   })
 
-  it('journals handed_to_lead on "I will handle it", and starts nothing', async () => {
+  it('journals handed_to_lead on "handle_it", and starts nothing', async () => {
     const { ran } = await failing(deployFailed(), handleIt)
 
     expect(releaseStarts(ran)).toEqual([])

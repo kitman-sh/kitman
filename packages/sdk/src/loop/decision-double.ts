@@ -43,7 +43,8 @@ export const decideInTest = (test: TestDecider, asked: DecisionAsked) =>
     const read = readDecision(asked.decision, {
       limits: defaultDecisionLimits,
       now: yield* currentDate,
-      humanOnly: asked.humanOnly === true
+      humanOnly: asked.humanOnly === true,
+      ...(asked.pm === undefined ? undefined : { pmKind: asked.pm.kind })
     })
 
     if ('rule' in read) return yield* new StepFailed({ step, reason: read.problem, code: read.rule })
