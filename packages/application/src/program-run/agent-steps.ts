@@ -261,6 +261,8 @@ export interface AgentStepsStore {
       readonly domain?: WorkDomain
       /** `io` when left out, since an agent mostly waits on its model. */
       readonly resourceClass?: ResourceClass
+      /** The Loop's round number for this Step (positive integer), when declared. */
+      readonly round?: number
     }
   ) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   /**
@@ -978,6 +980,12 @@ export const agentStepsStore = ({
             `Step "${launch.step}" names Secrets its Loop does not declare: ${undeclared.join(', ')}`
           )
 
+        if (launch.round !== undefined && (!Number.isSafeInteger(launch.round) || launch.round < 1))
+          return yield* new ApplicationError(
+            'step_refused',
+            `Step "${launch.step}" round must be a positive integer; got ${String(launch.round)}`
+          )
+
         const checkout = run.repoBindingId === null ? 'none' : manifestOf(manifest ?? {}).checkout
 
         // A clean merge is delivered before any conflict of the change is settled.
@@ -1007,6 +1015,7 @@ export const agentStepsStore = ({
 
         const earlier = yield* earlierRound(tx, run.id, launch.step)
         const earlierLaunch = earlier !== undefined && earlier.launchJson !== null ? earlier.launchJson : undefined
+        const loopRound = earlierLaunch?.loopRound ?? launch.round
 
         const ruleResolution =
           earlierLaunch !== undefined
@@ -1326,6 +1335,7 @@ export const agentStepsStore = ({
               ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
               ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
               ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
+              ...(loopRound === undefined ? undefined : { loopRound }),
               ...choiceLaunch(firstChoice(choices)),
               choices,
               ...(domain === undefined ? undefined : { domain }),

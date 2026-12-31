@@ -836,6 +836,7 @@ const build = defineLoop({
 
       let last: Rallied = rally
       let rounds = rally.round
+      let nextRound = (rally.lastRound ?? rally.round) + 1
       let claims = rally.claims
       let answers = firstAnswers
       let answersOn = answeredOn
@@ -868,6 +869,7 @@ const build = defineLoop({
 
         const again = yield* rallied({
           ...rallyingFrom(last),
+          firstRound: nextRound,
           maxRounds: 1,
           claims,
           reviewed: last.head.revision,
@@ -881,6 +883,7 @@ const build = defineLoop({
 
         last = again
         rounds += again.round
+        nextRound = (again.lastRound ?? nextRound + again.round - 1) + 1
         claims = again.claims
       }
 

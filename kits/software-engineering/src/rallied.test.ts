@@ -130,7 +130,7 @@ describe('rallied', () => {
       {
         step: 'rallied/reviewed/review',
         loop: 'review',
-        input: { base: targetHead, head: 'r1', claims: ['Tests pass'] }
+        input: { base: targetHead, head: 'r1', round: 1, claims: ['Tests pass'] }
       }
     ])
   })
@@ -218,11 +218,33 @@ describe('rallied', () => {
     expect(run.childLaunches[0]?.input).toEqual({
       base: 'harness',
       head: 'r1',
+      round: 1,
       outcome: 'bug',
       reviewed: 'r0',
       earlier: [blocker],
       claims: ['Tests pass']
     })
+  })
+
+  it('numbers reviews and fixes from firstRound when declared', async () => {
+    const run = await rallyOn(
+      { firstRound: 3, maxRounds: 2 },
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: {
+          'rallied/reviewed/verify': passing('r1'),
+          'rallied/reviewed#2/verify': passing('r2')
+        },
+        children: {
+          'rallied/reviewed/review': reviewed([blocker]),
+          'rallied/reviewed#2/review': reviewed()
+        }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 2 })
+    expect(run.childLaunches.map(launch => launch.input)).toMatchObject([{ round: 3 }, { round: 4 }])
+    expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.round).toBe(4)
   })
 
   describe('when the checkout lacks the runner of its reproducing check (KIT-1238)', () => {
@@ -348,7 +370,7 @@ describe('rallied', () => {
       expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 1, head: { revision: 'r1' } })
       expect(run.verifyLaunches).toEqual([{ step: 'rallied/reviewed/verify', tier: 'inner', revision: 'r1' }])
       expect(run.childLaunches.map(launch => launch.input)).toEqual([
-        { base: targetHead, head: 'r1', claims: ['Tests pass'], verifying: true }
+        { base: targetHead, head: 'r1', round: 1, claims: ['Tests pass'], verifying: true }
       ])
     })
 
@@ -438,6 +460,31 @@ describe('rallied', () => {
 
     expect(ended(run.result)).toEqual(new Unchanged({ head: passing(targetHead), reverted: true }))
     expect(run.childLaunches).toHaveLength(1)
+  })
+
+  it('gives Unchanged as not reverted when firstRound > 1 and the first head is the base', async () => {
+    const run = await rallyOn(
+      { firstRound: 3 },
+      { outputs: synced, verifications: { 'rallied/reviewed/verify': passing(targetHead) } }
+    )
+
+    expect(ended(run.result)).toEqual(new Unchanged({ head: passing(targetHead), reverted: false }))
+    expect(run.childLaunches).toEqual([])
+  })
+
+  it('gives Unchanged as reverted when firstRound > 1 and a fix resets the head to the base', async () => {
+    const run = await rallyOn(
+      { firstRound: 3 },
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing(targetHead) },
+        children: { 'rallied/reviewed/review': reviewed([blocker]) }
+      }
+    )
+
+    expect(ended(run.result)).toEqual(new Unchanged({ head: passing(targetHead), reverted: true }))
+    expect(run.childLaunches.map(launch => launch.input)).toMatchObject([{ round: 3 }])
+    expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.round).toBe(4)
   })
 
   it('has the fixer fix, reviews the fix, and settles on the head last reviewed, with no code changed after it', async () => {
@@ -657,6 +704,7 @@ describe('rallied', () => {
     expect(ended(run.result)).toMatchObject({
       _tag: 'FindingsReturned',
       round: 1,
+      lastRound: 2,
       head: { revision: 'r2' },
       review: 'rallied/reviewed/review',
       scope: { met: true },

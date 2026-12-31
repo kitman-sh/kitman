@@ -627,7 +627,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       /** Explicit work domain override for dynamic model routing. */
       domain: Schema.optionalKey(WorkDomain),
       /** What the Step mostly uses; `io` when left out. */
-      resourceClass: Schema.optionalKey(ResourceClass)
+      resourceClass: Schema.optionalKey(ResourceClass),
+      /** The Loop's round number for this Step (positive integer), when declared. */
+      round: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
     },
     success: Schema.Struct({ stepAttemptId: Schema.String }),
     error: RunnerRpcError

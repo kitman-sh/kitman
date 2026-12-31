@@ -111,6 +111,8 @@ const rally = {
   head: VerifyResult,
   /** The last round that reviewed. */
   round: Schema.Int,
+  /** The highest Loop round launched, when a later fix or review ran past `round` (as on `SameEvidence`). */
+  lastRound: Schema.optionalKey(Schema.Int),
   /** That round's findings: open, withdrawn by the reviewers, and disputes that stand. */
   settled: Schema.Struct({
     open: Schema.Array(MergedFinding),
@@ -357,6 +359,9 @@ export const reviewed = step('reviewed', {
   payload: {
     ...given,
     round: Schema.Int,
+    loopRound: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))).annotate({
+      description: 'The Loop round number for the Review; `round` when left out.'
+    }),
     rebuttals: Schema.Array(Rebuttal).annotate({ description: 'For the reviewers to judge.' }),
     known: Schema.optional(Known).annotate({
       description:
@@ -394,12 +399,13 @@ export const reviewed = step('reviewed', {
 
       // The synced commit is pinned, so a target that moves during the round does not move what is reviewed.
       const reviewBase = base ?? synced?.base
+      const reviewRound = payload.loopRound ?? payload.round
 
       if (reviewBase === undefined)
         return yield* new BaseUnpinned({
           message:
             verified === undefined
-              ? `The Runner did not report which commit of ${target ?? 'the default branch'} it merged in round ${payload.round}, so there is no base to review against; update the Runner`
+              ? `The Runner did not report which commit of ${target ?? 'the default branch'} it merged in round ${reviewRound}, so there is no base to review against; update the Runner`
               : 'A head the caller verified is reviewed with no target merged in, so it needs a base to review against'
         })
 
@@ -429,6 +435,7 @@ export const reviewed = step('reviewed', {
           const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
             base: reviewBase,
             head,
+            round: reviewRound,
             ...(deliveredBy === undefined ? undefined : { deliveredBy }),
             ...(rebuttals.length === 0 ? undefined : { rebuttals }),
             ...(earlier.length === 0 ? undefined : { earlier }),
@@ -552,22 +559,34 @@ export const fixed = step('fixed', {
     prompt: Schema.String,
     rebuts: Schema.Boolean.annotate({ description: 'Whether the fixer may rebut a finding instead of fixing it.' }),
     reproducing: given.reproducing,
-    conclusion: given.conclusion
+    conclusion: given.conclusion,
+    round: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))).annotate({
+      description: 'The Loop round number for the fixer agent Step.'
+    })
   },
   success: Fixed,
-  run: ({ fixer, prompt, rebuts, reproducing, conclusion }) =>
+  run: ({ fixer, prompt, rebuts, reproducing, conclusion, round }) =>
     Effect.gen(function* () {
       const fix = agent(fixer)
+      const roundSent = round === undefined ? undefined : { round }
 
       if (reproducing !== undefined) {
         const told = `${prompt}\n\n${rebindPrompt(reproducing)}`
 
         const { claims, rebuttals, ...answered } = rebuts
-          ? yield* fix('fix', { prompt: told, output: Schema.Struct({ ...FixOrRebuttal.fields, ...Rebound }) })
+          ? yield* fix('fix', {
+              prompt: told,
+              output: Schema.Struct({ ...FixOrRebuttal.fields, ...Rebound }),
+              ...roundSent
+            })
           : {
               claims: [],
               rebuttals: [],
-              ...(yield* fix('fix', { prompt: told, output: Schema.Struct({ ...FixOnly.fields, ...Rebound }) }))
+              ...(yield* fix('fix', {
+                prompt: told,
+                output: Schema.Struct({ ...FixOnly.fields, ...Rebound }),
+                ...roundSent
+              }))
             }
 
         // Only run standalone when the fixer rebound the test; otherwise the next round verifies it in `extra`.
@@ -594,12 +613,17 @@ export const fixed = step('fixed', {
       const answered: Pick<Fixed, 'claims' | 'rebuttals'> & { readonly conclusion?: Conclusion | undefined } = rebuts
         ? yield* fix('fix', {
             prompt: told,
-            output: conclusion === undefined ? FixOrRebuttal : ConcludingFixOrRebuttal
+            output: conclusion === undefined ? FixOrRebuttal : ConcludingFixOrRebuttal,
+            ...roundSent
           })
         : {
             claims: [],
             rebuttals: [],
-            ...(yield* fix('fix', { prompt: told, output: conclusion === undefined ? FixOnly : ConcludingFixOnly }))
+            ...(yield* fix('fix', {
+              prompt: told,
+              output: conclusion === undefined ? FixOnly : ConcludingFixOnly,
+              ...roundSent
+            }))
           }
 
       const { claims, rebuttals, conclusion: revised } = answered
@@ -630,6 +654,9 @@ export const rallied = step('rallied', {
   payload: {
     ...given,
     maxRounds: Schema.Int.annotate({ description: 'Review rounds before the rally stops.' }),
+    firstRound: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))).annotate({
+      description: 'The Loop round number of the first review in this rally; 1 when left out.'
+    }),
     guidance: Schema.optional(Schema.String).annotate({
       description: 'What the fixer is told before the findings, such as what each fix has to keep.'
     }),
@@ -644,7 +671,7 @@ export const rallied = step('rallied', {
   },
   success: Schema.Union([Settled, DisputeStands, FindingsReturned, RoundCap, Unchanged]),
   error: Schema.Union([BaseUnpinned, Halted]),
-  run: ({ maxRounds, guidance, fixes = 'open', afterFix, ...payload }) =>
+  run: ({ maxRounds, firstRound = 1, guidance, fixes = 'open', afterFix, ...payload }) =>
     Effect.gen(function* () {
       const fixesOpen = fixes === 'open'
       const claims = [...payload.claims]
@@ -666,12 +693,15 @@ export const rallied = step('rallied', {
       }
 
       for (let round = 1; ; round++) {
+        const reviewRound = firstRound + round - 1
+
         const found = yield* reviewed({
           ...payload,
           extra,
           reproducing,
           conclusion,
           round,
+          loopRound: reviewRound,
           claims: [...claims],
           rebuttals,
           earlier,
@@ -696,7 +726,7 @@ export const rallied = step('rallied', {
         // A round that merges or finds the branch up to date settles every round before it that could not merge.
         if (conflict !== undefined)
           conflicts.push(
-            `Could not merge the target branch in round ${round}: ${conflict.files.join(', ')} (${conflict.reason})`
+            `Could not merge the target branch in round ${reviewRound}: ${conflict.files.join(', ')} (${conflict.reason})`
           )
         else if (verified === undefined) conflicts.length = 0
 
@@ -706,6 +736,7 @@ export const rallied = step('rallied', {
           return new FindingsReturned({
             ...last,
             round: round - 1,
+            lastRound: reviewRound,
             head: withoutOutput(head),
             claims,
             conflicts,
@@ -792,7 +823,8 @@ export const rallied = step('rallied', {
           prompt: fixesOpen ? fixPrompt(settled, guidance) : blockingPrompt(settled, guidance),
           rebuts: fixesOpen,
           reproducing,
-          conclusion
+          conclusion,
+          round: reviewRound + 1
         })
 
         if (fix.reproducing !== undefined) rebind(fix.reproducing)

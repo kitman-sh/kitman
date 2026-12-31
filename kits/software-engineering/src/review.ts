@@ -118,6 +118,9 @@ const Input = Schema.Struct({
     description: "The implementer's rebuttals of the last round's findings, for the panel to judge."
   }),
   outcome: Schema.optional(LoopOutcome).annotate({ description: 'The Outcome the change must prove.' }),
+  round: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))).annotate({
+    description: 'The Loop round this review belongs to, passed to each seat agent Step.'
+  }),
   claims: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: 'What the implementer claims it built, for the scope seat to check.'
   }),
@@ -1794,7 +1797,8 @@ export const seated = step('seated', {
     Effect.gen(function* () {
       const review = yield* agent(seat.name)('review', {
         prompt: promptFor(seat, reviewers, range, input, checks),
-        output: SeatOutput
+        output: SeatOutput,
+        ...(input.round === undefined ? undefined : { round: input.round })
       })
 
       return review

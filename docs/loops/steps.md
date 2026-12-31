@@ -1415,6 +1415,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `answeredCriteria` | `string[]` | no | The Task's acceptance criteria as Kitman read them when the implementer answered them. With it, each round reads them again before its Review, which judges them as the Task has them then. |
 | `judgedCriteria` | `string[]` | no | The Task's acceptance criteria the earlier review that gave `earlier` and `scope` judged; when the Task has others now, the first round judges them afresh. |
 | `round` | `number` | yes |  |
+| `loopRound` | `number` | no | The Loop round number for the Review; `round` when left out. |
 | `rebuttals` | `({ findingId, reason })[]` | yes | For the reviewers to judge. |
 | `known` | `{ head, shown }` | no | A head already reviewed, and what the fixer was told of its failing checks; a head with its tree and evidence, and no failure the fixer was not told of, is not reviewed again. |
 
@@ -1436,6 +1437,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `rebuts` | `boolean` | yes | Whether the fixer may rebut a finding instead of fixing it. |
 | `reproducing` | `{ name, command, workingDirectory?, partOf? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
 | `conclusion` | `{ text, sources }` | no | An investigation's conclusion, which each Review checks as a claim and the fixer gives anew when a fix changes it. Not given with `reproducing`, which only a bug has. |
+| `round` | `number` | no | The Loop round number for the fixer agent Step. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1482,16 +1484,17 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `answeredCriteria` | `string[]` | no | The Task's acceptance criteria as Kitman read them when the implementer answered them. With it, each round reads them again before its Review, which judges them as the Task has them then. |
 | `judgedCriteria` | `string[]` | no | The Task's acceptance criteria the earlier review that gave `earlier` and `scope` judged; when the Task has others now, the first round judges them afresh. |
 | `maxRounds` | `number` | yes | Review rounds before the rally stops. |
+| `firstRound` | `number` | no | The Loop round number of the first review in this rally; 1 when left out. |
 | `guidance` | `string` | no | What the fixer is told before the findings, such as what each fix has to keep. |
 | `fixes` | `'open' \| 'blocking'` | no | What each round fixes; `open` when left out. `open`: every open finding and what Review finds not done of the Task, each fixed or rebutted, until the rally stops. `blocking`: what blocks alone, none of it rebutted, until nothing blocks or the last round; what Review finds not done is only reported, in `scope`. |
 | `afterFix` | `null` | no | An Effect to run after each fix, before the round that reviews it. A head it gives, having verified it, is reviewed as `verified` is. Failing with `Halted` ends the rally. The journal holds null for it. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Settled` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
-| `DisputeStands` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
-| `FindingsReturned` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
-| `RoundCap` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
+| `Settled` | result | `head`, `round`, `lastRound?`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
+| `DisputeStands` | result | `head`, `round`, `lastRound?`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
+| `FindingsReturned` | result | `head`, `round`, `lastRound?`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
+| `RoundCap` | result | `head`, `round`, `lastRound?`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
 | `Unchanged` | result | `head`, `reverted` |
 | `BaseUnpinned` | error | `message` |
 | `Halted` | error | `reason`, `message`, `measurement?` |
@@ -1606,7 +1609,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, verifying?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, round?, claims?, scope?, verifying?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1621,7 +1624,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, verifying?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, round?, claims?, scope?, verifying?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -1634,7 +1637,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, verifying?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, round?, claims?, scope?, verifying?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 | `checks` | `Checked` | yes |  |
 | `seat` | `{ name, skill, focus }` | yes |  |
@@ -1650,7 +1653,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, verifying?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, round?, claims?, scope?, verifying?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 | `checks` | `Checked` | yes |  |
 | `outputs` | `({ seat, output })[]` | yes | Each seat's review, in the seats' order. |
@@ -1665,7 +1668,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, verifying?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, deliveredBy?, rebuttals?, outcome?, round?, claims?, scope?, verifying?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 | `checks` | `Checked` | yes |  |
 | `changeRequestId` | `string` | yes |  |

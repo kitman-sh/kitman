@@ -567,6 +567,7 @@ type AgentLaunchRecord = {
   readonly steers?: 'leave'
   readonly domain?: WorkDomain
   readonly resourceClass?: ResourceClass
+  readonly round?: number
 }
 
 type ChildLaunchRecord = {
@@ -750,7 +751,8 @@ const scriptedHost = (
             ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
             ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
             ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
-            ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
+            ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
+            ...(launch.round === undefined ? undefined : { round: launch.round })
           })
         ),
         resolve(

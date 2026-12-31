@@ -172,6 +172,8 @@ export type ProgramStepLaunch = {
   readonly questions?: 'refuse'
   /** The class of each attempt's Work Unit; `io` on a Step launched before resource classes. */
   readonly resourceClass?: ResourceClass
+  /** The Loop's round number for this Step (positive integer), when declared; unchanged across retries and send-back rounds. */
+  readonly loopRound?: number
   readonly agentId: string
   /** What the attempt launched once claimed; until then its first choice. */
   readonly harness?: string
