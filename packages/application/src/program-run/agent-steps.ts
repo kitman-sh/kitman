@@ -1430,10 +1430,10 @@ export const agentStepsStore = ({
             .limit(1)
 
           const [written] = yield* tx
-            .select({ sequence: transcriptEntries.sequence })
+            .select({ sequence: transcriptEntries.runnerSequence })
             .from(transcriptEntries)
-            .where(eq(transcriptEntries.stepAttemptId, attempt.id))
-            .orderBy(desc(transcriptEntries.sequence))
+            .where(and(eq(transcriptEntries.stepAttemptId, attempt.id), isNotNull(transcriptEntries.runnerSequence)))
+            .orderBy(desc(transcriptEntries.runnerSequence))
             .limit(1)
 
           const judge = isJudgement(attempt)
@@ -1474,7 +1474,7 @@ export const agentStepsStore = ({
                     ...(asked.answerJson === null ? undefined : { answer: asked.answerJson.value })
                   }
                 }),
-            ...(written === undefined ? undefined : { transcriptSequence: written.sequence }),
+            ...(written?.sequence == null ? undefined : { transcriptSequence: written.sequence }),
             ...(intent === undefined ? undefined : { intent }),
             ...(runBaseRevision === undefined ? undefined : { runBaseRevision }),
             ...(baselineBranch === undefined ? undefined : { baselineBranch }),

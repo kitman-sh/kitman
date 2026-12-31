@@ -61,7 +61,8 @@ type HarnessOptions = {
   readonly attempts?: readonly StepAttempt[]
   readonly runnerAuth?: (
     actor: ActorContext,
-    runnerId: string
+    runnerId: string,
+    workspaceId: string
   ) => Effect.Effect<{ runnerId: string; userId: string }, Error>
 }
 
@@ -70,13 +71,18 @@ const callOpenTerminal = (body: RunTerminalOpenInput, options: HarnessOptions = 
     const audited: unknown[] = []
     const transcripted: { stepAttemptId: string; event: AgentEvent; authorUserId?: string }[] = []
 
+    const authorized: { runnerId: string; workspaceId: string }[] = []
+
     const runnerService: Partial<RunnerServiceValue> = {
       authorizeTerminal:
         options.runnerAuth ??
-        ((actor, runnerId) =>
-          actor.actorType === 'human' && actor.userId === 'user-1'
+        ((actor, runnerId, workspaceId) => {
+          authorized.push({ runnerId, workspaceId })
+
+          return actor.actorType === 'human' && actor.userId === 'user-1'
             ? Effect.succeed({ runnerId, userId: actor.userId })
-            : Effect.fail(new ForbiddenError("Only runner-1's owner may open a terminal on it.")))
+            : Effect.fail(new ForbiddenError("Only runner-1's owner may open a terminal on it."))
+        })
     }
 
     const transcriptStore: Partial<TranscriptStoreValue> = {
@@ -160,7 +166,7 @@ const callOpenTerminal = (body: RunTerminalOpenInput, options: HarnessOptions = 
 
     const payload = yield* Effect.promise(() => response.json())
 
-    return { status: response.status, payload, audited, transcripted }
+    return { status: response.status, payload, audited, transcripted, authorized }
   })
 
 describe('POST /v1/runs/:runId/terminal', () => {
@@ -169,6 +175,7 @@ describe('POST /v1/runs/:runId/terminal', () => {
       const result = yield* callOpenTerminal({ mode: 'shell' })
 
       expect(result.status).toBe(200)
+      expect(result.authorized).toEqual([{ runnerId: 'runner-1', workspaceId: 'workspace-1' }])
       expect(result.payload).toMatchObject({
         runId: 'run-1',
         runnerId: 'runner-1',
@@ -234,6 +241,25 @@ describe('POST /v1/runs/:runId/terminal', () => {
       const result = yield* callOpenTerminal({ mode: 'attach', runnerId: 'runner-other' })
 
       expect(result.status).toBe(409)
+      expect(result.audited).toEqual([])
+      expect(result.transcripted).toEqual([])
+    })
+  )
+
+  it.effect('passes the Run workspaceId when authorizing a caller-supplied runnerId with no attempts yet', () =>
+    Effect.gen(function* () {
+      const result = yield* callOpenTerminal(
+        { mode: 'shell', runnerId: 'runner-b' },
+        {
+          attempts: [],
+          runnerAuth: (_actor, runnerId, workspaceId) =>
+            workspaceId === 'workspace-1' && runnerId === 'runner-b'
+              ? Effect.fail(new ForbiddenError('Runner runner-b does not serve this Workspace.'))
+              : Effect.succeed({ runnerId, userId: 'user-1' })
+        }
+      )
+
+      expect(result.status).toBe(403)
       expect(result.audited).toEqual([])
       expect(result.transcripted).toEqual([])
     })

@@ -63,7 +63,7 @@ export const RunTerminalRoutes = new Elysia({ tags: ['Runs'] }).post(
 
     return run(
       Effect.gen(function* () {
-        if (actor.actorType !== 'human')
+        if (actor.actorType !== 'human' || actor.converse !== undefined)
           return yield* new ForbiddenError('Only a person may open a terminal in a Run Environment.')
 
         const runService = yield* RunService
@@ -78,7 +78,16 @@ export const RunTerminalRoutes = new Elysia({ tags: ['Runs'] }).post(
         if (runnerService.authorizeTerminal === undefined)
           return yield* new InternalError({ message: 'Runner terminal authorization is not available' })
 
-        const { runnerId, userId } = yield* runnerService.authorizeTerminal(actor, target.runnerId)
+        const { runnerId, userId } = yield* runnerService.authorizeTerminal(actor, target.runnerId, found.workspaceId)
+
+        if (target.stepAttemptId !== undefined) {
+          const transcripts = yield* TranscriptStore
+          yield* transcripts.appendNext({
+            stepAttemptId: target.stepAttemptId,
+            event: { kind: 'terminal_opened', mode: body.mode, runnerId },
+            authorUserId: userId
+          })
+        }
 
         const audit = yield* AuditService
         yield* audit.record({
@@ -96,15 +105,6 @@ export const RunTerminalRoutes = new Elysia({ tags: ['Runs'] }).post(
             ...(target.stepAttemptId === undefined ? undefined : { stepAttemptId: target.stepAttemptId })
           }
         })
-
-        if (target.stepAttemptId !== undefined) {
-          const transcripts = yield* TranscriptStore
-          yield* transcripts.appendNext({
-            stepAttemptId: target.stepAttemptId,
-            event: { kind: 'terminal_opened', mode: body.mode, runnerId },
-            authorUserId: userId
-          })
-        }
 
         // SAFETY: Elysia validates this body against the declared response schema; service and schema types differ only nominally.
         return {

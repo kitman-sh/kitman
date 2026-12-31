@@ -18,7 +18,7 @@ import {
   users
 } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
-import { and, eq } from 'drizzle-orm'
+import { and, asc, desc, eq, isNotNull } from 'drizzle-orm'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -66,14 +66,19 @@ const humanActor = (userId: string, workspaceId: string): ActorContext => ({
 
 const seed = Effect.gen(function* () {
   const workspaceId = `${id}-workspace`
+  const otherWorkspaceId = `${id}-workspace-b`
   const teamId = `${workspaceId}-team`
   const ownerId = `${workspaceId}-owner`
   const adminId = `${workspaceId}-admin`
   const memberId = `${workspaceId}-member`
   const personalRunnerId = `${workspaceId}-personal`
   const sharedRunnerId = `${workspaceId}-shared`
+  const otherPersonalRunnerId = `${otherWorkspaceId}-personal`
+  const otherSharedRunnerId = `${otherWorkspaceId}-shared`
   const runId = `${workspaceId}-run`
   const stepAttemptId = `${workspaceId}-attempt`
+  const interleavedAttemptId = `${workspaceId}-attempt-interleaved`
+  const concurrentAttemptId = `${workspaceId}-attempt-concurrent`
   const now = toDate(wallClockMillis())
 
   // SAFETY: Ed25519 generateKey always returns a key pair.
@@ -89,7 +94,10 @@ const seed = Effect.gen(function* () {
     Effect.gen(function* () {
       const db = yield* KitmanDb
 
-      yield* db.insert(organizations).values({ id: workspaceId, name: workspaceId, slug: workspaceId, createdAt: now })
+      yield* db.insert(organizations).values([
+        { id: workspaceId, name: workspaceId, slug: workspaceId, createdAt: now },
+        { id: otherWorkspaceId, name: otherWorkspaceId, slug: otherWorkspaceId, createdAt: now }
+      ])
       yield* db.insert(users).values([
         { id: ownerId, name: 'Owner', email: `${ownerId}@example.test` },
         { id: adminId, name: 'Admin', email: `${adminId}@example.test` },
@@ -98,7 +106,8 @@ const seed = Effect.gen(function* () {
       yield* db.insert(members).values([
         { id: createId(), organizationId: workspaceId, userId: ownerId, role: 'owner', createdAt: now },
         { id: createId(), organizationId: workspaceId, userId: adminId, role: 'admin', createdAt: now },
-        { id: createId(), organizationId: workspaceId, userId: memberId, role: 'member', createdAt: now }
+        { id: createId(), organizationId: workspaceId, userId: memberId, role: 'member', createdAt: now },
+        { id: createId(), organizationId: otherWorkspaceId, userId: memberId, role: 'owner', createdAt: now }
       ])
       yield* db
         .insert(teams)
@@ -106,8 +115,12 @@ const seed = Effect.gen(function* () {
 
       const personalHostId = createId()
       const sharedHostId = createId()
+      const otherPersonalHostId = createId()
+      const otherSharedHostId = createId()
       const personalAgentId = createId()
       const sharedAgentId = createId()
+      const otherPersonalAgentId = createId()
+      const otherSharedAgentId = createId()
 
       yield* db.insert(agentHosts).values([
         {
@@ -124,6 +137,26 @@ const seed = Effect.gen(function* () {
           id: sharedHostId,
           name: 'shared-host',
           userId: ownerId,
+          publicKey,
+          status: 'active',
+          activatedAt: now,
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: otherPersonalHostId,
+          name: 'other-personal-host',
+          userId: memberId,
+          publicKey,
+          status: 'active',
+          activatedAt: now,
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: otherSharedHostId,
+          name: 'other-shared-host',
+          userId: memberId,
           publicKey,
           status: 'active',
           activatedAt: now,
@@ -151,6 +184,32 @@ const seed = Effect.gen(function* () {
           name: 'shared-runner',
           userId: ownerId,
           hostId: sharedHostId,
+          status: 'active',
+          mode: 'autonomous',
+          publicKey,
+          metadata: '{}',
+          activatedAt: now,
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: otherPersonalAgentId,
+          name: 'other-personal-runner',
+          userId: memberId,
+          hostId: otherPersonalHostId,
+          status: 'active',
+          mode: 'autonomous',
+          publicKey,
+          metadata: '{}',
+          activatedAt: now,
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: otherSharedAgentId,
+          name: 'other-shared-runner',
+          userId: memberId,
+          hostId: otherSharedHostId,
           status: 'active',
           mode: 'autonomous',
           publicKey,
@@ -200,6 +259,35 @@ const seed = Effect.gen(function* () {
           credentialProvisionedAt: now,
           createdAt: now,
           updatedAt: now
+        },
+        {
+          id: otherPersonalRunnerId,
+          workspaceId: otherWorkspaceId,
+          agentIdentityId: otherPersonalAgentId,
+          scopeKind: 'personal',
+          ownerUserId: memberId,
+          teamAccessMode: 'all',
+          name: 'Other workspace personal runner',
+          status: 'active',
+          capabilitiesJson: capabilities,
+          lastHeartbeatAt: now,
+          credentialProvisionedAt: now,
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: otherSharedRunnerId,
+          workspaceId: otherWorkspaceId,
+          agentIdentityId: otherSharedAgentId,
+          scopeKind: 'workspace',
+          teamAccessMode: 'all',
+          name: 'Other workspace shared runner',
+          status: 'active',
+          capabilitiesJson: capabilities,
+          lastHeartbeatAt: now,
+          credentialProvisionedAt: now,
+          createdAt: now,
+          updatedAt: now
         }
       ])
 
@@ -220,25 +308,71 @@ const seed = Effect.gen(function* () {
         claimable: false
       })
 
-      yield* db.insert(stepAttempts).values({
-        id: stepAttemptId,
-        workspaceId,
-        teamId,
-        runId,
-        stepKey: 'build',
-        sequence: 1,
-        required: true,
-        attempt: 1,
-        status: 'running',
-        inputManifestJson: { manifestVersion: 1, assembledAt: toIso(wallClockMillis()), entries: [] },
-        executionJson: { runner: { id: personalRunnerId }, metadata: {} },
-        createdAt: now,
-        updatedAt: now
-      })
+      yield* db.insert(stepAttempts).values([
+        {
+          id: stepAttemptId,
+          workspaceId,
+          teamId,
+          runId,
+          stepKey: 'build',
+          sequence: 1,
+          required: true,
+          attempt: 1,
+          status: 'running',
+          inputManifestJson: { manifestVersion: 1, assembledAt: toIso(wallClockMillis()), entries: [] },
+          executionJson: { runner: { id: personalRunnerId }, metadata: {} },
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: interleavedAttemptId,
+          workspaceId,
+          teamId,
+          runId,
+          stepKey: 'build',
+          sequence: 2,
+          required: true,
+          attempt: 2,
+          status: 'running',
+          inputManifestJson: { manifestVersion: 1, assembledAt: toIso(wallClockMillis()), entries: [] },
+          executionJson: { runner: { id: personalRunnerId }, metadata: {} },
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: concurrentAttemptId,
+          workspaceId,
+          teamId,
+          runId,
+          stepKey: 'build',
+          sequence: 3,
+          required: true,
+          attempt: 3,
+          status: 'running',
+          inputManifestJson: { manifestVersion: 1, assembledAt: toIso(wallClockMillis()), entries: [] },
+          executionJson: { runner: { id: personalRunnerId }, metadata: {} },
+          createdAt: now,
+          updatedAt: now
+        }
+      ])
     })
   )
 
-  return { workspaceId, ownerId, adminId, memberId, personalRunnerId, sharedRunnerId, runId, stepAttemptId }
+  return {
+    workspaceId,
+    otherWorkspaceId,
+    ownerId,
+    adminId,
+    memberId,
+    personalRunnerId,
+    sharedRunnerId,
+    otherPersonalRunnerId,
+    otherSharedRunnerId,
+    runId,
+    stepAttemptId,
+    interleavedAttemptId,
+    concurrentAttemptId
+  }
 })
 
 const seeded = Effect.runSync(Effect.cached(seed))
@@ -256,7 +390,7 @@ contract('run terminal authorization, audit, and transcript (real Postgres)', ()
 
           if (service.authorizeTerminal === undefined) return yield* Effect.die('authorizeTerminal missing')
 
-          return yield* service.authorizeTerminal(humanActor(memberId, workspaceId), personalRunnerId)
+          return yield* service.authorizeTerminal(humanActor(memberId, workspaceId), personalRunnerId, workspaceId)
         })
       )
 
@@ -268,7 +402,9 @@ contract('run terminal authorization, audit, and transcript (real Postgres)', ()
 
           if (service.authorizeTerminal === undefined) return yield* Effect.die('authorizeTerminal missing')
 
-          return yield* service.authorizeTerminal(humanActor(ownerId, workspaceId), personalRunnerId).pipe(Effect.flip)
+          return yield* service
+            .authorizeTerminal(humanActor(ownerId, workspaceId), personalRunnerId, workspaceId)
+            .pipe(Effect.flip)
         })
       )
 
@@ -287,7 +423,7 @@ contract('run terminal authorization, audit, and transcript (real Postgres)', ()
 
             if (service.authorizeTerminal === undefined) return yield* Effect.die('authorizeTerminal missing')
 
-            return yield* service.authorizeTerminal(humanActor(allowedUser, workspaceId), sharedRunnerId)
+            return yield* service.authorizeTerminal(humanActor(allowedUser, workspaceId), sharedRunnerId, workspaceId)
           })
         )
 
@@ -300,7 +436,9 @@ contract('run terminal authorization, audit, and transcript (real Postgres)', ()
 
           if (service.authorizeTerminal === undefined) return yield* Effect.die('authorizeTerminal missing')
 
-          return yield* service.authorizeTerminal(humanActor(memberId, workspaceId), sharedRunnerId).pipe(Effect.flip)
+          return yield* service
+            .authorizeTerminal(humanActor(memberId, workspaceId), sharedRunnerId, workspaceId)
+            .pipe(Effect.flip)
         })
       )
 
@@ -367,6 +505,233 @@ contract('run terminal authorization, audit, and transcript (real Postgres)', ()
             { kind: 'terminal_opened', mode: 'shell', runnerId: personalRunnerId },
             { kind: 'terminal_opened', mode: 'attach', runnerId: personalRunnerId }
           ])
+        })
+      )
+    })
+  )
+
+  it.effect('refuses a Runner from another Workspace even when the caller owns it there', () =>
+    Effect.gen(function* () {
+      const { workspaceId, memberId, otherPersonalRunnerId, otherSharedRunnerId } = yield* seeded
+
+      for (const crossWorkspaceRunnerId of [otherPersonalRunnerId, otherSharedRunnerId]) {
+        const refused = yield* inApp(
+          Effect.gen(function* () {
+            const service = yield* RunnerService
+
+            if (service.authorizeTerminal === undefined) return yield* Effect.die('authorizeTerminal missing')
+
+            return yield* service
+              .authorizeTerminal(humanActor(memberId, workspaceId), crossWorkspaceRunnerId, workspaceId)
+              .pipe(Effect.flip)
+          })
+        )
+
+        expect(refused).toBeInstanceOf(ForbiddenError)
+      }
+    })
+  )
+
+  it.effect('refuses a converse session actor even though actorType is human', () =>
+    Effect.gen(function* () {
+      const { workspaceId, memberId, personalRunnerId, runId } = yield* seeded
+
+      const refused = yield* inApp(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.authorizeTerminal === undefined) return yield* Effect.die('authorizeTerminal missing')
+
+          return yield* service
+            .authorizeTerminal(
+              {
+                actorType: 'human',
+                actorId: memberId,
+                userId: memberId,
+                workspaceId,
+                converse: { runId, step: 'build', lease: 'lease-1', grants: [] }
+              },
+              personalRunnerId,
+              workspaceId
+            )
+            .pipe(Effect.flip)
+        })
+      )
+
+      expect(refused).toBeInstanceOf(ForbiddenError)
+    })
+  )
+
+  it.effect('preserves all events and Runner retry idempotency when appendNext and append interleave', () =>
+    Effect.gen(function* () {
+      const { memberId, personalRunnerId, interleavedAttemptId } = yield* seeded
+
+      yield* inApp(
+        Effect.gen(function* () {
+          const transcripts = yield* TranscriptStore
+          const db = yield* KitmanDb
+
+          const t1 = yield* transcripts.appendNext({
+            stepAttemptId: interleavedAttemptId,
+            event: { kind: 'terminal_opened', mode: 'shell', runnerId: personalRunnerId },
+            authorUserId: memberId
+          })
+
+          expect(t1).toBe(1)
+
+          // Runner's own counter still starts at 1 and collides with terminal_opened at sequence 1.
+          yield* transcripts.append({
+            stepAttemptId: interleavedAttemptId,
+            entries: [
+              { sequence: 2, event: { kind: 'message', role: 'assistant', text: 'second' } },
+              { sequence: 1, event: { kind: 'message', role: 'assistant', text: 'first' } }
+            ]
+          })
+
+          // Idempotent retry of the same Runner entries must be a no-op.
+          yield* transcripts.append({
+            stepAttemptId: interleavedAttemptId,
+            entries: [
+              { sequence: 1, event: { kind: 'message', role: 'assistant', text: 'first-retry' } },
+              { sequence: 2, event: { kind: 'message', role: 'assistant', text: 'second-retry' } }
+            ]
+          })
+
+          const t2 = yield* transcripts.appendNext({
+            stepAttemptId: interleavedAttemptId,
+            event: { kind: 'terminal_opened', mode: 'attach', runnerId: personalRunnerId },
+            authorUserId: memberId
+          })
+
+          expect(t2).toBe(4)
+
+          yield* transcripts.append({
+            stepAttemptId: interleavedAttemptId,
+            entries: [
+              { sequence: 3, event: { kind: 'message', role: 'assistant', text: 'third' } },
+              { sequence: 4, event: { kind: 'message', role: 'assistant', text: 'fourth' } }
+            ]
+          })
+
+          // Trailing terminal_opened must not pollute the Runner resume sequence cursor.
+          const t3 = yield* transcripts.appendNext({
+            stepAttemptId: interleavedAttemptId,
+            event: { kind: 'terminal_opened', mode: 'shell', runnerId: personalRunnerId },
+            authorUserId: memberId
+          })
+
+          expect(t3).toBe(7)
+
+          const rows = yield* db
+            .select({
+              sequence: transcriptEntries.sequence,
+              runnerSequence: transcriptEntries.runnerSequence,
+              event: transcriptEntries.eventJson
+            })
+            .from(transcriptEntries)
+            .where(eq(transcriptEntries.stepAttemptId, interleavedAttemptId))
+            .orderBy(asc(transcriptEntries.sequence))
+
+          expect(rows).toEqual([
+            {
+              sequence: 1,
+              runnerSequence: null,
+              event: { kind: 'terminal_opened', mode: 'shell', runnerId: personalRunnerId }
+            },
+            { sequence: 2, runnerSequence: 1, event: { kind: 'message', role: 'assistant', text: 'first' } },
+            { sequence: 3, runnerSequence: 2, event: { kind: 'message', role: 'assistant', text: 'second' } },
+            {
+              sequence: 4,
+              runnerSequence: null,
+              event: { kind: 'terminal_opened', mode: 'attach', runnerId: personalRunnerId }
+            },
+            { sequence: 5, runnerSequence: 3, event: { kind: 'message', role: 'assistant', text: 'third' } },
+            { sequence: 6, runnerSequence: 4, event: { kind: 'message', role: 'assistant', text: 'fourth' } },
+            {
+              sequence: 7,
+              runnerSequence: null,
+              event: { kind: 'terminal_opened', mode: 'shell', runnerId: personalRunnerId }
+            }
+          ])
+
+          const [resumeCursor] = yield* db
+            .select({ sequence: transcriptEntries.runnerSequence })
+            .from(transcriptEntries)
+            .where(
+              and(
+                eq(transcriptEntries.stepAttemptId, interleavedAttemptId),
+                isNotNull(transcriptEntries.runnerSequence)
+              )
+            )
+            .orderBy(desc(transcriptEntries.runnerSequence))
+            .limit(1)
+
+          expect(resumeCursor?.sequence).toBe(4)
+        })
+      )
+    })
+  )
+
+  it.effect('handles concurrent appendNext and append calls without PK errors or lost events', () =>
+    Effect.gen(function* () {
+      const { memberId, personalRunnerId, concurrentAttemptId } = yield* seeded
+
+      yield* inApp(
+        Effect.gen(function* () {
+          const transcripts = yield* TranscriptStore
+          const db = yield* KitmanDb
+
+          const runnerWrites = Array.from({ length: 10 }, (_, index) =>
+            transcripts.append({
+              stepAttemptId: concurrentAttemptId,
+              entries: [
+                { sequence: index + 1, event: { kind: 'message', role: 'assistant', text: `msg-${index + 1}` } }
+              ]
+            })
+          )
+
+          const terminalWrites = Array.from({ length: 5 }, (_, index) =>
+            transcripts.appendNext({
+              stepAttemptId: concurrentAttemptId,
+              event: {
+                kind: 'terminal_opened',
+                mode: index % 2 === 0 ? 'shell' : 'attach',
+                runnerId: personalRunnerId
+              },
+              authorUserId: memberId
+            })
+          )
+
+          yield* Effect.all([...runnerWrites, ...terminalWrites], { concurrency: 'unbounded' })
+
+          // Replaying every Runner entry after concurrent writes must keep the row count unchanged.
+          yield* transcripts.append({
+            stepAttemptId: concurrentAttemptId,
+            entries: Array.from({ length: 10 }, (_, index) => ({
+              sequence: index + 1,
+              event: { kind: 'message', role: 'assistant', text: `dup-${index + 1}` }
+            }))
+          })
+
+          const rows = yield* db
+            .select({
+              sequence: transcriptEntries.sequence,
+              runnerSequence: transcriptEntries.runnerSequence,
+              event: transcriptEntries.eventJson
+            })
+            .from(transcriptEntries)
+            .where(eq(transcriptEntries.stepAttemptId, concurrentAttemptId))
+            .orderBy(asc(transcriptEntries.sequence))
+
+          expect(rows).toHaveLength(15)
+          expect(rows.filter(row => row.event.kind === 'terminal_opened')).toHaveLength(5)
+          expect(rows.filter(row => row.event.kind === 'message')).toHaveLength(10)
+          expect(
+            rows
+              .filter(row => row.runnerSequence !== null)
+              .map(row => row.runnerSequence)
+              .sort((a, b) => (a ?? 0) - (b ?? 0))
+          ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
         })
       )
     })

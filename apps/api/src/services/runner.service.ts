@@ -587,10 +587,11 @@ export interface RunnerServiceValue {
     runnerId: string,
     harness: string
   ) => Effect.Effect<RunnerLoginRemoveResult, Error>
-  /** Confirms a human may open a terminal or attach on `runnerId` (owner for personal, Workspace owner/admin for shared). */
+  /** Confirms a human may open a terminal or attach on `runnerId` for `workspaceId` (owner for personal, Workspace owner/admin for shared). */
   readonly authorizeTerminal?: (
     actor: ActorContext,
-    runnerId: string
+    runnerId: string,
+    workspaceId: string
   ) => Effect.Effect<{ readonly runnerId: string; readonly userId: string }, Error>
   /** Attaches a personal Runner to another Workspace its owner is a member of: its owner only. */
   readonly attachWorkspace?: (
@@ -4800,12 +4801,15 @@ export const RunnerServiceLive = Layer.effect(
             })
           )
         }),
-      authorizeTerminal: (actor, runnerId) =>
+      authorizeTerminal: (actor, runnerId, workspaceId) =>
         Effect.gen(function* () {
           const runner = yield* findRunner(runnerId)
 
-          if (actor.actorType !== 'human' || actor.userId === undefined)
+          if (actor.actorType !== 'human' || actor.userId === undefined || actor.converse !== undefined)
             return yield* new ForbiddenError(`Only a person may open a terminal on ${runner.name}.`)
+
+          if (!(yield* servesWorkspace(runner, workspaceId)))
+            return yield* new ForbiddenError(`Runner ${runner.name} does not serve this Workspace.`)
 
           const ownership = runnerOwnershipFromStorage(runner)
 

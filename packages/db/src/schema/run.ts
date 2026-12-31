@@ -1051,6 +1051,8 @@ export const transcriptEntries = pgTable(
       .notNull()
       .references(() => stepAttempts.id, { onDelete: 'cascade' }),
     sequence: integer('sequence').notNull(),
+    /** Sequence assigned by the Runner; null for server-recorded entries such as `terminal_opened`. */
+    runnerSequence: integer('runner_sequence'),
     runId: text('run_id')
       .notNull()
       .references(() => runs.id, { onDelete: 'cascade' }),
@@ -1062,6 +1064,9 @@ export const transcriptEntries = pgTable(
   },
   table => [
     primaryKey({ columns: [table.stepAttemptId, table.sequence] }),
+    uniqueIndex('transcript_entries_runner_sequence_idx')
+      .on(table.stepAttemptId, table.runnerSequence)
+      .where(sql`${table.runnerSequence} IS NOT NULL`),
     index('transcript_entries_run_idx').on(table.runId),
     index('transcript_entries_workspace_created_idx').on(table.workspaceId, table.createdAt),
     index('transcript_entries_author_idx')
