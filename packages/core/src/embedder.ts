@@ -2,6 +2,7 @@ import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
 import { digestSha256 } from './crypto'
 import { EmbedderSpaceKey, MaxEmbedderDimensions, RunnerEmbedderRoute } from './runner'
+import { parseDate } from './time'
 
 /** Canonical `Embedder space` identifier: sha256 of canonical `(model, revision, dimensions)`. */
 export function embedderSpaceKey(space: {
@@ -134,6 +135,128 @@ export const WorkspaceEmbedderSet = Schema.Struct({
 })
 
 export type WorkspaceEmbedderSet = (typeof WorkspaceEmbedderSet)['Type']
+
+const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+const EmbedderUsageDayPattern = /^\d{4}-\d{2}-\d{2}$/u
+
+export const EmbedderUsageDay = Schema.String.check(Schema.isPattern(EmbedderUsageDayPattern))
+
+/** Returns `true` when `value` is a real calendar date formatted as `YYYY-MM-DD`. */
+export function isValidEmbedderUsageDay(value: string): boolean {
+  if (!EmbedderUsageDayPattern.test(value)) return false
+
+  const parsed = parseDate(`${value}T00:00:00.000Z`)
+
+  return parsed !== undefined && parsed.toISOString().slice(0, 10) === value
+}
+
+/** Authorized `embedding_sources` counts across the four lifecycle statuses. */
+export const EmbedderStatusCounts = Schema.Struct({
+  pending: NonNegativeInt,
+  active: NonNegativeInt,
+  stale: NonNegativeInt,
+  failed: NonNegativeInt,
+  total: NonNegativeInt
+})
+
+export type EmbedderStatusCounts = (typeof EmbedderStatusCounts)['Type']
+
+/** Authorized `embedding_sources` counts for one source kind (`source_type`). */
+export const EmbedderSourceStatusCount = Schema.Struct({
+  sourceType: Schema.String.check(Schema.isMinLength(1)),
+  ...EmbedderStatusCounts.fields
+})
+
+export type EmbedderSourceStatusCount = (typeof EmbedderSourceStatusCount)['Type']
+
+export const EmbedderKindEnumerationState = Schema.Literals(['pending', 'in_progress', 'completed'])
+
+export type EmbedderKindEnumerationState = (typeof EmbedderKindEnumerationState)['Type']
+
+/** Per-kind enumeration progress from `embedder_kind_enumerations`, without exposing raw source-id cursors. */
+export const EmbedderKindEnumeration = Schema.Struct({
+  kind: Schema.String.check(Schema.isMinLength(1)),
+  status: EmbedderKindEnumerationState,
+  completed: Schema.Boolean,
+  completedAt: Schema.NullOr(Timestamp)
+})
+
+export type EmbedderKindEnumeration = (typeof EmbedderKindEnumeration)['Type']
+
+/** Authorized status snapshot for one non-retired Workspace Embedder (`active` or `backfilling`). */
+export const WorkspaceEmbedderInstanceStatus = Schema.Struct({
+  embedderId: Id,
+  spaceKey: EmbedderSpaceKey,
+  model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  dimensions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MaxEmbedderDimensions)),
+  state: Schema.Literals(['active', 'backfilling']),
+  onlineRunnerCount: NonNegativeInt,
+  runnerOnline: Schema.Boolean,
+  runnerStatus: WorkspaceEmbedderRunnerStatus,
+  counts: EmbedderStatusCounts,
+  byKind: Schema.Array(EmbedderSourceStatusCount),
+  enumerations: Schema.Array(EmbedderKindEnumeration)
+})
+
+export type WorkspaceEmbedderInstanceStatus = (typeof WorkspaceEmbedderInstanceStatus)['Type']
+
+/**
+ * Authorized Workspace embedding status for the active and any backfilling Embedder.
+ * Source counts include only `owner_team_id IS NULL` or Teams readable by the caller.
+ * Failed-source details are intentionally excluded here.
+ */
+export const WorkspaceEmbedderStatus = Schema.Struct({
+  active: Schema.NullOr(WorkspaceEmbedderInstanceStatus),
+  backfilling: Schema.NullOr(WorkspaceEmbedderInstanceStatus),
+  onlineRunnerCount: NonNegativeInt,
+  runnerOnline: Schema.Boolean,
+  runnerStatus: WorkspaceEmbedderRunnerStatus
+})
+
+export type WorkspaceEmbedderStatus = (typeof WorkspaceEmbedderStatus)['Type']
+
+/** Kitman does not invent embedding prices; cost remains `'unknown'` until a price catalogue prices the model. */
+export const EmbeddingUsageCost = Schema.Literal('unknown')
+
+export type EmbeddingUsageCost = (typeof EmbeddingUsageCost)['Type']
+
+export const WorkspaceEmbedderUsageQuery = Schema.Struct({
+  since: Schema.optionalKey(EmbedderUsageDay)
+})
+
+export type WorkspaceEmbedderUsageQuery = (typeof WorkspaceEmbedderUsageQuery)['Type']
+
+/** Aggregated Workspace embedding usage for one UTC day and purpose (`index` or `query`). */
+export const WorkspaceEmbedderUsageRow = Schema.Struct({
+  day: EmbedderUsageDay,
+  purpose: EmbeddingUsagePurpose,
+  requests: NonNegativeInt,
+  inputTokens: NonNegativeInt,
+  unreportedRequests: NonNegativeInt,
+  cost: EmbeddingUsageCost
+})
+
+export type WorkspaceEmbedderUsageRow = (typeof WorkspaceEmbedderUsageRow)['Type']
+
+export const WorkspaceEmbedderUsageTotals = Schema.Struct({
+  requests: NonNegativeInt,
+  inputTokens: NonNegativeInt,
+  unreportedRequests: NonNegativeInt,
+  cost: EmbeddingUsageCost
+})
+
+export type WorkspaceEmbedderUsageTotals = (typeof WorkspaceEmbedderUsageTotals)['Type']
+
+/** Daily Workspace embedding token and request usage from `embedding_usage`, with cost reported as `'unknown'`. */
+export const WorkspaceEmbedderUsage = Schema.Struct({
+  since: Schema.NullOr(EmbedderUsageDay),
+  rows: Schema.Array(WorkspaceEmbedderUsageRow),
+  totals: WorkspaceEmbedderUsageTotals
+})
+
+export type WorkspaceEmbedderUsage = (typeof WorkspaceEmbedderUsage)['Type']
 
 export const EmbeddingSourceItem = Schema.Struct({
   sourceType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),

@@ -12,6 +12,9 @@ import {
   WorkspaceDeleteResult,
   WorkspaceEmbedder,
   WorkspaceEmbedderSet,
+  WorkspaceEmbedderStatus,
+  WorkspaceEmbedderUsage,
+  WorkspaceEmbedderUsageQuery,
   WorkspaceList,
   WorkspaceModelRouting,
   WorkspaceModelRoutingQuery,
@@ -460,6 +463,51 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
     {
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       response: { 200: standardResponse(WorkspaceEmbedder) }
+    }
+  )
+  .get(
+    '/:workspaceId/embedder/status',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.embedderStatus === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder status is unavailable' })
+
+          return yield* service.embedderStatus(actor, params.workspaceId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceEmbedderStatus) }
+    }
+  )
+  .get(
+    '/:workspaceId/embedder/usage',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.embedderUsage === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder usage is unavailable' })
+
+          return yield* service.embedderUsage(actor, params.workspaceId, query)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      query: standard(WorkspaceEmbedderUsageQuery),
+      response: { 200: standardResponse(WorkspaceEmbedderUsage) }
     }
   )
   .put(

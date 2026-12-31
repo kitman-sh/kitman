@@ -452,6 +452,9 @@ import type {
   TeamEmbedderSet,
   WorkspaceEmbedder,
   WorkspaceEmbedderSet,
+  WorkspaceEmbedderStatus,
+  WorkspaceEmbedderUsage,
+  WorkspaceEmbedderUsageQuery,
   WorkspaceList,
   FeedbackBugSend,
   FeedbackPreview,
@@ -694,6 +697,17 @@ export class KitmanClient {
 
   getWorkspaceEmbedder(workspaceId: string): Promise<WorkspaceEmbedder> {
     return this.run(this.effectClient.getWorkspaceEmbedder(workspaceId))
+  }
+
+  getWorkspaceEmbedderStatus(workspaceId: string): Promise<WorkspaceEmbedderStatus> {
+    return this.run(this.effectClient.getWorkspaceEmbedderStatus(workspaceId))
+  }
+
+  getWorkspaceEmbedderUsage(
+    workspaceId: string,
+    options?: WorkspaceEmbedderUsageQuery
+  ): Promise<WorkspaceEmbedderUsage> {
+    return this.run(this.effectClient.getWorkspaceEmbedderUsage(workspaceId, options))
   }
 
   setWorkspaceEmbedder(workspaceId: string, input: WorkspaceEmbedderSet): Promise<WorkspaceEmbedder> {

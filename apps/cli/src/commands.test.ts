@@ -8,7 +8,8 @@ import {
   type RepoBinding,
   runnerSettingChanges,
   type RunnerSettingName,
-  RunnerSettingsUpdate
+  RunnerSettingsUpdate,
+  WorkspaceEmbedderUsage
 } from '@kitman/core'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
@@ -5062,6 +5063,123 @@ describe('CLI commands', () => {
         expect(Exit.isFailure(repeatedFlag)).toBe(true)
       })
     )
+  )
+
+  it.live(
+    'embedder status and usage report counts, enumerations, runner online state, and unknown cost with --since',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const calls: string[] = []
+
+          const statusPayload = {
+            active: {
+              embedderId: 'emb-active',
+              spaceKey: 'a'.repeat(64),
+              model: 'nomic-embed-text',
+              revision: 'v1.5',
+              dimensions: 768,
+              state: 'active',
+              onlineRunnerCount: 1,
+              runnerOnline: true,
+              runnerStatus: 'online',
+              counts: { pending: 1, active: 2, stale: 1, failed: 0, total: 4 },
+              byKind: [
+                { sourceType: 'memory', pending: 0, active: 1, stale: 1, failed: 0, total: 2 },
+                { sourceType: 'task', pending: 1, active: 1, stale: 0, failed: 0, total: 2 }
+              ],
+              enumerations: [
+                { kind: 'memory', status: 'completed', completed: true, completedAt: '2026-12-30T10:00:00.000Z' },
+                { kind: 'task', status: 'in_progress', completed: false, completedAt: null }
+              ]
+            },
+            backfilling: {
+              embedderId: 'emb-backfill',
+              spaceKey: 'b'.repeat(64),
+              model: 'bge-large-en',
+              revision: 'v1.5',
+              dimensions: 1024,
+              state: 'backfilling',
+              onlineRunnerCount: 0,
+              runnerOnline: false,
+              runnerStatus: 'no_runner_online',
+              counts: { pending: 2, active: 0, stale: 0, failed: 0, total: 2 },
+              byKind: [{ sourceType: 'task', pending: 2, active: 0, stale: 0, failed: 0, total: 2 }],
+              enumerations: [{ kind: 'task', status: 'pending', completed: false, completedAt: null }]
+            },
+            onlineRunnerCount: 1,
+            runnerOnline: true,
+            runnerStatus: 'online'
+          }
+
+          const usagePayload = {
+            since: '2026-12-15',
+            rows: [
+              {
+                day: '2026-12-20',
+                purpose: 'index',
+                requests: 10,
+                inputTokens: 1500,
+                unreportedRequests: 2,
+                cost: 'unknown'
+              }
+            ],
+            totals: { requests: 10, inputTokens: 1500, unreportedRequests: 2, cost: 'unknown' }
+          }
+
+          const fetch = fakeFetch((input, init) => {
+            const url = new URL(input.toString())
+            calls.push(`${init?.method ?? 'GET'} ${url.pathname}${url.search}`)
+
+            if (url.pathname === '/v1/workspaces/ws-2/embedder/status') return Response.json(statusPayload)
+
+            if (url.pathname === '/v1/workspaces/ws-2/embedder/usage') return Response.json(usagePayload)
+
+            return Response.json({ error: { message: `unexpected ${url.pathname}` } }, { status: 404 })
+          })
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          yield* run(['embedder', 'status', '--api-url', 'https://api.kitman.test'], fetch)
+          const statusOutput = (yield* loggedLines).join('\n')
+          expect(statusOutput).toContain('Runner status: 1 Runner online')
+          expect(statusOutput).toContain('Active: nomic-embed-text')
+          expect(statusOutput).toContain('Backfilling: bge-large-en')
+          expect(statusOutput).toContain('no Runner online')
+          expect(statusOutput).toContain('memory: completed')
+          expect(statusOutput).toContain('task: in_progress')
+
+          yield* run(['embedder', 'usage', '--since', '2026-12-15', '--api-url', 'https://api.kitman.test'], fetch)
+          const usageOutput = (yield* loggedLines).join('\n')
+          expect(usageOutput).toContain('Since: 2026-12-15')
+          expect(usageOutput).toContain('2026-12-20  index  tokens=1500  requests=10  unreported=2  cost=unknown')
+          expect(usageOutput).toContain('Totals: tokens=1500 requests=10 unreported=2 cost=unknown')
+
+          yield* run(
+            ['embedder', 'usage', '--since', '2026-12-15', '--json', '--api-url', 'https://api.kitman.test'],
+            fetch
+          )
+
+          const usageJson = yield* Schema.decodeEffect(Schema.fromJsonString(WorkspaceEmbedderUsage))(
+            (yield* loggedLines).at(-1) ?? '{}'
+          )
+
+          expect(usageJson.totals.cost).toBe('unknown')
+
+          expect(calls).toEqual([
+            'GET /v1/workspaces/ws-2/embedder/status',
+            'GET /v1/workspaces/ws-2/embedder/usage?since=2026-12-15',
+            'GET /v1/workspaces/ws-2/embedder/usage?since=2026-12-15'
+          ])
+
+          const badSince = yield* Effect.exit(run(['embedder', 'usage', '--since', '2026-02-30'], fetch))
+          expect(Exit.isFailure(badSince)).toBe(true)
+
+          const sinceOnStatus = yield* Effect.exit(run(['embedder', 'status', '--since', '2026-12-01'], fetch))
+          expect(Exit.isFailure(sinceOnStatus)).toBe(true)
+        })
+      )
   )
 
   it.live('runner holds shows each held Harness with its reason and reset, and clears one', () =>

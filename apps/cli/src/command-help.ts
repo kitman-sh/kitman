@@ -232,6 +232,8 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
       "  kitman feedback agents [on|off]   (whether the Workspace's agents send Kitman Feedback bugs; an owner or admin sets it)",
       '  kitman embedder show [--json]   (the selected Runner-reported Embedder space or none, and the Workspace catalogue with Runner counts and routes)',
       '  kitman embedder set <space-key>|none [--json]   (select a catalogued Embedder space or none; only Workspace owners and admins change it)',
+      '  kitman embedder status [--json]   (authorized source counts per status and kind, enumeration progress, and online Runner status for active and backfilling Embedders)',
+      '  kitman embedder usage [--since <YYYY-MM-DD>] [--json]   (daily embedding tokens, requests, and unreported requests by purpose; cost is unknown)',
       '  kitman team list',
       '  kitman team use <team> [--local]'
     ]
@@ -578,6 +580,8 @@ const examples: readonly string[] = [
   'kitman feedback agents off',
   'kitman embedder show',
   'kitman embedder set none',
+  'kitman embedder status',
+  'kitman embedder usage --since 2026-12-01',
   'kitman mcp',
   'kitman mcp setup --name codex',
   'kitman sync --harness codex',
