@@ -462,7 +462,7 @@ realEngineTests(it => {
 
         const lost = yield* first.run(work, {
           checkpoints,
-          calls: [piShell('echo saved >added.txt && echo "checkpoint marker 42"'), piShell('true')],
+          calls: [piShell('echo saved >added.txt && printf "checkpoint %s 42\\n" marker'), piShell('true')],
           before: (call, environment) =>
             call === 1
               ? sessionSays('checkpoint marker 42').pipe(
@@ -560,7 +560,7 @@ realEngineTests(it => {
           checkpoints,
           calls: [
             opencodeShell(
-              `secret='${plantedAuthPartA}''${plantedAuthPartB}' && printf '[{"id":"cred-planted-test","integrationID":"openrouter","label":"planted","value":{"type":"key","key":"%s"},"active":false}]' "$secret" >/tmp/planted-auth.json && '${opencodeProgram}' auth import /tmp/planted-auth.json --standalone && rm -f /tmp/planted-auth.json && echo saved >added.txt && echo "checkpoint marker 42"`
+              `secret='${plantedAuthPartA}''${plantedAuthPartB}' && printf '[{"id":"cred-planted-test","integrationID":"openrouter","label":"planted","value":{"type":"key","key":"%s"},"active":false}]' "$secret" >/tmp/planted-auth.json && '${opencodeProgram}' auth import /tmp/planted-auth.json --standalone && rm -f /tmp/planted-auth.json && echo saved >added.txt && printf "checkpoint %s 42\\n" marker`
             ),
             opencodeShell('true')
           ],
