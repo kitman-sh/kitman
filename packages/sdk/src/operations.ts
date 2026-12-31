@@ -3064,6 +3064,65 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Reorder active Agent Rules for an Owner and write one reordered revision per moved rule.'
   },
   {
+    name: 'listClassifiers',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['classifiers', 'list'],
+    tags: ['classifiers'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'List active Classifiers for the Workspace, or with `options.teamId` the effective Classifiers for that Team (Team shadows Workspace).'
+  },
+  {
+    name: 'showClassifier',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['classifiers', 'show'],
+    tags: ['classifiers'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Show an active Classifier by name. With `options.teamId`, a Team Classifier shadows a Workspace Classifier.'
+  },
+  {
+    name: 'createClassifier',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['classifiers', 'create'],
+    tags: ['classifiers'],
+    summary:
+      'Create a Classifier for the Workspace or `input.teamId` and write an immutable revision. Refuses tags outside the closed set, one-cardinality entries with != 1 tag, or predicates reading tag.* Facts.'
+  },
+  {
+    name: 'updateClassifier',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['classifiers', 'update'],
+    tags: ['classifiers'],
+    summary:
+      'Update an active Classifier and write a new immutable revision. Validates the merged definition against the closed tag set, cardinality, and no-tag.* Fact rules.'
+  },
+  {
+    name: 'deleteClassifier',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['classifiers', 'delete'],
+    tags: ['classifiers'],
+    summary: 'Delete an active Classifier by writing a deleted revision; prior revisions remain readable.'
+  },
+  {
+    name: 'classifierHistory',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['classifiers', 'history'],
+    tags: ['classifiers'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List all immutable revisions of an Owner Classifier, including deleted Classifiers.'
+  },
+  {
+    name: 'restoreClassifier',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['classifiers', 'restore'],
+    tags: ['classifiers'],
+    summary: 'Restore a prior non-deleted revision of a Classifier by writing a new restored revision.'
+  },
+  {
     name: 'listForegroundRunners',
     parameters: ['teamId'],
     namespacePath: ['runners', 'listForeground'],

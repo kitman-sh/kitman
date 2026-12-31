@@ -121,6 +121,14 @@ import type {
   ModelProfileRestore,
   ModelProfileSaved,
   ModelProfileUpdate,
+  Classifier,
+  ClassifierCreate,
+  ClassifierDeleted,
+  ClassifierHistory,
+  ClassifierList,
+  ClassifierQuery,
+  ClassifierRestore,
+  ClassifierUpdate,
   AgentRule,
   AgentRuleCreate,
   AgentRuleDeleted,
@@ -4698,6 +4706,96 @@ export class KitmanEffectClient {
       headers: this.headers(),
       body: JSON.stringify(input)
     })
+  }
+
+  listClassifiers(
+    workspaceId: string,
+    options: ClassifierQuery = {}
+  ): Effect.Effect<ClassifierList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listClassifiers', `/workspaces/${segment(workspaceId)}/classifiers${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showClassifier(
+    workspaceId: string,
+    name: string,
+    options: ClassifierQuery = {}
+  ): Effect.Effect<Classifier, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('showClassifier', `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  createClassifier(workspaceId: string, input: ClassifierCreate): Effect.Effect<Classifier, KitmanClientError> {
+    return this.request('createClassifier', `/workspaces/${segment(workspaceId)}/classifiers`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateClassifier(
+    workspaceId: string,
+    name: string,
+    input: ClassifierUpdate
+  ): Effect.Effect<Classifier, KitmanClientError> {
+    return this.request('updateClassifier', `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}`, {
+      method: 'PATCH',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteClassifier(
+    workspaceId: string,
+    name: string,
+    options: ClassifierQuery = {}
+  ): Effect.Effect<ClassifierDeleted, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'deleteClassifier',
+      `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}${query}`,
+      {
+        method: 'DELETE',
+        headers: this.headers()
+      }
+    )
+  }
+
+  classifierHistory(
+    workspaceId: string,
+    name: string,
+    options: ClassifierQuery = {}
+  ): Effect.Effect<ClassifierHistory, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'classifierHistory',
+      `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}/history${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  restoreClassifier(
+    workspaceId: string,
+    name: string,
+    input: ClassifierRestore
+  ): Effect.Effect<Classifier, KitmanClientError> {
+    return this.request(
+      'restoreClassifier',
+      `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}/restore`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify(input)
+      }
+    )
   }
 
   listForegroundRunners(teamId: string): Effect.Effect<RunnerList, KitmanClientError> {

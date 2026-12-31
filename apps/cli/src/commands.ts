@@ -50,6 +50,10 @@ import type {
   ModelProfileHistory,
   ModelProfileList,
   ModelProfileSaved,
+  Classifier,
+  ClassifierDeleted,
+  ClassifierHistory,
+  ClassifierList,
   AgentRule,
   AgentRuleList,
   AgentRuleMatch,
@@ -152,6 +156,7 @@ import {
   alignCheckLogColumns,
   baseBranchLayerWords,
   AgentEfforts,
+  ClassifierCreate,
   canonicalAgentRuleMatch,
   describeEmbedderRoute,
   isValidEmbedderUsageDay,
@@ -576,6 +581,7 @@ export type CommandFlags = {
   effort?: string
   contextWindow?: number
   revision?: number
+  file?: string
   foreground?: boolean
   teamAccess?: 'all' | 'selected'
   /** `runner register`: what the Runner is for, when not any work. */
@@ -731,6 +737,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'similar') return yield* similarCommand(rest)
 
     if (command === 'profile') return yield* profileCommand(args)
+
+    if (command === 'classifier') return yield* classifierCommand(args)
 
     if (command === 'embedder') return yield* embedderCommand(args)
 
@@ -1203,11 +1211,16 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--context-window requires a value')
       flags.contextWindow = parsePositiveIntegerFlag('--context-window', value)
-    } else if (arg === '--revision' && group === 'profile') {
+    } else if (arg === '--revision' && (group === 'profile' || group === 'classifier')) {
       const value = args[++index]
 
       if (!value) throw new Error('--revision requires a value')
       flags.revision = parsePositiveIntegerFlag('--revision', value)
+    } else if (arg === '--file' && group === 'classifier') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--file requires a value')
+      flags.file = value
     } else if (arg === '--api-url') {
       const apiUrl = args[++index]
 
@@ -2377,6 +2390,220 @@ function profileCommand(args: readonly string[]) {
 
     return yield* new CliError({
       message: `Unknown profile action "${command.action}". Expected list, show, set, delete, history, or restore.`
+    })
+  })
+}
+
+function classifierListRows(list: ClassifierList) {
+  return list.items.map(item => ({
+    name: item.name,
+    owner: item.owner.teamId === undefined ? 'workspace' : `team:${item.owner.teamId}`,
+    cardinality: item.cardinality,
+    tags: item.tags.map(tag => tag.name).join(','),
+    stages: item.stages.map(stage => stage.kind).join(','),
+    revision: String(item.revision),
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
+}
+
+function classifierHistoryRows(history: ClassifierHistory) {
+  return history.items.map(item => ({
+    revision: String(item.revision),
+    action: item.action,
+    cardinality: item.cardinality,
+    tags: item.tags.map(tag => tag.name).join(','),
+    stages: item.stages.map(stage => stage.kind).join(','),
+    restoredFrom: item.restoredFromRevision === undefined ? '' : String(item.restoredFromRevision),
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
+}
+
+function formatClassifier(classifier: Classifier) {
+  const owner = classifier.owner.teamId === undefined ? 'workspace' : `team:${classifier.owner.teamId}`
+  const tags = classifier.tags.map(tag => tag.name).join(', ')
+  const stages = classifier.stages.map(stage => stage.kind).join(' -> ')
+
+  return `${classifier.name} (rev ${classifier.revision}, ${owner}, ${classifier.cardinality}): tags=[${tags}] stages=[${stages}] by ${classifier.createdBy} at ${classifier.createdAt}`
+}
+
+function formatClassifierDeleted(deleted: ClassifierDeleted) {
+  const owner = deleted.owner.teamId === undefined ? 'workspace' : `team:${deleted.owner.teamId}`
+
+  return `Deleted ${deleted.name} (rev ${deleted.revision}, ${owner}) by ${deleted.createdBy} at ${deleted.createdAt}`
+}
+
+const ClassifierFileSchema = Schema.fromJsonString(
+  Schema.Struct({
+    name: Schema.optionalKey(Schema.String),
+    description: Schema.Unknown,
+    cardinality: Schema.Unknown,
+    tags: Schema.Unknown,
+    stages: Schema.Unknown
+  })
+)
+
+function readClassifierFile(filePath: string, name: string) {
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    const raw = yield* fs.readFileString(filePath).pipe(
+      Effect.mapError(
+        error =>
+          new CliError({
+            message: `Could not read Classifier file "${filePath}": ${error instanceof Error ? error.message : String(error)}`
+          })
+      )
+    )
+
+    const parsed = yield* Schema.decodeEffect(ClassifierFileSchema)(raw).pipe(
+      Effect.mapError(
+        error =>
+          new CliError({
+            message: `Classifier file "${filePath}" is not valid JSON object: ${error.message}`
+          })
+      )
+    )
+
+    if (parsed.name !== undefined && parsed.name !== name)
+      return yield* new CliError({
+        message: `Classifier file "${filePath}" names "${parsed.name}", which does not match "${name}".`
+      })
+
+    const candidate = {
+      name,
+      description: parsed.description,
+      cardinality: parsed.cardinality,
+      tags: parsed.tags,
+      stages: parsed.stages
+    }
+
+    return yield* Schema.decodeUnknownEffect(ClassifierCreate)(candidate).pipe(
+      Effect.mapError(
+        error =>
+          new CliError({
+            message: `Invalid Classifier definition in "${filePath}": ${error.message}`
+          })
+      )
+    )
+  })
+}
+
+function classifierCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const { apiUrl: apiUrlFlag, team, json, file, revision } = command.flags
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
+    const query = teamId === undefined ? {} : { teamId }
+
+    if (command.action === 'list') {
+      const list = yield* client.listClassifiers(workspaceId, query)
+
+      if (json) return yield* printJson(list)
+
+      const rows = classifierListRows(list)
+
+      if (rows.length === 0) return yield* Console.log('No Classifiers configured.')
+
+      return yield* printRows(rows, false)
+    }
+
+    const name = command.args[0]
+
+    if (name === undefined)
+      return yield* new CliError({
+        message:
+          'Usage: kitman classifier <list|show <name>|set <name> --file <json>|delete <name>|history <name>|restore <name> --revision <n>> [--team <team>] [--json]'
+      })
+
+    if (command.action === 'show') {
+      const classifier = yield* client.showClassifier(workspaceId, name, query)
+
+      if (json) return yield* printJson(classifier)
+
+      return yield* Console.log(formatClassifier(classifier))
+    }
+
+    if (command.action === 'set') {
+      if (file === undefined)
+        return yield* new CliError({
+          message: 'Usage: kitman classifier set <name> --file <json> [--team <team>] [--json]'
+        })
+
+      const definition = yield* readClassifierFile(file, name)
+
+      const saved = yield* client
+        .createClassifier(workspaceId, {
+          ...query,
+          name: definition.name,
+          description: definition.description,
+          cardinality: definition.cardinality,
+          tags: definition.tags,
+          stages: definition.stages
+        })
+        .pipe(
+          Effect.catchIf(
+            error => error instanceof KitmanClientError && error.code === 'classifier_name_taken',
+            () =>
+              client.updateClassifier(workspaceId, name, {
+                ...query,
+                description: definition.description,
+                cardinality: definition.cardinality,
+                tags: definition.tags,
+                stages: definition.stages
+              })
+          )
+        )
+
+      if (json) return yield* printJson(saved)
+
+      return yield* Console.log(formatClassifier(saved))
+    }
+
+    if (command.action === 'delete') {
+      const deleted = yield* client.deleteClassifier(workspaceId, name, query)
+
+      if (json) return yield* printJson(deleted)
+
+      return yield* Console.log(formatClassifierDeleted(deleted))
+    }
+
+    if (command.action === 'history') {
+      const history = yield* client.classifierHistory(workspaceId, name, query)
+
+      if (json) return yield* printJson(history)
+
+      const rows = classifierHistoryRows(history)
+
+      if (rows.length === 0) return yield* Console.log(`No revisions for Classifier "${name}".`)
+
+      return yield* printRows(rows, false)
+    }
+
+    if (command.action === 'restore') {
+      if (revision === undefined)
+        return yield* new CliError({
+          message: 'Usage: kitman classifier restore <name> --revision <n> [--team <team>] [--json]'
+        })
+
+      const saved = yield* client.restoreClassifier(workspaceId, name, { ...query, revision })
+
+      if (json) return yield* printJson(saved)
+
+      return yield* Console.log(formatClassifier(saved))
+    }
+
+    return yield* new CliError({
+      message: `Unknown classifier action "${command.action}". Expected list, show, set, delete, history, or restore.`
     })
   })
 }

@@ -300,4 +300,6 @@ export * from './agent-rule'
 
 export * from './facts'
 
+export * from './classifier'
+
 export * from './run-diff-stat'

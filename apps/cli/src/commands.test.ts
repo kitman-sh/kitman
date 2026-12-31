@@ -4213,6 +4213,231 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('classifier set from JSON file, show, list, history, restore, and delete round-trip', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-classifier-cli-' })
+        const filePath = `${dir}/area.json`
+
+        const baseDefinition = {
+          description: 'Primary engineering area.',
+          cardinality: 'one' as const,
+          tags: [
+            { name: 'frontend', description: 'Web UI' },
+            { name: 'backend', description: 'API and DB' }
+          ],
+          stages: [
+            { kind: 'human' as const },
+            {
+              kind: 'static' as const,
+              entries: [{ when: { fact: 'work.paths.planned', matchesAny: ['apps/web/**'] }, tags: ['frontend'] }]
+            }
+          ]
+        }
+
+        yield* fs.writeFileString(filePath, encodeUnknownJsonStringSync(baseDefinition))
+
+        type ClassifierState = {
+          id: string
+          owner: { workspaceId: string }
+          name: string
+          description: string
+          cardinality: 'one' | 'many'
+          tags: readonly { name: string; description: string }[]
+          stages: readonly unknown[]
+          revision: number
+          createdBy: string
+          createdAt: string
+        }
+
+        const decodeClassifierBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(
+            Schema.Struct({
+              name: Schema.optionalKey(Schema.String),
+              description: Schema.optionalKey(Schema.String),
+              cardinality: Schema.optionalKey(Schema.Literals(['one', 'many'])),
+              tags: Schema.optionalKey(
+                Schema.Array(Schema.Struct({ name: Schema.String, description: Schema.String }))
+              ),
+              stages: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+              revision: Schema.optionalKey(Schema.Finite)
+            })
+          )
+        )
+
+        let current: ClassifierState | undefined
+
+        const revisions: Array<
+          ClassifierState & {
+            classifierId: string
+            action: 'created' | 'updated' | 'deleted' | 'restored'
+            restoredFromRevision?: number
+          }
+        > = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          const body = RuntimeType.isString(init?.body)
+            ? Option.getOrUndefined(decodeClassifierBody(init.body))
+            : undefined
+
+          if (url.pathname === '/v1/me')
+            return Response.json({
+              user: { id: 'u-1', name: 'Ada', email: 'ada@example.com' },
+              workspaces: [{ id: 'ws-2', name: 'Beta', slug: 'beta', role: 'owner', teamCount: 0, runnerCount: 0 }]
+            })
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers' && method === 'POST') {
+            if (current !== undefined)
+              return Response.json(
+                { error: { code: 'classifier_name_taken', message: 'Already exists' } },
+                { status: 409 }
+              )
+
+            if (
+              body?.name === undefined ||
+              body.description === undefined ||
+              body.cardinality === undefined ||
+              body.tags === undefined ||
+              body.stages === undefined
+            )
+              return Response.json({ error: { code: 'validation_failed', message: 'Missing fields' } }, { status: 400 })
+
+            current = {
+              id: 'clf-1',
+              owner: { workspaceId: 'ws-2' },
+              name: body.name,
+              description: body.description,
+              cardinality: body.cardinality,
+              tags: body.tags,
+              stages: body.stages,
+              revision: 1,
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T00:00:00.000Z'
+            }
+            revisions.push({
+              ...current,
+              id: 'rev-1',
+              classifierId: current.id,
+              action: 'created'
+            })
+
+            return Response.json(current)
+          }
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area' && method === 'PATCH') {
+            if (current === undefined)
+              return Response.json({ error: { code: 'not_found', message: 'Missing' } }, { status: 404 })
+
+            current = {
+              ...current,
+              description: body?.description ?? current.description,
+              cardinality: body?.cardinality ?? current.cardinality,
+              tags: body?.tags ?? current.tags,
+              stages: body?.stages ?? current.stages,
+              revision: current.revision + 1
+            }
+            revisions.push({
+              ...current,
+              id: `rev-${current.revision}`,
+              classifierId: current.id,
+              action: 'updated'
+            })
+
+            return Response.json(current)
+          }
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area' && method === 'GET') return Response.json(current)
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers' && method === 'GET')
+            return Response.json({ workspaceId: 'ws-2', items: current === undefined ? [] : [current] })
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area/history' && method === 'GET')
+            return Response.json({
+              classifierId: current?.id ?? 'clf-1',
+              owner: { workspaceId: 'ws-2' },
+              name: 'area',
+              deleted: false,
+              items: revisions
+            })
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area/restore' && method === 'POST') {
+            const target = revisions.find(item => item.revision === body?.revision)
+
+            if (current === undefined || target === undefined)
+              return Response.json({ error: { code: 'not_found', message: 'Missing' } }, { status: 404 })
+
+            current = {
+              ...current,
+              description: target.description,
+              cardinality: target.cardinality,
+              tags: target.tags,
+              stages: target.stages,
+              revision: current.revision + 1
+            }
+            revisions.push({
+              ...current,
+              id: `rev-${current.revision}`,
+              classifierId: current.id,
+              action: 'restored',
+              restoredFromRevision: target.revision
+            })
+
+            return Response.json(current)
+          }
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area' && method === 'DELETE') {
+            if (current === undefined)
+              return Response.json({ error: { code: 'not_found', message: 'Missing' } }, { status: 404 })
+
+            const rev = current.revision + 1
+
+            return Response.json({
+              id: current.id,
+              owner: { workspaceId: 'ws-2' },
+              name: 'area',
+              revision: rev,
+              deleted: true,
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T00:00:00.000Z'
+            })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['classifier', 'set', 'area', '--file', filePath, '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* fs.writeFileString(
+          filePath,
+          encodeUnknownJsonStringSync({ ...baseDefinition, description: 'Updated engineering area.' })
+        )
+
+        yield* run(['classifier', 'set', 'area', '--file', filePath, '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['classifier', 'show', 'area', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['classifier', 'list', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['classifier', 'history', 'area', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['classifier', 'restore', 'area', '--revision', '1', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['classifier', 'delete', 'area', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('area (rev 1, workspace, one): tags=[frontend, backend] stages=[human -> static]')
+        expect(textOut).toContain('area (rev 2, workspace, one): tags=[frontend, backend] stages=[human -> static]')
+        expect(textOut).toContain('created')
+        expect(textOut).toContain('updated')
+        expect(textOut).toContain('area (rev 3, workspace, one): tags=[frontend, backend] stages=[human -> static]')
+        expect(textOut).toContain('Deleted area (rev 4, workspace)')
+      })
+    )
+  )
+
   it.live('agent set, rules, and unset round-trip a rule and keep omitted fields', () =>
     cliTest(() =>
       Effect.gen(function* () {

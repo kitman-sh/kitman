@@ -1,0 +1,669 @@
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import * as SchemaIssue from 'effect/SchemaIssue'
+import { Id, Timestamp } from './common'
+import {
+  createFactCatalogue,
+  evaluate,
+  readFact,
+  validateFactPredicate,
+  WorkFactCatalogue,
+  type FactCatalogue,
+  type FactDefinition,
+  type FactPredicate,
+  type FactSnapshot,
+  type FactValue
+} from './facts'
+import { ModelProfileName, ModelProfileOwner } from './model-profile'
+import * as RuntimeType from './runtime-type'
+
+/** The Owner of a Classifier: the Workspace, or one of its Teams. */
+export const ClassifierOwner = ModelProfileOwner
+
+export type ClassifierOwner = (typeof ClassifierOwner)['Type']
+
+/** Lowercase slug unique per Owner (shared slug rules with Model Profiles). */
+export const ClassifierName = ModelProfileName
+
+export type ClassifierName = (typeof ClassifierName)['Type']
+
+/** Lowercase slug for a tag inside a Classifier's closed tag set. */
+export const ClassifierTagName = ModelProfileName
+
+export type ClassifierTagName = (typeof ClassifierTagName)['Type']
+
+/** Whether a Classifier produces a single tag (`one`) or a set of tags (`many`). */
+export const ClassifierCardinalities = ['one', 'many'] as const
+
+export const ClassifierCardinality = Schema.Literals(ClassifierCardinalities)
+
+export type ClassifierCardinality = (typeof ClassifierCardinality)['Type']
+
+/** One tag in a Classifier's closed tag set, with a one-line description. */
+export const ClassifierTag = Schema.Struct({
+  name: ClassifierTagName,
+  description: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
+})
+
+export type ClassifierTag = (typeof ClassifierTag)['Type']
+
+/**
+ * Fact catalogue permitted in static Classifier entries (ADR-0145):
+ * built-in platform Facts plus `work.*` Facts. Neither `tag.*` nor `budget.*` is allowed,
+ * so no Classifier can read another Classifier's tags.
+ */
+export const ClassifierFactCatalogue: FactCatalogue = createFactCatalogue(WorkFactCatalogue)
+
+/** Collects every Fact name referenced inside a raw JSON predicate tree. */
+export const collectPredicateFactNames = (value: RuntimeType.JsonValue | undefined): readonly string[] => {
+  const names: string[] = []
+
+  const visit = (node: RuntimeType.JsonValue | undefined): void => {
+    if (!RuntimeType.isJsonObject(node)) return
+
+    if (Object.hasOwn(node, 'all') && Array.isArray(node['all'])) {
+      for (const child of node['all']) visit(child)
+
+      return
+    }
+
+    if (Object.hasOwn(node, 'any') && Array.isArray(node['any'])) {
+      for (const child of node['any']) visit(child)
+
+      return
+    }
+
+    if (Object.hasOwn(node, 'not')) {
+      visit(node['not'])
+
+      return
+    }
+
+    if (Object.hasOwn(node, 'fact') && RuntimeType.isString(node['fact'])) {
+      names.push(node['fact'])
+    }
+  }
+
+  visit(value)
+
+  return names
+}
+
+/** Validates a static Classifier entry's predicate, explicitly refusing any `tag.*` Fact reference. */
+export const validateClassifierPredicate = (value: RuntimeType.JsonValue | undefined): string | undefined => {
+  for (const factName of collectPredicateFactNames(value)) {
+    if (factName.startsWith('tag.'))
+      return `Static Classifier entry cannot read tag.* Fact "${factName}" (no Classifier may read another Classifier's tags)`
+  }
+
+  return validateFactPredicate(value, ClassifierFactCatalogue)
+}
+
+const isPlainObject = (value: unknown): value is RuntimeType.JsonObject =>
+  RuntimeType.isObject(value) && value !== null && !Array.isArray(value)
+
+/** Effect Schema for a `FactPredicate` inside a static Classifier entry. */
+export const ClassifierFactPredicate: Schema.Codec<FactPredicate> = Schema.declareConstructor<FactPredicate>()(
+  [],
+  () => (value, _self, options) => {
+    const error = isPlainObject(value) ? validateClassifierPredicate(value) : 'FactPredicate must be an object'
+
+    if (error !== undefined) return Effect.fail(new SchemaIssue.InvalidValue({ message: error }, value, options))
+
+    // SAFETY: validateClassifierPredicate verified the runtime value matches FactPredicate over ClassifierFactCatalogue.
+    return Effect.succeed(value as FactPredicate)
+  },
+  {
+    expected: 'ClassifierFactPredicate',
+    toJsonSchema: () => ({
+      type: 'object',
+      description: 'Closed typed FactPredicate over platform and work.* Facts (tag.* Facts are forbidden).'
+    })
+  }
+)
+
+/** One ordered rule inside a Classifier's `static` stage. */
+export const ClassifierStaticEntry = Schema.Struct({
+  when: ClassifierFactPredicate,
+  tags: Schema.Array(ClassifierTagName).check(Schema.isMinLength(1)),
+  repoBinding: Schema.optionalKey(Id)
+})
+
+export type ClassifierStaticEntry = (typeof ClassifierStaticEntry)['Type']
+
+export const ClassifierStageKinds = ['human', 'static'] as const
+
+export const ClassifierStageKind = Schema.Literals(ClassifierStageKinds)
+
+export type ClassifierStageKind = (typeof ClassifierStageKind)['Type']
+
+/** Human stage: reads Task labels of the form `<classifier>:<tag>`. */
+export const ClassifierHumanStage = Schema.Struct({
+  kind: Schema.Literal('human')
+})
+
+export type ClassifierHumanStage = (typeof ClassifierHumanStage)['Type']
+
+/** Static stage: ordered entries over platform and work Facts. */
+export const ClassifierStaticStage = Schema.Struct({
+  kind: Schema.Literal('static'),
+  entries: Schema.Array(ClassifierStaticEntry)
+})
+
+export type ClassifierStaticStage = (typeof ClassifierStaticStage)['Type']
+
+export const ClassifierStage = Schema.Union([ClassifierHumanStage, ClassifierStaticStage])
+
+export type ClassifierStage = (typeof ClassifierStage)['Type']
+
+export const defaultClassifierStages = (): readonly ClassifierStage[] => [
+  { kind: 'human' },
+  { kind: 'static', entries: [] }
+]
+
+/**
+ * Validates the cross-field invariants of a Classifier definition:
+ * - Closed tag set has at least 1 unique tag name.
+ * - Stages are non-empty, unique, and ordered (`human` before `static`).
+ * - Static entries cannot read any `tag.*` Fact and must use valid platform/work predicates.
+ * - Static entries may only name tags from the closed tag set.
+ * - `one`-cardinality static entries must name exactly 1 tag; `many` must name at least 1.
+ *
+ * Returns `undefined` when valid, or a descriptive error message.
+ */
+const collectTypedPredicateFactNames = (predicate: FactPredicate, out: string[]): void => {
+  if ('all' in predicate) {
+    for (const child of predicate.all) collectTypedPredicateFactNames(child, out)
+
+    return
+  }
+
+  if ('any' in predicate) {
+    for (const child of predicate.any) collectTypedPredicateFactNames(child, out)
+
+    return
+  }
+
+  if ('not' in predicate) {
+    collectTypedPredicateFactNames(predicate.not, out)
+
+    return
+  }
+
+  out.push(predicate.fact)
+}
+
+const validateTypedClassifierPredicate = (predicate: FactPredicate): string | undefined => {
+  const names: string[] = []
+
+  collectTypedPredicateFactNames(predicate, names)
+
+  for (const factName of names) {
+    if (factName.startsWith('tag.'))
+      return `Static Classifier entry cannot read tag.* Fact "${factName}" (no Classifier may read another Classifier's tags)`
+  }
+
+  // SAFETY: FactPredicate is a closed JSON object structure; validateFactPredicate validates every field against ClassifierFactCatalogue.
+  return validateFactPredicate(predicate as RuntimeType.JsonObject, ClassifierFactCatalogue)
+}
+
+export const validateClassifierDefinition = (definition: {
+  readonly name?: string
+  readonly cardinality: ClassifierCardinality
+  readonly tags: readonly ClassifierTag[]
+  readonly stages: readonly ClassifierStage[]
+}): string | undefined => {
+  const label = definition.name === undefined ? 'Classifier' : `Classifier "${definition.name}"`
+
+  if (definition.tags.length === 0) return `${label} must declare at least one tag`
+
+  const tagSet = new Set<string>()
+
+  for (const tag of definition.tags) {
+    if (tagSet.has(tag.name)) return `${label} declares duplicate tag "${tag.name}"`
+    tagSet.add(tag.name)
+  }
+
+  if (definition.stages.length === 0) return `${label} must declare at least one stage`
+
+  const seenStages = new Set<ClassifierStageKind>()
+  let lastStageOrder = -1
+
+  for (const stage of definition.stages) {
+    if (seenStages.has(stage.kind)) return `${label} declares duplicate stage "${stage.kind}"`
+    seenStages.add(stage.kind)
+
+    const order = ClassifierStageKinds.indexOf(stage.kind)
+
+    if (order < lastStageOrder) return `${label} must order stages as human then static`
+    lastStageOrder = order
+
+    if (stage.kind === 'static') {
+      for (const [entryIndex, entry] of stage.entries.entries()) {
+        const predicateError = validateTypedClassifierPredicate(entry.when)
+
+        if (predicateError !== undefined) return `${label} static entry [${entryIndex}]: ${predicateError}`
+
+        if (definition.cardinality === 'one' && entry.tags.length !== 1)
+          return `${label} static entry [${entryIndex}]: "one"-cardinality Classifier entry must name exactly 1 tag; got ${entry.tags.length}`
+
+        if (definition.cardinality === 'many' && entry.tags.length === 0)
+          return `${label} static entry [${entryIndex}]: "many"-cardinality Classifier entry must name at least 1 tag`
+
+        for (const tagName of entry.tags) {
+          if (!tagSet.has(tagName))
+            return `${label} static entry [${entryIndex}]: tag "${tagName}" is outside the closed tag set (${[...tagSet].join(', ')})`
+        }
+      }
+    }
+  }
+
+  return undefined
+}
+
+const checkClassifierDefinition = <
+  T extends {
+    readonly name?: string
+    readonly cardinality: ClassifierCardinality
+    readonly tags: readonly ClassifierTag[]
+    readonly stages: readonly ClassifierStage[]
+  }
+>(
+  value: T
+): true | string => validateClassifierDefinition(value) ?? true
+
+/** A Workspace- or Team-owned mapping from Facts to a closed set of tags (ADR-0145). */
+export const Classifier = Schema.Struct({
+  id: Id,
+  owner: ClassifierOwner,
+  name: ClassifierName,
+  description: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
+  cardinality: ClassifierCardinality,
+  tags: Schema.Array(ClassifierTag).check(Schema.isMinLength(1)),
+  stages: Schema.Array(ClassifierStage).check(Schema.isMinLength(1)),
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  createdBy: Id,
+  createdAt: Timestamp
+})
+
+export type Classifier = (typeof Classifier)['Type']
+
+export const ClassifierRevisionActions = ['created', 'updated', 'deleted', 'restored'] as const
+
+export const ClassifierRevisionAction = Schema.Literals(ClassifierRevisionActions)
+
+export type ClassifierRevisionAction = (typeof ClassifierRevisionAction)['Type']
+
+/** An immutable revision written for every create, edit, delete or restore of a Classifier. */
+export const ClassifierRevision = Schema.Struct({
+  id: Id,
+  classifierId: Id,
+  owner: ClassifierOwner,
+  name: ClassifierName,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  action: ClassifierRevisionAction,
+  description: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
+  cardinality: ClassifierCardinality,
+  tags: Schema.Array(ClassifierTag).check(Schema.isMinLength(1)),
+  stages: Schema.Array(ClassifierStage).check(Schema.isMinLength(1)),
+  restoredFromRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  createdBy: Id,
+  createdAt: Timestamp
+})
+
+export type ClassifierRevision = (typeof ClassifierRevision)['Type']
+
+export const ClassifierQuery = Schema.Struct({
+  teamId: Schema.optionalKey(Id)
+})
+
+export type ClassifierQuery = (typeof ClassifierQuery)['Type']
+
+export const ClassifierList = Schema.Struct({
+  workspaceId: Id,
+  teamId: Schema.optionalKey(Id),
+  items: Schema.Array(Classifier)
+})
+
+export type ClassifierList = (typeof ClassifierList)['Type']
+
+export const ClassifierCreate = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  name: ClassifierName,
+  description: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
+  cardinality: ClassifierCardinality,
+  tags: Schema.Array(ClassifierTag).check(Schema.isMinLength(1)),
+  stages: Schema.Array(ClassifierStage).check(Schema.isMinLength(1))
+}).check(Schema.makeFilter(checkClassifierDefinition, { expected: 'valid Classifier definition' }))
+
+export type ClassifierCreate = (typeof ClassifierCreate)['Type']
+
+export const ClassifierUpdate = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  description: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000))),
+  cardinality: Schema.optionalKey(ClassifierCardinality),
+  tags: Schema.optionalKey(Schema.Array(ClassifierTag).check(Schema.isMinLength(1))),
+  stages: Schema.optionalKey(Schema.Array(ClassifierStage).check(Schema.isMinLength(1)))
+})
+
+export type ClassifierUpdate = (typeof ClassifierUpdate)['Type']
+
+export const ClassifierRestore = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+export type ClassifierRestore = (typeof ClassifierRestore)['Type']
+
+export const ClassifierDeleted = Schema.Struct({
+  id: Id,
+  owner: ClassifierOwner,
+  name: ClassifierName,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  deleted: Schema.Literal(true),
+  createdBy: Id,
+  createdAt: Timestamp
+})
+
+export type ClassifierDeleted = (typeof ClassifierDeleted)['Type']
+
+export const ClassifierHistory = Schema.Struct({
+  classifierId: Id,
+  owner: ClassifierOwner,
+  name: ClassifierName,
+  deleted: Schema.Boolean,
+  items: Schema.Array(ClassifierRevision)
+})
+
+export type ClassifierHistory = (typeof ClassifierHistory)['Type']
+
+/** Fact name published for a Classifier: `tag.<name>`. */
+export const classifierFactName = (name: string): string => `tag.${name}`
+
+/** Typed Fact definition corresponding to a Classifier (`enum` for `one`, `string_set` for `many`). */
+export const classifierFactDefinition = (classifier: {
+  readonly description: string
+  readonly cardinality: ClassifierCardinality
+  readonly tags: readonly ClassifierTag[]
+}): FactDefinition =>
+  classifier.cardinality === 'one'
+    ? {
+        type: 'enum',
+        values: classifier.tags.map(tag => tag.name),
+        description: classifier.description
+      }
+    : {
+        type: 'string_set',
+        description: classifier.description
+      }
+
+/**
+ * Resolves the effective Classifiers for an Owner: when `team` Classifiers are provided,
+ * a Team Classifier shadows a Workspace Classifier of the same name.
+ */
+export const effectiveClassifiers = (listings: {
+  readonly workspace: readonly Classifier[]
+  readonly team?: readonly Classifier[]
+}): Classifier[] => {
+  const byName = new Map<string, Classifier>()
+
+  for (const classifier of listings.workspace) byName.set(classifier.name, classifier)
+
+  for (const classifier of listings.team ?? []) byName.set(classifier.name, classifier)
+
+  return [...byName.values()].sort((left, right) => left.name.localeCompare(right.name))
+}
+
+/** Input shape for the Task portion of `classify`. */
+export interface ClassifyTaskInput {
+  readonly labels: readonly string[]
+}
+
+/** Minimal Classifier fields needed by `classify`. */
+export type ClassifyTarget = Pick<Classifier, 'name' | 'cardinality' | 'tags' | 'stages'>
+
+export type ClassifierReason =
+  | {
+      readonly stage: 'human'
+      readonly code: 'label_matched'
+      readonly labels: readonly string[]
+    }
+  | {
+      readonly stage: 'human'
+      readonly code: 'conflicting_labels'
+      readonly labels: readonly string[]
+    }
+  | {
+      readonly stage: 'human'
+      readonly code: 'no_valid_labels'
+      readonly ignoredLabels: readonly string[]
+    }
+  | {
+      readonly stage: 'human'
+      readonly code: 'no_task'
+    }
+  | {
+      readonly stage: 'static'
+      readonly code: 'entry_matched'
+      readonly entryIndex: number
+      readonly tags: readonly string[]
+      readonly facts: readonly string[]
+      readonly repoBinding?: string
+    }
+  | {
+      readonly stage: 'static'
+      readonly code: 'no_match'
+    }
+
+export type ClassifierResultValue =
+  | { readonly status: 'unknown' }
+  | { readonly status: 'known'; readonly value: string }
+  | { readonly status: 'known'; readonly value: readonly string[] }
+
+export interface ClassifierResult {
+  readonly value: ClassifierResultValue
+  readonly stage?: ClassifierStageKind
+  readonly reasons: readonly ClassifierReason[]
+}
+
+interface ClassifierStageOutcome {
+  readonly value: ClassifierResultValue
+  readonly reasons: readonly ClassifierReason[]
+}
+
+const sortUnique = (values: Iterable<string>): string[] =>
+  [...new Set(values)].sort((left, right) => left.localeCompare(right))
+
+const evaluateHumanStage = (
+  classifier: ClassifyTarget,
+  allowedTags: ReadonlySet<string>,
+  task: ClassifyTaskInput | undefined
+): ClassifierStageOutcome => {
+  if (task === undefined) {
+    return {
+      value: { status: 'unknown' },
+      reasons: [{ stage: 'human', code: 'no_task' }]
+    }
+  }
+
+  const prefix = `${classifier.name}:`
+  const matchedTags = new Set<string>()
+  const matchedLabels = new Set<string>()
+  const ignoredLabels: string[] = []
+
+  for (const label of task.labels) {
+    if (!label.startsWith(prefix)) continue
+
+    const tagName = label.slice(prefix.length)
+
+    if (allowedTags.has(tagName)) {
+      matchedTags.add(tagName)
+      matchedLabels.add(label)
+    } else {
+      ignoredLabels.push(label)
+    }
+  }
+
+  const sortedTags = sortUnique(matchedTags)
+  const sortedLabels = sortUnique(matchedLabels)
+
+  if (sortedTags.length === 0) {
+    return {
+      value: { status: 'unknown' },
+      reasons: [{ stage: 'human', code: 'no_valid_labels', ignoredLabels: sortUnique(ignoredLabels) }]
+    }
+  }
+
+  if (classifier.cardinality === 'one') {
+    if (sortedTags.length === 1) {
+      const [only] = sortedTags
+
+      if (only !== undefined) {
+        return {
+          value: { status: 'known', value: only },
+          reasons: [{ stage: 'human', code: 'label_matched', labels: sortedLabels }]
+        }
+      }
+    }
+
+    return {
+      value: { status: 'unknown' },
+      reasons: [{ stage: 'human', code: 'conflicting_labels', labels: sortedLabels }]
+    }
+  }
+
+  return {
+    value: { status: 'known', value: sortedTags },
+    reasons: [{ stage: 'human', code: 'label_matched', labels: sortedLabels }]
+  }
+}
+
+const repoBindingMatches = (snapshot: FactSnapshot, repoBinding: string): boolean => {
+  const entry = readFact(snapshot, 'repo.binding')
+
+  return entry.status === 'known' && entry.value === repoBinding
+}
+
+const evaluateStaticStage = (
+  classifier: ClassifyTarget,
+  stage: ClassifierStaticStage,
+  snapshot: FactSnapshot
+): ClassifierStageOutcome => {
+  if (classifier.cardinality === 'one') {
+    for (const [entryIndex, entry] of stage.entries.entries()) {
+      if (entry.repoBinding !== undefined && !repoBindingMatches(snapshot, entry.repoBinding)) continue
+
+      const evaluation = evaluate(entry.when, snapshot)
+
+      if (!evaluation.result) continue
+
+      const [only] = entry.tags
+
+      if (only === undefined) continue
+
+      const facts =
+        entry.repoBinding === undefined ? evaluation.facts : sortUnique([...evaluation.facts, 'repo.binding'])
+
+      return {
+        value: { status: 'known', value: only },
+        reasons: [
+          {
+            stage: 'static',
+            code: 'entry_matched',
+            entryIndex,
+            tags: [only],
+            facts,
+            ...(entry.repoBinding === undefined ? undefined : { repoBinding: entry.repoBinding })
+          }
+        ]
+      }
+    }
+
+    return {
+      value: { status: 'unknown' },
+      reasons: [{ stage: 'static', code: 'no_match' }]
+    }
+  }
+
+  const collected = new Set<string>()
+  const matchedReasons: ClassifierReason[] = []
+
+  for (const [entryIndex, entry] of stage.entries.entries()) {
+    if (entry.repoBinding !== undefined && !repoBindingMatches(snapshot, entry.repoBinding)) continue
+
+    const evaluation = evaluate(entry.when, snapshot)
+
+    if (!evaluation.result) continue
+
+    for (const tagName of entry.tags) collected.add(tagName)
+
+    const facts = entry.repoBinding === undefined ? evaluation.facts : sortUnique([...evaluation.facts, 'repo.binding'])
+
+    matchedReasons.push({
+      stage: 'static',
+      code: 'entry_matched',
+      entryIndex,
+      tags: sortUnique(entry.tags),
+      facts,
+      ...(entry.repoBinding === undefined ? undefined : { repoBinding: entry.repoBinding })
+    })
+  }
+
+  if (collected.size === 0) {
+    return {
+      value: { status: 'unknown' },
+      reasons: [{ stage: 'static', code: 'no_match' }]
+    }
+  }
+
+  return {
+    value: { status: 'known', value: sortUnique(collected) },
+    reasons: matchedReasons
+  }
+}
+
+/**
+ * Evaluates a Classifier over a Fact snapshot and optional Task labels (ADR-0145).
+ * Runs stages in declared order (`human`, then `static`); the first non-unknown stage decides
+ * and later stages are skipped.
+ */
+export const classify = (
+  classifier: ClassifyTarget,
+  snapshot: FactSnapshot,
+  task?: ClassifyTaskInput
+): ClassifierResult => {
+  const allowedTags = new Set(classifier.tags.map(tag => tag.name))
+  const reasons: ClassifierReason[] = []
+
+  for (const stage of classifier.stages) {
+    const outcome =
+      stage.kind === 'human'
+        ? evaluateHumanStage(classifier, allowedTags, task)
+        : evaluateStaticStage(classifier, stage, snapshot)
+
+    reasons.push(...outcome.reasons)
+
+    if (outcome.value.status === 'known') {
+      return {
+        value: outcome.value,
+        stage: stage.kind,
+        reasons
+      }
+    }
+  }
+
+  return {
+    value: { status: 'unknown' },
+    reasons
+  }
+}
+
+/** Returns the typed FactValue to publish under `tag.<classifier.name>`. */
+export const classifierResultToFactValue = (result: ClassifierResult): FactValue => {
+  if (result.value.status === 'unknown') return { status: 'unknown' }
+
+  return {
+    status: 'known',
+    value: Array.isArray(result.value.value) ? [...result.value.value] : result.value.value
+  }
+}

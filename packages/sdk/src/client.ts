@@ -201,6 +201,14 @@ import type {
   AgentRuleReorder,
   AgentRuleRestore,
   AgentRuleUpdate,
+  Classifier,
+  ClassifierCreate,
+  ClassifierDeleted,
+  ClassifierHistory,
+  ClassifierList,
+  ClassifierQuery,
+  ClassifierRestore,
+  ClassifierUpdate,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -2039,6 +2047,34 @@ export class KitmanClient {
 
   reorderAgentRules(workspaceId: string, input: AgentRuleReorder): Promise<AgentRuleList> {
     return this.run(this.effectClient.reorderAgentRules(workspaceId, input))
+  }
+
+  listClassifiers(workspaceId: string, options: ClassifierQuery = {}): Promise<ClassifierList> {
+    return this.run(this.effectClient.listClassifiers(workspaceId, options))
+  }
+
+  showClassifier(workspaceId: string, name: string, options: ClassifierQuery = {}): Promise<Classifier> {
+    return this.run(this.effectClient.showClassifier(workspaceId, name, options))
+  }
+
+  createClassifier(workspaceId: string, input: ClassifierCreate): Promise<Classifier> {
+    return this.run(this.effectClient.createClassifier(workspaceId, input))
+  }
+
+  updateClassifier(workspaceId: string, name: string, input: ClassifierUpdate): Promise<Classifier> {
+    return this.run(this.effectClient.updateClassifier(workspaceId, name, input))
+  }
+
+  deleteClassifier(workspaceId: string, name: string, options: ClassifierQuery = {}): Promise<ClassifierDeleted> {
+    return this.run(this.effectClient.deleteClassifier(workspaceId, name, options))
+  }
+
+  classifierHistory(workspaceId: string, name: string, options: ClassifierQuery = {}): Promise<ClassifierHistory> {
+    return this.run(this.effectClient.classifierHistory(workspaceId, name, options))
+  }
+
+  restoreClassifier(workspaceId: string, name: string, input: ClassifierRestore): Promise<Classifier> {
+    return this.run(this.effectClient.restoreClassifier(workspaceId, name, input))
   }
 
   listForegroundRunners(teamId: string): Promise<RunnerList> {
