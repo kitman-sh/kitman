@@ -78,6 +78,12 @@ export const AgentEvent = Schema.Union([
     harness: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
     providers: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)))
   }),
+  /** A person opened a shell or attached to the agent's terminal in the Run's Environment. */
+  Schema.Struct({
+    kind: Schema.Literal('terminal_opened'),
+    mode: Schema.Literals(['shell', 'attach']),
+    runnerId: Id
+  }),
   /** What the Harness said of the error that stopped it, from its session and its own log. */
   Schema.Struct({ kind: Schema.Literal('harness_error'), text: Text }),
   Schema.Struct({
@@ -96,6 +102,11 @@ export const revokeLoginAdvice =
   'Revoke that login where you signed in, such as in your Claude or ChatGPT account, then add a new one with `kitman runner login add`.'
 
 export const loginRemovedLine = `The Runner’s subscription login was in what this Run left. Kitman kept its text out. ${revokeLoginAdvice}`
+
+export const terminalOpenedLine = ({ mode }: { readonly mode: 'shell' | 'attach' }) =>
+  mode === 'attach'
+    ? 'A person attached to the agent’s terminal in the Environment'
+    : 'A person opened a terminal in the Environment'
 
 /** What replaces the words of an erased person's steers and answers. */
 export const removedText = 'removed'

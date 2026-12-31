@@ -7,7 +7,8 @@ import {
   noWebSearchLine,
   openNetworkIgnoredLine,
   privateHostsIgnoredLine,
-  refusedNetworkHostText
+  refusedNetworkHostText,
+  terminalOpenedLine
 } from '@kitman/core/browser'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -85,6 +86,7 @@ export type TranscriptRow =
   | Row<'open_network_ignored', { readonly text: string }>
   | Row<'login_removed', { readonly text: string }>
   | Row<'login_only_providers_ignored', { readonly text: string }>
+  | Row<'terminal_opened', { readonly text: string }>
   | Row<'harness_error', { readonly text: string }>
   | Row<'lifecycle', { readonly label: string }>
 
@@ -191,6 +193,9 @@ export const transcriptRows = (entries: readonly TranscriptEntry[]): readonly Tr
         break
       case 'login_only_providers_ignored':
         rows.push({ kind: 'login_only_providers_ignored', key, at, text: loginOnlyProvidersIgnoredLine(event) })
+        break
+      case 'terminal_opened':
+        rows.push({ kind: 'terminal_opened', key, at, text: terminalOpenedLine(event) })
         break
       case 'harness_error':
         rows.push({ kind: 'harness_error', key, at, text: event.text })

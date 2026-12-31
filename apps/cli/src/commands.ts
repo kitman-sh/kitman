@@ -142,6 +142,7 @@ import {
   commandOutOfMemoryLine,
   loginOnlyProvidersIgnoredLine,
   loginRemovedLine,
+  terminalOpenedLine,
   noWebSearchLine,
   openNetworkIgnoredLine,
   privateHostsIgnoredLine,
@@ -426,6 +427,7 @@ import { validateCommand } from './validate'
 import { visionCommand } from './vision-commands'
 import { pmCommand } from './pm-commands'
 import { attachConversation, endConversation } from './converse-attach'
+import { openRunTerminalCommand } from './run-terminal'
 import type * as TuiModule from './tui/index'
 
 export type CommandFlags = {
@@ -8583,6 +8585,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return loginRemovedLine
     case 'login_only_providers_ignored':
       return loginOnlyProvidersIgnoredLine(event)
+    case 'terminal_opened':
+      return terminalOpenedLine(event)
     case 'harness_error':
       return `harness error: ${event.text}`
     case 'lifecycle':
@@ -8826,6 +8830,19 @@ function runCommand(args: readonly string[]): CliEffect {
       return
     }
 
+    if (command.action === 'terminal') {
+      const runId = requiredArg(command, 'a Run')
+
+      yield* openRunTerminalCommand({
+        client,
+        runId,
+        mode: 'shell',
+        ...(command.flags.runnerId === undefined ? undefined : { runnerId: command.flags.runnerId })
+      })
+
+      return
+    }
+
     if (command.action === 'attach') {
       const runId = requiredArg(command, 'a Run')
 
@@ -8842,7 +8859,20 @@ function runCommand(args: readonly string[]): CliEffect {
         workspaceId: yield* activeWorkspaceId(command.flags),
         runId,
         takeOver: command.flags.takeOver === true
-      })
+      }).pipe(
+        Effect.catchIf(
+          error => command.flags.takeOver !== true && 'code' in error && error.code === 'no_open_conversation',
+          () =>
+            Effect.asVoid(
+              openRunTerminalCommand({
+                client,
+                runId,
+                mode: 'attach',
+                ...(command.flags.runnerId === undefined ? undefined : { runnerId: command.flags.runnerId })
+              })
+            )
+        )
+      )
     }
 
     if (command.action === 'list') {

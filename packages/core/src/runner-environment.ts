@@ -111,3 +111,25 @@ export const UnclaimedEnvironments = Schema.Struct({
 })
 
 export type UnclaimedEnvironments = (typeof UnclaimedEnvironments)['Type']
+
+export const RunTerminalMode = Schema.Literals(['shell', 'attach'])
+
+export type RunTerminalMode = (typeof RunTerminalMode)['Type']
+
+/** Opens a shell or attaches to the agent's terminal in a Run's Environment on its Runner's machine. */
+export const RunTerminalOpenInput = Schema.Struct({
+  mode: RunTerminalMode,
+  /** Optional Runner on the local machine; verified against the Run's attempts when present. */
+  runnerId: Schema.optionalKey(Id)
+})
+
+export type RunTerminalOpenInput = (typeof RunTerminalOpenInput)['Type']
+
+export const RunTerminalOpenResult = Schema.Struct({
+  runId: Id,
+  runnerId: Id,
+  stepAttemptId: Schema.optionalKey(Id),
+  mode: RunTerminalMode
+})
+
+export type RunTerminalOpenResult = (typeof RunTerminalOpenResult)['Type']

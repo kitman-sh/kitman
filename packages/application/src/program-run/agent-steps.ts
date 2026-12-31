@@ -1430,10 +1430,20 @@ export const agentStepsStore = ({
             .limit(1)
 
           const [written] = yield* tx
-            .select({ sequence: transcriptEntries.sequence })
+            .select({
+              sequence: sql<number>`coalesce(${transcriptEntries.runnerSequence}, ${transcriptEntries.sequence})`
+            })
             .from(transcriptEntries)
-            .where(eq(transcriptEntries.stepAttemptId, attempt.id))
-            .orderBy(desc(transcriptEntries.sequence))
+            .where(
+              and(
+                eq(transcriptEntries.stepAttemptId, attempt.id),
+                or(
+                  isNotNull(transcriptEntries.runnerSequence),
+                  sql`coalesce(${transcriptEntries.eventJson}->>'kind', '') <> 'terminal_opened'`
+                )
+              )
+            )
+            .orderBy(desc(sql`coalesce(${transcriptEntries.runnerSequence}, ${transcriptEntries.sequence})`))
             .limit(1)
 
           const judge = isJudgement(attempt)
@@ -1474,7 +1484,7 @@ export const agentStepsStore = ({
                     ...(asked.answerJson === null ? undefined : { answer: asked.answerJson.value })
                   }
                 }),
-            ...(written === undefined ? undefined : { transcriptSequence: written.sequence }),
+            ...(written?.sequence == null ? undefined : { transcriptSequence: written.sequence }),
             ...(intent === undefined ? undefined : { intent }),
             ...(runBaseRevision === undefined ? undefined : { runBaseRevision }),
             ...(baselineBranch === undefined ? undefined : { baselineBranch }),

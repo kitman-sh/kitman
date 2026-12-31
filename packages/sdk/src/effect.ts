@@ -245,6 +245,8 @@ import type {
   RunRecoverInput,
   RunConversation,
   RunConversationClaimInput,
+  RunTerminalOpenInput,
+  RunTerminalOpenResult,
   RunConversationCompleteInput,
   RunConversationEndInput,
   RunConversationLease,
@@ -3555,6 +3557,15 @@ export class KitmanEffectClient {
   /** The Run's open converse Step, for the person who started the Run: what a session is launched from. */
   openRunConversation(runId: string): Effect.Effect<RunConversation, KitmanClientError> {
     return this.request('openRunConversation', `/runs/${segment(runId)}/conversation`, { headers: this.headers() })
+  }
+
+  /** Authorizes, audits, and records in the Transcript opening a shell or attaching in a Run's Environment. */
+  openRunTerminal(runId: string, input: RunTerminalOpenInput): Effect.Effect<RunTerminalOpenResult, KitmanClientError> {
+    return this.request('openRunTerminal', `/runs/${segment(runId)}/terminal`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
   }
 
   /** Claims the Run's converse Step with a lease; `takeOver` fences out a live one. */

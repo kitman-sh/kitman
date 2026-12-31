@@ -277,6 +277,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/runs/{}/resume": {"operation":"runs.resume","readOnly":false},
   "POST /v1/runs/{}/steer": {"operation":"runs.steer","readOnly":false},
   "POST /v1/runs/{}/stop": {"operation":"runs.stop","readOnly":false},
+  "POST /v1/runs/{}/terminal": {"operation":"runs.openTerminal","readOnly":false},
   "POST /v1/sessions/{}/end": {"operation":"sessions.end","readOnly":false},
   "POST /v1/sessions/{}/updates": {"operation":"sessions.recordUpdate","readOnly":false},
   "POST /v1/task-assets/{}/complete": {"operation":"assets.completeTaskUpload","readOnly":false},
