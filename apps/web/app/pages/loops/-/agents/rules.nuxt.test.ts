@@ -421,6 +421,9 @@ const buildBackend = (initialRules: AgentRule[], profiles: ModelProfile[] = [opu
     if (url.pathname === '/v1/workspaces/ws-1/model-profiles' && method === 'GET')
       return Response.json({ workspaceId: 'ws-1', items: profiles })
 
+    if (url.pathname === '/v1/workspaces/ws-1/classifiers' && method === 'GET')
+      return Response.json({ workspaceId: 'ws-1', items: [] })
+
     if (url.pathname === '/v1/workspaces/ws-1/program-agents' && method === 'GET') return Response.json(programAgents)
 
     if (url.pathname === '/v1/workspaces/ws-1/program-loops' && method === 'GET') return Response.json(programLoops)
@@ -698,8 +701,8 @@ describe('Agent Rules tab on the Agents pages', () => {
     await settle()
 
     expect(wrapper.text()).toContain('No Agent Rules yet')
-    expect(wrapper.text()).not.toContain('Create an unconditional rule')
-    expect(wrapper.text()).toContain('No unconditional rules apply at this scope.')
+    expect(wrapper.text()).not.toContain('Create a rule')
+    expect(wrapper.text()).toContain('No rules apply at this scope.')
   })
 
   test('edits and updates an existing rule via PATCH', async () => {

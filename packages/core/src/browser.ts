@@ -37,7 +37,35 @@ export { AgentEfforts } from './loop-layers'
 
 export { antigravityRejectsEffort } from './model-profile'
 
-export { AgentRuleInstructionModes, formatAgentRuleFlag, formatAgentRuleMatch } from './agent-rule'
+export {
+  AgentRuleInstructionModes,
+  buildAgentRuleFactCatalogue,
+  formatAgentRuleFlag,
+  formatAgentRuleMatch,
+  isConditionalAgentRule,
+  normalizeAgentRuleMatch,
+  validateAgentRuleFactsAgainstClassifiers
+} from './agent-rule'
+
+export {
+  createFactCatalogue,
+  FactOperators,
+  factPredicateWords,
+  operatorsForFactType,
+  PlatformFactCatalogue,
+  validateFactPredicate,
+  WorkFactCatalogue
+} from './facts'
+
+export {
+  ClassifierCardinalities,
+  ClassifierFactCatalogue,
+  classifierFactDefinition,
+  defaultClassifierStages,
+  validateClassifierPredicate
+} from './classifier'
+
+export { choiceSourceWords } from './choice-explanation'
 
 export type { ReleaseChannel } from './release-channel'
 

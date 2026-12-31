@@ -15,18 +15,29 @@ import type {
   AgentRuleSetInput,
   AgentRuleSetUpdate,
   AgentRuleUpdate,
+  FactCatalogue,
   ModelProfileHarness
 } from '@kitman/core'
 import {
   AgentEfforts,
   AgentRuleInstructionModes,
   antigravityRejectsEffort,
+  factPredicateWords,
   formatAgentRuleFlag,
   formatAgentRuleMatch,
-  PinnedHarnessIds
+  normalizeAgentRuleMatch,
+  PinnedHarnessIds,
+  PlatformFactCatalogue
 } from '@kitman/core/browser'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { BrowserRequestError } from './browser-request'
+import {
+  draftToPredicate,
+  emptyPredicateDraft,
+  predicateToDraft,
+  validatePredicateDraft,
+  type PredicateDraft
+} from './fact-predicates'
 import { harnessLabel } from './model-routing'
 
 /** Sentinel value representing an unset effort field in select inputs. */
@@ -59,6 +70,7 @@ export type AgentRuleDraft = {
   agentsText: string
   role: string
   loop: string
+  facts: PredicateDraft
   candidates: RuleCandidateDraft[]
   effort: RuleEffortChoice
   skillsAddText: string
@@ -70,6 +82,7 @@ export type AgentRuleFieldErrors = {
   agents?: string
   role?: string
   loop?: string
+  facts?: string
   candidates?: string
   skills?: string
   instructions?: string
@@ -128,6 +141,7 @@ export const emptyAgentRuleDraft = (): AgentRuleDraft => ({
   agentsText: '',
   role: '',
   loop: '',
+  facts: emptyPredicateDraft(),
   candidates: [],
   effort: NoRuleEffortOption,
   skillsAddText: '',
@@ -162,6 +176,7 @@ export const draftFromAgentRule = (rule: AgentRule): AgentRuleDraft => {
     agentsText: agents.join(', '),
     role: rule.match.role ?? '',
     loop: rule.match.loop ?? '',
+    facts: predicateToDraft(rule.match.facts),
     candidates,
     effort: rule.set.effort ?? NoRuleEffortOption,
     skillsAddText: (rule.set.skills?.add ?? []).join(', '),
@@ -187,7 +202,14 @@ export const parseCommaList = (raw: string): string[] => {
 
 const instructionSectionPattern = /^## \S[^\r\n]*$/u
 
-export const validateAgentRuleDraft = (draft: AgentRuleDraft): AgentRuleFieldErrors => {
+export const validateAgentRuleDraft = (
+  draft: AgentRuleDraft,
+  options: {
+    readonly catalogue?: FactCatalogue
+    readonly tagOptions?: ReadonlyMap<string, readonly string[]>
+    readonly classifiersUnavailable?: boolean
+  } = {}
+): AgentRuleFieldErrors => {
   const errors: AgentRuleFieldErrors = {}
   const agents = parseCommaList(draft.agentsText)
 
@@ -196,6 +218,16 @@ export const validateAgentRuleDraft = (draft: AgentRuleDraft): AgentRuleFieldErr
   if (draft.role.trim().length > 120) errors.role = 'Role must be 120 characters or fewer.'
 
   if (draft.loop.trim().length > 120) errors.loop = 'Loop must be 120 characters or fewer.'
+
+  const factsError = validatePredicateDraft(draft.facts, options.catalogue ?? PlatformFactCatalogue, {
+    required: false,
+    ...(options.tagOptions === undefined ? undefined : { tagOptions: options.tagOptions }),
+    ...(options.classifiersUnavailable === undefined
+      ? undefined
+      : { classifiersUnavailable: options.classifiersUnavailable })
+  })
+
+  if (factsError !== undefined) errors.facts = factsError
 
   for (const candidate of draft.candidates) {
     if (candidate.kind === 'profile') {
@@ -235,15 +267,21 @@ export const validateAgentRuleDraft = (draft: AgentRuleDraft): AgentRuleFieldErr
   return errors
 }
 
-const buildMatch = (draft: AgentRuleDraft): AgentRuleMatch => {
+const buildMatch = (
+  draft: AgentRuleDraft,
+  catalogue: FactCatalogue = PlatformFactCatalogue,
+  tagOptions?: ReadonlyMap<string, readonly string[]>
+): AgentRuleMatch => {
   const agents = parseCommaList(draft.agentsText)
   const role = draft.role.trim()
   const loop = draft.loop.trim()
+  const facts = draftToPredicate(draft.facts, catalogue, tagOptions)
 
   return {
     ...(agents.length === 0 ? undefined : { agent: agents.length === 1 ? agents[0] : agents }),
     ...(role.length === 0 ? undefined : { role }),
-    ...(loop.length === 0 ? undefined : { loop })
+    ...(loop.length === 0 ? undefined : { loop }),
+    ...(facts === undefined ? undefined : { facts })
   }
 }
 
@@ -286,7 +324,11 @@ const buildInstructions = (draft: AgentRuleDraft): AgentRuleInstructionPatch[] |
   }))
 }
 
-export const toAgentRuleCreatePayload = (draft: AgentRuleDraft, teamId?: string): AgentRuleCreate => {
+export const toAgentRuleCreatePayload = (
+  draft: AgentRuleDraft,
+  teamId?: string,
+  options: { readonly catalogue?: FactCatalogue; readonly tagOptions?: ReadonlyMap<string, readonly string[]> } = {}
+): AgentRuleCreate => {
   const candidates = buildCandidates(draft)
   const skills = buildSkills(draft)
   const instructions = buildInstructions(draft)
@@ -300,12 +342,16 @@ export const toAgentRuleCreatePayload = (draft: AgentRuleDraft, teamId?: string)
 
   return {
     ...(teamId ? { teamId } : undefined),
-    match: buildMatch(draft),
+    match: buildMatch(draft, options.catalogue, options.tagOptions),
     set
   }
 }
 
-export const toAgentRuleUpdatePayload = (draft: AgentRuleDraft, teamId?: string): AgentRuleUpdate => {
+export const toAgentRuleUpdatePayload = (
+  draft: AgentRuleDraft,
+  teamId?: string,
+  options: { readonly catalogue?: FactCatalogue; readonly tagOptions?: ReadonlyMap<string, readonly string[]> } = {}
+): AgentRuleUpdate => {
   const candidates = buildCandidates(draft)
   const skills = buildSkills(draft)
   const instructions = buildInstructions(draft)
@@ -319,7 +365,7 @@ export const toAgentRuleUpdatePayload = (draft: AgentRuleDraft, teamId?: string)
 
   return {
     ...(teamId ? { teamId } : undefined),
-    match: buildMatch(draft),
+    match: buildMatch(draft, options.catalogue, options.tagOptions),
     set
   }
 }
@@ -330,7 +376,25 @@ export const formatRuleCandidate = (candidate: AgentRuleCandidate): string => {
   return [candidate.harness, candidate.model, candidate.effort].filter(part => part !== undefined).join(' · ')
 }
 
-export const formatRuleMatchSummary = (match: AgentRuleMatch): string => formatAgentRuleMatch(match)
+export const formatRuleMatchSummary = (match: AgentRuleMatch): string => {
+  if (match.facts === undefined) return formatAgentRuleMatch(match)
+
+  const normalized = normalizeAgentRuleMatch(match)
+  const parts: string[] = []
+
+  if (normalized.agent !== undefined)
+    parts.push(
+      `agent=${Array.isArray(normalized.agent) ? normalized.agent.join(',') : RuntimeType.isString(normalized.agent) ? normalized.agent : ''}`
+    )
+
+  if (normalized.role !== undefined) parts.push(`role=${normalized.role}`)
+
+  if (normalized.loop !== undefined) parts.push(`loop=${normalized.loop}`)
+
+  parts.push(`when ${factPredicateWords(match.facts)}`)
+
+  return parts.join(' ')
+}
 
 export const formatRuleSetFacts = (
   set: AgentRuleSet

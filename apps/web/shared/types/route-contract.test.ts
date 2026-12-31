@@ -257,6 +257,7 @@ describe('section tabs', () => {
     expect(agentListTabs).toEqual([
       { value: 'agents', label: 'Agents' },
       { value: 'profiles', label: 'Profiles' },
+      { value: 'classifiers', label: 'Classifiers' },
       { value: 'rules', label: 'Rules' }
     ])
     expect(agentDetailTabs).toEqual([

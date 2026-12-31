@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import AgentCatalog from '~/components/loops/AgentCatalog.vue'
 import AgentRuleCatalog from '~/components/loops/AgentRuleCatalog.vue'
+import ClassifierCatalog from '~/components/loops/ClassifierCatalog.vue'
 import ModelProfileCatalog from '~/components/loops/ModelProfileCatalog.vue'
 import TeamScopeSelect from '~/components/shell/TeamScopeSelect.vue'
 import { agentListTab } from '~/utils/agent-catalog'
@@ -45,6 +46,7 @@ definePageMeta({ layout: 'dashboard' })
         <div v-if="routeTeam.pending.value" class="space-y-2" aria-busy="true"><USkeleton v-for="index in 3" :key="index" class="h-16" /></div>
         <AgentCatalog v-else-if="tab === 'agents'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" />
         <ModelProfileCatalog v-else-if="tab === 'profiles'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
+        <ClassifierCatalog v-else-if="tab === 'classifiers'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
         <AgentRuleCatalog v-else-if="tab === 'rules'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
       </main>
     </template>

@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import type { AgentRule, AgentRuleList, ModelProfileList, ProgramAgentList, ProgramLoopList } from '@kitman/core'
+import type {
+  AgentRule,
+  AgentRuleList,
+  ClassifierList,
+  ModelProfileList,
+  ProgramAgentList,
+  ProgramLoopList
+} from '@kitman/core'
 import AgentRuleEditorModal from '~/components/loops/AgentRuleEditorModal.vue'
 import AgentRuleHistoryModal from '~/components/loops/AgentRuleHistoryModal.vue'
 import {
@@ -63,6 +70,21 @@ const profilesQuery = useQuery<ModelProfileList>({
     )
 })
 
+const classifiersQuery = useQuery<ClassifierList>({
+  queryKey: computed(() => ['kitman', 'classifiers', props.workspaceId, props.teamId]),
+  enabled: useHydratedQueryEnabled(() => Boolean(props.workspaceId)),
+  retry: false,
+  queryFn: ({ signal }) =>
+    kitmanRequest(
+      'listClassifiers',
+      createKitmanClient(apiBaseUrl).listClassifiers(
+        props.workspaceId,
+        props.teamId ? { teamId: props.teamId } : {}
+      ),
+      signal
+    )
+})
+
 const agentsQuery = useQuery<ProgramAgentList>({
   queryKey: computed(() => ['kitman', 'program-agents', props.workspaceId, props.teamId]),
   enabled: useHydratedQueryEnabled(() => Boolean(props.workspaceId)),
@@ -90,6 +112,8 @@ const loopsQuery = useQuery<ProgramLoopList>({
 const serverRules = computed(() => rulesQuery.data.value?.items ?? [])
 
 const profileNames = computed(() => (profilesQuery.data.value?.items ?? []).map(profile => profile.name))
+
+const classifiers = computed(() => classifiersQuery.data.value?.items ?? [])
 
 const agentIds = computed(() => (agentsQuery.data.value?.items ?? []).map(agent => agent.id))
 
@@ -142,8 +166,8 @@ watch(
 
 const scopeDescription = computed(() =>
   props.teamId
-    ? `Unconditional rules owned by ${props.teamName ? `Team ${props.teamName}` : 'this Team'}. Applied in order after Workspace rules; a later field wins.`
-    : 'Unconditional rules owned by the Workspace. Applied in order after Kit defaults; a later field wins.'
+    ? `Rules owned by ${props.teamName ? `Team ${props.teamName}` : 'this Team'}. Applied in order after Workspace rules; a later field wins.`
+    : 'Rules owned by the Workspace. Applied in order after Kit defaults; a later field wins.'
 )
 
 const ownerLabel = computed(() =>
@@ -474,6 +498,17 @@ const openDeletedHistory = () => {
       :actions="[{ label: 'Retry', color: 'error', variant: 'soft', onClick: () => rulesQuery.refetch() }]"
     />
 
+    <UAlert
+      v-if="classifiersQuery.isError.value"
+      color="error"
+      variant="soft"
+      icon="i-lucide-shield-alert"
+      title="Classifiers failed to load"
+      :description="`${classifiersQuery.error.value?.message ?? 'Could not load Classifiers.'} tag.* Facts cannot be loaded or validated until Classifiers load.`"
+      role="alert"
+      :actions="[{ label: 'Retry', color: 'error', variant: 'soft', onClick: () => classifiersQuery.refetch() }]"
+    />
+
     <div v-if="rulesQuery.isPending.value" class="space-y-3" aria-label="Loading Agent Rules" aria-busy="true">
       <USkeleton v-for="index in 3" :key="index" class="h-24" />
     </div>
@@ -486,8 +521,8 @@ const openDeletedHistory = () => {
       <div>
         <UIcon name="i-lucide-list-filter" />
         <strong>No Agent Rules yet</strong>
-        <p v-if="canEdit">Create an unconditional rule to change candidates, effort, skills, or instructions for matching Agents.</p>
-        <p v-else>No unconditional rules apply at this scope.</p>
+        <p v-if="canEdit">Create a rule to change candidates, effort, skills, or instructions for matching Agents.</p>
+        <p v-else>No rules apply at this scope.</p>
       </div>
     </div>
 
@@ -521,6 +556,7 @@ const openDeletedHistory = () => {
               <UIcon name="i-lucide-grip-vertical" class="size-4" />
             </span>
             <UBadge color="neutral" variant="subtle" size="xs">#{{ index + 1 }}</UBadge>
+            <UBadge v-if="rule.match.facts" color="info" variant="subtle" size="xs">Conditional</UBadge>
             <h2 class="kitman-resource-title m-0">{{ formatRuleMatchSummary(rule.match) }}</h2>
             <span class="text-xs text-muted">{{ rule.id }} · r{{ rule.revision }}</span>
             <UBadge
@@ -627,6 +663,8 @@ const openDeletedHistory = () => {
       :profile-names="profileNames"
       :agent-ids="agentIds"
       :loop-ids="loopIds"
+      :classifiers="classifiers"
+      :classifiers-unavailable="classifiersQuery.isError.value"
       @saved="onSaved"
       @after-leave="restoreEditorFocus"
     />
