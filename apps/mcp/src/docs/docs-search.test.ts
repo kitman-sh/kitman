@@ -100,6 +100,12 @@ describe('docs search', () => {
     expect(paths('uses')).toEqual(paths('use'))
   })
 
+  test('finds the Finding related work guide for embedder queries', () => {
+    const paths = searchDocs({ query: 'embedder' }).items.map(hit => hit.path.split('#')[0])
+
+    expect(paths).toContain('finding-related-work')
+  })
+
   test('finds nothing for words no section has', () => {
     expect(searchDocs({ query: 'zzyzx' })).toEqual({ items: [], total: 0 })
   })

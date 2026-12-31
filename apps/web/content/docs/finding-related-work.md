@@ -13,7 +13,7 @@ Every install, cloud or self-hosted, starts at `none`. Until you configure an em
 
 Runners compute all embeddings. The Kitman control plane holds no embeddings provider keys, accepts no provider Secrets for embedding, and makes no outbound embeddings calls.
 
-- **Vectors only.** The `context_embeddings` table stores `workspace_id`, `owner_team_id`, the source reference, a content hash, the Embedder space key, and the vector. It never stores source text or copied permissions.
+- **Vectors only.** The `context_embeddings` table stores `workspace_id`, `owner_team_id`, the source reference, a content hash, `embedder_id` (a foreign key to `embedders.id`, which holds `space_key`), and the vector. It never stores source text or copied permissions.
 - **Live authorization.** `owner_team_id` is only an index pre-filter with pgvector iterative scan (`relaxed_order`). Every hit is re-read and authorized against its live source under the caller's access context.
 - **Deletion cascades.** Deleting a source, its Team, or its Workspace deletes its stored vectors.
 - **Exports omit vectors.** Workspace exports leave vectors out and record `{ category: "embeddings", reason: "derived" }`. Vectors are recomputed from their sources.
@@ -34,14 +34,14 @@ flowchart LR
 
 Embedder configuration stays local to each Runner. Set `KITMAN_RUNNER_EMBEDDERS_FILE` to the path of a JSON file containing an array of embedder entries. Each entry uses an OpenAI-compatible `/v1/embeddings` API.
 
-| Field | Required | Meaning |
-| --- | --- | --- |
-| `label` | Yes | A local display name for your config file. It is not part of the space identity. |
-| `endpoint` | Yes | Base URL or `/v1/embeddings` URL using `http` or `https`, with no embedded credentials. |
-| `model` | Yes | Model identifier sent in the request body. |
-| `revision` | Yes | Exact model or weights revision. Entries without a `revision` are rejected so vectors stay compatible. |
-| `maxInputs` | Yes | Positive integer capping how many inputs the Runner sends in one request. |
-| `apiKeyEnv` | No | Name of a Runner-local environment variable sent as `Authorization: Bearer <value>`. |
+| Field       | Required | Meaning                                                                                                |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------ |
+| `label`     | Yes      | A local display name for your config file. It is not part of the space identity.                       |
+| `endpoint`  | Yes      | Base URL or `/v1/embeddings` URL using `http` or `https`, with no embedded credentials.                |
+| `model`     | Yes      | Model identifier sent in the request body.                                                             |
+| `revision`  | Yes      | Exact model or weights revision. Entries without a `revision` are rejected so vectors stay compatible. |
+| `maxInputs` | Yes      | Positive integer capping how many inputs the Runner sends in one request.                              |
+| `apiKeyEnv` | No       | Name of a Runner-local environment variable sent as `Authorization: Bearer <value>`.                   |
 
 The Runner normalizes each `endpoint` URL:
 
@@ -146,14 +146,14 @@ The disclosure lists:
 
 The shipped embedding source kinds are:
 
-| Source kind | What text is sent |
-| --- | --- |
-| `task` | Title and Promise, Markdown sections of the description, and acceptance criteria. |
-| `memory` | Content of accepted Memory records only (fail-closed on private subjects). |
-| `decision` | Title (with status), decision text, rationale, alternatives, and consequences. |
-| `run_output` | Title and Markdown sections of allowed Run artifact kinds only: `summary`, `research_report`, `investigation_conclusion`, `plan_spec`, `release_notes`, `tidy_report`, and `sweep_report`. |
-| `review_finding` | Detail text of each `data.findings` entry in `review-findings` artifacts. |
-| `kitman_feedback` | Person-entered `text` only in the configured destination Workspace and Team (`KITMAN_FEEDBACK_WORKSPACE_ID` and `KITMAN_FEEDBACK_TEAM_ID`). Agent bugs without `text` are skipped. |
+| Source kind       | What text is sent                                                                                                                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `task`            | Title and Promise, Markdown sections of the description, and acceptance criteria.                                                                                                          |
+| `memory`          | Content of accepted Memory records only (fail-closed on private subjects).                                                                                                                 |
+| `decision`        | Title (with status), decision text, rationale, alternatives, and consequences.                                                                                                             |
+| `run_output`      | Title and Markdown sections of allowed Run artifact kinds only: `summary`, `research_report`, `investigation_conclusion`, `plan_spec`, `release_notes`, `tidy_report`, and `sweep_report`. |
+| `review_finding`  | Detail text of each `data.findings` entry in `review-findings` artifacts.                                                                                                                  |
+| `kitman_feedback` | Person-entered `text` only in the configured destination Workspace and Team (`KITMAN_FEEDBACK_WORKSPACE_ID` and `KITMAN_FEEDBACK_TEAM_ID`). Agent bugs without `text` are skipped.         |
 
 Raw Transcripts and the `transcripts` Run artifact kind are never embedded.
 
@@ -190,9 +190,9 @@ Switching embedding back on enqueues the Team's eligible sources again.
 
 When no capable Runner is online for the selected Embedder space (or able to serve the source's Team):
 
-- **Writes wait queued.** Source edits coalesce into one pending or stale Work Unit per `(Workspace, source type, source id, Embedder space)` carrying only the source reference. Sources from different Teams are never mixed in one unit. Indexing resumes when a capable Runner returns online.
+- **Writes wait queued.** Source edits coalesce into one `embedding_sources` row keyed by `(embedder_id, source_type, source_id)` carrying only the source reference. At claim time, embedding `work_units` batch eligible rows sharing the same `embedderId` and `ownerTeamId`, so sources from different Teams are never mixed in one unit. Indexing resumes when a capable Runner returns online.
 - **Text search falls back to words.** `similar({ to: { text } })` checks for an online eligible Runner before enqueuing. If none is online, it returns `lexical_only` with reason `no_runner`. If an online Runner does not finish within 5 seconds, Kitman cancels the query unit and returns `lexical_only` with reason `timed_out`.
-- **Lookups from a source keep working.** `similar({ to: { kind, id } })` uses the source's already-stored vectors in PostgreSQL, so it stays `hybrid` with no Runner online.
+- **Lookups from a source keep working.** `similar({ to: { kind, id } })` uses the source's already-stored vectors in PostgreSQL, so it stays `hybrid` with no Runner online when vectors already exist for the active Embedder space and neither the requested Team scope nor the seed source's Team is opted out (otherwise it returns `lexical_only`).
 
 ## Status, usage, failures, and retry
 
@@ -279,26 +279,26 @@ Each hit is authorized live under the caller's `ActorContext` (a delegated agent
 
 ### Request shape
 
-| Field | Required | Meaning |
-| --- | --- | --- |
-| `scope` | Yes | `"workspace"` or `{ "teamId": "<id>" }`. |
-| `to` | Yes | `{ "kind": "<kind>", "id": "<id>" }` or `{ "text": "<words>" }`. |
-| `kinds` | Yes | Unique non-empty array from `task`, `memory`, `decision`, `run_output`, `review_finding`, and `kitman_feedback`. |
-| `filter` | No | Optional `{ repoBindingId?, excludeRootRunId? }` supported only for `review_finding`. |
-| `limit` | No | Integer from `1` to `50`. Default is `24`. |
-| `cursor` | No | Signed continuation cursor. Returns HTTP `409` (`cursor_expired`) if the Embedder or mode changes. |
+| Field    | Required | Meaning                                                                                                          |
+| -------- | -------- | ---------------------------------------------------------------------------------------------------------------- |
+| `scope`  | Yes      | `"workspace"` or `{ "teamId": "<id>" }`.                                                                         |
+| `to`     | Yes      | `{ "kind": "<kind>", "id": "<id>" }` or `{ "text": "<words>" }`.                                                 |
+| `kinds`  | Yes      | Unique non-empty array from `task`, `memory`, `decision`, `run_output`, `review_finding`, and `kitman_feedback`. |
+| `filter` | No       | Optional `{ repoBindingId?, excludeRootRunId? }` supported only for `review_finding`.                            |
+| `limit`  | No       | Integer from `1` to `50`. Default is `24`.                                                                       |
+| `cursor` | No       | Signed continuation cursor. Returns HTTP `409` (`cursor_expired`) if the Embedder or mode changes.               |
 
 ### Modes and `lexicalReason`
 
 Every response reports `mode: "hybrid"` or `mode: "lexical_only"`. When `mode` is `lexical_only`, `lexicalReason` explains why:
 
-| `lexicalReason` | Meaning |
-| --- | --- |
-| `no_embedder` | The Workspace Embedder setting is `none`. |
-| `no_vectors` | The seed source has no stored vectors for the active Embedder space yet. |
-| `opted_out` | The requested Team scope or the seed source's Team is an opted-out Private Team. |
-| `no_runner` | No online eligible Runner can embed the query text right now. |
-| `timed_out` | An online Runner did not complete the query embedding within 5 seconds. |
+| `lexicalReason` | Meaning                                                                          |
+| --------------- | -------------------------------------------------------------------------------- |
+| `no_embedder`   | The Workspace Embedder setting is `none`.                                        |
+| `no_vectors`    | The seed source has no stored vectors for the active Embedder space yet.         |
+| `opted_out`     | The requested Team scope or the seed source's Team is an opted-out Private Team. |
+| `no_runner`     | No online eligible Runner can embed the query text right now.                    |
+| `timed_out`     | An online Runner did not complete the query embedding within 5 seconds.          |
 
 ### Across every surface
 
@@ -320,13 +320,19 @@ kitman similar --text "runner sandbox timeout" --team platform
 Loops call `similar()` through the `similar` host step exported by `@kitman-sh/sdk/loop`:
 
 ```ts
+import * as Effect from 'effect/Effect'
 import { similar } from '@kitman-sh/sdk/loop'
 
-const found = yield* similar('find-related-tasks', {
-  scope: { teamId },
-  to: { kind: 'task', id: taskId },
-  kinds: ['task']
-})
+export const findRelatedTasks = (teamId: string, taskId: string) =>
+  Effect.gen(function* () {
+    const found = yield* similar('find-related-tasks', {
+      scope: { teamId },
+      to: { kind: 'task', id: taskId },
+      kinds: ['task']
+    })
+
+    return found
+  })
 ```
 
 Each call is journaled under `similar/<stepName>`, so replay returns the recorded page without running `similar()` again. It runs as a delegated agent acting for the Run's person.
