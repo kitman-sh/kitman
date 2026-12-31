@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "b4f9bcd8-683e-48a1-af23-25b43d1d7ab7",
+  "id": "02691762-f37d-452b-bd34-711812999621",
   "prevIds": [
     "00801a64-c91d-45f7-8165-d516e24171c7"
   ],
@@ -43,6 +43,26 @@
         "n|col|public.work_units.run_id"
       ],
       "sqlHash": "8607243d6017a43e"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "embedding_sources",
+        "embedding_sources_lease_work_unit_idx"
+      ],
+      "writes": [
+        "s|idx|public.embedding_sources_lease_work_unit_idx",
+        "n|idx|public.embedding_sources_lease_work_unit_idx",
+        "e|idx|public.embedding_sources_lease_work_unit_idx",
+        "n|rel|public.embedding_sources_lease_work_unit_idx"
+      ],
+      "reads": [
+        "n|tbl|public.embedding_sources",
+        "n|sch|public",
+        "n|col|public.embedding_sources.lease_work_unit_id"
+      ]
     },
     {
       "statementType": "create_index",
@@ -206,6 +226,30 @@
         "generated": null,
         "identity": null,
         "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedding_sources",
+        "name": "embedding_sources_lease_work_unit_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "lease_work_unit_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"lease_work_unit_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
       }
     },
     {

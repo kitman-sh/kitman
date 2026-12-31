@@ -103,7 +103,7 @@ import { endedPmTurnIfOpen } from './pm-turn'
 import { cancelOpenQuestionsIn } from './questions'
 import { queuedWork } from './queue'
 import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
-import { expireEmbeddingLease, lockExpiredEmbeddings } from '../embedding-work-units'
+import { expireEmbeddingLease, lapsedEmbeddingLease, lockExpiredEmbeddings } from '../embedding-work-units'
 import { expireVerificationLease, giveBackUnfetched, lockExpiredVerifications } from './verifications'
 
 /** A claimed orchestration Work Unit; `kitLoop` names the Run's Loop, whose bundle the Runner spawns. */
@@ -762,11 +762,23 @@ export const lifecycleStore = ({
 
         // The status is a literal so a cached plan still reads the partial lease index, not every row.
         // Only a held lease expires: an unleased Work Unit has nothing to re-offer, and would be read every tick.
-        const expiredUnit = and(sql`${workUnits.status} = 'active'`, lapsedLease(now))
+        const expiredUnit = and(
+          sql`${workUnits.status} = 'active' AND ${workUnits.kind} <> 'embedding'`,
+          lapsedLease(now)
+        )
+
+        const expiredEmbeddingUnit = and(
+          sql`${workUnits.status} = 'active' AND ${workUnits.kind} = 'embedding'`,
+          lapsedEmbeddingLease(now)
+        )
 
         const expiredOrchestration = and(sql`${workUnits.kind} = 'orchestration'`, expiredUnit)
 
-        if (!(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredUnit).limit(1)))) return 0
+        if (
+          !(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredUnit).limit(1))) &&
+          !(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredEmbeddingUnit).limit(1)))
+        )
+          return 0
 
         return yield* db
           .transaction(tx =>

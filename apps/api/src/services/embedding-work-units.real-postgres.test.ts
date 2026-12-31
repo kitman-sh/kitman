@@ -53,6 +53,8 @@ const userId = `${prefix}-user`
 
 const space3 = embedderSpaceKey({ model: 'api-fixture-3', revision: 'v1', dimensions: 3 })
 
+const spaceUnreported = embedderSpaceKey({ model: 'api-unreported', revision: 'v1', dimensions: 3 })
+
 const registryLayer = EmbeddingSourceRegistryLive([
   {
     kind: 'fixture',
@@ -159,7 +161,8 @@ contract('RunnerService embedding claim & completion on real Postgres', () => {
     runnerId: string,
     replicaId: string,
     agentId: string,
-    reportStatus?: 'available' | 'unavailable'
+    reportStatus?: 'available' | 'unavailable',
+    maxInputs = 16
   ) =>
     Effect.gen(function* () {
       const db = yield* Db
@@ -228,7 +231,7 @@ contract('RunnerService embedding claim & completion on real Postgres', () => {
           model: 'api-fixture-3',
           revision: 'v1',
           dimensions: 3,
-          maxInputs: 16,
+          maxInputs,
           routeKind: 'runner_host',
           routeHost: '127.0.0.1',
           status: reportStatus,
@@ -316,6 +319,26 @@ contract('RunnerService embedding claim & completion on real Postgres', () => {
 
             expect(fromUnavail.workUnit).toBeUndefined()
 
+            // Asking for a spaceKey the replica never reported returns empty.
+            const fromUnreported = yield* claimEmbedding(actorAvail, runnerAvail, {
+              runnerReplicaId: replicaAvail,
+              spaceKeys: [spaceUnreported],
+              maxInputs: 4
+            })
+
+            expect(fromUnreported.workUnit).toBeUndefined()
+
+            // Mismatched runner credential is rejected.
+            const authExit = yield* Effect.exit(
+              claimEmbedding(actorNoSpaces, runnerAvail, {
+                runnerReplicaId: replicaAvail,
+                spaceKeys: [space3],
+                maxInputs: 4
+              })
+            )
+
+            expect(authExit._tag).toBe('Failure')
+
             const claimed = yield* claimEmbedding(actorAvail, runnerAvail, {
               runnerReplicaId: replicaAvail,
               spaceKeys: [space3],
@@ -346,5 +369,68 @@ contract('RunnerService embedding claim & completion on real Postgres', () => {
           })
         )
       )
+  )
+
+  it.effect('clamps claim maxInputs to the replica reported maxInputs', () =>
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const db = yield* Db
+          const service = yield* RunnerService
+          const claimEmbedding = requireDefined(service.claimEmbedding, 'service.claimEmbedding')
+          const now = toDate(wallClockMillis())
+          const clampedRunner = `${prefix}-r-clamped`
+          const clampedReplica = `${clampedRunner}-rep`
+
+          const clampedActor: ActorContext = {
+            actorType: 'agent',
+            actorId: `${clampedRunner}-agent`,
+            agentId: `${clampedRunner}-agent`,
+            runnerId: clampedRunner,
+            workspaceId,
+            activeWorkspaceId: workspaceId
+          }
+
+          yield* seedRunner(clampedRunner, clampedReplica, clampedActor.actorId, 'available', 1)
+
+          yield* db.insert(embeddingSources).values([
+            {
+              workspaceId,
+              embedderId,
+              sourceType: 'fixture',
+              sourceId: 'api-clamp-1',
+              parentType: 'fixture_parent',
+              parentId: 'p-api-clamp-1',
+              ownerTeamId: null,
+              status: 'pending',
+              generation: 1n,
+              enqueuedAt: now
+            },
+            {
+              workspaceId,
+              embedderId,
+              sourceType: 'fixture',
+              sourceId: 'api-clamp-2',
+              parentType: 'fixture_parent',
+              parentId: 'p-api-clamp-2',
+              ownerTeamId: null,
+              status: 'pending',
+              generation: 1n,
+              enqueuedAt: now
+            }
+          ])
+
+          const claimed = yield* claimEmbedding(clampedActor, clampedRunner, {
+            runnerReplicaId: clampedReplica,
+            spaceKeys: [space3],
+            maxInputs: 10
+          })
+
+          const unit = requireDefined(claimed.workUnit, 'claimed.workUnit')
+
+          expect(unit.sources).toHaveLength(1)
+        })
+      )
+    )
   )
 })

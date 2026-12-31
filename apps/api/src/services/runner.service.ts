@@ -6487,7 +6487,10 @@ export const RunnerServiceLive = Layer.effect(
 
           // A Runner reporting no available spaces (including older Runners) is never offered an embedding unit.
           const reported = yield* db
-            .select({ spaceKey: runnerEmbedderReports.spaceKey })
+            .select({
+              spaceKey: runnerEmbedderReports.spaceKey,
+              maxInputs: runnerEmbedderReports.maxInputs
+            })
             .from(runnerEmbedderReports)
             .where(
               and(
@@ -6496,6 +6499,7 @@ export const RunnerServiceLive = Layer.effect(
                 eq(runnerEmbedderReports.status, 'available'),
                 gte(runnerEmbedderReports.dimensions, 1),
                 lte(runnerEmbedderReports.dimensions, MaxEmbedderDimensions),
+                gte(runnerEmbedderReports.maxInputs, 1),
                 inArray(runnerEmbedderReports.spaceKey, [...input.spaceKeys])
               )
             )
@@ -6504,6 +6508,11 @@ export const RunnerServiceLive = Layer.effect(
 
           if (availableSpaceKeys.length === 0) return {}
 
+          const reportedMaxInputs = Math.min(...reported.map(row => row.maxInputs))
+          const maxInputs = Math.min(input.maxInputs, reportedMaxInputs)
+
+          if (maxInputs < 1) return {}
+
           const { reach } = yield* claimantOf(runnerRow, undefined)
 
           return yield* programs.claimEmbedding({
@@ -6511,7 +6520,7 @@ export const RunnerServiceLive = Layer.effect(
             runnerId: runnerRow.id,
             runnerReplicaId: input.runnerReplicaId,
             spaceKeys: availableSpaceKeys,
-            maxInputs: input.maxInputs,
+            maxInputs,
             ...(input.leaseDurationSeconds === undefined
               ? undefined
               : { leaseDurationSeconds: input.leaseDurationSeconds })

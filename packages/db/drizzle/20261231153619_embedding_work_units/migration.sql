@@ -4,6 +4,7 @@ CREATE TABLE "embedding_turns" (
 );
 --> statement-breakpoint
 ALTER TABLE "work_units" ALTER COLUMN "run_id" DROP NOT NULL;--> statement-breakpoint
+CREATE INDEX "embedding_sources_lease_work_unit_idx" ON "embedding_sources" ("lease_work_unit_id") WHERE "lease_work_unit_id" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "embedding_turns_last_claimed_at_idx" ON "embedding_turns" ("last_claimed_at");--> statement-breakpoint
 CREATE INDEX "work_units_embedding_idx" ON "work_units" ("created_at") WHERE "status" = 'active' AND "kind" = 'embedding';--> statement-breakpoint
 ALTER TABLE "embedding_turns" ADD CONSTRAINT "embedding_turns_workspace_id_organizations_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "organizations"("id") ON DELETE CASCADE;--> statement-breakpoint

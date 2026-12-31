@@ -4014,6 +4014,9 @@ export const embeddingSources = pgTable(
     primaryKey({ columns: [table.embedderId, table.sourceType, table.sourceId] }),
     index('embedding_sources_workspace_source_idx').on(table.workspaceId, table.sourceType, table.sourceId),
     index('embedding_sources_embedder_status_idx').on(table.embedderId, table.status, table.enqueuedAt),
+    index('embedding_sources_lease_work_unit_idx')
+      .on(table.leaseWorkUnitId)
+      .where(sql`${table.leaseWorkUnitId} IS NOT NULL`),
     check('embedding_sources_status_check', sql`${table.status} IN ('pending', 'active', 'stale', 'failed')`)
   ]
 )

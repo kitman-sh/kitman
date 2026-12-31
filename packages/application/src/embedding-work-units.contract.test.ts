@@ -14,6 +14,7 @@ import {
   organizations,
   runnerReplicas,
   runners,
+  runnerWorkspaceAttachments,
   teamMembers,
   teams,
   users,
@@ -414,84 +415,190 @@ contract('Embedding Work Units on real Postgres', () => {
       )
   )
 
-  it.effect('uses embedding_turns for fair Workspace ordering (never-claimed first)', () =>
-    run(
-      Effect.gen(function* () {
-        const db = yield* KitmanDb
-        const wsA = yield* makeWorkspaceWithEmbedder('fair-a')
-        const wsB = yield* makeWorkspaceWithEmbedder('fair-b')
-        const { runnerId, replicaId } = yield* makeRunner(wsA.workspaceId, 'fair')
-        const t0 = toDate('2026-12-31T10:00:00.000Z')
-        const t1 = toDate('2026-12-31T10:01:00.000Z')
-        const t2 = toDate('2026-12-31T10:02:00.000Z')
+  it.effect(
+    'uses embedding_turns for fair Workspace ordering (never-claimed first) and keeps cross-workspace leases valid until expiry or detach',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const store = yield* ProgramRunStore
+          const wsA = yield* makeWorkspaceWithEmbedder('fair-a')
+          const wsB = yield* makeWorkspaceWithEmbedder('fair-b')
+          const ownerId = `${prefix}-fair-owner`
+          const t0 = toDate('2026-12-31T10:00:00.000Z')
+          const t1 = toDate('2026-12-31T10:01:00.000Z')
+          const t2 = toDate('2026-12-31T10:02:00.000Z')
+          const tLater = toDate('2026-12-31T10:10:00.000Z')
 
-        yield* enqueueSource({
-          workspaceId: wsA.workspaceId,
-          embedderId: wsA.embedderId,
-          sourceId: 'fa-1',
-          ownerTeamId: null,
-          enqueuedAt: t0
-        })
-        yield* enqueueSource({
-          workspaceId: wsA.workspaceId,
-          embedderId: wsA.embedderId,
-          sourceId: 'fa-2',
-          ownerTeamId: null,
-          enqueuedAt: t1
-        })
-        yield* enqueueSource({
-          workspaceId: wsB.workspaceId,
-          embedderId: wsB.embedderId,
-          sourceId: 'fb-1',
-          ownerTeamId: null,
-          enqueuedAt: t1
-        })
+          yield* db.insert(users).values({ id: ownerId, name: 'Fair Owner', email: `${ownerId}@example.test` })
+          yield* db.insert(members).values([
+            { id: createId(), organizationId: wsA.workspaceId, userId: ownerId, role: 'member', createdAt: t0 },
+            { id: createId(), organizationId: wsB.workspaceId, userId: ownerId, role: 'member', createdAt: t0 }
+          ])
 
-        // Pre-seed wsA as recently claimed; wsB was never claimed -> wsB goes first!
-        yield* db.insert(embeddingTurns).values({ workspaceId: wsA.workspaceId, lastClaimedAt: t0 })
+          const { runnerId, replicaId } = yield* makeRunner(wsA.workspaceId, 'fair', { ownerUserId: ownerId })
 
-        const claim1 = yield* db.transaction(tx =>
-          claimEmbeddingIn(
-            tx,
-            {
-              runnerId,
-              runnerReplicaId: replicaId,
-              workspaceId: wsA.workspaceId,
-              workspaceIds: [wsA.workspaceId, wsB.workspaceId],
-              teamIds: [],
-              wholeWorkspace: true,
-              spaceKeys: [space3],
-              maxInputs: 1,
-              now: t1
-            },
-            registry
+          yield* db.insert(runnerWorkspaceAttachments).values({
+            runnerId,
+            workspaceId: wsB.workspaceId,
+            attachedByUserId: ownerId,
+            createdAt: t0
+          })
+
+          // Unattached workspace is filtered out by claimEmbeddingIn.
+          const wsUnattached = yield* makeWorkspaceWithEmbedder('fair-unatt')
+
+          yield* enqueueSource({
+            workspaceId: wsUnattached.workspaceId,
+            embedderId: wsUnattached.embedderId,
+            sourceId: 'fu-1',
+            ownerTeamId: null,
+            enqueuedAt: t0
+          })
+
+          yield* enqueueSource({
+            workspaceId: wsA.workspaceId,
+            embedderId: wsA.embedderId,
+            sourceId: 'fa-1',
+            ownerTeamId: null,
+            enqueuedAt: t0
+          })
+          yield* enqueueSource({
+            workspaceId: wsA.workspaceId,
+            embedderId: wsA.embedderId,
+            sourceId: 'fa-2',
+            ownerTeamId: null,
+            enqueuedAt: t1
+          })
+          yield* enqueueSource({
+            workspaceId: wsB.workspaceId,
+            embedderId: wsB.embedderId,
+            sourceId: 'fb-1',
+            ownerTeamId: null,
+            enqueuedAt: t1
+          })
+
+          // Pre-seed wsA as recently claimed; wsB was never claimed -> wsB goes first! (wsUnattached is ignored.)
+          yield* db.insert(embeddingTurns).values({ workspaceId: wsA.workspaceId, lastClaimedAt: t0 })
+
+          const claim1 = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                runnerId,
+                runnerReplicaId: replicaId,
+                workspaceId: wsA.workspaceId,
+                workspaceIds: [wsA.workspaceId, wsB.workspaceId, wsUnattached.workspaceId],
+                teamIds: [],
+                wholeWorkspace: true,
+                personalOwnerUserId: ownerId,
+                spaceKeys: [space3],
+                maxInputs: 1,
+                leaseDurationSeconds: 120,
+                now: t1
+              },
+              registry
+            )
           )
-        )
 
-        expect(claim1.workUnit?.workspaceId).toBe(wsB.workspaceId)
+          const claim1Unit = requireDefined(claim1.workUnit, 'claim1.workUnit')
 
-        // Now wsA has older lastClaimedAt (t0) than wsB (t1) -> wsA goes next!
-        const claim2 = yield* db.transaction(tx =>
-          claimEmbeddingIn(
-            tx,
-            {
-              runnerId,
-              runnerReplicaId: replicaId,
-              workspaceId: wsA.workspaceId,
-              workspaceIds: [wsA.workspaceId, wsB.workspaceId],
-              teamIds: [],
-              wholeWorkspace: true,
-              spaceKeys: [space3],
-              maxInputs: 1,
-              now: t2
-            },
-            registry
+          expect(claim1Unit.workspaceId).toBe(wsB.workspaceId)
+
+          // Active cross-workspace lease is NOT expired by reofferExpiredLeases while attached and unexpired.
+          const sweptActive = yield* store.reofferExpiredLeases(toDate('2026-12-31T10:01:30.000Z'))
+
+          expect(sweptActive).toBe(0)
+
+          const [stillActive] = yield* db.select().from(workUnits).where(eq(workUnits.id, claim1Unit.id))
+
+          expect(stillActive?.status).toBe('active')
+
+          const [stillLeased] = yield* db
+            .select()
+            .from(embeddingSources)
+            .where(and(eq(embeddingSources.embedderId, wsB.embedderId), eq(embeddingSources.sourceId, 'fb-1')))
+
+          expect(stillLeased?.leaseWorkUnitId).toBe(claim1Unit.id)
+
+          // Now wsA has older lastClaimedAt (t0) than wsB (t1) -> wsA goes next!
+          const claim2 = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                runnerId,
+                runnerReplicaId: replicaId,
+                workspaceId: wsA.workspaceId,
+                workspaceIds: [wsA.workspaceId, wsB.workspaceId],
+                teamIds: [],
+                wholeWorkspace: true,
+                personalOwnerUserId: ownerId,
+                spaceKeys: [space3],
+                maxInputs: 1,
+                leaseDurationSeconds: 120,
+                now: t2
+              },
+              registry
+            )
           )
-        )
 
-        expect(claim2.workUnit?.workspaceId).toBe(wsA.workspaceId)
-      })
-    )
+          expect(claim2.workUnit?.workspaceId).toBe(wsA.workspaceId)
+
+          // Once the cross-workspace lease expires, reofferExpiredLeases fails it and releases its source.
+          const sweptExpired = yield* store.reofferExpiredLeases(tLater)
+
+          expect(sweptExpired).toBeGreaterThanOrEqual(1)
+
+          const [failedCross] = yield* db.select().from(workUnits).where(eq(workUnits.id, claim1Unit.id))
+
+          expect(failedCross?.status).toBe('failed')
+
+          const [releasedCross] = yield* db
+            .select()
+            .from(embeddingSources)
+            .where(and(eq(embeddingSources.embedderId, wsB.embedderId), eq(embeddingSources.sourceId, 'fb-1')))
+
+          expect(releasedCross?.leaseWorkUnitId).toBeNull()
+
+          // Detaching a personal Runner lapses its active cross-workspace lease immediately on the next sweep.
+          const claim3 = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                runnerId,
+                runnerReplicaId: replicaId,
+                workspaceId: wsA.workspaceId,
+                workspaceIds: [wsB.workspaceId],
+                teamIds: [],
+                wholeWorkspace: true,
+                personalOwnerUserId: ownerId,
+                spaceKeys: [space3],
+                maxInputs: 1,
+                leaseDurationSeconds: 600,
+                now: tLater
+              },
+              registry
+            )
+          )
+
+          const claim3Unit = requireDefined(claim3.workUnit, 'claim3.workUnit')
+
+          yield* db
+            .delete(runnerWorkspaceAttachments)
+            .where(
+              and(
+                eq(runnerWorkspaceAttachments.runnerId, runnerId),
+                eq(runnerWorkspaceAttachments.workspaceId, wsB.workspaceId)
+              )
+            )
+
+          yield* store.reofferExpiredLeases(toDate('2026-12-31T10:10:05.000Z'))
+
+          const [detachedRow] = yield* db.select().from(workUnits).where(eq(workUnits.id, claim3Unit.id))
+
+          expect(detachedRow?.status).toBe('failed')
+        })
+      )
   )
 
   it.effect(
@@ -692,6 +799,113 @@ contract('Embedding Work Units on real Postgres', () => {
           )
 
           expect(otherSpace.workUnit).toBeUndefined()
+
+          // Whole-workspace claim with interleaved teamA, teamB, and null queued sources never mixes Teams in one unit.
+          const { workspaceId: mixWs, embedderId: mixEmb } = yield* makeWorkspaceWithEmbedder('interleaved')
+          const mixTeamA = yield* makeTeam(mixWs, 'mix-a')
+          const mixTeamB = yield* makeTeam(mixWs, 'mix-b')
+          const mixRunner = yield* makeRunner(mixWs, 'mix-whole')
+
+          yield* enqueueSource({
+            workspaceId: mixWs,
+            embedderId: mixEmb,
+            sourceId: 'm-a1',
+            ownerTeamId: mixTeamA,
+            enqueuedAt: toDate('2026-12-31T10:00:01.000Z')
+          })
+          yield* enqueueSource({
+            workspaceId: mixWs,
+            embedderId: mixEmb,
+            sourceId: 'm-b1',
+            ownerTeamId: mixTeamB,
+            enqueuedAt: toDate('2026-12-31T10:00:02.000Z')
+          })
+          yield* enqueueSource({
+            workspaceId: mixWs,
+            embedderId: mixEmb,
+            sourceId: 'm-n1',
+            ownerTeamId: null,
+            enqueuedAt: toDate('2026-12-31T10:00:03.000Z')
+          })
+          yield* enqueueSource({
+            workspaceId: mixWs,
+            embedderId: mixEmb,
+            sourceId: 'm-a2',
+            ownerTeamId: mixTeamA,
+            enqueuedAt: toDate('2026-12-31T10:00:04.000Z')
+          })
+          yield* enqueueSource({
+            workspaceId: mixWs,
+            embedderId: mixEmb,
+            sourceId: 'm-b2',
+            ownerTeamId: mixTeamB,
+            enqueuedAt: toDate('2026-12-31T10:00:05.000Z')
+          })
+          yield* enqueueSource({
+            workspaceId: mixWs,
+            embedderId: mixEmb,
+            sourceId: 'm-n2',
+            ownerTeamId: null,
+            enqueuedAt: toDate('2026-12-31T10:00:06.000Z')
+          })
+
+          const mixClaim1 = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                runnerId: mixRunner.runnerId,
+                runnerReplicaId: mixRunner.replicaId,
+                workspaceId: mixWs,
+                teamIds: [],
+                wholeWorkspace: true,
+                spaceKeys: [space3],
+                maxInputs: 10,
+                now: t4
+              },
+              registry
+            )
+          )
+
+          const mixClaim2 = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                runnerId: mixRunner.runnerId,
+                runnerReplicaId: mixRunner.replicaId,
+                workspaceId: mixWs,
+                teamIds: [],
+                wholeWorkspace: true,
+                spaceKeys: [space3],
+                maxInputs: 10,
+                now: t4
+              },
+              registry
+            )
+          )
+
+          const mixClaim3 = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                runnerId: mixRunner.runnerId,
+                runnerReplicaId: mixRunner.replicaId,
+                workspaceId: mixWs,
+                teamIds: [],
+                wholeWorkspace: true,
+                spaceKeys: [space3],
+                maxInputs: 10,
+                now: t4
+              },
+              registry
+            )
+          )
+
+          expect(mixClaim1.workUnit?.teamId).toBe(mixTeamA)
+          expect(mixClaim1.workUnit?.sources?.map(s => s.sourceId)).toEqual(['m-a1', 'm-a2'])
+          expect(mixClaim2.workUnit?.teamId).toBe(mixTeamB)
+          expect(mixClaim2.workUnit?.sources?.map(s => s.sourceId)).toEqual(['m-b1', 'm-b2'])
+          expect(mixClaim3.workUnit?.teamId).toBeNull()
+          expect(mixClaim3.workUnit?.sources?.map(s => s.sourceId)).toEqual(['m-n1', 'm-n2'])
         })
       )
   )
@@ -792,6 +1006,7 @@ contract('Embedding Work Units on real Postgres', () => {
           const store = yield* ProgramRunStore
           const { workspaceId, embedderId } = yield* makeWorkspaceWithEmbedder('complete')
           const { runnerId, replicaId } = yield* makeRunner(workspaceId, 'complete')
+          const otherRunner = yield* makeRunner(workspaceId, 'hijack')
           const t0 = toDate('2026-12-31T10:00:00.000Z')
           const t1 = toDate('2026-12-31T10:01:00.000Z')
 
@@ -799,6 +1014,23 @@ contract('Embedding Work Units on real Postgres', () => {
           yield* enqueueSource({ workspaceId, embedderId, sourceId: 'c-del', ownerTeamId: null, enqueuedAt: t0 })
           yield* enqueueSource({ workspaceId, embedderId, sourceId: 'c-gen', ownerTeamId: null, enqueuedAt: t0 })
           yield* enqueueSource({ workspaceId, embedderId, sourceId: 'c-ref', ownerTeamId: null, enqueuedAt: t0 })
+
+          // Pre-existing vector row for c-del must be deleted when c-del is missing at completion.
+          yield* db.insert(contextEmbeddings).values({
+            id: createId(),
+            workspaceId,
+            ownerTeamId: null,
+            embedderId,
+            sourceType: 'fixture',
+            sourceId: 'c-del',
+            parentType: 'fixture_parent',
+            parentId: 'p-c-del',
+            sliceKind: 'body',
+            sliceId: 's0',
+            contentHash: 'h-c-del-old',
+            slicerVersion: 'slicer-v1',
+            embedding: [0.2, 0.2, 0.2]
+          })
 
           const claim = yield* db.transaction(tx =>
             claimEmbeddingIn(
@@ -843,6 +1075,21 @@ contract('Embedding Work Units on real Postgres', () => {
           )
 
           expect(wrongFence).toEqual({ settled: false })
+
+          // Cross-Runner hijack attempt (wrong runnerId) is a no-op even with the valid fencingToken.
+          const wrongRunner = yield* db.transaction(tx =>
+            completeEmbeddingIn(tx, {
+              unitId: unit.id,
+              fencingToken: unit.fencingToken,
+              runnerId: otherRunner.runnerId,
+              results: [{ sourceType: 'fixture', sourceId: 'c-ok', sliceId: 's0', vector: [0.1, 0.2, 0.3] }],
+              refused: [],
+              usage: null,
+              now: t1
+            })
+          )
+
+          expect(wrongRunner).toEqual({ settled: false })
 
           // Valid completion with unreported usage (null).
           const ok = yield* db.transaction(tx =>
@@ -1084,6 +1331,303 @@ contract('Embedding Work Units on real Postgres', () => {
           )
 
           expect(late).toEqual({ settled: false })
+        })
+      )
+  )
+
+  it.effect('rejects partial, duplicate, and unknown slice results without overwriting existing vectors', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const { workspaceId, embedderId } = yield* makeWorkspaceWithEmbedder('partial')
+        const { runnerId, replicaId } = yield* makeRunner(workspaceId, 'partial')
+        const t0 = toDate('2026-12-31T10:00:00.000Z')
+
+        yield* enqueueSource({
+          workspaceId,
+          embedderId,
+          sourceId: 'p-multi',
+          ownerTeamId: null,
+          enqueuedAt: t0,
+          slices: [
+            { sliceKind: 'body', sliceId: 's0', contentHash: 'h0', text: 'slice 0' },
+            { sliceKind: 'body', sliceId: 's1', contentHash: 'h1', text: 'slice 1' }
+          ]
+        })
+
+        // Seed existing valid vectors for s0 and s1.
+        yield* db.insert(contextEmbeddings).values([
+          {
+            id: createId(),
+            workspaceId,
+            ownerTeamId: null,
+            embedderId,
+            sourceType: 'fixture',
+            sourceId: 'p-multi',
+            parentType: 'fixture_parent',
+            parentId: 'p-p-multi',
+            sliceKind: 'body',
+            sliceId: 's0',
+            contentHash: 'old-h0',
+            slicerVersion: 'slicer-v1',
+            embedding: [1, 0, 0]
+          },
+          {
+            id: createId(),
+            workspaceId,
+            ownerTeamId: null,
+            embedderId,
+            sourceType: 'fixture',
+            sourceId: 'p-multi',
+            parentType: 'fixture_parent',
+            parentId: 'p-p-multi',
+            sliceKind: 'body',
+            sliceId: 's1',
+            contentHash: 'old-h1',
+            slicerVersion: 'slicer-v1',
+            embedding: [0, 1, 0]
+          }
+        ])
+
+        const badPayloads = [
+          // Missing slice s1 (partial).
+          [{ sourceType: 'fixture', sourceId: 'p-multi', sliceId: 's0', vector: [0.5, 0.5, 0] }],
+          // Duplicate slice s0.
+          [
+            { sourceType: 'fixture', sourceId: 'p-multi', sliceId: 's0', vector: [0.5, 0.5, 0] },
+            { sourceType: 'fixture', sourceId: 'p-multi', sliceId: 's0', vector: [0.5, 0.5, 0] }
+          ],
+          // Unknown extra slice s2.
+          [
+            { sourceType: 'fixture', sourceId: 'p-multi', sliceId: 's0', vector: [0.5, 0.5, 0] },
+            { sourceType: 'fixture', sourceId: 'p-multi', sliceId: 's1', vector: [0, 0.5, 0.5] },
+            { sourceType: 'fixture', sourceId: 'p-multi', sliceId: 's2', vector: [0, 0, 1] }
+          ]
+        ]
+
+        for (const results of badPayloads) {
+          const claim = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                runnerId,
+                runnerReplicaId: replicaId,
+                workspaceId,
+                teamIds: [],
+                wholeWorkspace: true,
+                spaceKeys: [space3],
+                maxInputs: 4,
+                now: t0
+              },
+              registry
+            )
+          )
+
+          const unit = requireDefined(claim.workUnit, 'claim.workUnit')
+
+          const settled = yield* db.transaction(tx =>
+            completeEmbeddingIn(tx, {
+              unitId: unit.id,
+              fencingToken: unit.fencingToken,
+              results,
+              refused: [],
+              usage: null,
+              now: t0
+            })
+          )
+
+          expect(settled).toEqual({ settled: true, status: 'completed' })
+
+          const [src] = yield* db
+            .select()
+            .from(embeddingSources)
+            .where(and(eq(embeddingSources.embedderId, embedderId), eq(embeddingSources.sourceId, 'p-multi')))
+
+          expect(src?.status).toBe('pending')
+          expect(src?.leaseWorkUnitId).toBeNull()
+
+          const vectors = yield* db
+            .select({ sliceId: contextEmbeddings.sliceId, contentHash: contextEmbeddings.contentHash })
+            .from(contextEmbeddings)
+            .where(and(eq(contextEmbeddings.embedderId, embedderId), eq(contextEmbeddings.sourceId, 'p-multi')))
+
+          expect(vectors.sort((a, b) => a.sliceId.localeCompare(b.sliceId))).toEqual([
+            { sliceId: 's0', contentHash: 'old-h0' },
+            { sliceId: 's1', contentHash: 'old-h1' }
+          ])
+        }
+      })
+    )
+  )
+
+  it.effect('handles unavailable and too_large errors and clears query text on error', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const { workspaceId, embedderId } = yield* makeWorkspaceWithEmbedder('errors')
+        const { runnerId, replicaId } = yield* makeRunner(workspaceId, 'errors')
+        const t0 = toDate('2026-12-31T10:00:00.000Z')
+
+        yield* enqueueSource({ workspaceId, embedderId, sourceId: 'err-src', ownerTeamId: null, enqueuedAt: t0 })
+
+        for (const code of ['unavailable', 'too_large'] as const) {
+          const claim = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                runnerId,
+                runnerReplicaId: replicaId,
+                workspaceId,
+                teamIds: [],
+                wholeWorkspace: true,
+                spaceKeys: [space3],
+                maxInputs: 4,
+                now: t0
+              },
+              registry
+            )
+          )
+
+          const unit = requireDefined(claim.workUnit, `claim for ${code}`)
+
+          const res = yield* db.transaction(tx =>
+            completeEmbeddingIn(tx, {
+              unitId: unit.id,
+              fencingToken: unit.fencingToken,
+              results: [],
+              refused: [],
+              usage: null,
+              error: { code, reason: `sim ${code}` },
+              now: t0
+            })
+          )
+
+          expect(res).toEqual({ settled: true, status: 'failed', reason: code })
+
+          const [src] = yield* db
+            .select()
+            .from(embeddingSources)
+            .where(and(eq(embeddingSources.embedderId, embedderId), eq(embeddingSources.sourceId, 'err-src')))
+
+          expect(src?.status).toBe('pending')
+          expect(src?.leaseWorkUnitId).toBeNull()
+        }
+
+        // Query unit error clears sensitive query text.
+        const qId = yield* db.transaction(tx =>
+          enqueueQueryEmbeddingIn(tx, {
+            workspaceId,
+            teamId: null,
+            embedderId,
+            spaceKey: space3,
+            query: 'secret query on error',
+            now: t0
+          })
+        )
+
+        const qClaim = yield* db.transaction(tx =>
+          claimEmbeddingIn(
+            tx,
+            {
+              runnerId,
+              runnerReplicaId: replicaId,
+              workspaceId,
+              teamIds: [],
+              wholeWorkspace: true,
+              spaceKeys: [space3],
+              maxInputs: 4,
+              now: t0
+            },
+            registry
+          )
+        )
+
+        const qUnit = requireDefined(qClaim.workUnit, 'qClaim.workUnit')
+
+        expect(qUnit.id).toBe(qId)
+
+        const qErr = yield* db.transaction(tx =>
+          completeEmbeddingIn(tx, {
+            unitId: qId,
+            fencingToken: qUnit.fencingToken,
+            results: [],
+            refused: [],
+            usage: null,
+            error: { code: 'unavailable', reason: 'down' },
+            now: t0
+          })
+        )
+
+        expect(qErr).toEqual({ settled: true, status: 'failed', reason: 'unavailable' })
+
+        const [qRow] = yield* db.select().from(workUnits).where(eq(workUnits.id, qId))
+
+        expect(encodeJsonStringSync(qRow?.payloadJson ?? null)).not.toContain('secret query on error')
+      })
+    )
+  )
+
+  it.effect(
+    'claims disjoint batches across concurrent replicas with SKIP LOCKED and paginates past skipped pages',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const { workspaceId, embedderId } = yield* makeWorkspaceWithEmbedder('concurrent')
+          const r1 = yield* makeRunner(workspaceId, 'conc-1')
+          const r2 = yield* makeRunner(workspaceId, 'conc-2')
+          const t0 = toDate('2026-12-31T10:00:00.000Z')
+
+          // Enqueue 70 skipped sources (0 slices) followed by 4 valid sources to exercise bounded page pagination.
+          for (let i = 0; i < 70; i++) {
+            yield* enqueueSource({
+              workspaceId,
+              embedderId,
+              sourceId: `skip-${i.toString().padStart(3, '0')}`,
+              ownerTeamId: null,
+              enqueuedAt: toDate(t0.getTime() + i),
+              slices: []
+            })
+          }
+
+          for (let i = 0; i < 4; i++) {
+            yield* enqueueSource({
+              workspaceId,
+              embedderId,
+              sourceId: `valid-${i}`,
+              ownerTeamId: null,
+              enqueuedAt: toDate(t0.getTime() + 1000 + i)
+            })
+          }
+
+          const claimOnce = (runner: { runnerId: string; replicaId: string }) =>
+            runtime.runPromise(
+              db.transaction(tx =>
+                claimEmbeddingIn(
+                  tx,
+                  {
+                    runnerId: runner.runnerId,
+                    runnerReplicaId: runner.replicaId,
+                    workspaceId,
+                    teamIds: [],
+                    wholeWorkspace: true,
+                    spaceKeys: [space3],
+                    maxInputs: 2,
+                    now: t0
+                  },
+                  registry
+                )
+              )
+            )
+
+          const [c1, c2] = yield* Effect.promise(() => Promise.all([claimOnce(r1), claimOnce(r2)]))
+
+          const ids1 = c1.workUnit?.sources?.map(s => s.sourceId) ?? []
+          const ids2 = c2.workUnit?.sources?.map(s => s.sourceId) ?? []
+
+          expect(ids1.length).toBeGreaterThan(0)
+          expect(ids2.length).toBeGreaterThan(0)
+          expect(new Set([...ids1, ...ids2]).size).toBe(ids1.length + ids2.length)
         })
       )
   )

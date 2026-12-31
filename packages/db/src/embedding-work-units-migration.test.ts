@@ -72,18 +72,28 @@ contract('the embedding_work_units migration', () => {
           `
           expect(yield* sql`SELECT workspace_id FROM embedding_turns`).toEqual([{ workspace_id: 'ws-1' }])
 
-          // work_units_embedding_idx exists.
+          // work_units_embedding_idx, embedding_turns_last_claimed_at_idx, and embedding_sources_lease_work_unit_idx exist.
           const indexes = yield* sql<{ readonly indexname: string }>`
             SELECT indexname FROM pg_indexes
-            WHERE schemaname = current_schema() AND tablename IN ('work_units', 'embedding_turns')
-              AND indexname IN ('work_units_embedding_idx', 'embedding_turns_last_claimed_at_idx')
+            WHERE schemaname = current_schema()
+              AND tablename IN ('work_units', 'embedding_turns', 'embedding_sources')
+              AND indexname IN (
+                'work_units_embedding_idx',
+                'embedding_turns_last_claimed_at_idx',
+                'embedding_sources_lease_work_unit_idx'
+              )
             ORDER BY indexname
           `
 
           expect(indexes.map(row => row.indexname)).toEqual([
+            'embedding_sources_lease_work_unit_idx',
             'embedding_turns_last_claimed_at_idx',
             'work_units_embedding_idx'
           ])
+
+          // Deleting the organization cascades to embedding_turns.
+          yield* sql`DELETE FROM organizations WHERE id = 'ws-1'`
+          expect(yield* sql`SELECT workspace_id FROM embedding_turns WHERE workspace_id = 'ws-1'`).toEqual([])
         })
     )
   })

@@ -18,10 +18,13 @@ import {
   embeddingSources,
   embeddingTurns,
   embeddingUsage,
+  members,
+  runners,
+  runnerWorkspaceAttachments,
   teams,
   workUnits
 } from '@kitman/db'
-import { and, asc, eq, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lte, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -33,8 +36,8 @@ import { deleteSourceIn, replaceSlicesIn } from './embedding-store'
 import { ApplicationError } from './errors'
 import { leaseExpiry, nextFencingToken } from './lease'
 import type { Transaction } from './program-journal'
-import { lapsedLease, noLease, reachesEveryTeam, type TeamReach } from './program-run/shared'
-import { ownerReadsTeam, takesAnyWork, teamReadableBy } from './runner-eligibility'
+import { noLease, reachesEveryTeam, type TeamReach } from './program-run/shared'
+import { embeddingHolderServes, ownerReadsTeam, takesAnyWork, teamReadableBy } from './runner-eligibility'
 
 export interface EmbeddingSourceParent {
   readonly parentType: string
@@ -98,7 +101,11 @@ export interface EmbeddingClaimReach extends TeamReach {
   readonly spaceKeys: readonly string[]
   readonly maxInputs: number
   readonly personalOwnerUserId?: string | undefined
-  /** Workspaces eligible for fair `embedding_turns` selection; defaults to `[workspaceId]`. */
+  /**
+   * Workspaces eligible for fair `embedding_turns` selection; defaults to `[workspaceId]`.
+   * Cross-workspace entries (different from `workspaceId`) are filtered to Workspaces where this personal Runner has
+   * an active attachment and its owner is still a member.
+   */
   readonly workspaceIds?: readonly string[] | undefined
   readonly leaseDurationSeconds?: number | undefined
   readonly now?: Date | undefined
@@ -130,8 +137,6 @@ export class EmbeddingWorkUnitsStore extends Context.Service<EmbeddingWorkUnitsS
 ) {}
 
 const defaultSlicerVersion = '1'
-
-const defaultSliceKind = 'slice'
 
 const parsePayload = Schema.decodeUnknownOption(EmbeddingWorkUnitPayload)
 
@@ -306,6 +311,38 @@ interface AcceptedSource {
   readonly slicerVersion: string
 }
 
+const authorizedWorkspacesOf = (
+  tx: Transaction,
+  input: EmbeddingClaimReach
+): Effect.Effect<readonly string[], Error> => {
+  const requested = candidateWorkspacesOf(input)
+  const crossWorkspaces = requested.filter(workspaceId => workspaceId !== input.workspaceId)
+
+  if (crossWorkspaces.length === 0) return Effect.succeed(requested)
+
+  return Effect.gen(function* () {
+    const attached = yield* tx
+      .select({ workspaceId: runnerWorkspaceAttachments.workspaceId })
+      .from(runnerWorkspaceAttachments)
+      .innerJoin(runners, eq(runners.id, runnerWorkspaceAttachments.runnerId))
+      .innerJoin(
+        members,
+        and(eq(members.organizationId, runnerWorkspaceAttachments.workspaceId), eq(members.userId, runners.ownerUserId))
+      )
+      .where(
+        and(
+          eq(runners.id, input.runnerId),
+          eq(runners.scopeKind, 'personal'),
+          inArray(runnerWorkspaceAttachments.workspaceId, [...crossWorkspaces])
+        )
+      )
+
+    const allowed = new Set(attached.map(row => row.workspaceId))
+
+    return requested.filter(workspaceId => workspaceId === input.workspaceId || allowed.has(workspaceId))
+  })
+}
+
 const sameTeam = (a: string | null, b: string | null) => a === b
 
 const claimWorkspaceIndexIn = (
@@ -316,12 +353,23 @@ const claimWorkspaceIndexIn = (
   now: Date
 ): Effect.Effect<EmbeddingClaimUnit | undefined, Error> =>
   Effect.gen(function* () {
+    const pageSize = Math.max(input.maxInputs * 4, 64)
     const visited = new Set<string>()
+
+    let cursor:
+      | {
+          readonly enqueuedAtText: string
+          readonly sourceType: string
+          readonly sourceId: string
+          readonly embedderId: string
+        }
+      | undefined
 
     for (;;) {
       const queuedRows = yield* tx
         .select({
           source: embeddingSources,
+          enqueuedAtText: sql<string>`${embeddingSources.enqueuedAt}::text`,
           spaceKey: embedders.spaceKey,
           dimensions: embedders.dimensions
         })
@@ -334,174 +382,200 @@ const claimWorkspaceIndexIn = (
             isNull(embeddingSources.leaseWorkUnitId),
             ne(embedders.state, 'retired'),
             inArray(embedders.spaceKey, [...input.spaceKeys]),
-            embeddingTeamReachWhere(embeddingSources.workspaceId, embeddingSources.ownerTeamId, input)
+            embeddingTeamReachWhere(embeddingSources.workspaceId, embeddingSources.ownerTeamId, input),
+            cursor === undefined
+              ? undefined
+              : sql`(${embeddingSources.enqueuedAt}, ${embeddingSources.sourceType}, ${embeddingSources.sourceId}, ${embeddingSources.embedderId}) > (${cursor.enqueuedAtText}::timestamp, ${cursor.sourceType}, ${cursor.sourceId}, ${cursor.embedderId})`
           )
         )
-        .orderBy(asc(embeddingSources.enqueuedAt), asc(embeddingSources.sourceType), asc(embeddingSources.sourceId))
+        .orderBy(
+          asc(embeddingSources.enqueuedAt),
+          asc(embeddingSources.sourceType),
+          asc(embeddingSources.sourceId),
+          asc(embeddingSources.embedderId)
+        )
         .for('update', { of: embeddingSources, skipLocked: true })
+        .limit(pageSize)
 
-      const seed = queuedRows.find(
-        row => !visited.has(candidateKey(row.source.embedderId, row.source.sourceType, row.source.sourceId))
-      )
+      if (queuedRows.length === 0) return undefined
 
-      if (seed === undefined) return undefined
+      for (;;) {
+        const seed = queuedRows.find(
+          row => !visited.has(candidateKey(row.source.embedderId, row.source.sourceType, row.source.sourceId))
+        )
 
-      const unitTeamId = seed.source.ownerTeamId
-      const embedderId = seed.source.embedderId
-      const spaceKey = seed.spaceKey
-      const dimensions = seed.dimensions
+        if (seed === undefined) break
 
-      const sameBatch = queuedRows.filter(
-        row =>
-          row.source.embedderId === embedderId &&
-          sameTeam(row.source.ownerTeamId, unitTeamId) &&
-          !visited.has(candidateKey(row.source.embedderId, row.source.sourceType, row.source.sourceId))
-      )
+        const unitTeamId = seed.source.ownerTeamId
+        const embedderId = seed.source.embedderId
+        const spaceKey = seed.spaceKey
+        const dimensions = seed.dimensions
 
-      const accepted: AcceptedSource[] = []
-      let usedSlices = 0
+        const sameBatch = queuedRows.filter(
+          row =>
+            row.source.embedderId === embedderId &&
+            sameTeam(row.source.ownerTeamId, unitTeamId) &&
+            !visited.has(candidateKey(row.source.embedderId, row.source.sourceType, row.source.sourceId))
+        )
 
-      for (const candidate of sameBatch) {
-        const key = candidateKey(candidate.source.embedderId, candidate.source.sourceType, candidate.source.sourceId)
+        const accepted: AcceptedSource[] = []
+        let usedSlices = 0
 
-        visited.add(key)
+        for (const candidate of sameBatch) {
+          const key = candidateKey(candidate.source.embedderId, candidate.source.sourceType, candidate.source.sourceId)
 
-        const handler = registry.get(candidate.source.sourceType)
+          visited.add(key)
 
-        if (handler === undefined) continue
+          const handler = registry.get(candidate.source.sourceType)
 
-        const readResult = yield* handler.read(tx, candidate.source.sourceId)
+          if (handler === undefined) continue
 
-        if (readResult.status === 'missing' || !readResult.eligible) {
-          yield* deleteSourceIn(
-            tx,
-            {
-              workspaceId: candidate.source.workspaceId,
-              sourceType: candidate.source.sourceType,
-              sourceId: candidate.source.sourceId
-            },
-            candidate.source.embedderId
-          )
-          continue
+          const readResult = yield* handler.read(tx, candidate.source.sourceId)
+
+          if (readResult.status === 'missing' || !readResult.eligible) {
+            yield* deleteSourceIn(
+              tx,
+              {
+                workspaceId: candidate.source.workspaceId,
+                sourceType: candidate.source.sourceType,
+                sourceId: candidate.source.sourceId
+              },
+              candidate.source.embedderId
+            )
+            continue
+          }
+
+          // Hard invariant: never mix two Teams, nor a Team with Workspace-owned sources.
+          if (
+            !sameTeam(readResult.effectiveTeamId, unitTeamId) ||
+            !(yield* runnerMayServeEmbeddingTeam(tx, workspaceId, readResult.effectiveTeamId, input))
+          ) {
+            continue
+          }
+
+          const sliceCount = readResult.slices.length
+
+          if (sliceCount === 0) continue
+
+          if (accepted.length > 0 && usedSlices + sliceCount > input.maxInputs) {
+            break
+          }
+
+          accepted.push({
+            source: candidate.source,
+            slices: readResult.slices,
+            slicerVersion: readResult.slicerVersion ?? defaultSlicerVersion
+          })
+          usedSlices += sliceCount
+
+          // An oversized source goes alone; stop once maxInputs is reached or exceeded.
+          if (usedSlices >= input.maxInputs) break
         }
 
-        // Hard invariant: never mix two Teams, nor a Team with Workspace-owned sources.
-        if (
-          !sameTeam(readResult.effectiveTeamId, unitTeamId) ||
-          !(yield* runnerMayServeEmbeddingTeam(tx, workspaceId, readResult.effectiveTeamId, input))
-        ) {
-          continue
-        }
+        if (accepted.length === 0) continue
 
-        const sliceCount = readResult.slices.length
+        const unitId = createId()
+        const leaseId = createId()
 
-        if (sliceCount === 0) continue
-
-        if (accepted.length > 0 && usedSlices + sliceCount > input.maxInputs) {
-          break
-        }
-
-        accepted.push({
-          source: candidate.source,
-          slices: readResult.slices,
-          slicerVersion: readResult.slicerVersion ?? defaultSlicerVersion
+        const fencingToken = yield* nextFencingToken({
+          leaseOwnerId: null,
+          leaseRunnerReplicaId: null,
+          leaseId: null,
+          fencingToken: null,
+          capacitySlot: null
         })
-        usedSlices += sliceCount
 
-        // An oversized source goes alone; stop once maxInputs is reached or exceeded.
-        if (usedSlices >= input.maxInputs) break
-      }
+        const leaseExpiresAt = leaseExpiry(now, input.leaseDurationSeconds)
 
-      if (accepted.length === 0) continue
-
-      const unitId = createId()
-      const leaseId = createId()
-
-      const fencingToken = yield* nextFencingToken({
-        leaseOwnerId: null,
-        leaseRunnerReplicaId: null,
-        leaseId: null,
-        fencingToken: null,
-        capacitySlot: null
-      })
-
-      const leaseExpiresAt = leaseExpiry(now, input.leaseDurationSeconds)
-
-      const payloadSources: EmbeddingIndexPayloadSource[] = accepted.map(item => ({
-        sourceType: item.source.sourceType,
-        sourceId: item.source.sourceId,
-        generation: item.source.generation.toString(),
-        slicerVersion: item.slicerVersion,
-        slices: item.slices.map<EmbeddingSliceMeta>(slice => ({
-          sliceKind: slice.sliceKind,
-          sliceId: slice.sliceId,
-          contentHash: slice.contentHash
+        const payloadSources: EmbeddingIndexPayloadSource[] = accepted.map(item => ({
+          sourceType: item.source.sourceType,
+          sourceId: item.source.sourceId,
+          generation: item.source.generation.toString(),
+          slicerVersion: item.slicerVersion,
+          slices: item.slices.map<EmbeddingSliceMeta>(slice => ({
+            sliceKind: slice.sliceKind,
+            sliceId: slice.sliceId,
+            contentHash: slice.contentHash
+          }))
         }))
-      }))
 
-      yield* tx.insert(workUnits).values({
-        id: unitId,
-        workspaceId,
-        teamId: unitTeamId,
-        runId: null,
-        kind: 'embedding',
-        resourceClass: 'io',
-        status: 'active',
-        payloadJson: {
-          purpose: 'index',
+        yield* tx.insert(workUnits).values({
+          id: unitId,
+          workspaceId,
+          teamId: unitTeamId,
+          runId: null,
+          kind: 'embedding',
+          resourceClass: 'io',
+          status: 'active',
+          payloadJson: {
+            purpose: 'index',
+            embedderId,
+            spaceKey,
+            sources: payloadSources
+          },
+          leaseOwnerId: input.runnerId,
+          leaseRunnerReplicaId: input.runnerReplicaId,
+          leaseId,
+          fencingToken,
+          capacitySlot: null,
+          leaseExpiresAt,
+          lastHeartbeatAt: now,
+          claimIdempotencyKey: null,
+          leaseAttempt: 1,
+          createdAt: now,
+          updatedAt: now
+        })
+
+        for (const item of accepted) {
+          yield* tx
+            .update(embeddingSources)
+            .set({ leaseWorkUnitId: unitId })
+            .where(
+              and(
+                eq(embeddingSources.embedderId, item.source.embedderId),
+                eq(embeddingSources.sourceType, item.source.sourceType),
+                eq(embeddingSources.sourceId, item.source.sourceId),
+                eq(embeddingSources.generation, item.source.generation),
+                isNull(embeddingSources.leaseWorkUnitId)
+              )
+            )
+        }
+
+        yield* recordEmbeddingTurnIn(tx, workspaceId, now)
+
+        const sources: EmbeddingClaimSource[] = accepted.map(item => ({
+          sourceType: item.source.sourceType,
+          sourceId: item.source.sourceId,
+          generation: item.source.generation.toString(),
+          slices: item.slices
+        }))
+
+        return {
+          id: unitId,
+          workspaceId,
+          teamId: unitTeamId,
           embedderId,
           spaceKey,
-          sources: payloadSources
-        },
-        leaseOwnerId: input.runnerId,
-        leaseRunnerReplicaId: input.runnerReplicaId,
-        leaseId,
-        fencingToken,
-        capacitySlot: null,
-        leaseExpiresAt,
-        lastHeartbeatAt: now,
-        claimIdempotencyKey: null,
-        leaseAttempt: 1,
-        createdAt: now,
-        updatedAt: now
-      })
-
-      for (const item of accepted) {
-        yield* tx
-          .update(embeddingSources)
-          .set({ leaseWorkUnitId: unitId })
-          .where(
-            and(
-              eq(embeddingSources.embedderId, item.source.embedderId),
-              eq(embeddingSources.sourceType, item.source.sourceType),
-              eq(embeddingSources.sourceId, item.source.sourceId),
-              eq(embeddingSources.generation, item.source.generation),
-              isNull(embeddingSources.leaseWorkUnitId)
-            )
-          )
+          dimensions,
+          purpose: 'index',
+          fencingToken,
+          leaseId,
+          leaseExpiresAt: leaseExpiresAt.toISOString(),
+          sources
+        }
       }
 
-      yield* recordEmbeddingTurnIn(tx, workspaceId, now)
+      if (queuedRows.length < pageSize) return undefined
 
-      const sources: EmbeddingClaimSource[] = accepted.map(item => ({
-        sourceType: item.source.sourceType,
-        sourceId: item.source.sourceId,
-        generation: item.source.generation.toString(),
-        slices: item.slices
-      }))
+      const last = queuedRows[queuedRows.length - 1]
 
-      return {
-        id: unitId,
-        workspaceId,
-        teamId: unitTeamId,
-        embedderId,
-        spaceKey,
-        dimensions,
-        purpose: 'index',
-        fencingToken,
-        leaseId,
-        leaseExpiresAt: leaseExpiresAt.toISOString(),
-        sources
+      if (last === undefined) return undefined
+
+      cursor = {
+        enqueuedAtText: last.enqueuedAtText,
+        sourceType: last.source.sourceType,
+        sourceId: last.source.sourceId,
+        embedderId: last.source.embedderId
       }
     }
   })
@@ -516,7 +590,9 @@ export const claimEmbeddingIn = (
     if (input.spaceKeys.length === 0 || input.maxInputs < 1) return {}
 
     const now = input.now ?? (yield* currentDate)
-    const workspaces = candidateWorkspacesOf(input)
+    const workspaces = yield* authorizedWorkspacesOf(tx, input)
+
+    if (workspaces.length === 0) return {}
 
     // 1. Serve `query` units first, oldest first.
     const queryUnit = yield* claimQueryUnitIn(tx, input, workspaces, now)
@@ -800,8 +876,26 @@ export const completeEmbeddingIn = (
 
       for (const meta of claimedSource.slices ?? []) sliceMetaById.set(meta.sliceId, meta)
 
-      if (sourceResults.length === 0 && (claimedSource.slices?.length ?? 0) > 0) {
-        // Missing result and not refused: leave queued without overwriting existing vectors.
+      const seenSliceIds = new Set<string>()
+      let slicesMatch = true
+
+      if (claimedSource.slices !== undefined) {
+        for (const item of sourceResults) {
+          if (!sliceMetaById.has(item.sliceId) || seenSliceIds.has(item.sliceId)) {
+            slicesMatch = false
+            break
+          }
+
+          seenSliceIds.add(item.sliceId)
+        }
+
+        if (seenSliceIds.size !== sliceMetaById.size) slicesMatch = false
+      } else if (sourceResults.length > 0) {
+        slicesMatch = false
+      }
+
+      if (!slicesMatch) {
+        // Missing, partial, duplicate, or unexpected slices without refusal: leave queued without overwriting vectors.
         yield* tx
           .update(embeddingSources)
           .set({ leaseWorkUnitId: null })
@@ -831,15 +925,19 @@ export const completeEmbeddingIn = (
           dimensions: embedder.dimensions,
           slicerVersion: claimedSource.slicerVersion ?? defaultSlicerVersion
         },
-        sourceResults.map(item => {
+        sourceResults.flatMap(item => {
           const meta = sliceMetaById.get(item.sliceId)
 
-          return {
-            sliceKind: meta?.sliceKind ?? defaultSliceKind,
-            sliceId: item.sliceId,
-            contentHash: meta?.contentHash ?? current.contentHash ?? '',
-            embedding: item.vector
-          }
+          if (meta === undefined) return []
+
+          return [
+            {
+              sliceKind: meta.sliceKind,
+              sliceId: item.sliceId,
+              contentHash: meta.contentHash,
+              embedding: item.vector
+            }
+          ]
         })
       )
 
@@ -874,12 +972,16 @@ export const completeEmbeddingIn = (
     return { settled: true, status: 'completed' }
   })
 
+/** A held embedding lease to take back: it ran out, or its Runner no longer serves its Workspace/Team. */
+export const lapsedEmbeddingLease = (now: Date) =>
+  and(isNotNull(workUnits.leaseId), or(lte(workUnits.leaseExpiresAt, now), not(embeddingHolderServes(workUnits))))
+
 /** Locks expired active embedding Work Units for the expired-lease sweep. */
 export const lockExpiredEmbeddings = (tx: Transaction, now: Date) =>
   tx
     .select()
     .from(workUnits)
-    .where(and(sql`${workUnits.kind} = 'embedding' AND ${workUnits.status} = 'active'`, lapsedLease(now)))
+    .where(and(sql`${workUnits.kind} = 'embedding' AND ${workUnits.status} = 'active'`, lapsedEmbeddingLease(now)))
     .orderBy(asc(workUnits.id))
     .for('update', { skipLocked: true })
     .limit(100)
