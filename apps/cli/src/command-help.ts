@@ -372,6 +372,7 @@ const examples: readonly string[] = [
   'kitman runner sizes my-runner',
   'kitman runner room my-runner --days 14',
   'kitman runner embedders my-runner',
+  'kitman runner models --team platform',
   'kitman runner holds my-runner',
   'kitman runner holds clear my-runner --harness antigravity',
   'kitman runner login add claude my-runner',
