@@ -9,10 +9,13 @@ const route = useRoute()
 
 const path = computed(() => [route.params.path ?? []].flat().join('/'))
 
-const guide = computed(() => guideAt(path.value))
+const { data: guide, status } = await useAsyncData(
+  () => `guide:${path.value}`,
+  () => guideAt(path.value)
+)
 
-if (!guide.value) {
-  throw createError({
+const notFoundError = () =>
+  createError({
     statusCode: 404,
     statusMessage: 'Guide not found',
     data: {
@@ -20,7 +23,16 @@ if (!guide.value) {
       slug: path.value
     }
   })
+
+if (!guide.value) {
+  throw notFoundError()
 }
+
+watch([status, guide], ([currentStatus, value]) => {
+  if (currentStatus === 'success' && !value) {
+    showError(notFoundError())
+  }
+})
 
 definePageMeta({
   layout: 'dashboard',

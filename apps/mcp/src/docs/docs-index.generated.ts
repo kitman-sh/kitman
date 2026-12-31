@@ -420,7 +420,7 @@ const sections = [
 "- `name`: lowercase slug (`^[a-z0-9]+(?:-[a-z0-9]+)*$`, up to 80 characters), unique per Owner. Rules read it as `tag.<name>`.",
 "- `description`: summary of what the Classifier tags (1 to 1,000 characters).",
 "- `cardinality`: `one` (produces one tag string, typed as `enum`) or `many` (produces a sorted unique array of tags, typed as `string_set`).",
-"- `tags`: non-empty list of unique `{ name, description }` entries forming the closed tag set.",
+"- `tags`: non-empty list of unique `{ name, description }` entries forming the closed tag set (each tag `description` is 1 to 500 characters).",
 "- `stages`: non-empty, unique ordered list containing `human`, `static`, or both (`human` must come before `static`).",
 "",
 "Stages run in order, and the first stage that produces a known tag value decides:",
@@ -509,7 +509,7 @@ const sections = [
 "",
 "- **Candidates:** ordered launch choices with provenance (`Model Profile`, `Agent Rule`, `Kit`, `Model routing`).",
 "- **Rules:** every rule considered, whether it matched, whether it is conditional, and which fields it set.",
-"- **Classifiers:** each evaluated Classifier's revision, cardinality, resulting tags (or `unknown`), deciding stage (`human`, `static`, or `given`), and stage reasons.",
+"- **Classifiers:** each evaluated Classifier's revision, cardinality, resulting tags (or `unknown`), and deciding stage (`human`, `static`, or `given`). Stage reasons are included in `--json`, API, MCP, and the web **Try it** panel (default CLI text output omits stage reasons).",
 "- **Facts:** every Fact read, its value (or `redacted` without `ForgeContentAccess`), and its origin (`given`, `task`, or `unknown`).",
 ]},
 { section: {"title":"Route › Explain a live attempt with `kitman run explain`","path":"choose-and-measure-models/route#explain-a-live-attempt-with-kitman-run-explain","level":3,"link":"https://kitman.sh/docs/choose-and-measure-models/route#explain-a-live-attempt-with-kitman-run-explain"}, text: [
