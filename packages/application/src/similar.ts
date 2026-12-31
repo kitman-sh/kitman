@@ -67,7 +67,25 @@ export interface SimilarLexicalHit {
   readonly id: string
   /** Postgres full-text rank score (`float8`), higher is better. Internal only; never returned by `similar()`. */
   readonly rank: number
+  /** Optional kind-specific tie-breaker used when `rank` ties (e.g. `ordinal` within a `review_finding` artifact). */
+  readonly tieBreak?: string | undefined
 }
+
+/** Normalizes a source label/excerpt for `SimilarItem.title` within the 500-character contract ceiling. */
+export const formatSimilarTitle = (text: string, fallback: string): string => {
+  const normalized = text.replace(/\s+/g, ' ').trim()
+  const chosen = normalized.length > 0 ? normalized : fallback
+
+  return chosen.length <= 500 ? chosen : `${chosen.slice(0, 497)}...`
+}
+
+/** Builds a `LATERAL` subquery yielding an OR-ed English `tsquery` from the deduplicated lexemes of `text`. */
+export const similarOrTsQuery = (text: string): SQL => sql`
+  LATERAL (
+    SELECT string_agg(format('%L', lexeme), ' | ')::tsquery AS tsq
+    FROM unnest(tsvector_to_array(to_tsvector('english', ${text}))) AS lexeme
+  ) AS query
+`
 
 /**
  * Registry contract for a source kind served by `similar()`.
@@ -541,14 +559,14 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
           })
 
         // --- Lexical leg: read up to D = 160 authorized hits ---
-        const lexicalPerKind: { readonly kind: SimilarKind; readonly id: string; readonly rank: number }[] = []
+        const lexicalPerKind: SimilarLexicalHit[] = []
 
         for (const kind of sortedKinds) {
           const handler = options.registry.get(kind)
 
           if (handler === undefined) continue
 
-          const kindAuthorized: { readonly kind: SimilarKind; readonly id: string; readonly rank: number }[] = []
+          const kindAuthorized: SimilarLexicalHit[] = []
           let after: SimilarLexicalCursor | undefined
 
           while (kindAuthorized.length < SimilarLegDepth) {
@@ -575,7 +593,12 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
 
               if (!authorizedCache.has(cursorKey(hit.kind, hit.id))) continue
 
-              kindAuthorized.push({ kind: hit.kind, id: hit.id, rank: hit.rank })
+              kindAuthorized.push({
+                kind: hit.kind,
+                id: hit.id,
+                rank: hit.rank,
+                ...(hit.tieBreak === undefined ? undefined : { tieBreak: hit.tieBreak })
+              })
             }
 
             if (page.length < pageSize) break
@@ -596,6 +619,12 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
           const kindOrder = compareText(left.kind, right.kind)
 
           if (kindOrder !== 0) return kindOrder
+
+          if (left.tieBreak !== undefined && right.tieBreak !== undefined) {
+            const tieOrder = compareText(left.tieBreak, right.tieBreak)
+
+            if (tieOrder !== 0) return tieOrder
+          }
 
           return compareText(left.id, right.id)
         })

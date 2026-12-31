@@ -195,7 +195,7 @@ describe('SimilarRoutes and SDK / Code Mode contract (AC #9)', () => {
           client.similar.find('ws-1', {
             scope: 'workspace',
             to: { text: 'timeouts' },
-            kinds: ['task'],
+            kinds: ['task', 'memory', 'decision', 'run_output', 'review_finding'],
             limit: 10
           })
         )
@@ -204,7 +204,7 @@ describe('SimilarRoutes and SDK / Code Mode contract (AC #9)', () => {
           client.findSimilar('ws-1', {
             scope: 'workspace',
             to: { text: 'timeouts' },
-            kinds: ['task'],
+            kinds: ['task', 'memory', 'decision', 'run_output', 'review_finding'],
             limit: 10
           })
         )

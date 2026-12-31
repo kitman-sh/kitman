@@ -1,0 +1,449 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "4d486b78-b32e-41b4-829f-398896a5010a",
+  "prevIds": [
+    "e1fc12e3-cf99-4352-8e9d-b6570006140e"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "review_finding_texts"
+      ],
+      "writes": [
+        "s|tbl|public.review_finding_texts",
+        "n|tbl|public.review_finding_texts",
+        "e|tbl|public.review_finding_texts",
+        "n|rel|public.review_finding_texts",
+        "n|type|public.review_finding_texts",
+        "n|rel|public.review_finding_texts_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "decisions",
+        "search"
+      ],
+      "writes": [
+        "s|col|public.decisions.search",
+        "n|col|public.decisions.search",
+        "e|col|public.decisions.search"
+      ],
+      "reads": [
+        "n|tbl|public.decisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "memories",
+        "search"
+      ],
+      "writes": [
+        "s|col|public.memories.search",
+        "n|col|public.memories.search",
+        "e|col|public.memories.search"
+      ],
+      "reads": [
+        "n|tbl|public.memories",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "decisions",
+        "decisions_search_idx"
+      ],
+      "writes": [
+        "s|idx|public.decisions_search_idx",
+        "n|idx|public.decisions_search_idx",
+        "e|idx|public.decisions_search_idx",
+        "n|rel|public.decisions_search_idx"
+      ],
+      "reads": [
+        "n|tbl|public.decisions",
+        "n|sch|public",
+        "n|col|public.decisions.search"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "memories",
+        "memories_search_idx"
+      ],
+      "writes": [
+        "s|idx|public.memories_search_idx",
+        "n|idx|public.memories_search_idx",
+        "e|idx|public.memories_search_idx",
+        "n|rel|public.memories_search_idx"
+      ],
+      "reads": [
+        "n|tbl|public.memories",
+        "n|sch|public",
+        "n|col|public.memories.search"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "review_finding_texts",
+        "review_finding_texts_artifact_ordinal_idx"
+      ],
+      "writes": [
+        "s|idx|public.review_finding_texts_artifact_ordinal_idx",
+        "n|idx|public.review_finding_texts_artifact_ordinal_idx",
+        "e|idx|public.review_finding_texts_artifact_ordinal_idx",
+        "n|rel|public.review_finding_texts_artifact_ordinal_idx"
+      ],
+      "reads": [
+        "n|tbl|public.review_finding_texts",
+        "n|sch|public",
+        "n|col|public.review_finding_texts.artifact_id",
+        "n|col|public.review_finding_texts.ordinal"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "review_finding_texts",
+        "review_finding_texts_search_idx"
+      ],
+      "writes": [
+        "s|idx|public.review_finding_texts_search_idx",
+        "n|idx|public.review_finding_texts_search_idx",
+        "e|idx|public.review_finding_texts_search_idx",
+        "n|rel|public.review_finding_texts_search_idx"
+      ],
+      "reads": [
+        "n|tbl|public.review_finding_texts",
+        "n|sch|public",
+        "n|col|public.review_finding_texts.search"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "review_finding_texts"
+      ],
+      "writes": [
+        "s|fk|public.review_finding_texts.review_finding_texts_artifact_id_run_artifacts_id_fkey",
+        "n|fk|public.review_finding_texts.review_finding_texts_artifact_id_run_artifacts_id_fkey",
+        "e|fk|public.review_finding_texts.review_finding_texts_artifact_id_run_artifacts_id_fkey",
+        "n|con|public.review_finding_texts.review_finding_texts_artifact_id_run_artifacts_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.review_finding_texts",
+        "n|sch|public",
+        "n|tbl|public.run_artifacts",
+        "n|sch|public",
+        "n|col|public.review_finding_texts.artifact_id",
+        "n|col|public.run_artifacts.id",
+        "e|uniqueness|public.run_artifacts.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "review_finding_texts",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "search",
+        "type": "tsvector",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": {
+          "as": "setweight(to_tsvector('english', \"decisions\".\"title\"), 'A') || setweight(to_tsvector('english', \"decisions\".\"decision\" || ' ' || \"decisions\".\"rationale\"), 'B') || setweight(jsonb_to_tsvector('english', \"decisions\".\"alternatives_json\", '[\"string\"]'::jsonb), 'B') || setweight(jsonb_to_tsvector('english', \"decisions\".\"consequences_json\", '[\"string\"]'::jsonb), 'B')",
+          "type": "stored"
+        },
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "memories",
+        "name": "search",
+        "type": "tsvector",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": {
+          "as": "to_tsvector('english', \"memories\".\"content\")",
+          "type": "stored"
+        },
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "review_finding_texts",
+        "name": "artifact_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "review_finding_texts",
+        "name": "finding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "review_finding_texts",
+        "name": "ordinal",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "review_finding_texts",
+        "name": "detail",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "review_finding_texts",
+        "name": "search",
+        "type": "tsvector",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": {
+          "as": "to_tsvector('english', \"review_finding_texts\".\"detail\")",
+          "type": "stored"
+        },
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decisions_search_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "search",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "memories",
+        "name": "memories_search_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "search",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "review_finding_texts",
+        "name": "review_finding_texts_artifact_ordinal_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "artifact_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "ordinal",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "review_finding_texts",
+        "name": "review_finding_texts_search_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "search",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "review_finding_texts",
+        "name": "review_finding_texts_artifact_id_run_artifacts_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "artifact_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "run_artifacts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "review_finding_texts",
+        "name": "review_finding_texts_pkey",
+        "columns": [
+          "artifact_id",
+          "finding_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "review_finding_texts",
+        "name": "review_finding_texts_ordinal_check",
+        "value": "\"ordinal\" >= 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

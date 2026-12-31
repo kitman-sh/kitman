@@ -29,6 +29,10 @@ import {
   QueryEmbeddingLive,
   QueryEmbeddingWaitersLive,
   SimilarService,
+  makeDecisionSimilarHandler,
+  makeMemorySimilarHandler,
+  makeReviewFindingSimilarHandler,
+  makeRunOutputSimilarHandler,
   makeSimilarKindRegistry,
   makeSimilarService,
   makeTaskSimilarHandler,
@@ -453,7 +457,13 @@ const SimilarServiceAppLive = Layer.effect(
 
     return makeSimilarService({
       db,
-      registry: makeSimilarKindRegistry([makeTaskSimilarHandler({ db, tasks })]),
+      registry: makeSimilarKindRegistry([
+        makeTaskSimilarHandler({ db, tasks }),
+        makeMemorySimilarHandler({ db }),
+        makeDecisionSimilarHandler({ db }),
+        makeRunOutputSimilarHandler({ db }),
+        makeReviewFindingSimilarHandler({ db })
+      ]),
       embeddingStore,
       queryEmbedding,
       cursorSecret

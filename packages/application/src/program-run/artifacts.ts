@@ -4,6 +4,7 @@ import {
   liveEventFanoutChannel,
   liveEvents,
   liveEventsCommitLock,
+  reviewFindingTexts,
   runArtifacts,
   runFiles,
   runs,
@@ -13,6 +14,7 @@ import {
 import {
   enqueueEmbeddingSourceIn,
   enqueueEmbeddingSourcesIn,
+  extractReviewFindingsFromData,
   isAllowedRunOutputArtifactKind,
   lockTeamsForShareIn,
   REVIEW_FINDING_ARTIFACT_KIND,
@@ -247,6 +249,25 @@ export const artifactsStore = ({ db, redactorFor }: StoreContext): ArtifactsStor
           })
 
         if (created !== undefined) {
+          if (created.kind === REVIEW_FINDING_ARTIFACT_KIND) {
+            const findings = extractReviewFindingsFromData(created.dataJson)
+
+            if (findings.length > 0) {
+              // Always maintain review_finding_texts (even when the Team opts out of embeddings) for lexical similar().
+              yield* tx
+                .insert(reviewFindingTexts)
+                .values(
+                  findings.map((finding, ordinal) => ({
+                    artifactId: created.id,
+                    findingId: finding.id,
+                    ordinal,
+                    detail: finding.detail
+                  }))
+                )
+                .onConflictDoNothing()
+            }
+          }
+
           if (!teamOptedOut) {
             if (isAllowedRunOutputArtifactKind(created.kind)) {
               yield* enqueueEmbeddingSourceIn(tx, {

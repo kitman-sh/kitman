@@ -1,8 +1,8 @@
 import * as Schema from 'effect/Schema'
 import { Id } from './common'
 
-/** Source kinds served by `similar()`. KIT-879 serves `task`; KIT-880 extends this list. */
-export const SimilarKinds = ['task'] as const
+/** Source kinds served by `similar()`. */
+export const SimilarKinds = ['task', 'memory', 'decision', 'run_output', 'review_finding'] as const
 
 export const SimilarKind = Schema.Literals(SimilarKinds)
 

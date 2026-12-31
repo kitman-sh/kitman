@@ -2646,6 +2646,12 @@ export const decisions = pgTable(
     supersedesDecisionId: text('supersedes_decision_id'),
     approvedByActorType: text('approved_by_actor_type').notNull(),
     approvedByActorId: text('approved_by_actor_id').notNull(),
+    search: customType<{ data: string }>({ dataType: () => 'tsvector' })('search')
+      .notNull()
+      .generatedAlwaysAs(
+        (): ReturnType<typeof sql> =>
+          sql`setweight(to_tsvector('english', ${decisions.title}), 'A') || setweight(to_tsvector('english', ${decisions.decision} || ' ' || ${decisions.rationale}), 'B') || setweight(jsonb_to_tsvector('english', ${decisions.alternativesJson}, '["string"]'::jsonb), 'B') || setweight(jsonb_to_tsvector('english', ${decisions.consequencesJson}, '["string"]'::jsonb), 'B')`
+      ),
     ...timestamps
   },
   table => [
@@ -2654,6 +2660,7 @@ export const decisions = pgTable(
     index('decisions_source_proposal_id_idx').on(table.sourceProposalId),
     index('decisions_source_task_id_idx').on(table.sourceTaskId),
     index('decisions_supersedes_decision_id_idx').on(table.supersedesDecisionId),
+    index('decisions_search_idx').using('gin', table.search),
     foreignKey({
       name: 'decisions_supersedes_decision_id_fkey',
       columns: [table.supersedesDecisionId],
@@ -2677,11 +2684,15 @@ export const memories = pgTable(
     createdByActorType: text('created_by_actor_type').notNull(),
     createdByActorId: text('created_by_actor_id').notNull(),
     approvedByUserId: text('approved_by_user_id'),
+    search: customType<{ data: string }>({ dataType: () => 'tsvector' })('search')
+      .notNull()
+      .generatedAlwaysAs((): ReturnType<typeof sql> => sql`to_tsvector('english', ${memories.content})`),
     ...timestamps
   },
   table => [
     index('memories_scope_idx').on(table.scopeType, table.scopeId),
-    index('memories_workspace_status_created_id_idx').on(table.workspaceId, table.status, table.createdAt, table.id)
+    index('memories_workspace_status_created_id_idx').on(table.workspaceId, table.status, table.createdAt, table.id),
+    index('memories_search_idx').using('gin', table.search)
   ]
 )
 
