@@ -1,8 +1,8 @@
 # Does Antigravity do real work in an Environment?
 
-Not known. Antigravity's own program, `agy` `1.6.4`, starts in an Environment without a login and checks its settings, but
-it does no work until someone signs in. **The owner of the login skipped the sign-in, so none of the four pieces of work was
-tested.**
+**Decision (2026-12-31): not verified / staying on host.** Antigravity's own program, `agy` `1.6.4`, starts in an Environment
+without a login and checks its settings, but it does no work until someone signs in. **The owner skipped the
+`agy login --no-browser` sign-in test, so none of the four pieces of work was tested.**
 
 | Question                                             | Answer                                              |
 | ---------------------------------------------------- | --------------------------------------------------- |
@@ -103,12 +103,21 @@ An enterprise's Google Cloud has further hosts there.
 `agy` is not signed in, that it refuses broken JSON and an unknown value given with `--settings`, and that with a valid file
 it goes on to ask for the sign-in. It reads and needs no login.
 
+## Decision
+
+**Verdict:** not verified / staying on host (2026-12-31).
+
+Signed-in `agy` behavior, keyring-less login storage in Kitman's image (no D-Bus keyring), and multi-VM login sharing were
+not verified because the owner skipped the `agy login --no-browser` sign-in test. Under KIT-1409's fallback clause,
+Antigravity remains on `host` (unchanged) with no runtime code changes. This closes KIT-1409 and unblocks `KIT-1410`,
+`KIT-1421`, `KIT-1429`, and `KIT-1431`.
+
 ## Not tested
 
 - All that needs a sign-in: the six questions above, the hosts of a signed-in `agy`, and the hook that denies web search.
 - arm64.
 
-To answer them, the owner signs in inside a new Environment with `agy login --no-browser`.
+To revisit this decision, sign in inside a new Environment with `agy login --no-browser`.
 
 ## Sources
 
