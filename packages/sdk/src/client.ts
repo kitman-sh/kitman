@@ -252,6 +252,8 @@ import type {
   QuestionReplyCreate,
   ReadQuestion,
   QuestionAnswerCreate,
+  UserPreferences,
+  UserPreferencesUpdate,
   Memory,
   MemoryEdit,
   MemoryPropose,
@@ -660,6 +662,14 @@ export class KitmanClient {
 
   whoami(options: WorkspaceContextOptions = {}): Promise<Whoami> {
     return this.run(this.effectClient.whoami(options))
+  }
+
+  getMyPreferences(): Promise<UserPreferences> {
+    return this.run(this.effectClient.getMyPreferences())
+  }
+
+  updateMyPreferences(input: UserPreferencesUpdate): Promise<UserPreferences> {
+    return this.run(this.effectClient.updateMyPreferences(input))
   }
 
   listWorkspaces(): Promise<WorkspaceList> {
@@ -2323,6 +2333,10 @@ export class KitmanClient {
 
   rateQuestion(questionId: string, input: QuestionRating): Promise<Question> {
     return this.run(this.effectClient.rateQuestion(questionId, input))
+  }
+
+  undoAnswer(questionId: string): Promise<Question> {
+    return this.run(this.effectClient.undoAnswer(questionId))
   }
 
   listRunActions(runId: string): Promise<RunActionList> {

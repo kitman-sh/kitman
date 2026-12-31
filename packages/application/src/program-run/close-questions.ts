@@ -56,6 +56,8 @@ export const closeQuestionsIn = (
       .set({
         status: 'no_longer_needed',
         closedBecause,
+        pendingAnswerJson: null,
+        pendingAnswerSettlesAt: null,
         ...endedPmTurnIfOpen(now),
         askerWriting: false,
         replyTurnLeaseId: null,

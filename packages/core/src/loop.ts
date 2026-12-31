@@ -1365,6 +1365,17 @@ export const QuestionAnswer = Schema.Struct({
   idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
 
+/** An Inbox answer held during the person's undo window before it settles. */
+export const PendingQuestionAnswer = Schema.Struct({
+  value: LoopSafeText,
+  answeredByUserId: Id,
+  answeredAt: Timestamp,
+  settlesAt: Timestamp,
+  idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
+})
+
+export type PendingQuestionAnswer = (typeof PendingQuestionAnswer)['Type']
+
 export const QuestionSplitEntry = Schema.Struct({
   title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   promise: QuestionText,
@@ -1516,6 +1527,8 @@ export const Question = Schema.Struct({
   feedbackConfirm: Schema.optionalKey(Schema.Struct({ draftId: Id, payload: Schema.Json })),
   status: QuestionStatus,
   closedBecause: Schema.optionalKey(QuestionClosedReason),
+  /** Shown only to the person whose undoable answer is held during their undo window. */
+  pendingAnswer: Schema.optionalKey(PendingQuestionAnswer),
   answer: Schema.optionalKey(QuestionAnswer),
   resolutionOutcome: Schema.optionalKey(LoopSafeText),
   createdAt: Timestamp,
@@ -1566,7 +1579,9 @@ export type StepOutputSubmissionResult = (typeof StepOutputSubmissionResult)['Ty
 
 export const QuestionAnswerCreate = Schema.Struct({
   value: LoopSafeText,
-  idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
+  idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  /** Hold the answer for the person's undo window before settling it; only used from the Inbox. */
+  undoable: Schema.optionalKey(Schema.Boolean)
 })
 
 export const QuestionList = Schema.Struct({ items: Schema.Array(ReadQuestion) })

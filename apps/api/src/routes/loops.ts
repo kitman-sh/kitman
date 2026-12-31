@@ -1312,7 +1312,8 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
                 answeredByUserId,
                 ...(actor.actorType === 'human' ? undefined : { byAgent: true as const }),
                 value: body.value,
-                idempotencyKey: body.idempotencyKey
+                idempotencyKey: body.idempotencyKey,
+                ...(body.undoable === true ? { undoable: true as const } : undefined)
               })) as never
             })
           )
@@ -1384,6 +1385,32 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
       params: standard(Schema.Struct({ runId: Schema.String, questionId: Schema.String })),
       body: standard(QuestionReplyCreate),
       response: { 200: standardResponse(QuestionMessage) }
+    }
+  )
+  .post(
+    '/questions/:questionId/undo',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const userId = yield* requesterOf(actor, 'Autonomous agents cannot undo answers')
+          const question = yield* (yield* RunService).getQuestion(params.questionId)
+
+          return yield* authorizedRun(actor, question.runId, () =>
+            // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+            Effect.map(
+              Effect.flatMap(ProgramRunStore, store => store.undoAnswer({ questionId: question.id, userId })),
+              undone => undone as never
+            )
+          )
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ questionId: Schema.String })),
+      response: { 200: standardResponse(Question) }
     }
   )
   .post(

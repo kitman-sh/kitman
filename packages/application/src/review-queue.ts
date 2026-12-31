@@ -315,7 +315,9 @@ export const readReviewQueue = (
 
     const asked = yield* readQuestions(
       db,
-      open.map(({ question, runTaskId }) => questionFromRow({ ...question, taskId: question.taskId ?? runTaskId })),
+      open.map(({ question, runTaskId }) =>
+        questionFromRow({ ...question, taskId: question.taskId ?? runTaskId }, input.userId)
+      ),
       reader
     )
 

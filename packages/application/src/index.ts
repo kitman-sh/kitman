@@ -175,6 +175,8 @@ export { kitOwners } from './kit-owners'
 
 export * from './workspace-preferences'
 
+export * from './user-preferences'
+
 export * from './notifications'
 
 export * as ChangeRequestTasks from './change-request-tasks'

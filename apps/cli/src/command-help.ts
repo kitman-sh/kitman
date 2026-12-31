@@ -57,6 +57,7 @@ export const Usage = [
   '  kitman inbox read|unread|done|undone|unsnooze <task:id|run:id|proposal:id|mission_update:id>...',
   '  kitman inbox snooze <task:id|run:id|proposal:id|mission_update:id>... --until <time>',
   '  kitman inbox unsubscribe <task>...',
+  '  kitman preferences [get] | set --undo-window <0..300>',
   '  kitman cr show <id|url> [--json]   (its branches, head and, once merged, the revision it merged as)',
   '  kitman cr approve <id|url> [--summary <text>]   (approves the head Kitman last saw; only a person, not an agent or a tool acting for one)',
   '  kitman cr request-changes <id|url> --summary <text>',

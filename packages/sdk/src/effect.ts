@@ -149,6 +149,8 @@ import type {
   RunnerRemoveResult,
   RunnerUpdateRequested,
   Me,
+  UserPreferences,
+  UserPreferencesUpdate,
   ContextPackGenerate,
   ContextPackLatestQuery,
   ContextPackRetrievalRef,
@@ -1070,6 +1072,18 @@ export class KitmanEffectClient {
 
   whoami(options: WorkspaceContextOptions = {}): Effect.Effect<Whoami, KitmanClientError> {
     return this.request('whoami', `/me${workspaceQuery(options)}`, { headers: this.headers() })
+  }
+
+  getMyPreferences(): Effect.Effect<UserPreferences, KitmanClientError> {
+    return this.request('getMyPreferences', '/me/preferences', { headers: this.headers() })
+  }
+
+  updateMyPreferences(input: UserPreferencesUpdate): Effect.Effect<UserPreferences, KitmanClientError> {
+    return this.request('updateMyPreferences', '/me/preferences', {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
   }
 
   listWorkspaces(): Effect.Effect<WorkspaceList, KitmanClientError> {
@@ -4405,6 +4419,13 @@ export class KitmanEffectClient {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
+    })
+  }
+
+  undoAnswer(questionId: string): Effect.Effect<Question, KitmanClientError> {
+    return this.request('undoAnswer', `/questions/${segment(questionId)}/undo`, {
+      method: 'POST',
+      headers: this.headers()
     })
   }
 

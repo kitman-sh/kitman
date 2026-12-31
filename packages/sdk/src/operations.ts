@@ -281,6 +281,23 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'List the supported and explicitly unsupported canonical lifecycle capabilities.'
   },
   { name: 'whoami', parameters: [['options', false]], namespacePath: ['auth', 'whoami'], tags: ['auth'] },
+  {
+    name: 'getMyPreferences',
+    parameters: [],
+    namespacePath: ['me', 'getPreferences'],
+    tags: ['me'],
+    readOnly: true,
+    summary:
+      'Read your personal preferences, including `undoWindow` (seconds to hold an undoable Inbox answer; 0 settles at once; default 5).'
+  },
+  {
+    name: 'updateMyPreferences',
+    parameters: ['input'],
+    namespacePath: ['me', 'updatePreferences'],
+    tags: ['me'],
+    idempotent: true,
+    summary: 'Update your personal preferences, such as `undoWindow` (seconds from 0 to 300; 0 settles at once).'
+  },
   { name: 'listWorkspaces', namespacePath: ['workspaces', 'list'], tags: ['workspaces'] },
   { name: 'createWorkspace', parameters: ['input'], namespacePath: ['workspaces', 'create'], tags: ['workspaces'] },
   {
@@ -2653,6 +2670,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runs'],
     summary:
       'Rate an answered PM interruption, a Question a PM asked or handed on, as yours to decide (`mine: true`) or not; only the person it was addressed to, or who answered one a PM’s agent asked from its Step, may, and may change it.'
+  },
+  {
+    name: 'undoAnswer',
+    parameters: ['questionId'],
+    namespacePath: ['questions', 'undoAnswer'],
+    tags: ['runs'],
+    summary:
+      'Undo your pending undoable Inbox answer before its `settlesAt`. Refused with `AnswerSettled` after `settlesAt` or once settled.'
   },
   {
     name: 'listRunActions',
