@@ -173,6 +173,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/workspaces/{}/run-files/search": {"operation":"runs.searchFiles","readOnly":true},
   "GET /v1/workspaces/{}/runners": {"operation":"runners.list","readOnly":true},
   "GET /v1/workspaces/{}/runners/activity": {"operation":"runners.activity","readOnly":true},
+  "GET /v1/workspaces/{}/runners/models": {"operation":"runners.models","readOnly":true},
   "GET /v1/workspaces/{}/runs": {"operation":"runs.list","readOnly":true},
   "GET /v1/workspaces/{}/saved-views": {"operation":"savedViews.list","readOnly":true},
   "GET /v1/workspaces/{}/saved-views/{}": {"operation":"savedViews.get","readOnly":true},

@@ -35,6 +35,8 @@ import type {
   RunClosureKind,
   Runner,
   RunnerEmbedderReport,
+  RunnerHarnessModelReport,
+  RunnerModelsList,
   RunnerReplicaEmbedders,
   WorkspaceEmbedder,
   RunnerRole,
@@ -3459,6 +3461,35 @@ function runnerCommand(args: readonly string[]) {
       return yield* printRows(rows, false)
     }
 
+    if (command.action === 'models') {
+      const teamId =
+        command.flags.team === undefined ? undefined : (yield* teamNamed(client, workspaceId, command.flags.team)).id
+
+      const response = yield* client.listRunnerModels(workspaceId, teamId === undefined ? {} : { teamId })
+      const harnessFilter = command.flags.harness
+
+      const filtered: RunnerModelsList = {
+        ...response,
+        harnesses:
+          harnessFilter === undefined
+            ? response.harnesses
+            : response.harnesses.filter(entry => entry.harness === harnessFilter)
+      }
+
+      if (command.flags.json) return yield* printJson(filtered)
+
+      const rows = runnerModelRows(filtered)
+
+      if (rows.length === 0)
+        return yield* Console.log(
+          harnessFilter === undefined
+            ? 'No models reported by online Runners.'
+            : `No models reported for Harness "${harnessFilter}" by online Runners.`
+        )
+
+      return yield* printRows(rows, false)
+    }
+
     if (command.action === 'holds') {
       const clear = command.args[0] === 'clear'
       const runnerRef = command.flags.runnerId ?? command.args[clear ? 1 : 0]
@@ -4030,6 +4061,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       herdrCoreAgentBackendLayer,
       detectEmbedders,
       detectHarnesses,
+      createHarnessModelsCache,
+      probeHarnessModels,
       dockerCheckDaemon,
       dockerCheckPostgres,
       liveReplicaIds,
@@ -4878,6 +4911,8 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     let embedders: readonly RunnerEmbedderReport[] | undefined
 
+    let harnessModels: readonly RunnerHarnessModelReport[] | undefined
+
     const readEmbedders = detectEmbedders().pipe(
       Effect.tap(({ errors }) =>
         Effect.forEach(errors, message => Effect.logWarning('runner_embedder_config_rejected', message), {
@@ -4971,6 +5006,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           ? { environmentMemoryMib: mostEnvironmentMemoryMib(hostResources().totalMemoryBytes) }
           : undefined),
         ...(embedders === undefined ? undefined : { embedders }),
+        ...(harnessModels === undefined ? undefined : { harnessModels }),
         resourceLimits: { ...advertised.resourceLimits, ...reportedCapacity(poolsOf(live.settings)) }
       }
     }
@@ -5246,7 +5282,26 @@ function startCanonicalHerdrRunnerCommand(input: {
       const agentBackend = yield* AgentBackend
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
+      const harnessModelsCache = createHarnessModelsCache({
+        harnesses: () => harnessesNow().harnesses,
+        probe: harnesses =>
+          probeHarnessModels(harnesses, {
+            ...(live.sandbox === 'srt' && live.inSrt !== undefined ? { binaries: live.inSrt.binaries } : undefined)
+          }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+        onUpdate: reports => void (harnessModels = reports)
+      })
+
+      const refreshHarnessModelsNow = deploysOnly
+        ? Effect.void
+        : harnessModelsCache.refreshNow.pipe(Effect.orElseSucceed(() => undefined))
+
+      const readHarnessModels = deploysOnly
+        ? Effect.void
+        : harnessModelsCache.refreshIfStale.pipe(Effect.orElseSucceed(() => undefined))
+
       yield* applyPriority
+
+      yield* refreshHarnessModelsNow
 
       yield* startupStep(
         'heartbeat',
@@ -6472,7 +6527,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         refreshImageBuildHeld,
                         readWaysInVm,
                         readHarnessKeys,
-                        readEmbedders
+                        readEmbedders,
+                        readHarnessModels
                       ]),
                       ([unreaped, disk, stalled, , , , short]) =>
                         heartbeatReporting(
@@ -11014,6 +11070,29 @@ function servicesUpdateRow(update: Runner['servicesUpdate']) {
         claimsChecksUntil: update.claimsUntil,
         servicesUpdateWaitingOn: waitedRunsText(update)
       }
+}
+
+function runnerModelRows(list: RunnerModelsList) {
+  return list.harnesses.flatMap(entry => [
+    ...entry.models.map(model => ({
+      harness: entry.harness,
+      model: model.id,
+      label: model.label ?? '',
+      contextWindow: model.contextWindow === undefined ? '' : String(model.contextWindow),
+      status: 'available',
+      runners: model.runners.map(runner => runner.name).join(', '),
+      why: ''
+    })),
+    ...entry.unknownOn.map(unknown => ({
+      harness: entry.harness,
+      model: 'unknown',
+      label: '',
+      contextWindow: '',
+      status: 'unknown',
+      runners: unknown.name,
+      why: unknown.why ?? ''
+    }))
+  ])
 }
 
 function embedderReplicaRows(replica: RunnerReplicaEmbedders) {

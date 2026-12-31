@@ -505,6 +505,84 @@ export const RunnerEmbedderStatusList = Schema.Struct({
 
 export type RunnerEmbedderStatusList = (typeof RunnerEmbedderStatusList)['Type']
 
+/** Maximum number of models a Runner reports for one Harness. */
+export const MaxHarnessModels = 500
+
+export const RunnerHarnessModelReasons = ['no_list_command', 'failed', 'timed_out', 'unparsable'] as const
+
+export const RunnerHarnessModelReason = Schema.Literals(RunnerHarnessModelReasons)
+
+export type RunnerHarnessModelReason = (typeof RunnerHarnessModelReason)['Type']
+
+export const RunnerHarnessModelEntry = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  label: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  contextWindow: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
+})
+
+export type RunnerHarnessModelEntry = (typeof RunnerHarnessModelEntry)['Type']
+
+/** The models one Harness lists on a Runner, or `'unknown'` with why. */
+export const RunnerHarnessModelReport = Schema.Struct({
+  harness: RuntimeImplementationId,
+  listedAt: Timestamp,
+  models: Schema.Union([
+    Schema.Literal('unknown'),
+    Schema.Array(RunnerHarnessModelEntry).check(Schema.isMaxLength(MaxHarnessModels))
+  ]),
+  why: Schema.optionalKey(RunnerHarnessModelReason)
+})
+
+export type RunnerHarnessModelReport = (typeof RunnerHarnessModelReport)['Type']
+
+export const RunnerModelsQuery = Schema.Struct({
+  teamId: Schema.optionalKey(Id)
+})
+
+export type RunnerModelsQuery = (typeof RunnerModelsQuery)['Type']
+
+export const RunnerModelsOfferer = Schema.Struct({
+  runnerId: Id,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160))
+})
+
+export type RunnerModelsOfferer = (typeof RunnerModelsOfferer)['Type']
+
+export const RunnerModelOffering = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  label: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  contextWindow: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  runners: Schema.Array(RunnerModelsOfferer)
+})
+
+export type RunnerModelOffering = (typeof RunnerModelOffering)['Type']
+
+export const RunnerHarnessUnknownModels = Schema.Struct({
+  runnerId: Id,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  listedAt: Schema.optionalKey(Timestamp),
+  why: Schema.optionalKey(RunnerHarnessModelReason)
+})
+
+export type RunnerHarnessUnknownModels = (typeof RunnerHarnessUnknownModels)['Type']
+
+export const RunnerHarnessModelsSummary = Schema.Struct({
+  harness: RuntimeImplementationId,
+  models: Schema.Array(RunnerModelOffering),
+  unknownOn: Schema.Array(RunnerHarnessUnknownModels)
+})
+
+export type RunnerHarnessModelsSummary = (typeof RunnerHarnessModelsSummary)['Type']
+
+/** The union of models offered by online Runners eligible for the Owner, plus Harnesses whose list is unknown. */
+export const RunnerModelsList = Schema.Struct({
+  workspaceId: Id,
+  teamId: Schema.optionalKey(Id),
+  harnesses: Schema.Array(RunnerHarnessModelsSummary)
+})
+
+export type RunnerModelsList = (typeof RunnerModelsList)['Type']
+
 /** Where a Runner runs one Run's agents and checks when a person chose it, whatever its settings say. */
 export const RunnerRunSandboxes = Schema.Struct({
   /** The Harnesses it starts agents on in each; none where left out. */
@@ -631,7 +709,9 @@ export const RunnerCapabilities = Schema.Struct({
   /** Where it runs a Run's work when a person chose it; a Runner without it is offered no agents or checks of such a Run. */
   runSandboxes: Schema.optionalKey(RunnerRunSandboxes),
   /** Embedders configured on this Runner and probed on start and heartbeat; absent on older Runners. */
-  embedders: Schema.optionalKey(Schema.Array(RunnerEmbedderReport).check(Schema.isMaxLength(50)))
+  embedders: Schema.optionalKey(Schema.Array(RunnerEmbedderReport).check(Schema.isMaxLength(50))),
+  /** Models each Harness lists on this Runner, probed on start and capability heartbeats; absent on older Runners. */
+  harnessModels: Schema.optionalKey(Schema.Array(RunnerHarnessModelReport).check(Schema.isMaxLength(20)))
 })
 
 const mibBytes = 1024 ** 2

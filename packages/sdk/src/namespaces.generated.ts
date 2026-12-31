@@ -348,6 +348,7 @@ export interface KitmanSdkNamespaces {
   readonly runners: {
     readonly list: ClientMethod<'listRunners'>
     readonly activity: ClientMethod<'listRunnerActivity'>
+    readonly models: ClientMethod<'listRunnerModels'>
     readonly listForeground: ClientMethod<'listForegroundRunners'>
     readonly rescope: ClientMethod<'rescopeRunner'>
     readonly update: ClientMethod<'updateRunner'>

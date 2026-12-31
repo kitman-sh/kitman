@@ -3985,6 +3985,99 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner models supports --team, --harness, and --json', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const seen: string[] = []
+
+        const fetch = fakeFetch(input => {
+          const url = new URL(input.toString())
+
+          seen.push(`${url.pathname}${url.search}`)
+
+          if (url.pathname === '/v1/workspaces/ws-2/teams')
+            return Response.json({ items: [{ id: 'team-1', name: 'Core Team', key: 'CORE', visibility: 'open' }] })
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners/models')
+            return Response.json({
+              workspaceId: 'ws-2',
+              ...(url.searchParams.get('teamId') === null ? undefined : { teamId: url.searchParams.get('teamId') }),
+              harnesses: [
+                {
+                  harness: 'antigravity',
+                  models: [
+                    {
+                      id: 'gemini-4-neon-medium',
+                      label: 'Gemini 4 Neon',
+                      runners: [{ runnerId: 'r-1', name: 'mac-mini' }]
+                    }
+                  ],
+                  unknownOn: []
+                },
+                {
+                  harness: 'codex',
+                  models: [],
+                  unknownOn: [
+                    {
+                      runnerId: 'r-1',
+                      name: 'mac-mini',
+                      listedAt: '2026-12-31T12:00:00.000Z',
+                      why: 'no_list_command'
+                    }
+                  ]
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          [
+            'runner',
+            'models',
+            '--team',
+            'CORE',
+            '--harness',
+            'antigravity',
+            '--json',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+
+        const jsonOut = (yield* loggedLines).join('\n')
+
+        const parsed = yield* Effect.orDie(
+          Schema.decodeEffect(
+            Schema.fromJsonString(
+              Schema.Struct({
+                teamId: Schema.optionalKey(Schema.String),
+                harnesses: Schema.Array(Schema.Struct({ harness: Schema.String }))
+              })
+            )
+          )(jsonOut)
+        )
+
+        expect(seen).toContain('/v1/workspaces/ws-2/runners/models?teamId=team-1')
+        expect(parsed.teamId).toBe('team-1')
+        expect(parsed.harnesses.map(h => h.harness)).toEqual(['antigravity'])
+
+        yield* run(['runner', 'models', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('gemini-4-neon-medium')
+        expect(textOut).toContain('mac-mini')
+        expect(textOut).toContain('no_list_command')
+      })
+    )
+  )
+
   it.live('embedder show and set read, select an online or offline space, and clear to none', () =>
     cliTest(() =>
       Effect.gen(function* () {
