@@ -1,115 +1,67 @@
-//! The app's state and actions, apart from any window: refresh the Inbox, badge and alert, open an item,
+//! The app's state and actions, apart from any window: refresh Needs you, badge and alert, open a decision,
 //! answer a Question.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use crate::api::{AnswerAttempt, ApiError, InboxItem, KitmanApi, Question, Subject};
-use crate::inbox::{self, Alert, Alerter, Target};
+use crate::api::{AnswerAttempt, ApiError, DecisionInboxRow, KitmanApi, Question, Subject};
+use crate::inbox::{Alert, Alerter};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Change {
-    Read,
-    Done,
-}
-
-/// A read or done the server may not show yet, for the item as it was at `latest_at`.
-struct Local {
-    change: Change,
-    latest_at: String,
-}
-
-/// The Inbox as the app shows it: the server's items, with what was read or finished here laid over them.
+/// The Needs you queue as the app shows it: the server's rows and exact count, minus decisions answered here that
+/// a poll started before the answer may still list.
 #[derive(Default)]
 pub struct InboxModel {
-    items: Vec<InboxItem>,
-    local: HashMap<Subject, Local>,
+    items: Vec<DecisionInboxRow>,
+    count: usize,
+    answered: HashSet<Subject>,
     alerter: Alerter,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Refreshed {
     pub badge: usize,
     pub alerts: Vec<Alert>,
 }
 
-#[derive(Debug, PartialEq)]
-pub struct Opened {
-    pub target: Target,
-    /// The item was unread, so the server has to be told it is read now.
-    pub mark_read: bool,
-}
-
 impl InboxModel {
-    /// The items that need the person, newest first.
-    pub fn inbox(&self) -> Vec<&InboxItem> {
-        inbox::needing_person(&self.items)
+    /// The decisions that need the person, in the order the API ranks them (held Tasks, then age).
+    pub fn needs_you(&self) -> &[DecisionInboxRow] {
+        &self.items
     }
 
-    pub fn item(&self, subject: &Subject) -> Option<&InboxItem> {
-        self.items.iter().find(|item| &item.subject == subject)
+    pub fn item(&self, subject: &Subject) -> Option<&DecisionInboxRow> {
+        self.items.iter().find(|item| item.subject() == *subject)
     }
 
     pub fn badge(&self) -> usize {
-        inbox::badge_count(&self.items)
+        self.count
     }
 
-    /// Takes an Inbox read elsewhere, such as on a polling thread, and alerts on the push `events` the person chose.
-    /// A read or done made here outlasts a read that started before it, until the server agrees or the item has news.
-    pub fn replace(&mut self, mut items: Vec<InboxItem>, events: &HashSet<String>) -> Refreshed {
-        self.local.retain(|subject, local| {
-            let Some(item) = items.iter().find(|item| &item.subject == subject) else {
-                return false;
-            };
-            item.latest_at == local.latest_at && (local.change == Change::Done || item.unread > 0)
-        });
-        items.retain(|item| {
-            self.local
-                .get(&item.subject)
-                .is_none_or(|local| local.change != Change::Done)
-        });
-        for item in &mut items {
-            if self.local.contains_key(&item.subject) {
-                item.unread = 0;
-            }
-        }
+    /// Takes a Needs you list and exact count read elsewhere, such as on a polling thread, and alerts on each
+    /// decision that newly appears in Needs you.
+    pub fn replace(&mut self, mut items: Vec<DecisionInboxRow>, server_count: usize) -> Refreshed {
+        let still_listed: HashSet<Subject> = items.iter().map(DecisionInboxRow::subject).collect();
+        self.answered.retain(|subject| still_listed.contains(subject));
+        let stale_answered = items
+            .iter()
+            .filter(|item| self.answered.contains(&item.subject()))
+            .count();
+        items.retain(|item| !self.answered.contains(&item.subject()));
+        self.count = server_count.saturating_sub(stale_answered);
         self.items = items;
         Refreshed {
-            badge: self.badge(),
-            alerts: self.alerter.poll(&self.items, events),
+            badge: self.count,
+            alerts: self.alerter.poll(&self.items),
         }
     }
 
-    fn remember(&mut self, subject: &Subject, change: Change) {
-        if let Some(item) = self.item(subject) {
-            let latest_at = item.latest_at.clone();
-            self.local.insert(subject.clone(), Local { change, latest_at });
-        }
-    }
-
-    /// Opening an item reads it here at once, which takes it off the badge. The caller tells the server when
-    /// `mark_read` says so, and calls `forget` if that fails.
-    pub fn open(&mut self, subject: &Subject) -> Option<Opened> {
-        let item = self.items.iter_mut().find(|item| &item.subject == subject)?;
-        let opened = Opened {
-            target: inbox::target_of(item),
-            mark_read: item.unread > 0,
-        };
-        item.unread = 0;
-        if opened.mark_read {
-            self.remember(subject, Change::Read);
-        }
-        Some(opened)
-    }
-
-    /// Drops what was done here to the item, so the next refresh shows it as the server has it.
-    pub fn forget(&mut self, subject: &Subject) {
-        self.local.remove(subject);
-    }
-
-    /// The server has finished the item: it leaves the Inbox and the badge.
+    /// A decision was answered here: drop it from the list and the badge right away.
     pub fn finished(&mut self, subject: &Subject) {
-        self.remember(subject, Change::Done);
-        self.items.retain(|item| &item.subject != subject);
+        let before = self.items.len();
+        self.items.retain(|item| item.subject() != *subject);
+        if self.items.len() < before {
+            self.answered.insert(subject.clone());
+            self.count = self.count.saturating_sub(before - self.items.len());
+        }
     }
 }
 
@@ -122,16 +74,14 @@ pub struct Answered {
 }
 
 impl Answered {
-    /// With no open Question left, the Run's Inbox item was finished.
+    /// Whether the answered Question is no longer open.
+    pub fn settled_question(&self) -> bool {
+        !self.open.iter().any(|open| open.id == self.question.id)
+    }
+
+    /// With no open Question left, nothing else in this Run waits on the person.
     pub fn finished_run(&self) -> bool {
         self.open.is_empty()
-    }
-}
-
-pub fn run_subject(run_id: &str) -> Subject {
-    Subject {
-        kind: "run".into(),
-        id: run_id.into(),
     }
 }
 
@@ -143,7 +93,7 @@ pub fn open_questions(api: &impl KitmanApi, run_id: &str) -> Result<Vec<Question
         .collect())
 }
 
-/// Answers the Question; when its Run has no open Question left, the Run's Inbox item is finished on the server.
+/// Answers the Question and returns the remaining open Questions of its Run.
 pub fn answer_question(
     api: &impl KitmanApi,
     question: &Question,
@@ -152,9 +102,6 @@ pub fn answer_question(
 ) -> Result<Answered, ApiError> {
     let answered = api.answer(question, value, attempt)?;
     let open = open_questions(api, &question.run_id)?;
-    if open.is_empty() {
-        api.mark_done(&[run_subject(&question.run_id)])?;
-    }
     Ok(Answered {
         question: answered,
         open,
@@ -166,50 +113,23 @@ pub(crate) mod fake {
     use std::cell::RefCell;
 
     use crate::api::{
-        AnswerAttempt, ApiError, InboxCounts, InboxItem, KitmanApi, PushDevice, Question, RunDisplay, RunHeader,
-        RunOverview, Subject,
+        AnswerAttempt, ApiError, DecisionInboxRow, KitmanApi, Question, RunDisplay, RunHeader, RunOverview,
     };
 
     #[derive(Default)]
     pub struct FakeApi {
-        pub items: RefCell<Vec<InboxItem>>,
+        pub items: RefCell<Vec<DecisionInboxRow>>,
+        pub count_override: RefCell<Option<u32>>,
         pub questions: RefCell<Vec<Question>>,
         pub calls: RefCell<Vec<String>>,
     }
 
-    impl FakeApi {
-        fn counts(&self) -> InboxCounts {
-            let items = self.items.borrow();
-            InboxCounts {
-                items: items.len() as u32,
-                unread: items.iter().filter(|i| i.unread > 0).count() as u32,
-            }
-        }
-    }
-
     impl KitmanApi for FakeApi {
-        fn inbox(&self) -> Result<Vec<InboxItem>, ApiError> {
+        fn needs_you(&self) -> Result<Vec<DecisionInboxRow>, ApiError> {
             Ok(self.items.borrow().clone())
         }
-        fn push_devices(&self) -> Result<Vec<PushDevice>, ApiError> {
-            Ok(Vec::new())
-        }
-        fn mark_read(&self, subjects: &[Subject]) -> Result<InboxCounts, ApiError> {
-            self.calls.borrow_mut().push(format!("read {}", subjects[0].id));
-            for item in self
-                .items
-                .borrow_mut()
-                .iter_mut()
-                .filter(|i| subjects.contains(&i.subject))
-            {
-                item.unread = 0;
-            }
-            Ok(self.counts())
-        }
-        fn mark_done(&self, subjects: &[Subject]) -> Result<InboxCounts, ApiError> {
-            self.calls.borrow_mut().push(format!("done {}", subjects[0].id));
-            self.items.borrow_mut().retain(|i| !subjects.contains(&i.subject));
-            Ok(self.counts())
+        fn needs_you_count(&self) -> Result<u32, ApiError> {
+            Ok(self.count_override.borrow().unwrap_or(self.items.borrow().len() as u32))
         }
         fn run_questions(&self, run_id: &str) -> Result<Vec<Question>, ApiError> {
             Ok(self
@@ -261,24 +181,15 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::*;
     use super::*;
-    use crate::inbox::chosen_push_events;
     use crate::inbox::fixtures::*;
-
-    fn run(id: &str) -> Subject {
-        Subject {
-            kind: "run".into(),
-            id: id.into(),
-        }
-    }
 
     /// A poll, as the app's polling thread makes it.
     fn refresh(model: &mut InboxModel, api: &FakeApi) -> Refreshed {
-        let events = chosen_push_events(&api.push_devices().unwrap());
-        model.replace(api.inbox().unwrap(), &events)
+        model.replace(api.needs_you().unwrap(), api.needs_you_count().unwrap() as usize)
     }
 
     #[test]
-    fn a_new_question_alerts_once_and_raises_the_badge() {
+    fn a_new_decision_alerts_once_and_raises_the_badge() {
         let (mut model, api) = (InboxModel::default(), FakeApi::default());
         assert_eq!(
             refresh(&mut model, &api),
@@ -288,80 +199,41 @@ mod tests {
             }
         );
 
-        api.items.borrow_mut().push(question_item("run_1", &["n1"]));
+        api.items.borrow_mut().push(question_row("q_1", "run_1", 2));
         let refreshed = refresh(&mut model, &api);
         assert_eq!(refreshed.badge, 1);
         assert_eq!(refreshed.alerts.len(), 1);
-        assert_eq!(refreshed.alerts[0].subject, run("run_1"));
+        assert_eq!(refreshed.alerts[0].subject, Subject::question("q_1"));
 
         assert!(refresh(&mut model, &api).alerts.is_empty());
     }
 
     #[test]
-    fn opening_the_item_reads_it_and_clears_the_badge() {
+    fn badge_uses_the_server_count() {
         let (mut model, api) = (InboxModel::default(), FakeApi::default());
-        api.items.borrow_mut().push(question_item("run_1", &["n1"]));
+        api.items.borrow_mut().push(question_row("q_1", "run_1", 2));
+        *api.count_override.borrow_mut() = Some(4);
+        assert_eq!(refresh(&mut model, &api).badge, 4);
+    }
+
+    #[test]
+    fn an_answered_decision_stays_gone_while_a_stale_poll_lands() {
+        let (mut model, api) = (InboxModel::default(), FakeApi::default());
+        let row = question_row("q_1", "run_1", 2);
+        api.items.borrow_mut().push(row.clone());
         refresh(&mut model, &api);
 
-        assert_eq!(
-            model.open(&run("run_1")),
-            Some(Opened {
-                target: Target::Questions { run_id: "run_1".into() },
-                mark_read: true
-            })
-        );
+        model.finished(&Subject::question("q_1"));
         assert_eq!(model.badge(), 0);
-        assert_eq!(
-            refresh(&mut model, &api).badge,
-            0,
-            "a poll that started before the read reached the server"
-        );
+        assert_eq!(model.replace(vec![row], 1).badge, 0);
+        assert!(model.needs_you().is_empty());
 
-        api.mark_read(&[run("run_1")]).unwrap();
-        assert_eq!(refresh(&mut model, &api).badge, 0, "the read stuck on the server");
-        assert_eq!(model.open(&run("run_1")).map(|opened| opened.mark_read), Some(false));
+        assert_eq!(model.replace(vec![], 0).badge, 0);
     }
 
     #[test]
-    fn news_after_a_read_raises_the_badge_again() {
-        let (mut model, api) = (InboxModel::default(), FakeApi::default());
-        api.items.borrow_mut().push(question_item("run_1", &["n1"]));
-        refresh(&mut model, &api);
-        model.open(&run("run_1"));
-
-        let mut news = question_item("run_1", &["n2", "n1"]);
-        news.latest_at = "2026-11-08T11:00:00.000Z".into();
-        *api.items.borrow_mut() = vec![news];
-        assert_eq!(refresh(&mut model, &api).badge, 1);
-    }
-
-    #[test]
-    fn a_read_the_server_refused_is_forgotten() {
-        let (mut model, api) = (InboxModel::default(), FakeApi::default());
-        api.items.borrow_mut().push(question_item("run_1", &["n1"]));
-        refresh(&mut model, &api);
-        model.open(&run("run_1"));
-
-        model.forget(&run("run_1"));
-        assert_eq!(refresh(&mut model, &api).badge, 1);
-    }
-
-    #[test]
-    fn a_finished_item_stays_gone_while_a_stale_poll_lands() {
-        let (mut model, api) = (InboxModel::default(), FakeApi::default());
-        let item = question_item("run_1", &["n1"]);
-        api.items.borrow_mut().push(item.clone());
-        refresh(&mut model, &api);
-
-        model.finished(&run("run_1"));
-        assert_eq!(model.replace(vec![item], &HashSet::new()).badge, 0);
-        assert!(model.inbox().is_empty());
-    }
-
-    #[test]
-    fn answering_the_last_question_finishes_the_item_on_the_server() {
+    fn answering_the_last_question_returns_no_open_questions() {
         let api = FakeApi::default();
-        api.items.borrow_mut().push(question_item("run_1", &["n1"]));
         api.questions.borrow_mut().push(question("q1", "run_1"));
         api.questions.borrow_mut().push(question("q2", "run_1"));
 
@@ -370,14 +242,11 @@ mod tests {
         let first = answer_question(&api, &open[0], "Okta", &AnswerAttempt::new()).unwrap();
         assert_eq!(first.question.status, "answered");
         assert_eq!(first.open, vec![open[1].clone()]);
+        assert!(first.settled_question());
         assert!(!first.finished_run());
 
         let last = answer_question(&api, &open[1], "Okta", &AnswerAttempt::new()).unwrap();
         assert!(last.finished_run());
-        assert!(api.inbox().unwrap().is_empty());
-        assert_eq!(
-            *api.calls.borrow(),
-            vec!["answer q1 Okta", "answer q2 Okta", "done run_1"]
-        );
+        assert_eq!(*api.calls.borrow(), vec!["answer q1 Okta", "answer q2 Okta"]);
     }
 }

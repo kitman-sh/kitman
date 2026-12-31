@@ -1,7 +1,7 @@
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
-use kitman_desktop::api::{AnswerAttempt, ApiError, HttpApi, KitmanApi, PushDevice, Subject};
+use kitman_desktop::api::{AnswerAttempt, ApiError, HttpApi, KitmanApi, Subject};
 use kitman_desktop::config::Connection;
 use kitman_desktop::session::Credentials;
 
@@ -88,11 +88,15 @@ fn api(url: String) -> HttpApi {
     )
 }
 
-const INBOX: &str = r#"{"items":[{"subject":{"kind":"run","id":"run_1"},"action":"answer","unread":1,
-  "latestAt":"2026-11-08T10:00:00.000Z","notifications":[{"id":"n1","workspaceId":"ws_1","recipientUserId":"u1",
-  "kind":"question_waiting","subject":{"kind":"run","id":"run_1"},"payload":{"cause":"provider"},
-  "title":"Build is waiting on your answer","body":"The Question \"provider\" is open.","link":"/runs/run_1",
-  "createdAt":"2026-11-08T10:00:00.000Z"}]}]}"#;
+const NEEDS_YOU_PAGE_1: &str = r#"{"header":{"heldTotal":3,"segments":[],"pmAnsweredSince":{"count":0,"since":"2026-12-31T00:00:00.000Z"}},
+  "items":[{"ref":"question","id":"q_1","title":"Which provider?","ask":"Which provider should sign-in use?",
+  "mission":{"id":"m_1","name":"Single sign-on"},"kind":"approval","heldCount":3,
+  "askedAt":"2026-12-31T14:00:00.000Z","askedBy":{"runId":"run_1","loop":"Build"}}],
+  "nextCursor":"cur 2"}"#;
+
+const NEEDS_YOU_PAGE_2: &str = r#"{"header":{"heldTotal":3,"segments":[],"pmAnsweredSince":{"count":0,"since":"2026-12-31T00:00:00.000Z"}},
+  "items":[{"ref":"proposal","id":"p_1","title":"Approve Mission draft","ask":"Approve this draft?",
+  "heldCount":0,"askedAt":"2026-12-31T16:00:00.000Z","askedBy":{}}]}"#;
 
 const QUESTION: &str = r#"{"id":"q 1","workspaceId":"ws_1","runId":"run_1","stepKey":"provider","waitId":"w1",
   "prompt":"Which provider?","options":["Okta","Entra ID"],"recommended":"Okta","recommendationReason":"In use.",
@@ -100,40 +104,53 @@ const QUESTION: &str = r#"{"id":"q 1","workspaceId":"ws_1","runId":"run_1","step
   "updatedAt":"2026-11-08T10:00:00.000Z"}"#;
 
 #[test]
-fn reads_the_inbox_and_marks_an_item_read_and_done() {
+fn reads_needs_you_across_pages_and_count() {
     let (url, seen) = stub(vec![
-        INBOX.into(),
-        r#"{"items":1,"unread":0}"#.into(),
-        r#"{"items":0,"unread":0}"#.into(),
+        NEEDS_YOU_PAGE_1.into(),
+        NEEDS_YOU_PAGE_2.into(),
+        r#"{"count":2}"#.into(),
     ]);
     let api = api(url);
 
-    let items = api.inbox().unwrap();
-    assert_eq!(items[0].notifications[0].title, "Build is waiting on your answer");
-    let request = seen.recv().unwrap();
-    assert_eq!(
-        (request.method.as_str(), request.url.as_str()),
-        ("GET", "/v1/workspaces/ws%201/inbox")
-    );
-    assert_eq!(request.authorization, "Bearer tok");
+    let items = api.needs_you().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].subject(), Subject::question("q_1"));
+    assert_eq!(items[0].mission_name(), Some("Single sign-on"));
+    assert_eq!(items[0].held_count, 3);
+    assert_eq!(items[0].asked_by.loop_name.as_deref(), Some("Build"));
+    assert_eq!(items[0].run_id(), Some("run_1"));
+    assert_eq!(items[1].subject(), Subject::proposal("p_1"));
+    assert_eq!(items[1].mission_name(), None);
+    assert_eq!(items[1].held_count, 0);
 
-    let subject = Subject {
-        kind: "run".into(),
-        id: "run_1".into(),
-    };
-    assert_eq!(api.mark_read(std::slice::from_ref(&subject)).unwrap().unread, 0);
-    let request = seen.recv().unwrap();
+    let first = seen.recv().unwrap();
     assert_eq!(
-        (request.method.as_str(), request.url.as_str()),
-        ("POST", "/v1/workspaces/ws%201/inbox/read")
+        (first.method.as_str(), first.url.as_str()),
+        ("GET", "/v1/workspaces/ws%201/decision-inbox/needs-you")
     );
+    assert_eq!(first.authorization, "Bearer tok");
+
+    let second = seen.recv().unwrap();
     assert_eq!(
-        request.body,
-        serde_json::json!({ "subjects": [{ "kind": "run", "id": "run_1" }] })
+        (second.method.as_str(), second.url.as_str()),
+        ("GET", "/v1/workspaces/ws%201/decision-inbox/needs-you?cursor=cur%202")
     );
 
-    assert_eq!(api.mark_done(&[subject]).unwrap().items, 0);
-    assert_eq!(seen.recv().unwrap().url, "/v1/workspaces/ws%201/inbox/done");
+    assert_eq!(api.needs_you_count().unwrap(), 2);
+    let count_req = seen.recv().unwrap();
+    assert_eq!(
+        (count_req.method.as_str(), count_req.url.as_str()),
+        ("GET", "/v1/workspaces/ws%201/decision-inbox/count")
+    );
+}
+
+#[test]
+fn subject_serializes_as_a_decision_ref() {
+    let q = Subject::question("q_1");
+    let json = serde_json::to_value(&q).unwrap();
+    assert_eq!(json, serde_json::json!({ "ref": "question", "id": "q_1" }));
+    let decoded: Subject = serde_json::from_value(serde_json::json!({ "ref": "proposal", "id": "p_1" })).unwrap();
+    assert_eq!(decoded, Subject::proposal("p_1"));
 }
 
 #[test]
@@ -178,38 +195,17 @@ fn each_answer_attempt_has_its_own_key() {
 fn renews_a_refused_token_and_sends_again() {
     let (url, seen) = stub_with(vec![
         (401, r#"{"error":{"code":"UNAUTHORIZED"}}"#.into()),
-        (200, INBOX.into()),
-        (200, r#"{"items":1,"unread":0}"#.into()),
+        (200, NEEDS_YOU_PAGE_2.into()),
+        (200, r#"{"count":1}"#.into()),
     ]);
     let api = api(url);
 
-    assert_eq!(api.inbox().unwrap().len(), 1);
+    assert_eq!(api.needs_you().unwrap().len(), 1);
     assert_eq!(seen.recv().unwrap().authorization, "Bearer tok");
     assert_eq!(seen.recv().unwrap().authorization, "Bearer renewed");
 
-    api.mark_read(&[Subject {
-        kind: "run".into(),
-        id: "run_1".into(),
-    }])
-    .unwrap();
+    assert_eq!(api.needs_you_count().unwrap(), 1);
     assert_eq!(seen.recv().unwrap().authorization, "Bearer renewed");
-}
-
-#[test]
-fn reads_the_push_devices() {
-    let (url, seen) = stub(vec![
-        r#"{"publicKey":"k","devices":[{"id":"d1","label":"Phone","enabled":true,"events":["question_asked","run_done"],
-          "endpointHash":"h","createdAt":"2026-11-08T10:00:00.000Z"}]}"#
-            .into(),
-    ]);
-    assert_eq!(
-        api(url).push_devices().unwrap(),
-        vec![PushDevice {
-            enabled: true,
-            events: vec!["question_asked".into(), "run_done".into()]
-        }]
-    );
-    assert_eq!(seen.recv().unwrap().url, "/v1/me/push");
 }
 
 #[test]

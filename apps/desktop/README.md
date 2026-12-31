@@ -1,6 +1,6 @@
 # Kitman desktop
 
-Kitman's desktop app (KIT-22, KIT-196). Its window, drawn with [Rune](https://github.com/anomalyco/rune), lists the Inbox items that need you, shows the chosen item's Run and its status, and answers the Run's open Questions with the recommended answer first and already picked. A tray badge counts the items that need you, an OS notification is raised on the same events web push (KIT-184) sends you, and clicking it opens the item in the window. The app talks to the public Kitman API, the same contract the CLI uses, and signs in with the CLI's own session.
+Kitman's desktop app (KIT-22, KIT-196, KIT-1197). Its window, drawn with [Rune](https://github.com/anomalyco/rune), lists the Decision Inbox items waiting on you (**Needs you**), shows a Question's Run and its status, and answers the Run's open Questions with the recommended answer first and already picked. A tray badge counts the decisions that need you, an OS notification fires when a decision newly appears in Needs you (and nothing else alerts), and clicking it opens the decision in the window or in the browser at `/inbox/<decision>`. The app talks to the public Kitman API, the same contract the CLI uses, and signs in with the CLI's own session.
 
 It is a Rust crate, not a Bun workspace package. The monorepo's `bun run` scripts do not build or test it. CI does, with the commands below.
 
@@ -24,10 +24,10 @@ The window and the tray wear [Kitman's brand](../../brand-spec.md): `src/brand.r
 
 ## The window
 
-- The left pane lists the items that need you, newest first; a dot marks an unread one. Choosing one reads it, which takes it off the badge.
-- For a Run, the right pane shows its Loop, its state (Needs you, Running, Failed and so on, as on the web) with its summary, and each open Question. The pane reloads after each answer, when a poll brings news on the item, and when you choose the item again, keeping an answer being typed or sent. The recommended answer is the first option, labelled Recommended, already picked, with the reason beside it, so answering it takes one press of **Answer**. A Question that takes free text has a field; with no options, the field starts with the recommendation typed in. Typed text wins over a picked option.
-- Answering the Run's last open Question finishes its item, which leaves the list. A failed answer says why and can be sent again; the same answer again is a retry of one submit, with the same idempotency key.
-- **Open in browser** opens the item on the web, such as a ChangeRequest to review, and **Mark done** finishes an item the window cannot act on.
+- The left pane lists the decisions in **Needs you** (ranked by held Tasks then age), showing each decision's title, Mission (when it has one), held Tasks (`heldCount`), and age.
+- For a Question with an asking Run, the right pane shows its Loop, its state (Needs you, Running, Failed and so on, as on the web) with its summary, and each open Question. The pane reloads after each answer and when you choose the decision again, keeping an answer being typed or sent. The recommended answer is the first option, labelled Recommended, already picked, with the reason beside it, so answering it takes one press of **Answer**. A Question that takes free text has a field; with no options, the field starts with the recommendation typed in. Typed text wins over a picked option.
+- Answering a Question removes its decision from Needs you right away. A failed answer says why and can be sent again; the same answer again is a retry of one submit, with the same idempotency key.
+- **Open in browser** opens the decision on the web at `/inbox/<decision>`.
 - Closing the window leaves the app in the tray; the tray menu's **Open Kitman** brings it back.
 
 ### Headless
@@ -44,12 +44,12 @@ The tests drive the same view through `rune::Runtime`, with no GPU: they tap row
 
 ## What counts and what alerts
 
-- An item **needs you** while it asks for an action: `answer`, `review`, `decide`, `retry`, `runner_offline` or `start`.
-- The **badge** counts items that need you and have something unread. Opening an item marks it read, and finishing it (or answering the last open Question of its Run) marks it done. Either takes it off the badge at once, and a poll that started earlier does not bring it back.
-- An **alert** is raised for the web-push events you get on your phone: the events chosen on your enabled devices in `/me/push`, or a waiting Question (`question_asked`) when no device is enabled. `run_failed` alerts on a failed Run, and `run_done` on a finished Run or one ready for review. So by default only a waiting Question alerts, though a review or a decision still counts on the badge.
-- Clicking a notification whose item has since left the Inbox, for example because it was finished on the web, opens its Run on the web, or the web Inbox for other items.
+- The **badge** shows the exact `decisionInbox.count` from the server, minus decisions answered here that a poll started earlier may still include.
+- The tray menu's first line reads `Kitman: N decisions need you` (with `1 decision needs you` for a single decision), or why the Decision Inbox cannot be read.
+- An **alert** fires when a decision newly appears in Needs you; nothing else alerts. The first poll only learns what is already there, so starting the app does not replay Needs you.
+- Clicking a notification whose decision has since left Needs you opens it in the browser at `/inbox/<decision>`.
 - Each submitted answer to a Question carries its own idempotency key, so a second answer, from you or someone else, is refused as already answered instead of silently dropped.
-- The app polls the Inbox every 15 seconds. The first poll only learns what is already there, so starting the app does not replay old items. After that, each item with a new Notification of an event you chose raises exactly one OS notification, however many Notifications it holds.
+- The app polls `decisionInbox.needsYou` and `decisionInbox.count` every 15 seconds. (Web live tokens require a browser session, so the desktop client diffs Needs you decision refs across polls.)
 
 ## Running it
 
