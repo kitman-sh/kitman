@@ -17,6 +17,7 @@ export {
   ProposalStep,
   ReadEventsStep,
   SimilarStep,
+  FindingFatesStep,
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,

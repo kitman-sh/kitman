@@ -67,6 +67,14 @@ export const SimilarTo = Schema.Union([SimilarToSource, SimilarToText])
 
 export type SimilarTo = (typeof SimilarTo)['Type']
 
+/** Optional retrieval filter supported by the `review_finding` kind. */
+export const SimilarFilter = Schema.Struct({
+  repoBindingId: Schema.optionalKey(Id),
+  excludeRootRunId: Schema.optionalKey(Id)
+})
+
+export type SimilarFilter = (typeof SimilarFilter)['Type']
+
 export const SimilarInput = Schema.Struct({
   scope: SimilarScope,
   to: SimilarTo,
@@ -75,6 +83,7 @@ export const SimilarInput = Schema.Struct({
     Schema.isMaxLength(SimilarKinds.length),
     Schema.isUnique()
   ),
+  filter: Schema.optionalKey(SimilarFilter),
   limit: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(SimilarMaxLimit))
   ),
@@ -138,3 +147,29 @@ export const SimilarResult = Schema.Union([
 ])
 
 export type SimilarResult = (typeof SimilarResult)['Type']
+
+/** Fate values returned by the `findingFates` host step for earlier review findings. */
+export const FindingFateValues = ['dismissed', 'fixed', 'open', 'unknown', 'not-found'] as const
+
+export const FindingFate = Schema.Literals(FindingFateValues)
+
+export type FindingFate = (typeof FindingFate)['Type']
+
+export const FindingFatesRequest = Schema.Struct({
+  refs: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)))
+})
+
+export type FindingFatesRequest = (typeof FindingFatesRequest)['Type']
+
+export const FindingFateEntry = Schema.Struct({
+  ref: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  fate: FindingFate
+})
+
+export type FindingFateEntry = (typeof FindingFateEntry)['Type']
+
+export const FindingFatesResult = Schema.Struct({
+  fates: Schema.Array(FindingFateEntry)
+})
+
+export type FindingFatesResult = (typeof FindingFatesResult)['Type']

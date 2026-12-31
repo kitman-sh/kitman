@@ -1,6 +1,6 @@
 import { reviewFindingTexts, runArtifacts, runs } from '@kitman/db'
 import { readableRun, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
-import { and, eq, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, ne, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import {
@@ -113,10 +113,15 @@ export const makeReviewFindingSimilarHandler = (options: ReviewFindingSimilarHan
 
       return result
     }),
-  lexical: ({ workspaceId, scope, text, exclude, limit, after }) =>
+  lexical: ({ workspaceId, scope, text, exclude, filter, limit, after }) =>
     Effect.gen(function* () {
       const reader = yield* TeamReader
       const scopeFilter = scope === 'workspace' ? undefined : eq(runArtifacts.teamId, scope.teamId)
+
+      const repoFilter = filter?.repoBindingId === undefined ? undefined : eq(runs.repoBindingId, filter.repoBindingId)
+
+      const excludeLineageFilter =
+        filter?.excludeRootRunId === undefined ? undefined : ne(runArtifacts.rootRunId, filter.excludeRootRunId)
 
       const excludePair =
         exclude?.kind === REVIEW_FINDING_SOURCE_TYPE ? parseReviewFindingSourceId(exclude.id) : undefined
@@ -161,6 +166,8 @@ export const makeReviewFindingSimilarHandler = (options: ReviewFindingSimilarHan
         sql`${reviewFindingTexts.search} @@ query.tsq`,
         readableRun(reader),
         scopeFilter,
+        repoFilter,
+        excludeLineageFilter,
         excludeFilter,
         afterFilter
       ]

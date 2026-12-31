@@ -1,4 +1,12 @@
-import { DeliveryMode, SimilarDefaultLimit, SimilarInput, SimilarResult, WorkDomain } from '@kitman/core'
+import {
+  DeliveryMode,
+  FindingFatesRequest,
+  FindingFatesResult,
+  SimilarDefaultLimit,
+  SimilarInput,
+  SimilarResult,
+  WorkDomain
+} from '@kitman/core'
 import {
   DeployedByRelease,
   DeployRef,
@@ -2699,6 +2707,22 @@ export const SimilarStep = defineStep({
     })
 })
 
+/**
+ * Resolves fates (`dismissed`, `fixed`, `open`, `unknown`, `not-found`) for `review_finding` references returned
+ * by a `similar` step of the same Run. Refuses any reference not returned by a `similar` step of this Run.
+ */
+export const FindingFatesStep = defineStep({
+  id: 'findingFates',
+  kind: 'finding_fates',
+  capability: undefined,
+  request: FindingFatesRequest,
+  result: FindingFatesResult,
+  double: request =>
+    Effect.succeed({
+      fates: request.refs.map(ref => ({ ref, fate: 'unknown' as const }))
+    })
+})
+
 /** Every Step Kitman performs for a Loop; a Runner and `testLoop` provide each one's service. */
 export const hostSteps = [
   ChangeRequestStep,
@@ -2754,6 +2778,7 @@ export const hostSteps = [
   PmStandingStep,
   BlockersInBaseStep,
   SimilarStep,
+  FindingFatesStep,
   ProposalStep,
   ReadEventsStep,
   ListMissionsStep,
@@ -3161,6 +3186,12 @@ export const blockersInBase = BlockersInBaseStep.step
  * Returns the `similar()` page with no similarity scores or distances.
  */
 export const similar = SimilarStep.step
+
+/**
+ * Resolves fates for `review_finding` references returned by a `similar` step of the same Run,
+ * journaled under `(Run, name)`.
+ */
+export const findingFates = FindingFatesStep.step
 
 /**
  * The Missions of a Vision, or the one Mission, that the Run's Delivery Owner may see, read when the Step runs, with

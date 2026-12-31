@@ -3,6 +3,7 @@ import {
   SimilarLegDepth,
   SimilarMaxLimit,
   SimilarRrfK,
+  type SimilarFilter,
   type SimilarInput,
   type SimilarItem,
   type SimilarKind,
@@ -16,10 +17,14 @@ import {
 import { digestSha256, hmacSha256, timingSafeEqualText } from '@kitman/core/crypto'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { contextEmbeddings, embedders, teams } from '@kitman/db'
-import { isTeamEmbeddingOptedOutIn } from '@kitman/db/embeddings'
+import { contextEmbeddings, embedders, runArtifacts, runs, teams } from '@kitman/db'
+import {
+  isTeamEmbeddingOptedOutIn,
+  REVIEW_FINDING_ARTIFACT_KIND,
+  REVIEW_FINDING_SOURCE_TYPE
+} from '@kitman/db/embeddings'
 import { readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
-import { and, asc, eq, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, ne, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -58,6 +63,7 @@ export interface SimilarLexicalQuery {
   readonly scope: SimilarScope
   readonly text: string
   readonly exclude?: { readonly kind: SimilarKind; readonly id: string } | undefined
+  readonly filter?: SimilarFilter | undefined
   readonly limit: number
   readonly after?: SimilarLexicalCursor | undefined
 }
@@ -194,9 +200,21 @@ const cursorActorKey = (reader: TeamReaderValue | undefined): string => {
   return reader.runner === undefined ? 'anon' : `runner:${reader.runner}`
 }
 
+const normalizeFilter = (filter: SimilarFilter | undefined): SimilarFilter | undefined => {
+  if (filter === undefined) return undefined
+
+  if (filter.repoBindingId === undefined && filter.excludeRootRunId === undefined) return undefined
+
+  return {
+    ...(filter.repoBindingId === undefined ? undefined : { repoBindingId: filter.repoBindingId }),
+    ...(filter.excludeRootRunId === undefined ? undefined : { excludeRootRunId: filter.excludeRootRunId })
+  }
+}
+
 const computeRequestDigest = (
   input: SimilarServiceInput,
   sortedKinds: readonly SimilarKind[],
+  filter: SimilarFilter | undefined,
   reader: TeamReaderValue | undefined
 ): string =>
   digestSha256(
@@ -205,6 +223,7 @@ const computeRequestDigest = (
       scope: input.scope === 'workspace' ? 'workspace' : { teamId: input.scope.teamId },
       to: 'text' in input.to ? { text: input.to.text } : { kind: input.to.kind, id: input.to.id },
       kinds: sortedKinds,
+      ...(filter === undefined ? undefined : { filter }),
       actor: cursorActorKey(reader)
     }),
     'base64url'
@@ -388,11 +407,20 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
           }
         }
 
+        const filter = normalizeFilter(input.filter)
+
+        if (filter !== undefined && sortedKinds.some(kind => kind !== REVIEW_FINDING_SOURCE_TYPE)) {
+          return yield* new ApplicationError(
+            'invalid_similar_input',
+            'Similar filter is only supported for the review_finding kind.'
+          )
+        }
+
         if ('text' in input.to && input.to.text.trim().length === 0) {
           return yield* new ApplicationError('invalid_similar_input', 'Query text must not be blank.')
         }
 
-        const requestDigest = computeRequestDigest(input, sortedKinds, reader)
+        const requestDigest = computeRequestDigest(input, sortedKinds, filter, reader)
 
         // Validate cursor syntax, HMAC signature, and request digest before any DB/store/Runner work.
         const decodedCursor =
@@ -578,6 +606,7 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
               scope: input.scope,
               text: lexicalText,
               exclude,
+              filter,
               limit: pageSize,
               after
             })
@@ -651,6 +680,33 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
 
           if (exclude !== undefined) {
             predicates.push(sql`NOT (source_type = ${exclude.kind} AND source_id = ${exclude.id})`)
+          }
+
+          if (filter !== undefined) {
+            const reviewFindingFilterParts: SQL[] = [
+              eq(runArtifacts.id, contextEmbeddings.parentId),
+              eq(runArtifacts.workspaceId, input.workspaceId),
+              eq(runs.workspaceId, input.workspaceId),
+              eq(runArtifacts.kind, REVIEW_FINDING_ARTIFACT_KIND)
+            ]
+
+            if (filter.repoBindingId !== undefined) {
+              reviewFindingFilterParts.push(eq(runs.repoBindingId, filter.repoBindingId))
+            }
+
+            if (filter.excludeRootRunId !== undefined) {
+              reviewFindingFilterParts.push(ne(runArtifacts.rootRunId, filter.excludeRootRunId))
+            }
+
+            predicates.push(sql`(
+              source_type <> ${REVIEW_FINDING_SOURCE_TYPE}
+              OR EXISTS (
+                SELECT 1
+                FROM ${runArtifacts}
+                INNER JOIN ${runs} ON ${runs.id} = ${runArtifacts.runId}
+                WHERE ${and(...reviewFindingFilterParts)}
+              )
+            )`)
           }
 
           const sourcePredicate =

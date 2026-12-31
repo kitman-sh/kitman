@@ -21,6 +21,7 @@ import review, {
   Checked,
   checked,
   Done,
+  earlierFindingsOutputSchema,
   Fixed,
   followedUp,
   judged,
@@ -5177,3 +5178,390 @@ const promptOf = (run: { readonly agentLaunches: readonly { readonly step: strin
   run.agentLaunches.find(launch => launch.step === 'seated[code-review]/review')?.prompt ?? ''
 
 const earlierPromptOf = promptOf
+
+describe('earlier findings and withdrawn rebuttals (KIT-888)', () => {
+  const decodeArtifactData = Schema.decodeUnknownSync(
+    Schema.Struct({
+      findings: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          earlier: Schema.optionalKey(
+            Schema.Struct({
+              findingRef: Schema.String,
+              verdict: Schema.Literals(['duplicate_of', 'related', 'distinct']),
+              link: Schema.String,
+              fate: Schema.Literals(['dismissed', 'fixed', 'open', 'unknown', 'not-found'])
+            })
+          )
+        })
+      ),
+      withdrawn: Schema.optionalKey(Schema.Array(Schema.Struct({ findingId: Schema.String, reason: Schema.String })))
+    })
+  )
+
+  const repoContext = (repoBindingId = 'repo-a', rootRunId = 'root-current') => ({
+    repository: {
+      repoBinding: {
+        id: repoBindingId,
+        provider: 'github',
+        host: 'github.com',
+        owner: 'acme',
+        name: 'repo-a'
+      },
+      defaultBranch: 'main'
+    },
+    rootRunId
+  })
+
+  it('calls similar with repoBindingId and excludeRootRunId, gives same-repo candidates to earlier-findings, and stores/posts raised before with link and fate', async () => {
+    const storedArtifacts: { readonly text: string; readonly data?: Schema.Json | undefined }[] = []
+    const postedComments: string[] = []
+    const similarRequests: unknown[] = []
+    const fateRequests: unknown[] = []
+
+    const sameRepoItem = {
+      kind: 'review_finding' as const,
+      id: 'art-same:src/auth.ts:10',
+      title: 'Missing timeout guard on login',
+      owner: { kind: 'team' as const, teamId: 'team-1' },
+      link: '/runs/r-old?artifact=art-same#finding-src%2Fauth.ts%3A10',
+      matchedBy: 'both' as const,
+      rank: 1
+    }
+
+    const otherRepoItem = {
+      kind: 'review_finding' as const,
+      id: 'art-other:src/auth.ts:99',
+      title: 'Closer finding in another repo',
+      owner: { kind: 'team' as const, teamId: 'team-1' },
+      link: '/runs/r-other?artifact=art-other#finding-src%2Fauth.ts%3A99',
+      matchedBy: 'both' as const,
+      rank: 1
+    }
+
+    const run = await Effect.runPromise(
+      testLoop(review, {
+        input: { changeRequestId: 'cr-1', next: 'Post to the ChangeRequest' },
+        context: repoContext('repo-a', 'root-cur'),
+        outputs: {
+          ...panel({
+            code: {
+              summary: 'One blocker.',
+              findings: [finding('blocker', 'src/auth.ts', 12, 'Missing timeout guard on login')],
+              scope: { met: true, unmet: [] }
+            }
+          }),
+          'judged/earlier-findings': {
+            'src/auth.ts:12': { findingRef: sameRepoItem.id, verdict: 'duplicate_of' }
+          }
+        },
+        activities: {
+          similar: {
+            run: request => {
+              similarRequests.push(request)
+              const items = request.filter?.repoBindingId === 'repo-a' ? [sameRepoItem] : [otherRepoItem, sameRepoItem]
+
+              return Effect.succeed({
+                items,
+                mode: 'hybrid' as const,
+                pageInfo: { limit: 24, hasNextPage: false as const }
+              })
+            }
+          },
+          findingFates: {
+            run: request => {
+              fateRequests.push(request)
+
+              return Effect.succeed({
+                fates: [{ ref: sameRepoItem.id, fate: 'dismissed' as const }]
+              })
+            }
+          },
+          artifact: {
+            run: request => {
+              storedArtifacts.push({
+                text: request.text,
+                data: request.data
+              })
+
+              return Effect.succeed({ artifactId: 'art-new' })
+            }
+          },
+          comment: {
+            run: request => {
+              postedComments.push(request.body)
+
+              return Effect.undefined
+            }
+          }
+        }
+      })
+    )
+
+    expect(similarRequests).toEqual([
+      {
+        scope: 'workspace',
+        to: { text: 'Missing timeout guard on login' },
+        kinds: ['review_finding'],
+        filter: { repoBindingId: 'repo-a', excludeRootRunId: 'root-cur' }
+      }
+    ])
+
+    const earlierLaunch = run.agentLaunches.find(launch => launch.step === 'judged/earlier-findings')
+
+    expect(earlierLaunch?.prompt).toContain(sameRepoItem.id)
+    expect(earlierLaunch?.prompt).not.toContain(otherRepoItem.id)
+
+    expect(fateRequests).toEqual([{ refs: [sameRepoItem.id] }])
+
+    const out = value(run.result)
+
+    expect(out.blocking).toBe(true)
+    expect(storedArtifacts[0]?.text).toContain('raised before')
+    expect(storedArtifacts[0]?.text).toContain(sameRepoItem.link)
+    expect(storedArtifacts[0]?.text).toContain('dismissed')
+
+    const artifactData = decodeArtifactData(storedArtifacts[0]?.data)
+
+    expect(artifactData.findings[0]?.earlier).toEqual({
+      findingRef: sameRepoItem.id,
+      verdict: 'duplicate_of',
+      link: sameRepoItem.link,
+      fate: 'dismissed'
+    })
+
+    expect(postedComments[0]).toContain('raised before')
+    expect(postedComments[0]).toContain(sameRepoItem.link)
+    expect(postedComments[0]).toContain('dismissed')
+  })
+
+  it('refuses a verdict naming a non-candidate via schema validation', () => {
+    const schema = earlierFindingsOutputSchema([
+      {
+        finding: {
+          id: 'src/a.ts:1',
+          severity: 'major',
+          file: 'src/a.ts',
+          line: 1,
+          detail: 'detail',
+          seats: ['code-review']
+        },
+        candidates: [
+          {
+            kind: 'review_finding',
+            id: 'art-1:src/a.ts:1',
+            title: 'Earlier',
+            owner: { kind: 'workspace' },
+            link: '/runs/r1',
+            matchedBy: 'lexical',
+            rank: 1
+          }
+        ]
+      }
+    ])
+
+    const decode = Schema.decodeUnknownSync(schema)
+
+    expect(decode({ 'src/a.ts:1': { findingRef: 'art-1:src/a.ts:1', verdict: 'related' } })).toEqual({
+      'src/a.ts:1': { findingRef: 'art-1:src/a.ts:1', verdict: 'related' }
+    })
+
+    expect(() => decode({ 'src/a.ts:1': { findingRef: 'art-other:src/b.ts:9', verdict: 'duplicate_of' } })).toThrow()
+  })
+
+  it('continues unchanged without earlier marks when earlier-findings fails or times out', async () => {
+    const storedArtifacts: { readonly text: string; readonly data?: Schema.Json | undefined }[] = []
+
+    const run = await Effect.runPromise(
+      testLoop(review, {
+        input: range,
+        context: repoContext('repo-a', 'root-cur'),
+        outputs: {
+          ...panel({
+            code: {
+              summary: 'One minor.',
+              findings: [finding('minor', 'src/b.ts', 5, 'Small cleanup')]
+            }
+          }),
+          'judged/earlier-findings': scriptedFailure('timed out')
+        },
+        activities: {
+          artifact: {
+            run: request => {
+              storedArtifacts.push({
+                text: request.text,
+                data: request.data
+              })
+
+              return Effect.succeed({ artifactId: 'art-fallback' })
+            }
+          }
+        },
+        hostSteps: {
+          'judged/similar-finding-1': {
+            items: [
+              {
+                kind: 'review_finding' as const,
+                id: 'art-1:src/b.ts:5',
+                title: 'Old cleanup',
+                owner: { kind: 'workspace' as const },
+                link: '/runs/old',
+                matchedBy: 'lexical' as const,
+                rank: 1
+              }
+            ],
+            mode: 'lexical_only' as const,
+            lexicalReason: 'no_embedder' as const,
+            pageInfo: { limit: 24, hasNextPage: false as const }
+          }
+        }
+      })
+    )
+
+    const out = value(run.result)
+
+    expect(out.blocking).toBe(false)
+    expect(out.findings).toHaveLength(1)
+    expect(storedArtifacts[0]?.text).not.toContain('raised before')
+    expect(decodeArtifactData(storedArtifacts[0]?.data).findings[0]?.earlier).toBeUndefined()
+  })
+
+  it('computes blocking identically with and without an earlier match', async () => {
+    const runWithMatch = async (withMatch: boolean) => {
+      const baseOutputs = panel({
+        code: {
+          summary: 'One blocker.',
+          findings: [finding('blocker', 'src/c.ts', 7, 'Security issue')]
+        }
+      })
+
+      const outputs = withMatch
+        ? {
+            ...baseOutputs,
+            'judged/earlier-findings': {
+              'src/c.ts:7': { findingRef: 'art-1:src/c.ts:7', verdict: 'duplicate_of' }
+            }
+          }
+        : baseOutputs
+
+      const result = await Effect.runPromise(
+        testLoop(review, {
+          input: range,
+          context: repoContext('repo-a', 'root-cur'),
+          outputs,
+          hostSteps: {
+            'judged/similar-finding-1': {
+              items: withMatch
+                ? [
+                    {
+                      kind: 'review_finding' as const,
+                      id: 'art-1:src/c.ts:7',
+                      title: 'Old security issue',
+                      owner: { kind: 'workspace' as const },
+                      link: '/runs/old',
+                      matchedBy: 'lexical' as const,
+                      rank: 1
+                    }
+                  ]
+                : [],
+              mode: 'lexical_only' as const,
+              lexicalReason: 'no_embedder' as const,
+              pageInfo: { limit: 24, hasNextPage: false as const }
+            },
+            'judged/finding-fates': {
+              fates: [{ ref: 'art-1:src/c.ts:7', fate: 'dismissed' as const }]
+            }
+          }
+        })
+      )
+
+      return value(result.result)
+    }
+
+    const withoutMatch = await runWithMatch(false)
+    const withMatch = await runWithMatch(true)
+
+    expect(withMatch.blocking).toBe(withoutMatch.blocking)
+    expect(withMatch.blocking).toBe(true)
+  })
+
+  it('persists accepted rebuttals in data.withdrawn without listing a fresh finding sharing that id and leaves Run output verdicts unchanged', async () => {
+    const storedArtifacts: { readonly data?: Schema.Json | undefined }[] = []
+
+    const prior: MergedFinding = {
+      id: 'src/cache.ts:40',
+      severity: 'major',
+      file: 'src/cache.ts',
+      line: 40,
+      detail: 'Stale cache entry',
+      ...based,
+      seats: ['code-review']
+    }
+
+    // Case 1: accepted rebuttal, no fresh finding sharing id -> stored in data.withdrawn.
+    const acceptedRun = await Effect.runPromise(
+      testLoop(review, {
+        input: {
+          ...range,
+          earlier: [prior],
+          rebuttals: [{ findingId: prior.id, reason: 'Already invalidated on write' }]
+        },
+        outputs: panel({
+          code: {
+            summary: 'Rebuttal accepted.',
+            findings: [],
+            followUps: [{ id: prior.id, status: 'still_there' }],
+            verdicts: [{ findingId: prior.id, accepted: true }]
+          }
+        }),
+        activities: {
+          artifact: {
+            run: request => {
+              storedArtifacts.push({ data: request.data })
+
+              return Effect.succeed({ artifactId: 'art-withdrawn' })
+            }
+          }
+        }
+      })
+    )
+
+    expect(value(acceptedRun.result).verdicts).toEqual([{ findingId: prior.id, accepted: true }])
+    expect(decodeArtifactData(storedArtifacts[0]?.data).withdrawn).toEqual([
+      { findingId: prior.id, reason: 'Already invalidated on write' }
+    ])
+
+    // Case 2: accepted rebuttal AND fresh worse finding sharing the same id -> fresh id NOT listed in data.withdrawn, verdicts unchanged.
+    const sharedArtifacts: { readonly data?: Schema.Json | undefined }[] = []
+
+    const sharedIdRun = await Effect.runPromise(
+      testLoop(review, {
+        input: {
+          ...range,
+          earlier: [prior],
+          rebuttals: [{ findingId: prior.id, reason: 'Already invalidated on write' }]
+        },
+        outputs: panel({
+          code: {
+            summary: 'New blocker on same line.',
+            findings: [finding('blocker', 'src/cache.ts', 40, 'Race condition drops tenant isolation')],
+            followUps: [{ id: prior.id, status: 'still_there' }],
+            verdicts: [{ findingId: prior.id, accepted: true }]
+          }
+        }),
+        activities: {
+          artifact: {
+            run: request => {
+              sharedArtifacts.push({ data: request.data })
+
+              return Effect.succeed({ artifactId: 'art-shared' })
+            }
+          }
+        }
+      })
+    )
+
+    expect(value(sharedIdRun.result).verdicts).toEqual([{ findingId: prior.id, accepted: false }])
+    expect(decodeArtifactData(sharedArtifacts[0]?.data).withdrawn).toBeUndefined()
+  })
+})

@@ -1,6 +1,9 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as Schema from 'effect/Schema'
 import {
+  FindingFatesRequest,
+  FindingFatesResult,
+  FindingFateValues,
   SimilarDefaultLimit,
   SimilarInput,
   SimilarItem,
@@ -109,5 +112,52 @@ describe('similar contract', () => {
         pageInfo: { limit: 10, hasNextPage: false }
       })
     ).toThrow(/lexicalReason/i)
+  })
+
+  it('accepts optional review_finding filter on SimilarInput', () => {
+    const decode = Schema.decodeUnknownSync(SimilarInput)
+
+    expect(
+      decode({
+        scope: 'workspace',
+        to: { text: 'Missing null check' },
+        kinds: ['review_finding'],
+        filter: { repoBindingId: 'repo-1', excludeRootRunId: 'root-1' }
+      })
+    ).toEqual({
+      scope: 'workspace',
+      to: { text: 'Missing null check' },
+      kinds: ['review_finding'],
+      filter: { repoBindingId: 'repo-1', excludeRootRunId: 'root-1' }
+    })
+
+    expect(
+      decode({
+        scope: 'workspace',
+        to: { text: 'Missing null check' },
+        kinds: ['review_finding'],
+        filter: { repoBindingId: 'repo-1' }
+      })
+    ).toEqual({
+      scope: 'workspace',
+      to: { text: 'Missing null check' },
+      kinds: ['review_finding'],
+      filter: { repoBindingId: 'repo-1' }
+    })
+  })
+
+  it('validates findingFates request and result schemas', () => {
+    expect(FindingFateValues).toEqual(['dismissed', 'fixed', 'open', 'unknown', 'not-found'])
+
+    const decodeReq = Schema.decodeUnknownSync(FindingFatesRequest)
+    const decodeRes = Schema.decodeUnknownSync(FindingFatesResult)
+
+    expect(decodeReq({ refs: ['art-1:src/a.ts:10'] })).toEqual({ refs: ['art-1:src/a.ts:10'] })
+    expect(() => decodeReq({ refs: [''] })).toThrow(/at least 1/i)
+
+    expect(decodeRes({ fates: [{ ref: 'art-1:src/a.ts:10', fate: 'dismissed' }] })).toEqual({
+      fates: [{ ref: 'art-1:src/a.ts:10', fate: 'dismissed' }]
+    })
+    expect(() => decodeRes({ fates: [{ ref: 'art-1:src/a.ts:10', fate: 'bogus' }] })).toThrow(/dismissed/i)
   })
 })

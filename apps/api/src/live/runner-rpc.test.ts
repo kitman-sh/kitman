@@ -1145,6 +1145,12 @@ describe('Runner RPC group', () => {
               pageInfo: { limit: 24, hasNextPage: false }
             }
           },
+          findingFates: {
+            request: { refs: ['art-1:src/a.ts:10'] },
+            reaches: ['findingFates', { step: 's', input: { refs: ['art-1:src/a.ts:10'] } }],
+            answer: { fates: [{ ref: 'art-1:src/a.ts:10', fate: 'dismissed' }] },
+            result: { fates: [{ ref: 'art-1:src/a.ts:10', fate: 'dismissed' }] }
+          },
           proposal: {
             request: { proposalId: 'proposal-1', revision: 2 },
             reaches: ['missionProposal', { proposalId: 'proposal-1', revision: 2 }],

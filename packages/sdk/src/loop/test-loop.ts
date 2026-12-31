@@ -44,6 +44,8 @@ import type {
   CallableLoopsStep,
   DeployTargetStep,
   BlockersInBaseStep,
+  FindingFatesStep,
+  SimilarStep,
   LiveBranchesStep,
   MergedChangeRequestStep,
   DraftUpdateStep,
@@ -252,6 +254,8 @@ export type HostActivities = {
   readonly missionWork: { readonly run: RunOf<typeof MissionWorkStep> }
   readonly nextEvents: { readonly run: RunOf<typeof ReadEventsStep> }
   readonly blockersInBase: { readonly run: RunOf<typeof BlockersInBaseStep> }
+  readonly similar: { readonly run: RunOf<typeof SimilarStep> }
+  readonly findingFates: { readonly run: RunOf<typeof FindingFatesStep> }
 }
 
 type ActivityOverrides = { readonly [K in keyof HostActivities]?: Partial<HostActivities[K]> }
@@ -306,6 +310,8 @@ const overriddenSteps = (
     mergedChangeRequest: overrides.changeRequestRead?.merged,
     liveBranches: overrides.changeRequestRead?.liveBranches,
     blockersInBase: overrides.blockersInBase?.run,
+    similar: overrides.similar?.run,
+    findingFates: overrides.findingFates?.run,
     startRun: overrides.startRun?.run,
     missionStanding: overrides.missionStanding?.run,
     missionWork: overrides.missionWork?.run,

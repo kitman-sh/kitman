@@ -797,6 +797,12 @@
             "hasNextPage": false
           }
         }
+      },
+      "finding_fates/finding-fates/1": {
+        "_tag": "Success",
+        "value": {
+          "fates": []
+        }
       }
     },
     "deferreds": {}
@@ -1287,6 +1293,9 @@
         "limit": 24,
         "hasNextPage": false
       }
+    },
+    "findingFates": {
+      "fates": []
     }
   },
   "steps": [
@@ -1737,6 +1746,10 @@
     {
       "name": "similar",
       "kind": "similar"
+    },
+    {
+      "name": "finding-fates",
+      "kind": "finding_fates"
     },
     {
       "name": "proposal",

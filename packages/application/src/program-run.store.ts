@@ -42,6 +42,7 @@ import { startedRunsStore, type StartedRunsStore } from './program-run/started-r
 import { conversationsStore, type ConversationsStore } from './program-run/conversations'
 import { embeddingWorkUnitsStore, type EmbeddingWorkUnitsStoreValue } from './embedding-work-units'
 import { similarStore, type SimilarStore } from './program-run/similar'
+import { findingFatesStore, type FindingFatesStore } from './program-run/finding-fates'
 import { storeContext } from './program-run/shared'
 
 export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
@@ -115,7 +116,19 @@ export {
 
 export type { RunArtifact } from './program-run/artifacts'
 
-export { journaledSimilarRefs, readJournaledSimilarRefs, similarJournalName } from './program-run/similar'
+export {
+  journaledSimilarRefs,
+  readJournaledSimilarRefs,
+  readJournaledSimilarStepNames,
+  similarJournalName
+} from './program-run/similar'
+
+export {
+  findingFatesJournalName,
+  findingFatesStore,
+  readFindingFates,
+  readJournaledFindingFatesResult
+} from './program-run/finding-fates'
 
 export type {
   ChangeRequestRepository,
@@ -166,7 +179,8 @@ export type ProgramRunStoreValue = AdmissionStore &
   StartedRunsStore &
   ConversationsStore &
   EmbeddingWorkUnitsStoreValue &
-  SimilarStore
+  SimilarStore &
+  FindingFatesStore
 
 export class ProgramRunStore extends Context.Service<ProgramRunStore, ProgramRunStoreValue>()('ProgramRunStore') {}
 
@@ -214,7 +228,8 @@ export const ProgramRunStoreLive = Layer.effect(
       ...startedRunsStore(context),
       ...conversationsStore(context),
       ...embeddingWorkUnitsStore(context.db, context.embeddingSourceRegistry, context.queryEmbeddingWaiters),
-      ...similarStore(context)
+      ...similarStore(context),
+      ...findingFatesStore(context)
     })
   )
 )

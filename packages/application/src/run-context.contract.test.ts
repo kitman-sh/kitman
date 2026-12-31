@@ -335,6 +335,7 @@ contract('A Run’s context, on Postgres', () => {
 
       expect(row.contextJson).toEqual({
         runId: row.id,
+        rootRunId: row.id,
         task: {
           id: task.id,
           key: task.key,

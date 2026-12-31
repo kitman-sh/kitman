@@ -1657,10 +1657,12 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `range` | `Ranged` | yes |  |
 | `checks` | `Checked` | yes |  |
 | `outputs` | `({ seat, output })[]` | yes | Each seat's review, in the seats' order. |
+| `repoBindingId` | `string` | no | This Run repository id, used to search earlier review findings in the same repository. |
+| `excludeRootRunId` | `string` | no | This Run lineage's root Run id, excluded from earlier review finding search. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Reviewed` | result | `findings`, `blocking`, `scope?`, `failing?`, `summary`, `approvedFindings?`, `outOfScopeFindings?`, `followUps`, `verdicts`, `artifactId`, `approval?`, `fresh` |
+| `Reviewed` | result | `findings`, `blocking`, `scope?`, `failing?`, `summary`, `approvedFindings?`, `outOfScopeFindings?`, `followUps`, `verdicts`, `artifactId`, `approval?`, `fresh`, `earlierFindings?` |
 
 ### `followedUp`
 
