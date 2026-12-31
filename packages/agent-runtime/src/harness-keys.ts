@@ -192,9 +192,7 @@ export const loginOnlyProvidersIn = (
 
     if (harness === 'pi') credentials = yield* readObject(`${home}/.pi/agent/auth.json`)
     else if (harness === 'opencode')
-      credentials = (yield* readOpenCodeLogin(opencodeBinary, `${home}/.local/share/opencode/auth.json`).pipe(
-        Effect.orElseSucceed(() => undefined)
-      ))?.credentials
+      credentials = (yield* readOpenCodeLogin(opencodeBinary, `${home}/.local/share/opencode/auth.json`))?.credentials
 
     if (credentials === undefined) return []
 

@@ -162,20 +162,35 @@ describe('the sessions a Harness writes in an Environment', () => {
       yield* fs.makeDirectory(guestDbDir, { recursive: true })
 
       const db = new DatabaseSync(guestDb)
+      const plantedCredential = 'should-never-copy-credential-secret-9a8b7c'
+      const plantedOAuth = 'oauth-never-copy-token-1d2e3f'
       db.exec(`
         pragma journal_mode = WAL;
         create table session_v2 (id text primary key, directory text, parent_id text, time_created integer);
-        create table credential (id text primary key, secret text);
         create table account (id text primary key, token text);
+        create table account_state (id text primary key, token text);
+        create table control_account (id text primary key, token text);
+        create table credential (id text primary key, secret text);
+        create table env_secret (id text primary key, secret text);
         insert into session_v2 values ('ses_1', '/tmp/kitman-env/work', null, 1);
-        insert into credential values ('c1', 'should-never-copy');
-        insert into account values ('a1', 'oauth-never-copy');
+        insert into account values ('a1', '${plantedOAuth}');
+        insert into account_state values ('as1', 'account-state-never-copy');
+        insert into control_account values ('ca1', 'control-account-never-copy');
+        insert into credential values ('c1', '${plantedCredential}');
+        insert into env_secret values ('es1', 'env-secret-never-copy');
       `)
 
       const backupTarget = `${directory}/backup-test.db`
       runOpencodeBackup(guestDb, backupTarget)
       expect(yield* fs.exists(`${backupTarget}-wal`)).toBe(false)
       expect(yield* fs.exists(`${backupTarget}-shm`)).toBe(false)
+      expect(yield* fs.exists(`${backupTarget}-journal`)).toBe(false)
+      const backupBytes = Buffer.from(yield* fs.readFile(backupTarget))
+      expect(backupBytes.includes(Buffer.from(plantedCredential))).toBe(false)
+      expect(backupBytes.includes(Buffer.from(plantedOAuth))).toBe(false)
+      expect(backupBytes.includes(Buffer.from('account-state-never-copy'))).toBe(false)
+      expect(backupBytes.includes(Buffer.from('control-account-never-copy'))).toBe(false)
+      expect(backupBytes.includes(Buffer.from('env-secret-never-copy'))).toBe(false)
 
       // Exercise the shell script path used by followSessions with a small wrapper invoking runOpencodeBackup.
       const storeModule = `${import.meta.dirname}/../opencode-store.ts`
@@ -207,15 +222,127 @@ exit 1
       expect(yield* fs.exists(hostDb)).toBe(true)
       expect(yield* fs.exists(`${hostDb}-wal`)).toBe(false)
       expect(yield* fs.exists(`${hostDb}-shm`)).toBe(false)
+      expect(yield* fs.exists(`${hostDb}-journal`)).toBe(false)
+
+      const hostBytes = Buffer.from(yield* fs.readFile(hostDb))
+      expect(hostBytes.includes(Buffer.from(plantedCredential))).toBe(false)
+      expect(hostBytes.includes(Buffer.from(plantedOAuth))).toBe(false)
 
       const copied = new DatabaseSync(hostDb, { readOnly: true })
 
       try {
         expect(copied.prepare('select id from session_v2').all()).toEqual([{ id: 'ses_1' }])
-        expect(copied.prepare('select count(*) as c from credential').get()).toEqual({ c: 0 })
-        expect(copied.prepare('select count(*) as c from account').get()).toEqual({ c: 0 })
+
+        for (const table of ['account', 'account_state', 'control_account', 'credential', 'env_secret'])
+          expect(copied.prepare(`select count(*) as c from "${table}"`).get()).toEqual({ c: 0 })
       } finally {
         copied.close()
+      }
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('skips rewriting an unchanged opencode.db and never overwrites it on truncated or oversized snapshots', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-opencode-guard-' })
+      const files = engineFilesIn(`${directory}/engine`)
+      const program = engineProgram(files, pinnedEngine.version)
+      const guestDbDir = `${directory}/guest/data/opencode`
+      const guestDb = `${guestDbDir}/opencode.db`
+      const backupScript = `${directory}/backup.sh`
+      const modeFile = `${directory}/mode`
+      const storeModule = `${import.meta.dirname}/../opencode-store.ts`
+
+      yield* fs.makeDirectory(program.slice(0, program.lastIndexOf('/')), { recursive: true })
+      yield* fs.writeFileString(
+        program,
+        `#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+shift
+mode="$(cat '${modeFile}' 2>/dev/null || echo normal)"
+if [ "$mode" = truncate ] && printf '%s' "$*" | grep -q 'tail -c'; then
+  head -c 16 -- "$1" | base64 -w0
+  exit 0
+fi
+if [ "$mode" = oversized ] && printf '%s' "$*" | grep -q 'stat -c'; then
+  printf '%s\\n' '2000000000'
+  exit 0
+fi
+"$@"
+`
+      )
+      yield* fs.chmod(program, 0o755)
+      yield* fs.makeDirectory(guestDbDir, { recursive: true })
+
+      const db = new DatabaseSync(guestDb)
+      db.exec(`
+        pragma journal_mode = WAL;
+        create table session_v2 (id text primary key, directory text, parent_id text, time_created integer);
+        insert into session_v2 values ('ses_1', '/tmp/kitman-env/work', null, 1);
+      `)
+      db.close()
+
+      yield* fs.writeFileString(
+        backupScript,
+        `#!/bin/sh
+if [ "$1" = opencode-backup ]; then
+  exec bun -e "import { runOpencodeBackup } from '${storeModule}'; runOpencodeBackup(process.argv[1], process.argv[2]);" "$2" "$3"
+fi
+exit 1
+`
+      )
+      yield* fs.chmod(backupScript, 0o755)
+
+      const { lastUpdate } = yield* followSessions({
+        files,
+        environment: 'environment-1',
+        guestHome: `${directory}/guest`,
+        home: `${directory}/home`,
+        sessions: 'data/opencode',
+        database: 'data/opencode/opencode.db',
+        backupProgram: backupScript
+      })
+
+      yield* lastUpdate
+      const hostDb = `${directory}/home/data/opencode/opencode.db`
+      const initialStat = yield* fs.stat(hostDb)
+      const initialBytes = yield* fs.readFile(hostDb)
+
+      // Wait briefly so a rewrite would produce a distinct mtime.
+      yield* Effect.sleep('25 millis')
+      yield* lastUpdate
+      const unchangedStat = yield* fs.stat(hostDb)
+      expect(unchangedStat.mtime).toEqual(initialStat.mtime)
+      expect(unchangedStat.ino).toEqual(initialStat.ino)
+
+      // Mutate the DB so digest changes, then truncate the transfer.
+      const db2 = new DatabaseSync(guestDb)
+      db2.exec("insert into session_v2 values ('ses_2', '/tmp/kitman-env/work', null, 2);")
+      db2.close()
+
+      yield* fs.writeFileString(modeFile, 'truncate')
+      yield* lastUpdate
+      expect(yield* fs.readFile(hostDb)).toEqual(initialBytes)
+      expect(yield* fs.exists(`${hostDb}.next`)).toBe(false)
+
+      // Report a snapshot exceeding the 1 GiB per-snapshot budget; existing host DB stays intact.
+      yield* fs.writeFileString(modeFile, 'oversized')
+      yield* lastUpdate
+      expect(yield* fs.readFile(hostDb)).toEqual(initialBytes)
+      expect(yield* fs.exists(`${hostDb}.next`)).toBe(false)
+
+      // Once normal reads resume, the updated snapshot lands cleanly.
+      yield* fs.writeFileString(modeFile, 'normal')
+      yield* lastUpdate
+      const finalDb = new DatabaseSync(hostDb, { readOnly: true })
+
+      try {
+        expect(finalDb.prepare('select id from session_v2 order by id').all()).toEqual([
+          { id: 'ses_1' },
+          { id: 'ses_2' }
+        ])
+      } finally {
+        finalDb.close()
       }
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

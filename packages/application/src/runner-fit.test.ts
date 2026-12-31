@@ -398,7 +398,7 @@ describe('why no online Runner can run a Work Unit', () => {
   test('an agent Step that ran out of memory lacks memory only on a Runner that would launch it in an Environment', () => {
     const ranOut = {
       kind: 'agent_step',
-      choices: [{ harness: 'claude' }, { harness: 'pi' }],
+      choices: [{ harness: 'claude' }, { harness: 'antigravity' }],
       sandbox: null,
       environment: 'agents',
       ranOutAtMib: 8192
@@ -409,13 +409,13 @@ describe('why no online Runner can run a Work Unit', () => {
       inEnvironments: ['agents']
     } as const
 
-    const onPi = {
-      ...personal('ada', { harnesses: ['pi'], environmentMemoryMib: 8192 }),
+    const onAntigravity = {
+      ...personal('ada', { harnesses: ['antigravity'], environmentMemoryMib: 8192 }),
       inEnvironments: ['agents']
     } as const
 
     expect(unrunnable([inVm], teamless, ranOut)?.why).toContain('no more than the 8 GiB of memory it ran out of')
-    expect(unrunnable([onPi], teamless, ranOut)).toBeUndefined()
+    expect(unrunnable([onAntigravity], teamless, ranOut)).toBeUndefined()
   })
 
   test('a build for one platform waits for a Runner whose Docker builds on its architecture, which it names', () => {
@@ -983,15 +983,15 @@ describe('which online Runners hold work back under host pressure', () => {
     const agents = {
       ...short,
       inEnvironments: ['agents'],
-      capabilities: capabilities({ harnesses: ['claude', 'pi'] })
+      capabilities: capabilities({ harnesses: ['claude', 'antigravity'] })
     } as const
 
     const agentOn = (...harnesses: readonly string[]) =>
       ({ ...step, environment: 'agents', choices: harnesses.map(harness => ({ harness })) }) as const
 
-    expect(heldBackByHostPressure([agents], work, agentOn('claude', 'pi'))).toEqual([agents])
+    expect(heldBackByHostPressure([agents], work, agentOn('claude', 'antigravity'))).toEqual([agents])
     expect(heldBackByHostPressure([agents], work, agentOn('codex', 'claude'))).toEqual([agents])
-    expect(heldBackByHostPressure([agents], work, agentOn('pi', 'claude'))).toEqual([])
+    expect(heldBackByHostPressure([agents], work, agentOn('antigravity', 'claude'))).toEqual([])
     expect(heldBackByHostPressure([short, { ...personal('ada'), id: 'ada-desktop' }], inTeam, checks)).toEqual([])
     expect(heldBackByHostPressure([{ ...short, takesCompute: false, takesWork: false }], inTeam, checks)).toEqual([])
   })

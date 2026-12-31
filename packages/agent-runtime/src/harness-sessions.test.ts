@@ -1083,51 +1083,84 @@ describe('harness sessions', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
-  it.effect('finds and restores an OpenCode database session without stale WAL or SHM files', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const compression = yield* Compression
-      const place = yield* machine
-      const dbDir = `${place.home}/data/opencode`
-      const dbPath = `${dbDir}/opencode.db`
-      yield* fs.makeDirectory(dbDir, { recursive: true })
-      const db = new DatabaseSync(dbPath)
-      db.exec(`
+  it.effect(
+    'finds and restores an OpenCode database session only in a vm config directory, keeping host/srt on ~/.local/share/opencode/opencode.db',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const compression = yield* Compression
+        const place = yield* machine
+        const dbDir = `${place.home}/data/opencode`
+        const dbPath = `${dbDir}/opencode.db`
+        yield* fs.makeDirectory(dbDir, { recursive: true })
+        const db = new DatabaseSync(dbPath)
+        db.exec(`
         create table session_v2 (id text primary key, directory text, parent_id text, time_created integer);
         insert into session_v2 values ('ses_abc123', '${place.worktree}', null, 100);
       `)
-      db.close()
+        db.close()
 
-      const found = yield* findSession(adapter('opencode'), place)
-      expect(found).toEqual({
-        id: 'ses_abc123',
-        name: 'opencode.db',
-        path: dbPath,
-        confinedTo: place.home
-      })
+        // Without inConfigDir (host/srt/docker), findSession ignores data/opencode/opencode.db.
+        expect(yield* findSession(adapter('opencode'), place)).toBeUndefined()
 
-      const target = yield* machine
-      const targetDbDir = `${target.home}/data/opencode`
-      const targetDbPath = `${targetDbDir}/opencode.db`
-      yield* fs.makeDirectory(targetDbDir, { recursive: true })
-      yield* fs.writeFileString(`${targetDbPath}-wal`, 'stale-wal')
-      yield* fs.writeFileString(`${targetDbPath}-shm`, 'stale-shm')
+        // Host OpenCode still resolves its transcript database at ~/.local/share/opencode/opencode.db.
+        const hostDbDir = `${place.home}/.local/share/opencode`
+        const hostDbPath = `${hostDbDir}/opencode.db`
+        yield* fs.makeDirectory(hostDbDir, { recursive: true })
+        const hostDb = new DatabaseSync(hostDbPath)
+        hostDb.exec(`
+        create table session_v2 (id text primary key, directory text, parent_id text, time_created integer);
+        insert into session_v2 values ('ses_host1', '${place.worktree}', null, 200);
+      `)
+        hostDb.close()
+        expect(yield* transcriptSource(adapter('opencode'), place)).toEqual({
+          kind: 'opencode_v2',
+          database: hostDbPath,
+          sessionId: 'ses_host1'
+        })
 
-      const content = yield* compression.zstd.compress(yield* fs.readFile(dbPath))
+        // In vm (inConfigDir: true), OpenCode resolves data/opencode/opencode.db.
+        const found = yield* findSession(adapter('opencode'), { ...place, inConfigDir: true })
+        expect(found).toEqual({
+          id: 'ses_abc123',
+          name: 'opencode.db',
+          path: dbPath,
+          confinedTo: place.home
+        })
 
-      const restored = yield* restoreSession(adapter('opencode'), {
-        ...target,
-        session: { id: 'ses_abc123', name: 'opencode.db', content }
-      })
+        const target = yield* machine
+        const targetDbDir = `${target.home}/data/opencode`
+        const targetDbPath = `${targetDbDir}/opencode.db`
+        yield* fs.makeDirectory(targetDbDir, { recursive: true })
+        yield* fs.writeFileString(`${targetDbPath}-wal`, 'stale-wal')
+        yield* fs.writeFileString(`${targetDbPath}-shm`, 'stale-shm')
+        yield* fs.writeFileString(`${targetDbPath}-journal`, 'stale-journal')
 
-      expect(restored).toEqual({
-        id: 'ses_abc123',
-        name: 'opencode.db',
-        path: targetDbPath,
-        confinedTo: target.home
-      })
-      expect(yield* fs.exists(`${targetDbPath}-wal`)).toBe(false)
-      expect(yield* fs.exists(`${targetDbPath}-shm`)).toBe(false)
-    }).pipe(Effect.scoped, Effect.provide(services))
+        const content = yield* compression.zstd.compress(yield* fs.readFile(dbPath))
+
+        // Outside vm (without inConfigDir), restoreSession refuses to write data/opencode/opencode.db.
+        const refused = yield* restoreSession(adapter('opencode'), {
+          ...target,
+          session: { id: 'ses_abc123', name: 'opencode.db', content }
+        }).pipe(Effect.result)
+
+        expect(Result.isFailure(refused)).toBe(true)
+
+        const restored = yield* restoreSession(adapter('opencode'), {
+          ...target,
+          inConfigDir: true,
+          session: { id: 'ses_abc123', name: 'opencode.db', content }
+        })
+
+        expect(restored).toEqual({
+          id: 'ses_abc123',
+          name: 'opencode.db',
+          path: targetDbPath,
+          confinedTo: target.home
+        })
+        expect(yield* fs.exists(`${targetDbPath}-wal`)).toBe(false)
+        expect(yield* fs.exists(`${targetDbPath}-shm`)).toBe(false)
+        expect(yield* fs.exists(`${targetDbPath}-journal`)).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 })

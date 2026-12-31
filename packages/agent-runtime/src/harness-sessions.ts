@@ -33,6 +33,8 @@ type Place = {
   readonly worktree: string
   /** The directory the agent cannot replace, around a `home` it can write and the Runner reads outside the sandbox. */
   readonly confinedTo?: string
+  /** When true, resolve an `inConfigDir` database session under `home` (the `vm` config directory). */
+  readonly inConfigDir?: boolean
 }
 
 const projectDirectory = (worktree: string) => worktree.replace(/[^a-zA-Z0-9]/g, '-')
@@ -281,6 +283,7 @@ export const findSession = (
     }
 
     if (location.layout === 'database') {
+      if (location.inConfigDir === true && place.inConfigDir !== true) return undefined
       const database = `${root}/opencode.db`
       const fs = yield* FileSystem.FileSystem
 
@@ -859,6 +862,12 @@ export const restoreSession = (
     if (location === undefined) return yield* Effect.die(`${adapter.id} keeps no session to restore`)
 
     if (adapter.session?.conversation !== undefined) return yield* restoreConversation(adapter, place)
+
+    if (location.layout === 'database' && location.inConfigDir === true && place.inConfigDir !== true)
+      return yield* new ConversationNotKept({
+        reason: `${adapter.id} database sessions are only restored in a vm config directory`
+      })
+
     const root = `${place.home}/${location.root}`
     const today = toDate(wallClockMillis()).toISOString().slice(0, 10).replaceAll('-', '/')
 
@@ -877,6 +886,7 @@ export const restoreSession = (
     if (location.layout === 'database') {
       yield* Effect.ignore(fs.remove(`${path}-wal`, { force: true }))
       yield* Effect.ignore(fs.remove(`${path}-shm`, { force: true }))
+      yield* Effect.ignore(fs.remove(`${path}-journal`, { force: true }))
     }
 
     const content = yield* (yield* Compression).decompress(place.session.content)

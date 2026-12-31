@@ -1396,7 +1396,10 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           yield* requireKitCommands(kitSetup, environment.runs)
 
           if (adapter.id === 'pi' || adapter.id === 'opencode') {
-            const leftOut = yield* loginOnlyProvidersIn(adapter.id, options.home, secrets)
+            const opencodeBinary =
+              adapter.id === 'opencode' ? (options.srtBinaries?.opencode ?? adapter.binary) : undefined
+
+            const leftOut = yield* loginOnlyProvidersIn(adapter.id, options.home, secrets, opencodeBinary)
 
             if (leftOut.length > 0 && request.launch.session?.loginOnlyProviders !== undefined)
               yield* request.launch.session.loginOnlyProviders(leftOut)

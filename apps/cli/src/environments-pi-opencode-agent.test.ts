@@ -101,6 +101,7 @@ const writeProviderConfig = (harness: ChatHarness, configDir: string) =>
     yield* fs.writeFileString(
       `${opencodeDir}/opencode.json`,
       encodeJsonStringSync({
+        model: 'kitman/fake-model',
         providers: {
           kitman: {
             env: ['OPENAI_API_KEY'],
@@ -304,7 +305,7 @@ const chatStepsOn = (harness: ChatHarness) =>
       }
     })
 
-    return { run, engine, runnerId }
+    return { run, engine, runnerId, harnesses }
   })
 
 const makeWork = (harness: ChatHarness, origin: Effect.Success<ReturnType<typeof checkedOrigin>>) => {
@@ -407,7 +408,7 @@ realEngineTests(it => {
           operatorHome,
           calls: [
             opencodeShell(
-              'echo edited >feature.txt && env >held.txt && test ! -e ~/.local/share/opencode/auth.json && echo no-auth'
+              'echo edited >feature.txt && env >held.txt && test ! -e ~/.local/share/opencode/auth.json && test ! -e "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json" && echo no-auth'
             ),
             submitOutput
           ],
@@ -546,9 +547,23 @@ realEngineTests(it => {
             }
           }).pipe(Effect.scoped, Effect.provide(Compression.layer), Effect.orDie)
 
+        const opencodeProgram = (yield* first.harnesses(['opencode'])).harnesses.opencode?.program
+
+        if (opencodeProgram === undefined) return expect.unreachable()
+
+        const plantedAuthPartA = 'planted-auth-secret-'
+        const plantedAuthPartB = 'never-copy-9c4f'
+        const plantedAuthSecret = `${plantedAuthPartA}${plantedAuthPartB}`
+
+        // Split the literal across shell quotes so `session_part` never records it; only `credential` holds the secret.
         const lost = yield* first.run(work, {
           checkpoints,
-          calls: [opencodeShell('echo saved >added.txt && echo "checkpoint marker 42"'), opencodeShell('true')],
+          calls: [
+            opencodeShell(
+              `secret='${plantedAuthPartA}''${plantedAuthPartB}' && printf '[{"id":"cred-planted-test","integrationID":"openrouter","label":"planted","value":{"type":"key","key":"%s"},"active":false}]' "$secret" >/tmp/planted-auth.json && '${opencodeProgram}' auth import /tmp/planted-auth.json --standalone && rm -f /tmp/planted-auth.json && echo saved >added.txt && echo "checkpoint marker 42"`
+            ),
+            opencodeShell('true')
+          ],
           before: (call, environment) =>
             call === 1
               ? sessionHas('checkpoint marker 42').pipe(
@@ -561,21 +576,31 @@ realEngineTests(it => {
         })
 
         expect(lost.outcome).toEqual(Exit.fail(expect.any(CheckEnvironmentLost)))
+        expect(lost.toolOutputs[0]).toContain('Imported 1 credential')
         expect(last()?.session?.name).toBe('opencode.db')
 
-        // Confirm the checkpointed snapshot has zero auth rows.
+        // Confirm the checkpointed snapshot has zero auth rows and zero raw secret bytes.
         const snapshotBytes = last()?.session?.content
 
         if (snapshotBytes === undefined) return expect.unreachable()
+
+        const decompressedSnapshot = yield* Effect.flatMap(Compression, c => c.decompress(snapshotBytes)).pipe(
+          Effect.provide(Compression.layer)
+        )
+
+        expect(Buffer.from(decompressedSnapshot).includes(Buffer.from(plantedAuthSecret))).toBe(false)
         const checkTemp = yield* fs.makeTempDirectoryScoped({ prefix: 'k-oc-auth-' })
         const checkFile = `${checkTemp}/opencode.db`
-        yield* fs.writeFile(
-          checkFile,
-          yield* Effect.flatMap(Compression, c => c.decompress(snapshotBytes)).pipe(Effect.provide(Compression.layer))
-        )
+        yield* fs.writeFile(checkFile, decompressedSnapshot)
         const checkDb = new DatabaseSync(checkFile, { readOnly: true })
 
         try {
+          const hasCredentialTable =
+            checkDb.prepare("select 1 from sqlite_master where type = 'table' and name = 'credential'").get() !==
+            undefined
+
+          expect(hasCredentialTable).toBe(true)
+
           for (const table of ['account', 'account_state', 'control_account', 'credential', 'env_secret']) {
             const exists =
               checkDb.prepare("select 1 from sqlite_master where type = 'table' and name = ?").get(table) !== undefined
@@ -591,7 +616,9 @@ realEngineTests(it => {
         const resumed = yield* second.run(work, {
           checkpoints,
           calls: [
-            opencodeShell('cat added.txt; test ! -e ~/.local/share/opencode/auth.json && echo no-auth-json'),
+            opencodeShell(
+              'cat added.txt; test ! -e ~/.local/share/opencode/auth.json && test ! -e "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json" && echo no-auth-json'
+            ),
             submitOutput
           ]
         })

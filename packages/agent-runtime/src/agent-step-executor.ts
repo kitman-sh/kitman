@@ -2757,7 +2757,18 @@ const carriedOnIn = (
 
     yield* parked.copySessions(home, configDir)
 
-    const transcript = yield* findSession(adapter, { home, confinedTo: configDir, worktree, id: parked.sessionId })
+    const transcript = yield* findSession(
+      adapter,
+      adapter.session?.location.inConfigDir === true
+        ? {
+            home: configDir,
+            confinedTo: configDir,
+            worktree,
+            id: parked.sessionId,
+            ...(adapter.session.location.layout === 'database' ? { inConfigDir: true } : undefined)
+          }
+        : { home, confinedTo: configDir, worktree, id: parked.sessionId }
+    )
 
     if (transcript === undefined) return yield* Effect.as(parked.discard('its session is not in it'), undefined)
 
@@ -3029,15 +3040,16 @@ const stepAttempt =
       // In srt the agent writes its sessions, so the directory starts empty and the Runner reads it only through real files.
       if (backend === 'srt' && writableSessions !== undefined) yield* freshDirectory(writableSessions)
 
-      const sessions =
-        adapter?.session?.location.inConfigDir === true &&
-        (adapter.sessionDatabase === undefined || backend === 'docker' || backend === 'vm')
-          ? { home: configDir }
-          : backend === 'docker' || backend === 'vm'
-            ? { home: dockerHome(configDir), confinedTo: configDir }
-            : backend === 'srt' && writableSessions !== undefined
-              ? { home, confinedTo: writableSessions }
-              : { home }
+      const usesConfigDirSessions =
+        adapter?.session?.location.inConfigDir === true && (adapter.sessionDatabase === undefined || backend === 'vm')
+
+      const sessions = usesConfigDirSessions
+        ? { home: configDir, ...(adapter?.session?.location.layout === 'database' ? { inConfigDir: true } : undefined) }
+        : backend === 'docker' || backend === 'vm'
+          ? { home: dockerHome(configDir), confinedTo: configDir }
+          : backend === 'srt' && writableSessions !== undefined
+            ? { home, confinedTo: writableSessions }
+            : { home }
 
       // A conversation without the workspace it left would tell the agent its work is there when it is not.
       const storedSession =
@@ -3047,7 +3059,10 @@ const stepAttempt =
 
       const transcript =
         parkedIn?.transcript ??
-        (storedSession === undefined || adapter?.session?.resume === undefined || storedSession.harness !== adapter.id
+        (storedSession === undefined ||
+        adapter?.session?.resume === undefined ||
+        storedSession.harness !== adapter.id ||
+        (adapter.session.location.layout === 'database' && backend !== 'vm')
           ? undefined
           : yield* restoreSession(adapter, {
               ...sessions,
@@ -3230,8 +3245,8 @@ const stepAttempt =
             sameSessionStamp(last.sessionStamp, yield* sessionStamp(file).pipe(Effect.orElseSucceed(() => undefined)))
 
           // The workspace is pushed by now, so a session the Runner refuses to read still leaves it recorded.
-          // A SQLite database snapshot already has its auth tables cleared; byte redaction would corrupt its pages.
-          const isDatabase = adapter?.session?.location.layout === 'database'
+          // In `vm`, `opencode-backup` clears auth tables before copying out; byte redaction would corrupt SQLite pages.
+          const isDatabase = backend === 'vm' && adapter?.session?.location.layout === 'database'
 
           const packed: { readonly content: Uint8Array; readonly stamp?: SessionStamp } | undefined = keepsConversation
             ? conversation === undefined

@@ -804,7 +804,8 @@ const opencodeAuthTables = ['account', 'account_state', 'control_account', 'cred
 
 /**
  * Writes a consistent single-file snapshot of OpenCode's SQLite database `source` to `target` using `VACUUM INTO`
- * (safe while WAL mode is active), removes any auth/credential rows, and leaves no `-wal` or `-shm` files behind.
+ * (safe while WAL mode is active), securely deletes any auth/credential rows, vacuums to clear freelist and cell space,
+ * and leaves no `-wal`, `-shm`, or `-journal` files behind.
  */
 export const runOpencodeBackup = (source: string | undefined, target: string | undefined) => {
   if (source === undefined || target === undefined) throw new Error('usage: kitman opencode-backup <source> <target>')
@@ -814,6 +815,7 @@ export const runOpencodeBackup = (source: string | undefined, target: string | u
   rmSync(target, { force: true })
   rmSync(`${target}-wal`, { force: true })
   rmSync(`${target}-shm`, { force: true })
+  rmSync(`${target}-journal`, { force: true })
 
   const reader = new DatabaseSync(source, { readOnly: true })
 
@@ -826,6 +828,9 @@ export const runOpencodeBackup = (source: string | undefined, target: string | u
   const snapshot = new DatabaseSync(target)
 
   try {
+    snapshot.exec('pragma secure_delete = ON;')
+    snapshot.exec('pragma journal_mode = DELETE;')
+
     const tables = new Set(
       snapshot
         .prepare("select name from sqlite_master where type = 'table'")
@@ -835,6 +840,7 @@ export const runOpencodeBackup = (source: string | undefined, target: string | u
 
     for (const table of opencodeAuthTables) if (tables.has(table)) snapshot.exec(`delete from "${table}"`)
 
+    snapshot.exec('vacuum;')
     snapshot.exec('pragma journal_mode = DELETE;')
   } finally {
     snapshot.close()
@@ -842,4 +848,5 @@ export const runOpencodeBackup = (source: string | undefined, target: string | u
 
   rmSync(`${target}-wal`, { force: true })
   rmSync(`${target}-shm`, { force: true })
+  rmSync(`${target}-journal`, { force: true })
 }
