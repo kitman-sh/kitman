@@ -563,6 +563,11 @@
             "type": "string",
             "enum": ["io", "compute", "exclusive"]
           },
+          "round": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
           "lease": {
             "type": "object",
             "properties": {

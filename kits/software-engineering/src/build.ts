@@ -868,6 +868,7 @@ const build = defineLoop({
 
         const again = yield* rallied({
           ...rallyingFrom(last),
+          firstRound: rounds + 1,
           maxRounds: 1,
           claims,
           reviewed: last.head.revision,

@@ -2937,6 +2937,7 @@ const sections = [
 "| `deliveredBy` | With `base` and `head`, the ChangeRequest the change delivers: Kitman gives its Task's Out of scope list only if that ChangeRequest delivers the Task. |",
 "| `rebuttals` | The implementer's rebuttals of the last round's findings, for the panel to judge. |",
 "| `outcome` | The Outcome the change must prove. |",
+"| `round` | The Loop round this review belongs to, passed to each seat agent Step. |",
 "| `claims` | What the implementer claims it built, for the scope seat to check. |",
 "| `scope` | In a review of a fix, the earlier review's scope judgement: what it found unmet is judged again. |",
 "| `verifying` | The caller verifies this head beside the review and gives the implementer what fails, so the reviewers are told the checks' results are not in. |",

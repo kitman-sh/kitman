@@ -237,6 +237,8 @@ export type AgentWorkLaunch = Launch & {
   readonly domain?: WorkDomain
   /** `io` when left out. */
   readonly resourceClass?: ResourceClass
+  /** The Loop's round number for this Step (positive integer), when declared. */
+  readonly round?: number
 }
 
 /** A merged ChangeRequest whose change an `applyChange` Step applies, or with `revert` takes back out. */
@@ -642,6 +644,8 @@ type AgentWork<Out> = {
    * benchmark; `io` when left out, since an agent mostly waits on its model.
    */
   readonly resourceClass?: ResourceClass
+  /** The Loop's round number for this Step (positive integer), kept unchanged across retries and send-back rounds. */
+  readonly round?: number
 }
 
 /** The `resourceClass` of the defined Step or Loop the current Step runs inside, for a Step that declares none. */
@@ -714,6 +718,12 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
     if (agentId === undefined)
       return yield* new StepFailed({ step, reason: `The Loop declares no agent "${options.agent}" in its agents` })
 
+    if (options.round !== undefined && (!Number.isSafeInteger(options.round) || options.round < 1))
+      return yield* new StepFailed({
+        step,
+        reason: `Step "${step}" round must be a positive integer; got ${String(options.round)}`
+      })
+
     const output = yield* jsonSchemaOf(run.loop, options.answer ?? options.output).pipe(
       Effect.mapError(error => new StepFailed({ step, reason: error.message }))
     )
@@ -744,6 +754,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
           ...(leavesSteers ? { steers: 'leave' as const } : undefined),
           ...(options.domain === undefined ? undefined : { domain: options.domain }),
           ...inClass,
+          ...(options.round === undefined ? undefined : { round: options.round }),
           token
         }),
       step

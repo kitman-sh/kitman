@@ -179,6 +179,7 @@ export type ProgramCapabilities = {
     readonly steers?: 'leave'
     readonly domain?: WorkDomain
     readonly resourceClass?: ResourceClass
+    readonly round?: number
   }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   readonly awaitEvent: (wait: {
     readonly step: string
@@ -711,7 +712,8 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
         ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
         ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
-        ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
+        ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
+        ...(launch.round === undefined ? undefined : { round: launch.round })
       })
     ).pipe(Effect.asVoid),
   admitChild: launch =>

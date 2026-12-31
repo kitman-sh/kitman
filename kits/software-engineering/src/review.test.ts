@@ -118,10 +118,23 @@ describe('review', () => {
 
         const prompt = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt
         expect(run.agentLaunches.every(launch => launch.prompt.startsWith('You are one of two reviewers. '))).toBe(true)
+        expect(run.agentLaunches.every(launch => !Object.hasOwn(launch, 'round'))).toBe(true)
         expect(prompt('seated[code-review]/review')).toContain('Follow your `code-review` skill')
         expect(prompt('seated[quality]/review')).toContain('Follow your `code-review-and-quality` skill')
         // Each seat launches the Agent that lists its skill.
         expect(run.agentLaunches.map(launch => launch.agent).toSorted()).toEqual(['code-reviewer', 'quality-reviewer'])
+      })
+    ))
+
+  it('passes round to every seat agent Step when declared', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, { input: { ...range, round: 2 }, outputs: panel() })
+
+        expect(Object.fromEntries(run.agentLaunches.map(launch => [launch.step, launch.round]))).toEqual({
+          'seated[code-review]/review': 2,
+          'seated[quality]/review': 2
+        })
       })
     ))
 
