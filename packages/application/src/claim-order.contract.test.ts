@@ -2021,7 +2021,7 @@ contract('Claiming the oldest Run first', () => {
 
       const onClaude = yield* step(9, { harness: 'claude' })
       const parked = yield* step(8, { harness: 'claude' })
-      const choices = [{ harness: 'claude' }, { harness: 'pi' }]
+      const choices = [{ harness: 'claude' }, { harness: 'antigravity' }]
       const claudeFirst = yield* step(7, { harness: 'claude', choices })
 
       const claudeRefused = yield* step(6, {
@@ -2030,14 +2030,14 @@ contract('Claiming the oldest Run first', () => {
         cannotServe: [{ harness: 'claude', model: '', reason: 'login_refused' }]
       })
 
-      const onPi = yield* step(5, { harness: 'pi' })
-      const { claim } = runner(space, { harnesses: ['claude', 'pi'] })
+      const onAntigravity = yield* step(5, { harness: 'antigravity' })
+      const { claim } = runner(space, { harnesses: ['claude', 'antigravity'] })
 
       const without = () => run(claim(createId(), false, { withoutAgents: true, carriesOn: [parked] }))
 
       expect((yield* without())?.id).toBe(parked)
       expect((yield* without())?.id).toBe(claudeRefused)
-      expect((yield* without())?.id).toBe(onPi)
+      expect((yield* without())?.id).toBe(onAntigravity)
       expect(yield* without()).toBeUndefined()
       expect((yield* run(claim()))?.id).toBe(onClaude)
       expect((yield* run(claim()))?.id).toBe(claudeFirst)
@@ -2319,15 +2319,15 @@ contract('Claiming the oldest Run first', () => {
             run(Effect.flatMap(openRun(space, hoursAgo(hours)), runId => agentStep(space, runId, { harness })))
 
           const onClaude = yield* step(3, 'claude')
-          const onPi = yield* step(2, 'pi')
-          const { answered } = runner(space, { harnesses: ['claude', 'pi'] })
+          const onAntigravity = yield* step(2, 'antigravity')
+          const { answered } = runner(space, { harnesses: ['claude', 'antigravity'] })
           const inEnvironments = { freeMemoryMib: 100, work: ['agents'] } as const
 
           const next = (carriesOn: readonly string[] = []) =>
             run(answered(createId(), false, { inEnvironments, carriesOn }))
 
           const first = yield* next()
-          expect(first.work?.id).toBe(onPi)
+          expect(first.work?.id).toBe(onAntigravity)
           expect(first.heldBack?.workUnitId).toBe(onClaude)
           expect((yield* next()).work).toBeUndefined()
 
