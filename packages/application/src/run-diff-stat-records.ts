@@ -1,12 +1,41 @@
-import { normalizeDiffStatSha } from '@kitman/core'
+import { normalizeDiffStatSha, type RunDiffStat } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { changeRequests, runDiffStatJobs, runs } from '@kitman/db'
+import { changeRequests, runDiffStatJobs, runDiffStats, runs } from '@kitman/db'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
 
 /** Matches ChangeRequests that do not come from a forked repository. */
 export const notForked = sql`coalesce(${changeRequests.providerMetadataJson} -> 'forked', 'false'::jsonb) <> 'true'::jsonb`
+
+/** Returns the persisted diff stat for `run`'s current head, or undefined when none is stored for that head. */
+export const diffStatFor = (
+  db: Pick<Transaction, 'select'>,
+  run: Pick<typeof runs.$inferSelect, 'id' | 'headRevision'>
+): Effect.Effect<RunDiffStat | undefined, Error> => {
+  const headSha = normalizeDiffStatSha(run.headRevision)
+
+  if (headSha === undefined) return Effect.undefined
+
+  return Effect.map(
+    db
+      .select()
+      .from(runDiffStats)
+      .where(and(eq(runDiffStats.runId, run.id), eq(runDiffStats.headSha, headSha)))
+      .limit(1),
+    ([row]) =>
+      row === undefined
+        ? undefined
+        : {
+            runId: row.runId,
+            baseSha: row.baseSha,
+            headSha: row.headSha,
+            files: row.filesJson,
+            complete: row.complete,
+            at: row.at
+          }
+  )
+}
 
 /**
  * Enqueues a diff stat job keyed by `(runId, headSha)` inside the caller's transaction.

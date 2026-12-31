@@ -1,12 +1,12 @@
 import { expect, it } from '@effect/vitest'
-import { createId, evaluate, knownStringFact, makeFactPredicateSchema } from '@kitman/core'
+import { createId, evaluate, knownStringFact, makeFactPredicateSchema, WorkFactCatalogue } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { missions, repoBindings, runs, stepAttempts, tasks } from '@kitman/db'
+import { missions, repoBindings, runDiffStats, runs, stepAttempts, tasks } from '@kitman/db'
 import { seedTask } from '@kitman/db/test-tasks'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { createFactRegistry, stepFacts } from './facts'
+import { createFactRegistry, defaultFactRegistry, stepFacts } from './facts'
 import { contract, createProgramRunHarness, withDb, withStore } from './program-run.store.test-support'
 
 contract('stepFacts against Postgres (KIT-816 AC3)', () => {
@@ -450,6 +450,281 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
       )
 
       expect(cycleFacts['run.depth']).toEqual({ status: 'unknown' })
+
+      // Clear synthetic parent cycles so later tests in this harness do not spin lineage CTEs in claimRun.
+      yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            yield* db.update(runs).set({ parentRunId: null }).where(eq(runs.id, selfRun.id))
+            yield* db.update(runs).set({ parentRunId: null }).where(eq(runs.id, runA.id))
+            yield* db.update(runs).set({ parentRunId: null }).where(eq(runs.id, runB.id))
+          })
+        )
+      )
     })
+  )
+
+  it.live(
+    'computes work.paths.planned on the first implementation Step and leaves work.paths.changed, work.diff.lines, and work.diff.files unknown',
+    () =>
+      Effect.gen(function* () {
+        const taskId = createId()
+        const plannedPaths = ['packages/core/src/facts.ts', 'apps/web/app/x.vue']
+
+        yield* run(
+          withDb(db =>
+            seedTask(db, {
+              id: taskId,
+              workspaceId,
+              teamId,
+              key: 'WRK',
+              number: 10,
+              title: 'Task with planned paths',
+              plannedPaths
+            })
+          )
+        )
+
+        const admitted = yield* run(
+          withStore(store =>
+            store.admit({
+              workspaceId,
+              teamId,
+              taskId,
+              loop: loopSlug,
+              input: { name: 'Ada' },
+              actor: { actorType: 'human', actorId: 'user-1' },
+              requestedByUserId: 'user-1'
+            })
+          )
+        )
+
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+        const launched = yield* run(
+          withStore(store =>
+            store.startAgentStep(lease, {
+              step: 'implement',
+              deferredName: 'agent_work/implement',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Implement the planned change',
+              outputSchema: { type: 'object' }
+            })
+          )
+        )
+
+        const [attempt] = yield* run(
+          withDb(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, launched.stepAttemptId)))
+        )
+
+        if (attempt === undefined) return yield* Effect.die('Expected implement attempt row')
+        const facts = attempt.launchJson?.facts
+
+        expect(facts).toBeDefined()
+        expect(facts?.['work.paths.planned']).toEqual({
+          status: 'known',
+          value: ['apps/web/app/x.vue', 'packages/core/src/facts.ts']
+        })
+        expect(facts?.['work.paths.changed']).toEqual({ status: 'unknown' })
+        expect(facts?.['work.diff.lines']).toEqual({ status: 'unknown' })
+        expect(facts?.['work.diff.files']).toEqual({ status: 'unknown' })
+
+        const predicate = yield* Schema.decodeEffect(makeFactPredicateSchema(defaultFactRegistry.catalogue))({
+          fact: 'work.paths.planned',
+          matchesAny: ['apps/web/**']
+        })
+
+        expect(evaluate(predicate, facts ?? {})).toEqual({
+          result: true,
+          facts: ['work.paths.planned']
+        })
+
+        // Task without plannedPaths gives unknown work.paths.planned and false for matchesAny.
+        const noPathsTaskId = createId()
+
+        yield* run(
+          withDb(db =>
+            seedTask(db, {
+              id: noPathsTaskId,
+              workspaceId,
+              teamId,
+              key: 'WRK',
+              number: 11,
+              title: 'Task without planned paths'
+            })
+          )
+        )
+
+        const noPathsRun = yield* run(
+          withStore(store =>
+            store.admit({
+              workspaceId,
+              teamId,
+              taskId: noPathsTaskId,
+              loop: loopSlug,
+              input: { name: 'Ada' },
+              actor: { actorType: 'human', actorId: 'user-1' },
+              requestedByUserId: 'user-1'
+            })
+          )
+        )
+
+        const noPathsFacts = yield* run(
+          withDb(db =>
+            stepFacts(db, {
+              runId: noPathsRun.id,
+              attempt: 1,
+              agentId: 'agent-implementer',
+              role: 'implementer'
+            })
+          )
+        )
+
+        expect(noPathsFacts['work.paths.planned']).toEqual({ status: 'unknown' })
+        expect(evaluate(predicate, noPathsFacts)).toEqual({
+          result: false,
+          facts: ['work.paths.planned']
+        })
+      })
+  )
+
+  it.live(
+    'computes work.paths.changed, work.diff.lines, and work.diff.files on a Review Step only when the current head has a complete diff stat',
+    () =>
+      Effect.gen(function* () {
+        const now = toDate(wallClockMillis())
+        const baseSha = '0000000000000000000000000000000000000001'
+        const completeHead = '1111111111111111111111111111111111111111'
+        const incompleteHead = '2222222222222222222222222222222222222222'
+        const nullCountHead = '3333333333333333333333333333333333333333'
+        const missingHead = '4444444444444444444444444444444444444444'
+
+        const admitted = yield* run(admit())
+
+        yield* run(
+          withDb(db =>
+            db.insert(runDiffStats).values([
+              {
+                runId: admitted.id,
+                baseSha,
+                headSha: completeHead,
+                filesJson: [
+                  { path: 'packages/core/src/facts.ts', added: 10, removed: 2 },
+                  { path: 'apps/web/app/x.vue', added: 5, removed: 3 }
+                ],
+                complete: true,
+                at: now
+              },
+              {
+                runId: admitted.id,
+                baseSha,
+                headSha: incompleteHead,
+                filesJson: [{ path: 'packages/core/src/facts.ts', added: 10, removed: 2 }],
+                complete: false,
+                at: now
+              },
+              {
+                runId: admitted.id,
+                baseSha,
+                headSha: nullCountHead,
+                filesJson: [
+                  { path: 'packages/core/src/facts.ts', added: 10, removed: 2 },
+                  { path: 'assets/logo.png', added: null, removed: null }
+                ],
+                complete: true,
+                at: now
+              }
+            ])
+          )
+        )
+
+        // Complete row for current head
+        yield* run(withDb(db => db.update(runs).set({ headRevision: completeHead }).where(eq(runs.id, admitted.id))))
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+        const reviewLaunched = yield* run(
+          withStore(store =>
+            store.startAgentStep(lease, {
+              step: 'review-complete',
+              deferredName: 'agent_work/review-complete',
+              role: 'reviewer',
+              agentId: 'agent-reviewer',
+              prompt: 'Review complete diff',
+              outputSchema: { type: 'object' }
+            })
+          )
+        )
+
+        const [reviewAttempt] = yield* run(
+          withDb(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, reviewLaunched.stepAttemptId)))
+        )
+
+        expect(reviewAttempt?.launchJson?.facts?.['work.paths.changed']).toEqual({
+          status: 'known',
+          value: ['apps/web/app/x.vue', 'packages/core/src/facts.ts']
+        })
+        expect(reviewAttempt?.launchJson?.facts?.['work.diff.lines']).toEqual({ status: 'known', value: 20 })
+        expect(reviewAttempt?.launchJson?.facts?.['work.diff.files']).toEqual({ status: 'known', value: 2 })
+
+        // Incomplete row: all three MUST be unknown (never a lower count)
+        yield* run(withDb(db => db.update(runs).set({ headRevision: incompleteHead }).where(eq(runs.id, admitted.id))))
+
+        const incompleteFacts = yield* run(
+          withDb(db =>
+            stepFacts(db, {
+              runId: admitted.id,
+              attempt: 1,
+              agentId: 'agent-reviewer',
+              role: 'reviewer'
+            })
+          )
+        )
+
+        expect(incompleteFacts['work.paths.changed']).toEqual({ status: 'unknown' })
+        expect(incompleteFacts['work.diff.lines']).toEqual({ status: 'unknown' })
+        expect(incompleteFacts['work.diff.files']).toEqual({ status: 'unknown' })
+
+        // Defense-in-depth: null added/removed even with complete=true gives unknown for all three
+        yield* run(withDb(db => db.update(runs).set({ headRevision: nullCountHead }).where(eq(runs.id, admitted.id))))
+
+        const nullCountFacts = yield* run(
+          withDb(db =>
+            stepFacts(db, {
+              runId: admitted.id,
+              attempt: 1,
+              agentId: 'agent-reviewer',
+              role: 'reviewer'
+            })
+          )
+        )
+
+        expect(nullCountFacts['work.paths.changed']).toEqual({ status: 'unknown' })
+        expect(nullCountFacts['work.diff.lines']).toEqual({ status: 'unknown' })
+        expect(nullCountFacts['work.diff.files']).toEqual({ status: 'unknown' })
+
+        // Missing row for current head (even though older heads have rows): all three unknown
+        yield* run(withDb(db => db.update(runs).set({ headRevision: missingHead }).where(eq(runs.id, admitted.id))))
+
+        const missingFacts = yield* run(
+          withDb(db =>
+            stepFacts(db, {
+              runId: admitted.id,
+              attempt: 1,
+              agentId: 'agent-reviewer',
+              role: 'reviewer'
+            })
+          )
+        )
+
+        expect(missingFacts['work.paths.changed']).toEqual({ status: 'unknown' })
+        expect(missingFacts['work.diff.lines']).toEqual({ status: 'unknown' })
+        expect(missingFacts['work.diff.files']).toEqual({ status: 'unknown' })
+
+        // WorkFactCatalogue keys match what defaultFactRegistry exposes
+        for (const name of Object.keys(WorkFactCatalogue)) {
+          expect(Object.hasOwn(defaultFactRegistry.catalogue, name)).toBe(true)
+        }
+      })
   )
 })

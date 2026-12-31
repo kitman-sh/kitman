@@ -18,6 +18,7 @@ import {
 } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -25,6 +26,7 @@ import { createApp } from '../app'
 import { BetterAuthService } from '../auth/auth'
 import { AppConfig, AppConfigLive } from '../infra/config'
 import { AppLayer } from '../layer'
+import { ForgeContentAccess } from '../services/forge-content-access.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -51,17 +53,29 @@ type Services = ManagedRuntime.ManagedRuntime.Services<typeof runtime>
 
 const inApp = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.promise(() => runtime.runPromise(effect))
 
-const app = Effect.runSync(
-  Effect.cached(
-    inApp(
-      Effect.gen(function* () {
-        const { auth } = yield* BetterAuthService
+const appWith = (contentReadable: boolean) =>
+  Effect.runSync(
+    Effect.cached(
+      inApp(
+        Effect.gen(function* () {
+          const { auth } = yield* BetterAuthService
+          const context = yield* Effect.context<never>()
 
-        return yield* createApp({ context: yield* Effect.context<never>(), config: yield* AppConfig, auth })
-      })
+          const refusing = Context.add(
+            context,
+            ForgeContentAccess,
+            ForgeContentAccess.of({ readable: () => Effect.succeed(false) })
+          )
+
+          return yield* createApp({ context: contentReadable ? context : refusing, config: yield* AppConfig, auth })
+        })
+      )
     )
   )
-)
+
+const app = appWith(true)
+
+const appWithoutContentAccess = appWith(false)
 
 const signUp = (name: string) =>
   inApp(
@@ -84,21 +98,25 @@ const signUp = (name: string) =>
     })
   )
 
-const explain = (attemptId: string, cookie: string) =>
+const explainWith = (targetApp: typeof app, attemptId: string, cookie: string) =>
   Effect.gen(function* () {
-    const handled = yield* app
+    const handled = yield* targetApp
 
     const response = yield* Effect.promise(() =>
       handled.handle(new Request(new URL(`/v1/choices/${attemptId}/explain`, apiUrl), { headers: { cookie } }))
     )
 
+    const rawText = yield* Effect.promise(() => response.text())
+
     const body =
       response.status === 200
-        ? yield* Schema.decodeUnknownEffect(ChoiceExplainResponse)(yield* Effect.promise(() => response.json()))
+        ? yield* Schema.decodeEffect(Schema.fromJsonString(ChoiceExplainResponse))(rawText)
         : undefined
 
-    return { status: response.status, body }
+    return { status: response.status, body, rawText }
   })
+
+const explain = (attemptId: string, cookie: string) => explainWith(app, attemptId, cookie)
 
 const recordedChoice: ChoiceRecord = {
   version: 1,
@@ -544,6 +562,132 @@ contract('choices.explain against Postgres', () => {
         expect((yield* explain(privateVisionAttemptId, insider.cookie)).status).toBe(200)
         expect((yield* explain(privateVisionAttemptId, outsider.cookie)).status).toBe(404)
         expect((yield* explain(privateVisionAttemptId, stranger.cookie)).status).toBe(404)
+      }),
+    60_000
+  )
+
+  it.live(
+    'redacts work.paths.planned and work.paths.changed without ForgeContentAccess and shows them with it',
+    () =>
+      Effect.gen(function* () {
+        const workspaceId = `${id}-redact-ws`
+        const teamId = `${id}-redact-team`
+        const runId = `${id}-redact-run`
+        const attemptId = `${id}-redact-attempt`
+        const now = toDate(wallClockMillis())
+        const viewer = yield* signUp('redact-viewer')
+
+        const plannedPaths = ['apps/web/app/x.vue', 'packages/core/src/facts.ts']
+        const changedPaths = ['apps/api/src/routes/choices.ts']
+
+        yield* inApp(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db.insert(organizations).values({
+              id: workspaceId,
+              name: 'Redact Workspace',
+              slug: `${id}-redact-ws`,
+              createdAt: now
+            })
+
+            yield* db.insert(members).values({
+              id: `${id}-m-redact-viewer`,
+              organizationId: workspaceId,
+              userId: viewer.userId,
+              role: 'member',
+              createdAt: now
+            })
+
+            yield* db.insert(teams).values({
+              id: teamId,
+              organizationId: workspaceId,
+              name: 'Redact Team',
+              visibility: 'workspace',
+              createdAt: now,
+              updatedAt: now
+            })
+
+            yield* db.insert(runs).values({
+              id: runId,
+              workspaceId,
+              teamId,
+              loopId: 'review',
+              // SAFETY: minimal manual trigger and empty state satisfy read-path redaction tests.
+              triggerJson: {
+                event: 'manual.requested',
+                eventId: `${id}-redact-evt`,
+                occurredAt: now.toISOString(),
+                metadata: {}
+              } as never,
+              // SAFETY: minimal empty state satisfies read-path redaction tests.
+              stateJson: { stepStates: [], resultMetadata: {} } as never,
+              resourceVersion: 1,
+              claimable: false
+            })
+
+            yield* db.insert(stepAttempts).values({
+              id: attemptId,
+              workspaceId,
+              teamId,
+              runId,
+              stepKey: 'review',
+              sequence: 1,
+              required: true,
+              attempt: 1,
+              status: 'completed' as const,
+              // SAFETY: minimal manifest satisfies step_attempts NOT NULL jsonb object check.
+              inputManifestJson: { contractVersion: 'step-attempt-input.v1', items: [] } as never,
+              // SAFETY: minimal execution environment satisfies step_attempts NOT NULL jsonb object check.
+              executionJson: { agent: { id: 'code-reviewer' }, metadata: { role: 'reviewer' } } as never,
+              launchJson: {
+                role: 'reviewer',
+                agentId: 'code-reviewer',
+                harness: 'claude',
+                model: 'opus',
+                prompt: 'Review changes',
+                outputSchema: { type: 'object' },
+                facts: {
+                  'work.paths.planned': { status: 'known' as const, value: plannedPaths },
+                  'work.paths.changed': { status: 'known' as const, value: changedPaths },
+                  'work.diff.lines': { status: 'known' as const, value: 18 },
+                  'work.diff.files': { status: 'known' as const, value: 1 }
+                }
+              },
+              choiceRecordJson: recordedChoice
+            })
+          })
+        )
+
+        const allowed = yield* explainWith(app, attemptId, viewer.cookie)
+        expect(allowed.status).toBe(200)
+        expect(allowed.body?.explanation.sections.find(section => section.kind === 'facts')).toEqual({
+          kind: 'facts',
+          title: 'Facts',
+          items: [
+            { label: 'work.diff.files', detail: '1' },
+            { label: 'work.diff.lines', detail: '18' },
+            { label: 'work.paths.changed', detail: 'apps/api/src/routes/choices.ts' },
+            { label: 'work.paths.planned', detail: 'apps/web/app/x.vue, packages/core/src/facts.ts' }
+          ]
+        })
+
+        const redacted = yield* explainWith(appWithoutContentAccess, attemptId, viewer.cookie)
+        expect(redacted.status).toBe(200)
+        expect(redacted.body?.explanation.sections.find(section => section.kind === 'facts')).toEqual({
+          kind: 'facts',
+          title: 'Facts',
+          items: [
+            { label: 'work.diff.files', detail: '1' },
+            { label: 'work.diff.lines', detail: '18' },
+            { label: 'work.paths.changed', detail: '1 (paths hidden)' },
+            { label: 'work.paths.planned', detail: '2 (paths hidden)' }
+          ]
+        })
+
+        for (const path of [...plannedPaths, ...changedPaths]) {
+          expect(redacted.rawText).not.toContain(path)
+        }
       }),
     60_000
   )
