@@ -5244,7 +5244,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             yield* Effect.suspend(() =>
               aloneHere()
                 ? Effect.andThen(
-                    checkEnvironments.sweep(rpc.workUnitHolds),
+                    checkEnvironments.sweep(rpc.workUnitHolds, rpc.settledRuns),
                     programEnvironments?.removeLeftBundles ?? Effect.void
                   )
                 : Effect.void

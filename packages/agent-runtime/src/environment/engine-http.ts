@@ -64,7 +64,9 @@ const label = {
   /** The boot of the machine its VM last started in. */
   boot: 'kitman.boot',
   /** The cgroup of the VM it last had: smolvm no longer names the VM once that has ended. */
-  cgroup: 'kitman.cgroup'
+  cgroup: 'kitman.cgroup',
+  /** Set on an agent Environment kept idle between Steps of its Run. */
+  idle: 'kitman.idle'
 } as const
 
 const Mount = Schema.Struct({
@@ -189,7 +191,8 @@ const workLabels = (work: EnvironmentWork) => ({
   [label.run]: work.runId,
   [label.workUnit]: work.workUnitId,
   [label.repoBinding]: work.repoBindingId,
-  [label.kind]: work.kind
+  [label.kind]: work.kind,
+  [label.idle]: 'idle' in work && work.idle === true ? 'true' : undefined
 })
 
 const present = (labels: Readonly<Record<string, string | undefined>>) =>
@@ -241,9 +244,11 @@ const environmentOf = ({ name, state, labels, memoryMb, mounts = [] }: Machine):
       }
     }
 
+  const isIdle = labels[label.idle] === 'true'
+
   return runId === undefined || workUnitId === undefined
     ? undefined
-    : { ...own, work: { kind, runId, workUnitId, repoBindingId } }
+    : { ...own, work: { kind, runId, workUnitId, repoBindingId, ...(isIdle ? { idle: true as const } : undefined) } }
 }
 
 /** What smolvm says when the image is at fault, rather than the network, the registry's service or the machine. */

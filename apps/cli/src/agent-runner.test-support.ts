@@ -1,5 +1,6 @@
 import type * as BunServices from '@effect/platform-bun/BunServices'
 import { expect } from '@effect/vitest'
+import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
 import { checkedOrigin } from '@kitman/agent-runtime/checked-origin.test-support'
 import { runCommand } from '@kitman/agent-runtime/command'
 import { signedFor, testAuthority } from '@kitman/agent-runtime/egress/signed-for.test-support'
@@ -206,7 +207,8 @@ export const agentRunnerOn = Effect.fnUntraced(function* (
   yield* fs.makeDirectory(egressAuthorities(egress.files.directory), { recursive: true })
   yield* fs.symlink(egressAuthorities(egress.files.directory), authorities)
 
-  const kitman = yield* kitmanOfStep(agentWork(origin), steers)
+  const work = agentWork(origin, { runId: `run-${SecureRandom.uuidV4Unsafe().slice(0, 8)}` })
+  const kitman = yield* kitmanOfStep(work, steers)
 
   const kitmanPort = yield* Effect.flatMap(
     listening(createSecureServer(signedFor(authority, 'kitman.test'), kitman.agents.answer)),
@@ -271,7 +273,17 @@ export const agentRunnerOn = Effect.fnUntraced(function* (
   )
 
   const services = yield* Effect.context<BunServices.BunServices>()
-  const environments = engine.list({ runnerId, kind: 'agent' }).pipe(Effect.orDie)
+  const environments = engine.list({ runnerId, kind: 'agent', workUnitId: work.id }).pipe(Effect.orDie)
+  const checkEnvironments = makeCheckEnvironments({ engine, runnerId, noteKey: 'test' })
+
+  const settleRun = checkEnvironments
+    .sweep(
+      () => Effect.succeed([]),
+      () => Effect.succeed([work.runId])
+    )
+    .pipe(Effect.ignore)
+
+  yield* Effect.addFinalizer(() => settleRun)
 
   const model = yield* fakeClaudeModel(calls, {
     key,
@@ -302,7 +314,10 @@ export const agentRunnerOn = Effect.fnUntraced(function* (
     conversation: model.conversation(),
     claims: kitman.claims(),
     transcript: kitman.transcript(),
-    left: environments
+    left: environments,
+    runId: work.runId,
+    workUnitId: work.id,
+    settleRun
   }
 })
 
@@ -315,7 +330,17 @@ export const threeLines = [
 type Ran = Effect.Success<ReturnType<typeof agentRunnerOn>>
 
 /** Holds a Step that made the calls of `threeLines` to one end, with each entry of its Transcript once. */
-export const expectFinishedOnce = ({ completion, origin, outputs, toolOutputs, transcript, left }: Ran) =>
+export const expectFinishedOnce = ({
+  completion,
+  origin,
+  outputs,
+  toolOutputs,
+  transcript,
+  left,
+  runId,
+  workUnitId,
+  settleRun
+}: Ran) =>
   Effect.gen(function* () {
     const events = transcript.entries.map(({ event }) => event)
     const results = events.flatMap(event => (event.kind === 'tool_result' ? [encodeUnknownJsonStringSync(event)] : []))
@@ -324,6 +349,9 @@ export const expectFinishedOnce = ({ completion, origin, outputs, toolOutputs, t
     expect(outputs).toEqual(['{"output":{"done":true}}'])
     expect(toolOutputs).toHaveLength(threeLines.length)
     expect(yield* origin.git('show', 'worked:lines.txt')).toBe('first\nsecond\nthird')
+    // The completed Step's Environment stays idle for the Run until the Run settles.
+    expect(yield* left).toMatchObject([{ state: 'running', work: { kind: 'agent', runId, workUnitId, idle: true } }])
+    yield* settleRun
     expect(yield* left).toEqual([])
 
     expect(transcript.changed).toEqual([])

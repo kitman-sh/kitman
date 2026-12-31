@@ -96,7 +96,7 @@ progress() {
 }`
 
 /** Prints a command's output from an offset, and its progress on stderr. */
-const read = `${progress}
+export const readCommandScript = `${progress}
 d=$1 o=$2
 progress "$d" >&2
 [ -e "$d/output" ] || exit 0
@@ -121,7 +121,7 @@ export const startCommand = (id: string, spec: CommandSpec) => ({
 
 /** What to execute in an Environment to read command `id`'s output from byte `from`. */
 export const readCommand = (id: string, from: number, user?: string) => ({
-  command: ['sh', '-c', read, 'kitman', commandDirectory(id), String(from)],
+  command: ['sh', '-c', readCommandScript, 'kitman', commandDirectory(id), String(from)],
   env: {},
   ...(user === undefined ? undefined : { user })
 })
