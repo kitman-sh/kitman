@@ -474,7 +474,9 @@ const timestampArraySql = (ids: readonly string[]): SQL =>
     sql`, `
   )}]::text[]`
 
-const effectiveTimeSql = sql`CASE WHEN ${stepAttempts.choiceRecordJson}->'claim'->>'claimedAt' ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN (${stepAttempts.choiceRecordJson}->'claim'->>'claimedAt')::timestamptz ELSE (${stepAttempts.createdAt} AT TIME ZONE 'UTC') END`
+const claimedAtSql = sql`(${stepAttempts.choiceRecordJson}->'claim'->>'claimedAt')`
+
+const effectiveTimeSql = sql`CASE WHEN ${claimedAtSql} ~ '^\\d{4}-\\d{2}-\\d{2}T' AND pg_input_is_valid(${claimedAtSql}, 'timestamptz') THEN ${claimedAtSql}::timestamptz ELSE (${stepAttempts.createdAt} AT TIME ZONE 'UTC') END`
 
 const firstAttemptCreatedAtSql = sql`(SELECT (first_sa.created_at AT TIME ZONE 'UTC') FROM ${stepAttempts} AS first_sa WHERE first_sa.run_id = ${stepAttempts.runId} AND first_sa.step_key = ${stepAttempts.stepKey} AND first_sa.choice_record_json IS NOT NULL ORDER BY first_sa.attempt ASC, first_sa.created_at ASC, first_sa.id ASC LIMIT 1)`
 
@@ -524,13 +526,15 @@ export const reportAgents = (db: KitmanDbValue | Transaction, input: ReportAgent
       .orderBy(asc(stepAttempts.runId), asc(stepAttempts.stepKey), asc(stepAttempts.attempt), asc(stepAttempts.id))
 
     const attemptIds = attempts.map(row => row.id)
-    const findings: AgentReportFindingRow[] = []
+    const findingsByKey = new Map<string, AgentReportFindingRow>()
 
     for (let offset = 0; offset < attemptIds.length; offset += findingOverlapChunkSize) {
       const chunk = attemptIds.slice(offset, offset + findingOverlapChunkSize)
 
       const rows = yield* db
         .select({
+          reviewLineage: reviewFindings.reviewLineage,
+          findingId: reviewFindings.findingId,
           raisedBy: reviewFindings.raisedBy,
           fate: reviewFindings.fate
         })
@@ -545,7 +549,11 @@ export const reportAgents = (db: KitmanDbValue | Transaction, input: ReportAgent
           )
         )
 
-      findings.push(...rows)
+      for (const row of rows)
+        findingsByKey.set(`${row.reviewLineage.length}:${row.reviewLineage}:${row.findingId}`, {
+          raisedBy: row.raisedBy,
+          fate: row.fate
+        })
     }
 
     return buildAgentReport({
@@ -557,6 +565,6 @@ export const reportAgents = (db: KitmanDbValue | Transaction, input: ReportAgent
       ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
       ...(input.by === undefined ? undefined : { by: input.by }),
       attempts,
-      findings
+      findings: [...findingsByKey.values()]
     })
   })

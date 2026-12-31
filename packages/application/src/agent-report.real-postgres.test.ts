@@ -7,7 +7,7 @@ import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { reportAgents } from './agent-report'
@@ -860,5 +860,180 @@ contract('agents.report', () => {
         { model: 'waiting-model', steps: 1, fallbackRate: undefined, ats: undefined }
       ])
     }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live(
+    'skips malformed choice_record_json safely, reports all-failed Steps, and counts retry without fallback as not fallen back',
+    () =>
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const { workspaceId, publicTeamId, memberId } = yield* seedWorkspace('edges')
+        const t0 = toDate(Date.parse('2026-12-16T10:00:00.000Z'))
+        const t1 = toDate(Date.parse('2026-12-16T10:01:00.000Z'))
+        const t2 = toDate(Date.parse('2026-12-16T10:02:00.000Z'))
+        const runId = `run-edges-${createId()}`
+
+        const { taskId } = yield* seedRunWithTask({
+          workspaceId,
+          teamId: publicTeamId,
+          teamKey: 'PUB',
+          taskNumber: 1,
+          loopId: 'review',
+          runId,
+          createdAt: t0
+        })
+
+        // Malformed Choice Record whose claimedAt matches the ISO prefix regex but fails timestamptz parsing.
+        yield* db.insert(stepAttempts).values({
+          id: `${runId}-malformed`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'malformed-step',
+          sequence: 1,
+          required: true,
+          attempt: 1,
+          status: 'completed',
+          inputManifestJson: { manifestVersion: 1, assembledAt: t0.toISOString(), entries: [] },
+          executionJson: { metadata: {} },
+          outputRejections: 0,
+          reviewEvidenceJson: [],
+          launchJson: {
+            role: 'review',
+            agentId: 'reviewer',
+            prompt: 'review',
+            outputSchema: { type: 'object' }
+          },
+          choiceRecordJson: sql`'{"claim":{"claimedAt":"2026-99-99Tbad"}}'::jsonb`,
+          tokensReported: true,
+          inputTokens: 1000,
+          outputTokens: 1000,
+          cachedTokens: 0,
+          createdAt: t0,
+          completedAt: t1,
+          updatedAt: t1
+        })
+
+        // All-failed Step: two failed attempts on the same candidate.
+        for (const [attempt, at] of [
+          [1, t0],
+          [2, t1]
+        ] as const)
+          yield* insertAttempt({
+            id: `${runId}-failed-${attempt}`,
+            workspaceId,
+            teamId: publicTeamId,
+            taskId,
+            runId,
+            stepKey: 'all-failed-step',
+            attempt,
+            status: 'failed',
+            choiceRecord: {
+              version: 1,
+              agent: { id: 'reviewer', kit: 'k', kitVersion: '1.0.0', extendsChain: ['reviewer'] },
+              candidates: [kitCandidate('codex', 'failed-model')],
+              claim: {
+                chosenIndex: 0,
+                chosen: { harness: 'codex', model: 'failed-model', effort: 'medium' },
+                skipped: [],
+                runnerId: 'r-1',
+                claimedAt: at.toISOString()
+              }
+            },
+            failureSummary: 'harness_error',
+            createdAt: at,
+            completedAt: toDate(at.getTime() + 5000)
+          })
+
+        // Retry without fallback: attempt 1 fails, attempt 2 succeeds with chosenIndex: 0.
+        yield* insertAttempt({
+          id: `${runId}-retry-1`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'retry-step',
+          attempt: 1,
+          status: 'failed',
+          choiceRecord: {
+            version: 1,
+            agent: { id: 'reviewer', kit: 'k', kitVersion: '1.0.0', extendsChain: ['reviewer'] },
+            candidates: [kitCandidate('claude', 'retry-model'), kitCandidate('codex', 'backup-model')],
+            claim: {
+              chosenIndex: 0,
+              chosen: { harness: 'claude', model: 'retry-model', effort: 'medium' },
+              skipped: [],
+              runnerId: 'r-1',
+              claimedAt: t0.toISOString()
+            }
+          },
+          failureSummary: 'rate_limited',
+          createdAt: t0,
+          completedAt: t1
+        })
+
+        yield* insertAttempt({
+          id: `${runId}-retry-2`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'retry-step',
+          attempt: 2,
+          status: 'completed',
+          choiceRecord: {
+            version: 1,
+            agent: { id: 'reviewer', kit: 'k', kitVersion: '1.0.0', extendsChain: ['reviewer'] },
+            candidates: [kitCandidate('claude', 'retry-model'), kitCandidate('codex', 'backup-model')],
+            claim: {
+              chosenIndex: 0,
+              chosen: { harness: 'claude', model: 'retry-model', effort: 'medium' },
+              skipped: [],
+              runnerId: 'r-1',
+              claimedAt: t1.toISOString()
+            }
+          },
+          tokens: [100, 40, 10],
+          createdAt: t1,
+          completedAt: t2
+        })
+
+        const report = yield* reportAgents(db, {
+          workspaceId,
+          since: '2026-12-01T00:00:00.000Z',
+          by: ['model'],
+          reader: { person: memberId }
+        })
+
+        expect(
+          report.groups.map(g => ({ model: g.key.model, attempts: g.attempts, served: g.served, failed: g.failed }))
+        ).toEqual([
+          { model: 'failed-model', attempts: 2, served: 0, failed: 2 },
+          { model: 'retry-model', attempts: 2, served: 1, failed: 1 }
+        ])
+
+        expect(report.steps).toEqual([
+          {
+            key: { model: 'failed-model' },
+            steps: 1,
+            servedSteps: 0,
+            fallenBackSteps: 0,
+            fallbackUnknownSteps: 0,
+            attemptsToServe: { reported: 0 },
+            skipsByReason: {}
+          },
+          {
+            key: { model: 'retry-model' },
+            steps: 1,
+            servedSteps: 1,
+            fallenBackSteps: 0,
+            fallbackUnknownSteps: 0,
+            fallbackRate: 0,
+            attemptsToServe: { median: 2, p90: 2, mean: 2, reported: 1 },
+            skipsByReason: {}
+          }
+        ])
+      }).pipe(Effect.provide(testLayer))
   )
 })

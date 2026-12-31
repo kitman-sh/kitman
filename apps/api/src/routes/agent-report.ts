@@ -41,20 +41,10 @@ const parseByParam = (
   return Effect.succeed(parts as AgentReportDimension[])
 }
 
-const parseExactParam = (raw: string | undefined): Effect.Effect<boolean | undefined, BadRequestError> => {
-  if (raw === undefined) return Effect.undefined
-
-  if (raw === 'true' || raw === '1') return Effect.succeed(true)
-
-  if (raw === 'false' || raw === '0') return Effect.succeed(false)
-
-  return Effect.fail(new BadRequestError('exact must be true or false'))
-}
-
 const AgentReportQuery = Schema.Struct({
   teamId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   agent: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
-  exact: Schema.optionalKey(Schema.String),
+  exact: Schema.optionalKey(Schema.Literals(['true', 'false'])),
   loop: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   since: Timestamp,
   until: Schema.optionalKey(Timestamp),
@@ -71,7 +61,7 @@ export const AgentReportRoutes = new Elysia({ tags: ['Agents'] }).get(
       Effect.gen(function* () {
         yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
         const reader = teamReaderOf(actor)
-        const exact = yield* parseExactParam(query.exact)
+        const exact = query.exact === undefined ? undefined : query.exact === 'true'
         const by = yield* parseByParam(query.by)
 
         const team =

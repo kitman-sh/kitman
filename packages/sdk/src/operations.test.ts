@@ -74,11 +74,25 @@ describe('public SDK operation descriptors', () => {
     for (const [name, flag] of [
       ['listReleases', 'prereleases'],
       ['listTriage', 'includeSnoozed'],
-      ['listKitInstalls', 'me']
+      ['listKitInstalls', 'me'],
+      ['reportAgents', 'exact']
     ] as const)
       expect(inputSchema(name)).toMatchObject({
         properties: { options: { properties: { [flag]: { type: 'boolean' } } } }
       })
+
+    const reportAgents = publicOperationDescriptors.find(item => item.name === 'reportAgents')
+
+    expect(reportAgents?.readOnly).toBe(true)
+    expect(reportAgents?.inputSchema).toMatchObject({
+      properties: {
+        options: {
+          properties: {
+            by: { type: 'array', items: { type: 'string', enum: ['agent', 'harness', 'model', 'effort'] } }
+          }
+        }
+      }
+    })
   })
 
   test('exposes follow pagination in the generated SDK contract', () => {

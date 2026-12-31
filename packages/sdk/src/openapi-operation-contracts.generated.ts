@@ -108887,7 +108887,7 @@ true
 "minLength": 1
 },
 "exact": {
-"type": "string"
+"type": "boolean"
 },
 "loop": {
 "type": "string",
@@ -108902,7 +108902,16 @@ true
 "format": "date-time"
 },
 "by": {
-"type": "string"
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"agent",
+"harness",
+"model",
+"effort"
+]
+}
 }
 }
 }

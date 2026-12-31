@@ -2416,6 +2416,7 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', 'options'],
     namespacePath: ['agents', 'report'],
     tags: ['agents'],
+    readOnly: true,
     summary:
       'Per-Agent report of how each Harness, model, and effort performed in `[since, until]`, with Step fallback measures and Review finding fates.'
   },

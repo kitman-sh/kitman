@@ -117,6 +117,7 @@ const ApplicationBadRequestCodes = new Set([
   'private_team_link',
   'release_plan_unconfirmed',
   'invalid_cursor',
+  'invalid_period',
   'run_file_not_text',
   'run_file_page_too_large',
   'run_file_page_too_complex',
