@@ -148,6 +148,7 @@ export const kitmanErrorClasses = [
   'JoiningStopped',
   'JournalWriteFailed',
   'JudgeUnlaunchable',
+  'KitOutdated',
   'KitSyncError',
   'KitmanClientError',
   'KitmanMcpUnreachable',

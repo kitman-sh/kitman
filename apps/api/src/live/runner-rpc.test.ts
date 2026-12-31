@@ -8,7 +8,7 @@ import {
   type ProgramRunStoreValue,
   type RunFileStoreValue
 } from '@kitman/application'
-import type { ProjectedRunner, WorkUnit } from '@kitman/core'
+import { KitOutdated, type ProjectedRunner, type WorkUnit } from '@kitman/core'
 import {
   Canceled,
   LeaseRevoked,
@@ -2138,14 +2138,15 @@ describe('Runner RPC group', () => {
   )
 
   it.effect(
-    'asks through PutQuestion for a protocol-5 bundle as before, and PutDecisionQuestion for a protocol-7 one',
+    'refuses PutQuestion with KitOutdated for pre-7 bundles, and asks through PutDecisionQuestion for a protocol-7 one',
     () =>
       Effect.gen(function* () {
         expect(servedProtocolVersions).toEqual([1, 2, 4, 5, 6, 7])
 
         const reached: (readonly [string, unknown])[] = []
+        const outdatedCalls: (readonly [unknown, number | undefined])[] = []
 
-        const store: Pick<ProgramRunStoreValue, 'putQuestion' | 'openQuestion'> = {
+        const store: Pick<ProgramRunStoreValue, 'putQuestion' | 'openQuestion' | 'refuseOutdatedQuestion'> = {
           putQuestion: (_lease, question) =>
             Effect.sync(() => reached.push(['putQuestion', question])).pipe(
               // SAFETY: a partial Question; the handlers read its id and Run.
@@ -2156,11 +2157,23 @@ describe('Runner RPC group', () => {
           openQuestion: (_lease, step, question) =>
             Effect.sync(() => reached.push(['openQuestion', { step, ...question }])).pipe(
               Effect.as({ questionId: 'question-2', runId: 'run-1' })
+            ),
+          refuseOutdatedQuestion: (lease, protocolVersion) =>
+            Effect.sync(() => outdatedCalls.push([lease, protocolVersion])).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new KitOutdated({
+                    kit: '@kitman-sh/software-engineering',
+                    builtWith: protocolVersion ?? 0,
+                    updateTo: '2.0.0'
+                  })
+                )
+              )
             )
         }
 
         const client = yield* runnerHarness({ leaseState: 'held', canceled: false }, work, {
-          // SAFETY: a store double; the two procedures call only these.
+          // SAFETY: a store double; the procedures call only these.
           authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
         }).client
 
@@ -2183,9 +2196,31 @@ describe('Runner RPC group', () => {
           holds: ['task-1']
         }
 
-        expect(yield* RpcClient.withHeaders(client.PutQuestion({ ...asking, ...old }), speaking(5))).toEqual({
-          questionId: 'question-1'
+        for (const legacyProtocol of [1, 5, 6]) {
+          const refused = yield* Effect.flip(
+            RpcClient.withHeaders(client.PutQuestion({ ...asking, ...old }), speaking(legacyProtocol))
+          )
+
+          expect(refused).toBeInstanceOf(RunnerRpcError)
+          expect(refused).toMatchObject({
+            code: 'KitOutdated',
+            status: 400,
+            message: expect.stringContaining('@kitman-sh/software-engineering')
+          })
+          expect(refused.message).toContain(`protocol ${legacyProtocol}`)
+          expect(refused.message).toContain('2.0.0')
+        }
+
+        const malformed = yield* Effect.flip(
+          RpcClient.withHeaders(client.PutQuestion({ step: 'merge', prompt: 'No lease?' }), speaking(5))
+        )
+
+        expect(malformed).toBeInstanceOf(RunnerRpcError)
+        expect(malformed).toMatchObject({
+          code: 'KitOutdated',
+          status: 400
         })
+
         expect(
           yield* RpcClient.withHeaders(
             client.PutDecisionQuestion({ ...asking, decision, deferredName: 'ask/merge' }),
@@ -2198,8 +2233,8 @@ describe('Runner RPC group', () => {
 
         const { lease: _lease, ...question } = asking
 
+        expect(outdatedCalls.map(([, protocol]) => protocol)).toEqual([1, 5, 6])
         expect(reached).toEqual([
-          ['putQuestion', { ...question, ...old }],
           ['putQuestion', { ...question, decision, deferredName: 'ask/merge' }],
           ['openQuestion', { ...question, decision, to: 'ada' }]
         ])

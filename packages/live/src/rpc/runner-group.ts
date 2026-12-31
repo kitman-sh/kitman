@@ -1,5 +1,4 @@
 import {
-  AnswerSchemaJson,
   ApprovedCheck,
   CallableLoop,
   CheckEvidence,
@@ -17,7 +16,6 @@ import {
   FurtherRepositoryName,
   HeldRepository,
   MeasurePlan,
-  QuestionEvidence,
   RegistryConnectionName,
   RegistryPushAccess,
   ReportedEnvironmentEnd,
@@ -602,41 +600,16 @@ export const RunHostStep = Rpc.make('RunHostStep', {
 
 /** A program's domain calls. */
 export class RunnerCapabilityRpcs extends RpcGroup.make(
+  /**
+   * Retired in protocol 7: kept as a JSON payload so bundles built before protocol 7 can still send it and be refused
+   * with `KitOutdated`.
+   */
   Rpc.make('PutQuestion', {
-    payload: {
-      lease: ProgramLease,
-      step: Schema.String,
-      prompt: Schema.String,
-      options: Schema.optional(Schema.Array(Schema.String)),
-      /** The schema a structured answer is checked against. */
-      answerSchema: Schema.optional(AnswerSchemaJson),
-      optionDescriptions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-      recommended: Schema.optional(Schema.String),
-      recommendationReason: Schema.optional(Schema.String),
-      informationOnly: Schema.optional(Schema.Boolean),
-      /** Sent by a Loop built before ADR-0112; it makes the Question human-only, and its answer approves nothing. */
-      verification: Schema.optional(SuggestedVerification),
-      /** Only a person may answer it. */
-      humanOnly: Schema.optionalKey(Schema.Literal(true)),
-      /** Taken when the Run is unattended, or when nobody answers within `timeoutMillis`. */
-      default: Schema.optional(Schema.String),
-      /** Taken at once when the Run's Team delivers in full auto. */
-      auto: Schema.optional(Schema.String),
-      /** Taken at once when the Run's Team delivers in full auto and nobody attends the Run. */
-      unattendedAuto: Schema.optional(Schema.String),
-      /** What a full-auto answer relies on, recorded with it when full auto takes it. */
-      evidence: Schema.optional(QuestionEvidence),
-      timeoutMillis: Schema.optional(Schema.Finite),
-      deferredName: Schema.String,
-      /** The Run may ask nobody: Kitman refuses the Question with NeedsDecision before storing it. */
-      questions: Schema.optionalKey(Schema.Literal('refuse')),
-      /** The one person it is addressed to, who must be able to see the Run. */
-      to: Schema.optionalKey(Schema.String)
-    },
+    payload: Schema.Json,
     success: Schema.Struct({ questionId: Schema.String }),
     error: RunnerRpcError
   }),
-  /** Asks in the decision schema; `PutQuestion` serves the bundles built before protocol 7. */
+  /** Asks in the decision schema; `PutQuestion` refuses bundles built before protocol 7 with `KitOutdated`. */
   Rpc.make('PutDecisionQuestion', {
     payload: {
       lease: ProgramLease,
