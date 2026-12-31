@@ -832,6 +832,22 @@ describe('harness adapters', () => {
       expect(harnessAdapter(id)?.webSearchOff).toBeUndefined()
       expect(launch(id, true)).toEqual(launch(id, false))
     })
+
+    // Antigravity is intentionally left out of `vm`: KIT-1409 recorded it as staying on host.
+    test('fitting a launch to vm keeps webSearchOff args, env and config files for Claude Code and Codex', () => {
+      const claude = launch('claude', true)
+      const claudeVm = sandboxedLaunch(claude, 'vm')
+      expect(claudeVm.args[claudeVm.args.indexOf('--disallowedTools') + 1]).toBe('WebSearch')
+      expect(claudeVm.env).toEqual(claude.env)
+      expect(claudeVm.files).toEqual(claude.files)
+
+      const codex = launch('codex', true)
+      const codexVm = sandboxedLaunch(codex, 'vm')
+      expect(codexVm.args[codexVm.args.indexOf('web_search="disabled"') - 1]).toBe('-c')
+      expect(codexVm.args).toContain('model_provider="kitman"')
+      expect(codexVm.env).toEqual(codex.env)
+      expect(codexVm.files).toEqual(codex.files)
+    })
   })
 
   describe("apply an Agent's tool capabilities as far as each Harness allows", () => {

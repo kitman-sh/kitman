@@ -1716,4 +1716,85 @@ describe('an Environment for a Step', () => {
         expect(yield* fs.readFileString(sentinel)).toBe('keep')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.effect('keeps the next Step policy and rewrites hosted launch files when reusing an idle Run Environment', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      const worktree = yield* temporaryDirectory
+      const envLayer = ConfigProvider.fromEnv({ env: { PATH: programs } })
+      const secrets = yield* SubscriptionRef.make<EnvironmentSecrets>({})
+
+      const openStep = (attemptId: string, policies?: AgentStepLaunch['policies']) =>
+        openStepEnvironment(
+          {
+            engine,
+            files: engineFiles('/nowhere', 'runner-1'),
+            environments,
+            certificate: Effect.succeed('certificate of runner-1'),
+            harnesses: mountedHarnesses,
+            budget: () => Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
+            image: kitmanTestImage
+          },
+          {
+            runnerId: 'runner-1',
+            attemptId,
+            runId: 'run-policy-reuse',
+            repoBindingId: 'repo-1',
+            worktree,
+            configDir: '/nowhere/config',
+            policy: { network: { hosts: [] }, privateHosts: [], blockedHosts: [], writablePaths: [] },
+            secrets,
+            launch: {
+              brief: { stepAttemptId: attemptId, harness: 'claude', prompt: 'Do the Task.', outputSchema: {} },
+              stepCredential: `ksa1.${attemptId}`,
+              apiUrl: 'https://kitman.test',
+              kitmanMcp: { command: 'kitman', args: ['mcp', 'run'] },
+              preflight: () => Effect.void,
+              ...(policies === undefined ? undefined : { policies })
+            }
+          }
+        ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, envLayer))
+
+      const first = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const env = yield* openStep('attempt-1')
+          const seen = env.launch.policies
+          yield* env.finish
+
+          return seen
+        })
+      )
+
+      expect(first).toBeUndefined()
+
+      const second = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const env = yield* openStep('attempt-2', { webSearch: { level: 'run' } })
+
+          const hosted = env.hosted({
+            binary: env.harness,
+            args: ['--disallowedTools', 'WebSearch'],
+            env: { KEEP: '1' },
+            files: [{ path: `${env.configDir}/nested/config.json`, content: '{}' }]
+          })
+
+          yield* env.finish
+
+          return { policies: env.launch.policies, hosted }
+        })
+      )
+
+      expect(second.policies).toEqual({ webSearch: { level: 'run' } })
+      expect(second.hosted).toMatchObject({
+        args: ['--disallowedTools', 'WebSearch'],
+        env: { KEEP: '1' },
+        files: [{ path: '/nowhere/config/nested/config.json', content: '{}' }]
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })

@@ -102,6 +102,7 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
   let conversation = ''
   let answered = 0
   const reported = { input: 0, output: 0, cached: 0 }
+  const toolNamesSeen: string[] = []
 
   const answer = Effect.gen(function* () {
     const { url, headers } = yield* HttpServerRequest.HttpServerRequest
@@ -137,7 +138,12 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
     // Claude Code also asks for small things of its own, and offers no tools then.
     const isAgent = call !== undefined && tools.some(({ name }) => name === call.tool)
 
-    if (helper === undefined && results.length > outputs.length) outputs = results
+    if (helper === undefined) {
+      for (const tool of tools)
+        if (tool.name !== undefined && !toolNamesSeen.includes(tool.name)) toolNamesSeen.push(tool.name)
+
+      if (results.length > outputs.length) outputs = results
+    }
 
     if (tools.length > 0 && helper === undefined) conversation = encodeUnknownJsonStringSync(messages)
 
@@ -171,6 +177,7 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
     port: address.port,
     outputs: () => outputs,
     conversation: () => conversation,
-    reported: () => ({ ...reported })
+    reported: () => ({ ...reported }),
+    toolNamesSeen: () => toolNamesSeen
   }
 })

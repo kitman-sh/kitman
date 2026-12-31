@@ -317,6 +317,7 @@ export const agentStepsOn = Effect.gen(function* () {
               stepCredential: step.stepCredential,
               ...(step.secrets === undefined ? undefined : { secrets: step.secrets }),
               ...(step.secretDestinations === undefined ? undefined : { secretDestinations: step.secretDestinations }),
+              ...(step.policies === undefined ? undefined : { policies: step.policies }),
               apiUrl,
               kitmanMcp: { command: onThisMachine(mounted.kitman), args: ['mcp', 'run'] },
               preflight: mcp =>
@@ -379,6 +380,7 @@ export const agentStepsOn = Effect.gen(function* () {
       entries: entries.map(({ event }) => event),
       outputs: kitman.outputs,
       toolOutputs: model.outputs(),
+      toolNamesSeen: model.toolNamesSeen(),
       reportedTokens: model.reported(),
       stepCredential
     }
