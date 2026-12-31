@@ -372,58 +372,97 @@ const codexLoginTurnFor = (directory: string) => {
   return turn
 }
 
+const codexLoginPoll = '1 second'
+
+const otherVmHoldsCodexLogin = (
+  engine: EngineValue,
+  runnerId: string,
+  directory: string,
+  excludeEnvironment: string | undefined
+) =>
+  lost(engine.list({ runnerId, kind: 'agent' })).pipe(
+    Effect.map(listed =>
+      listed.some(
+        environment =>
+          environment.id !== excludeEnvironment &&
+          environment.state !== 'stopped' &&
+          environment.mounts?.some(mount => mount.source === directory) === true
+      )
+    )
+  )
+
 /**
  * Serializes Codex Steps sharing one login directory strictly one at a time, and says so when a Step must wait.
  * Registered before `environments.using`, so Effect's LIFO scope releases the permit only after the VM stops.
+ * Also waits if another live or unremoved VM still mounts the same login directory (e.g. after a Runner restart or
+ * failed `engine.remove`).
  */
 const acquireCodexLoginTurn = (
   directory: string,
   attemptId: string,
+  otherVmHoldsLogin: Effect.Effect<boolean, CheckEnvironmentLost>,
   onWait?: (attemptId: string) => Effect.Effect<void>
-) => {
-  const turn = codexLoginTurnFor(directory)
+) =>
+  Effect.gen(function* () {
+    const turn = codexLoginTurnFor(directory)
+    let notified = false
 
-  return Effect.acquireRelease(
-    Effect.uninterruptibleMask(restore =>
-      Effect.gen(function* () {
-        if (turn.active || turn.waiting > 0) {
-          turn.waiting += 1
+    const announceWait = (message: string) =>
+      Effect.logInfo('codex_login_waiting_turn', { attemptId, message }).pipe(
+        Effect.andThen(
+          notified || onWait === undefined
+            ? Effect.void
+            : Effect.suspend(() => {
+                notified = true
 
-          const message =
-            'Waiting for the previous Codex Step to finish: this Runner shares one ChatGPT login and runs Codex Steps on it strictly one at a time.'
+                return onWait(attemptId)
+              })
+        )
+      )
 
-          yield* Effect.logInfo('codex_login_waiting_turn', { attemptId, message })
+    yield* Effect.acquireRelease(
+      Effect.uninterruptibleMask(restore =>
+        Effect.gen(function* () {
+          if (turn.active || turn.waiting > 0) {
+            turn.waiting += 1
 
-          if (onWait !== undefined)
-            yield* restore(onWait(attemptId)).pipe(
-              Effect.onInterrupt(() =>
+            yield* restore(
+              announceWait(
+                'Waiting for the previous Codex Step to finish: this Runner shares one ChatGPT login and runs Codex Steps on it strictly one at a time.'
+              ).pipe(Effect.andThen(turn.semaphore.take(1)))
+            ).pipe(
+              Effect.ensuring(
                 Effect.sync(() => {
                   turn.waiting -= 1
                 })
               )
             )
+          } else {
+            yield* restore(turn.semaphore.take(1))
+          }
 
-          yield* restore(turn.semaphore.take(1)).pipe(
-            Effect.onInterrupt(() =>
-              Effect.sync(() => {
-                turn.waiting -= 1
-              })
-            )
-          )
-          turn.waiting -= 1
-        } else {
-          yield* restore(turn.semaphore.take(1))
-        }
+          turn.active = true
+        })
+      ),
+      () =>
+        Effect.sync(() => {
+          turn.active = false
+        }).pipe(Effect.andThen(turn.semaphore.release(1)))
+    )
 
-        turn.active = true
-      })
-    ),
-    () =>
-      Effect.sync(() => {
-        turn.active = false
-      }).pipe(Effect.andThen(turn.semaphore.release(1)))
-  )
-}
+    let loggedVmWait = false
+
+    while (yield* otherVmHoldsLogin) {
+      if (!loggedVmWait) {
+        loggedVmWait = true
+        yield* announceWait(
+          'Waiting for a previous Environment that still mounts this Codex ChatGPT login to stop before starting this Step.'
+        )
+      }
+
+      yield* Effect.sleep(codexLoginPoll)
+    }
+  })
 
 const isCommand = 'p=$(command -v -- "$1") && [ -f "$p" ] && [ -x "$p" ]'
 
@@ -499,7 +538,17 @@ export const openStepEnvironment = (
           })
 
         // Acquire before reading and before creating/resuming the VM so turns never overlap across a renewal.
-        yield* acquireCodexLoginTurn(codexLogin.directory, step.attemptId, onCodexLoginWait)
+        yield* acquireCodexLoginTurn(
+          codexLogin.directory,
+          step.attemptId,
+          otherVmHoldsCodexLogin(
+            engine,
+            step.runnerId,
+            codexLogin.directory,
+            step.launch.session?.parkedIn?.environment
+          ),
+          onCodexLoginWait
+        )
 
         yield* readCodexLogin(`${codexLogin.directory}/${codexLogin.file}`).pipe(
           Effect.mapError(error => new AgentStepFailure({ reason: 'harness_launch_failed', summary: error.message }))
@@ -839,7 +888,9 @@ export const openStepEnvironment = (
 
     const parkedPostgres = expectsPostgres ? healthyPostgres : postgres
 
-    if (session?.parks !== undefined && parkedIn === undefined)
+    const parks = subscription?.harness === 'codex' ? undefined : session?.parks
+
+    if (session !== undefined && parks !== undefined && parkedIn === undefined)
       yield* noteForParking({ engine, environments }, environment, {
         sessionId: session.id,
         ...(session.revision === undefined || checkout.tree === undefined
@@ -925,7 +976,7 @@ export const openStepEnvironment = (
 
     const bringBackOnExit = (exit: Exit.Exit<unknown, unknown>) =>
       Effect.gen(function* () {
-        if (!isFinished && session?.parks !== undefined && (yield* session.parks)) {
+        if (!isFinished && parks !== undefined && (yield* parks)) {
           yield* checkpointsRead(undefined)
           yield* updateSessions
           yield* environments.park(environment)

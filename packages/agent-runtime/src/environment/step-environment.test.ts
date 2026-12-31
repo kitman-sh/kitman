@@ -426,6 +426,202 @@ describe('an Environment for a Step', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect('never parks a Codex subscription Environment even when session.parks is true', () =>
+    Effect.gen(function* () {
+      const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
+      const environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      const loginDir = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      yield* fs.writeFileString(
+        `${loginDir}/auth.json`,
+        encodeJsonStringSync({
+          auth_mode: 'chatgpt',
+          tokens: { access_token: 'fake-access-token', refresh_token: 'fake-refresh-token' }
+        })
+      )
+
+      const codexHarnesses: StepEnvironments['harnesses'] = () =>
+        Effect.succeed({
+          mounts: [{ source: '/harnesses', target: '/opt/kitman' }],
+          env: {},
+          harnesses: { codex: { version: '0.180.0', program: '/opt/kitman/codex/codex' } },
+          kitman: '/opt/kitman/kitman/kitman'
+        })
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { started } = yield* opening(engine, {
+            harnesses: codexHarnesses,
+            worktree: yield* temporaryDirectory,
+            environments,
+            codexLogin: { directory: loginDir, file: 'auth.json' },
+            launch: {
+              wayIn: 'subscription',
+              brief: { stepAttemptId: 'attempt-1', harness: 'codex', prompt: 'Do it.', outputSchema: {} },
+              session: { id: 'session-1', workspaceRestored: false, parks: Effect.succeed(true) }
+            }
+          }).pipe(
+            Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+          )
+
+          yield* started
+        })
+      )
+
+      expect(yield* engine.list({ runnerId: 'runner-1' })).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('waits when another live Environment still mounts the Codex login directory', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      const loginDir = yield* temporaryDirectory
+      const worktree = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      yield* fs.writeFileString(
+        `${loginDir}/auth.json`,
+        encodeJsonStringSync({
+          auth_mode: 'chatgpt',
+          tokens: { access_token: 'fake-access-token', refresh_token: 'fake-refresh-token' }
+        })
+      )
+
+      const codexHarnesses: StepEnvironments['harnesses'] = () =>
+        Effect.succeed({
+          mounts: [{ source: '/harnesses', target: '/opt/kitman' }],
+          env: {},
+          harnesses: { codex: { version: '0.180.0', program: '/opt/kitman/codex/codex' } },
+          kitman: '/opt/kitman/kitman/kitman'
+        })
+
+      // Simulates a VM left running after a Runner restart or failed engine.remove.
+      const stale = yield* engine.create({
+        runnerId: 'runner-1',
+        work: { kind: 'agent', runId: 'run-old', workUnitId: 'attempt-old', repoBindingId: undefined },
+        image: kitmanTestImage,
+        cpus: 1,
+        memory: GiB.make(2),
+        mounts: [{ source: loginDir, target: '/opt/kitman-login', writable: true }]
+      })
+
+      yield* engine.start(stale.id)
+
+      const waited: string[] = []
+      const secondWaited = yield* Deferred.make<void>()
+
+      const fiber = yield* Effect.forkChild(
+        Effect.scoped(
+          opening(engine, {
+            harnesses: codexHarnesses,
+            worktree,
+            codexLogin: { directory: loginDir, file: 'auth.json' },
+            onCodexLoginWait: attemptId =>
+              Effect.sync(() => {
+                waited.push(attemptId)
+              }).pipe(Effect.andThen(Deferred.succeed(secondWaited, undefined))),
+            launch: {
+              wayIn: 'subscription',
+              brief: { stepAttemptId: 'attempt-1', harness: 'codex', prompt: 'Do it.', outputSchema: {} }
+            }
+          }).pipe(
+            Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+          )
+        )
+      )
+
+      yield* Deferred.await(secondWaited)
+      expect(waited).toEqual(['attempt-1'])
+      expect((yield* engine.list({ runnerId: 'runner-1' })).map(({ id }) => id)).toEqual([stale.id])
+
+      yield* engine.remove(stale.id)
+      yield* TestClock.adjust('1 second')
+      yield* Fiber.join(fiber)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('decrements waiting count when onCodexLoginWait defects', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      const loginDir = yield* temporaryDirectory
+      const worktree = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      yield* fs.writeFileString(
+        `${loginDir}/auth.json`,
+        encodeJsonStringSync({
+          auth_mode: 'chatgpt',
+          tokens: { access_token: 'fake-access-token', refresh_token: 'fake-refresh-token' }
+        })
+      )
+
+      const codexHarnesses: StepEnvironments['harnesses'] = () =>
+        Effect.succeed({
+          mounts: [{ source: '/harnesses', target: '/opt/kitman' }],
+          env: {},
+          harnesses: { codex: { version: '0.180.0', program: '/opt/kitman/codex/codex' } },
+          kitman: '/opt/kitman/kitman/kitman'
+        })
+
+      const firstEntered = yield* Deferred.make<void>()
+      const releaseFirst = yield* Deferred.make<void>()
+
+      const openCodex = (onCodexLoginWait: StepEnvironments['onCodexLoginWait']) =>
+        Effect.scoped(
+          opening(engine, {
+            harnesses: codexHarnesses,
+            worktree,
+            codexLogin: { directory: loginDir, file: 'auth.json' },
+            onCodexLoginWait,
+            launch: {
+              wayIn: 'subscription',
+              brief: { stepAttemptId: 'attempt-1', harness: 'codex', prompt: 'Do it.', outputSchema: {} }
+            }
+          }).pipe(
+            Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+          )
+        )
+
+      const first = yield* Effect.forkChild(
+        Effect.scoped(
+          Effect.gen(function* () {
+            yield* opening(engine, {
+              harnesses: codexHarnesses,
+              worktree,
+              codexLogin: { directory: loginDir, file: 'auth.json' },
+              launch: {
+                wayIn: 'subscription',
+                brief: { stepAttemptId: 'attempt-1', harness: 'codex', prompt: 'Do it.', outputSchema: {} }
+              }
+            }).pipe(
+              Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+            )
+            yield* Deferred.succeed(firstEntered, undefined)
+            yield* Deferred.await(releaseFirst)
+          })
+        )
+      )
+
+      yield* Deferred.await(firstEntered)
+      const failing = yield* openCodex(() => Effect.die('wait callback boom')).pipe(Effect.exit)
+      expect(failing._tag).toBe('Failure')
+
+      yield* Deferred.succeed(releaseFirst, undefined)
+      yield* Fiber.join(first)
+
+      // If waiting had leaked at 1, this third Step would invoke onCodexLoginWait even with no active holder.
+      const thirdWaited: string[] = []
+      yield* openCodex(attemptId => Effect.sync(() => void thirdWaited.push(attemptId)))
+      expect(thirdWaited).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('binds a normal login once, skips truncation when already mounted, and rejects or replaces symlinks', () =>
     Effect.gen(function* () {
       const memory = makeInMemoryEngine()

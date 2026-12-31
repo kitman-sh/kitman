@@ -3060,6 +3060,9 @@ const stepAttempt =
       let isParking = false
       let treeInEnvironment: CheckpointTree | undefined
 
+      // A paused Codex subscription VM would keep the writable auth.json mount and a stale refresh token in memory.
+      const codexSubscription = backend === 'vm' && work.wayIn === 'subscription' && work.brief.harness === 'codex'
+
       const session: PlacedSession = {
         id: transcript?.id ?? (yield* newSessionId),
         sandbox: backend,
@@ -3067,7 +3070,7 @@ const stepAttempt =
         workspaceRestored: isRestored,
         configDir,
         ...(notes.length === 0 ? undefined : { notes }),
-        ...(backend === 'vm' && input.parkedStep !== undefined
+        ...(backend === 'vm' && input.parkedStep !== undefined && !codexSubscription
           ? { parks: Effect.sync(() => isParking), ...(revision === undefined ? undefined : { revision }) }
           : undefined),
         ...(merge === undefined ? undefined : { merged: merge.target }),
@@ -3453,7 +3456,8 @@ const stepAttempt =
         })
       )
 
-      const canPark = backend === 'vm' ? input.parkedStep !== undefined : checkpoints !== undefined
+      const canPark =
+        backend === 'vm' ? input.parkedStep !== undefined && !codexSubscription : checkpoints !== undefined
 
       // Stopping an agent to park it is the Runner's choice, so it stays running until a checkpoint holds its work. In
       // `vm` its Environment holds it, and the checkpoint is for the loss of that.

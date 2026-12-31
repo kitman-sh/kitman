@@ -465,6 +465,15 @@ realEngineTests(it => {
         expect(first.outputs).toEqual(['{"output":{"done":true}}'])
         expect(second.outputs).toEqual(['{"output":{"done":true}}'])
         expect(harness.waitedAttempts.length).toBe(1)
+        const [waitedId] = harness.waitedAttempts
+        const [otherName, waitedName] = waitedId === first.id ? ['two', 'one'] : ['one', 'two']
+        const waitedAt = harness.timeline.indexOf(`waited:${waitedId}`)
+        const otherEndedAt = harness.timeline.indexOf(`end:${otherName}`)
+        const waitedEndedAt = harness.timeline.indexOf(`end:${waitedName}`)
+        expect(waitedId === first.id || waitedId === second.id).toBe(true)
+        expect(waitedAt).toBeGreaterThanOrEqual(0)
+        expect(waitedAt).toBeLessThan(otherEndedAt)
+        expect(otherEndedAt).toBeLessThan(waitedEndedAt)
         expect(harness.signIn.renewals).toEqual([
           { presented: 'fake-refresh-0', answer: 'renewed' },
           { presented: 'fake-refresh-1', answer: 'renewed' }

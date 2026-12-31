@@ -491,7 +491,7 @@ const canceled = { status: 'canceled', reason: 'canceled' } as const
 
 /** Claude Code's or Codex's error when the API refuses its login or refresh token, shown in its terminal. */
 const loginRefusedError =
-  /(OAuth token revoked|OAuth access token is invalid|Login expired)\W{0,12}Please run \/login|refresh_token_(?:reused|invalidated|expired)|refresh token (?:was already used|was revoked|has expired)|access token could not be refreshed because your refresh token/i
+  /(OAuth token revoked|OAuth access token is invalid|Login expired)\W{0,12}Please run \/login|Your access token could not be refreshed because your refresh token (?:was already used|was revoked|has expired)\.?/i
 
 const setupPromptPoll = '1 second'
 
