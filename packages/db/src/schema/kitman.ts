@@ -607,6 +607,8 @@ export const tasks = pgTable(
     acceptanceCriteriaJson: jsonb('acceptance_criteria_json').$type<readonly string[]>().default([]).notNull(),
     promise: text('promise'),
     outOfScopeJson: jsonb('out_of_scope_json').$type<readonly string[]>().default([]).notNull(),
+    /** Literal repository-relative file paths the ticket that filed this Task planned to change. */
+    plannedPathsJson: jsonb('planned_paths_json').$type<readonly string[]>().default([]).notNull(),
     /** Primary work domain for dynamic model selection. */
     domain: text('domain').$type<WorkDomain>(),
     typeId: text('type_id')

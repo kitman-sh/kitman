@@ -230,11 +230,12 @@ export const hostStepHandlersFor = ({
         journal(options.clientId, lease, store =>
           store.createPlanTasks(
             lease,
-            tickets.map(({ outcome, repoBindingId, domain, ...ticket }) => ({
+            tickets.map(({ outcome, repoBindingId, domain, paths, ...ticket }) => ({
               ...ticket,
               ...(outcome === undefined ? undefined : { outcome }),
               ...(repoBindingId === undefined ? undefined : { repoBindingId }),
-              ...(domain === undefined ? undefined : { domain })
+              ...(domain === undefined ? undefined : { domain }),
+              ...(paths === undefined ? undefined : { paths })
             })),
             missionId,
             pickup

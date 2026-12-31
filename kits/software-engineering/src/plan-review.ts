@@ -73,6 +73,9 @@ export const ticketText = (ticket: PlanTicket) =>
     ...(ticket.repoBindingId === undefined ? [] : [`Repository (repoBindingId): ${ticket.repoBindingId}`]),
     ...(ticket.outcome === undefined ? [] : [`Outcome: ${ticket.outcome}`]),
     ...(ticket.domain === undefined ? [] : [`Domain: ${ticket.domain}`]),
+    ...(ticket.paths === undefined || ticket.paths.length === 0
+      ? []
+      : [`Planned paths:\n${ticket.paths.map(path => `- ${path}`).join('\n')}`]),
     ...(ticket.priority === undefined ? [] : [`Priority: ${ticket.priority}`]),
     ...(ticket.blockedBy.length === 0 ? [] : [`Blocked by: ${ticket.blockedBy.join(', ')}`])
   ].join('\n\n')

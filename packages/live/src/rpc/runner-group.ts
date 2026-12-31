@@ -15,6 +15,7 @@ import {
   FurtherRepositoryName,
   HeldRepository,
   MeasurePlan,
+  PlannedPaths,
   QuestionEvidence,
   RegistryConnectionName,
   RegistryPushAccess,
@@ -1122,6 +1123,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
           acceptanceCriteria: Schema.Array(Schema.String),
           promise: Schema.optionalKey(Schema.String),
           outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+          paths: Schema.optionalKey(PlannedPaths),
           blockedBy: Schema.Array(Schema.String),
           outcome: Schema.optionalKey(
             Schema.Literals(['feature', 'bug', 'refactor', 'investigation', 'docs', 'migration', 'performance'])

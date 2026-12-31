@@ -6090,6 +6090,53 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('task show displays a Planned paths list and includes plannedPaths in json output', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const taskId = '01a00000-0000-7000-8000-000000000099'
+        const plannedPaths = ['packages/core/src/task.ts', 'apps/cli/src/commands.ts']
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+
+          if (url.includes('/v1/teams/team-1/tasks') && method === 'GET')
+            return Response.json({
+              items: [task(taskId, 'Track planned paths', 'Backlog', { plannedPaths })]
+            })
+
+          if (url.endsWith(`/v1/tasks/${taskId}`) && method === 'GET')
+            return Response.json(task(taskId, 'Track planned paths', 'Backlog', { plannedPaths }))
+
+          if (url.endsWith(`/v1/workspaces/ws-2/tasks/${taskId}`) && method === 'GET') return Response.json({})
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'ws-2',
+          activeTeamId: 'team-1'
+        })
+
+        yield* run(['task', 'show', taskId, '--api-url', 'https://api.kitman.test'], fetch)
+
+        const text = yield* logged
+
+        expect(text).toContain('Planned paths:')
+        expect(text).toContain('  - packages/core/src/task.ts')
+        expect(text).toContain('  - apps/cli/src/commands.ts')
+
+        yield* run(['task', 'show', taskId, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(yield* logged).toContain(
+          '"plannedPaths": [\n        "packages/core/src/task.ts",\n        "apps/cli/src/commands.ts"\n      ]'
+        )
+      })
+    )
+  )
+
   it.live('memory commands call the SDK with active workspace defaults', () =>
     cliTest(() =>
       Effect.gen(function* () {
