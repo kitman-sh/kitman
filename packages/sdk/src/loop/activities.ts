@@ -1,4 +1,4 @@
-import { DeliveryMode, WorkDomain } from '@kitman/core'
+import { DeliveryMode, SimilarDefaultLimit, SimilarInput, SimilarResult, WorkDomain } from '@kitman/core'
 import {
   DeployedByRelease,
   DeployRef,
@@ -2677,6 +2677,28 @@ export const BlockersInBaseStep = defineStep({
   double: () => Effect.succeed({ status: 'none' as const })
 })
 
+/**
+ * Searches for ranked references similar to a source or text under the Run's actor.
+ * Uses `@kitman/core`'s `SimilarInput` and `SimilarResult` directly so later kinds and filters flow through unchanged.
+ */
+export const SimilarStep = defineStep({
+  id: 'similar',
+  kind: 'similar',
+  capability: undefined,
+  request: SimilarInput,
+  result: SimilarResult,
+  double: request =>
+    Effect.succeed({
+      items: [],
+      mode: 'lexical_only' as const,
+      lexicalReason: 'no_embedder' as const,
+      pageInfo: {
+        limit: request.limit ?? SimilarDefaultLimit,
+        hasNextPage: false as const
+      }
+    })
+})
+
 /** Every Step Kitman performs for a Loop; a Runner and `testLoop` provide each one's service. */
 export const hostSteps = [
   ChangeRequestStep,
@@ -2731,6 +2753,7 @@ export const hostSteps = [
   TaskSplitStep,
   PmStandingStep,
   BlockersInBaseStep,
+  SimilarStep,
   ProposalStep,
   ReadEventsStep,
   ListMissionsStep,
@@ -3132,6 +3155,12 @@ export const pmStanding = (name: string) => PmStandingStep.step(name, {})
  * Task that another plan's integration branch took. A blocker the Run was started over is left out.
  */
 export const blockersInBase = BlockersInBaseStep.step
+
+/**
+ * Finds ranked references similar to a source or text under the Run's actor, journaled under `(Run, name)`.
+ * Returns the `similar()` page with no similarity scores or distances.
+ */
+export const similar = SimilarStep.step
 
 /**
  * The Missions of a Vision, or the one Mission, that the Run's Delivery Owner may see, read when the Step runs, with

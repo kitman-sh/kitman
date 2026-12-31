@@ -215,6 +215,8 @@ export {
   BlockersInBase,
   BlockersInBaseRequest,
   BlockersInBaseStep,
+  similar,
+  SimilarStep,
   DeliveredBlocker,
   liveBranches,
   LiveBranches,
@@ -615,3 +617,19 @@ export { DeliveryTarget, EpicDelivery, ResolvedDeliveryTarget } from '@kitman/co
 export { DeployedByRelease } from '@kitman/core/deploy'
 
 export { CallableLoop, LoopEnd } from '@kitman/core/kit-declarations'
+
+export {
+  SimilarInput,
+  SimilarItem,
+  SimilarKind,
+  SimilarLexicalReason,
+  SimilarMatchedBy,
+  SimilarMode,
+  SimilarOwner,
+  SimilarPageInfo,
+  SimilarResult,
+  SimilarScope,
+  SimilarTo,
+  SimilarToSource,
+  SimilarToText
+} from '@kitman/core'

@@ -785,6 +785,18 @@
           "unparked": [],
           "withoutPickup": []
         }
+      },
+      "similar/similar/1": {
+        "_tag": "Success",
+        "value": {
+          "items": [],
+          "mode": "lexical_only",
+          "lexicalReason": "no_embedder",
+          "pageInfo": {
+            "limit": 24,
+            "hasNextPage": false
+          }
+        }
       }
     },
     "deferreds": {}
@@ -1266,6 +1278,15 @@
     "unparked": {
       "unparked": [],
       "withoutPickup": []
+    },
+    "similar": {
+      "items": [],
+      "mode": "lexical_only",
+      "lexicalReason": "no_embedder",
+      "pageInfo": {
+        "limit": 24,
+        "hasNextPage": false
+      }
     }
   },
   "steps": [
@@ -1712,6 +1733,10 @@
       "result": {
         "status": "none"
       }
+    },
+    {
+      "name": "similar",
+      "kind": "similar"
     },
     {
       "name": "proposal",

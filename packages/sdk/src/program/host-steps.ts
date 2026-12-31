@@ -16,6 +16,7 @@ export {
   nextEventsDeferredName,
   ProposalStep,
   ReadEventsStep,
+  SimilarStep,
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,

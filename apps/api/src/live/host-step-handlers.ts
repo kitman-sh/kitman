@@ -19,6 +19,7 @@ import {
   nextEventsDeferredName,
   ProposalStep,
   ReadEventsStep,
+  SimilarStep,
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,
@@ -263,6 +264,10 @@ export const hostStepHandlersFor = ({
       withHostEffects(options, lease, effects => effects.merge(lease, { step, ...request })),
     blockersInBase: ({ ticket }, { lease, options }) =>
       withHostEffects(options, lease, effects => effects.blockersInBase(lease, ticket === undefined ? {} : { ticket })),
+    similar: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(SimilarStep.request, request), input =>
+        journal(options.clientId, lease, store => store.similar(lease, { step, input }))
+      ),
     branchPipeline: (request, { lease, options }) =>
       withHostEffects(options, lease, effects => effects.branchPipeline(lease, request)),
     mergeQueue: (request, { lease, options }) =>

@@ -1126,6 +1126,25 @@ describe('Runner RPC group', () => {
             answer: { status: 'none' },
             result: { status: 'none' }
           },
+          similar: {
+            request: { scope: 'workspace', to: { kind: 'task', id: 'task-1' }, kinds: ['task'] },
+            reaches: [
+              'similar',
+              { step: 's', input: { scope: 'workspace', to: { kind: 'task', id: 'task-1' }, kinds: ['task'] } }
+            ],
+            answer: {
+              items: [],
+              mode: 'lexical_only',
+              lexicalReason: 'no_embedder',
+              pageInfo: { limit: 24, hasNextPage: false }
+            },
+            result: {
+              items: [],
+              mode: 'lexical_only',
+              lexicalReason: 'no_embedder',
+              pageInfo: { limit: 24, hasNextPage: false }
+            }
+          },
           proposal: {
             request: { proposalId: 'proposal-1', revision: 2 },
             reaches: ['missionProposal', { proposalId: 'proposal-1', revision: 2 }],
@@ -1691,7 +1710,9 @@ describe('Runner RPC group', () => {
     { hostStep: 'pageSections', code: 'run_file_not_found', status: 404 },
     { hostStep: 'pageSections', code: 'run_file_unavailable', status: 409 },
     { hostStep: 'pageSections', code: 'run_file_page_too_large', status: 400 },
-    { hostStep: 'pageSections', code: 'run_file_page_too_complex', status: 400 }
+    { hostStep: 'pageSections', code: 'run_file_page_too_complex', status: 400 },
+    { hostStep: 'similar', code: 'invalid_similar_input', status: 400 },
+    { hostStep: 'similar', code: 'cursor_expired', status: 409 }
   ] as const)(
     'answers $hostStep refused with $code and $status, which fails the Step rather than replaying it',
     ({ hostStep, code, status }) =>
@@ -1718,6 +1739,7 @@ describe('Runner RPC group', () => {
           | 'passTurn'
           | 'startRun'
           | 'admitChild'
+          | 'similar'
         > = {
           claimMissionPm: () => Effect.fail(refusal),
           releaseMissionPm: () => Effect.fail(refusal),
@@ -1736,7 +1758,8 @@ describe('Runner RPC group', () => {
           handOn: () => Effect.fail(refusal),
           passTurn: () => Effect.fail(refusal),
           startRun: () => Effect.fail(refusal),
-          admitChild: () => Effect.fail(refusal)
+          admitChild: () => Effect.fail(refusal),
+          similar: () => Effect.fail(refusal)
         }
 
         const files: Pick<RunFileStoreValue, 'pageSections'> = { pageSections: () => Effect.fail(refusal) }
@@ -1756,25 +1779,28 @@ describe('Runner RPC group', () => {
               lease: { workUnitId: 'work-1', ...lease },
               step: 's',
               hostStep,
-              request: {
-                file: { runFile: 'file-1' },
-                loop: 'conductor',
-                input: { changeRequestId: 'cr-1' },
-                missionId: 'mission-1',
-                taskId: 'task-1',
-                childRunId: 'run-2',
-                runId: 'run-2',
-                keep: [],
-                runIds: ['run-2'],
-                suspectedCause: 'It lost its lease',
-                blockerTaskId: 'task-2',
-                feedbackId: 'feedback-1',
-                questionId: 'question-1',
-                answer: 'Yes',
-                kind: 'irreversible',
-                recommendation: hostStep === 'confirmKitmanBug' ? 'Send' : 'No',
-                reason: 'It deletes data'
-              }
+              request:
+                hostStep === 'similar'
+                  ? { scope: 'workspace', to: { kind: 'task', id: 'task-1' }, kinds: ['task'] }
+                  : {
+                      file: { runFile: 'file-1' },
+                      loop: 'conductor',
+                      input: { changeRequestId: 'cr-1' },
+                      missionId: 'mission-1',
+                      taskId: 'task-1',
+                      childRunId: 'run-2',
+                      runId: 'run-2',
+                      keep: [],
+                      runIds: ['run-2'],
+                      suspectedCause: 'It lost its lease',
+                      blockerTaskId: 'task-2',
+                      feedbackId: 'feedback-1',
+                      questionId: 'question-1',
+                      answer: 'Yes',
+                      kind: 'irreversible',
+                      recommendation: hostStep === 'confirmKitmanBug' ? 'Send' : 'No',
+                      reason: 'It deletes data'
+                    }
             })
           ),
           programHeaders
