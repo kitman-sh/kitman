@@ -489,10 +489,32 @@ export const renderNotification = (notification: {
         body:
           payload.reason === undefined
             ? 'An Agent Rule names an Agent or skill your Kits no longer provide.'
-            : `No Kit provides ${payload.reason}.`,
+            : agentRuleFlagReasonText(payload.reason),
         link: '/loops/-/agents'
       }
   }
+}
+
+const agentRuleFlagLabels = new Map([
+  ['agent_missing', 'Agent'],
+  ['skill_missing', 'skill']
+])
+
+const agentRuleFlagReasonText = (reason: string): string => {
+  const parts = reason.split(', ').map(part => {
+    const match = /^(agent_missing|skill_missing): (.+)$/.exec(part)
+
+    if (match === null) return undefined
+
+    const label = agentRuleFlagLabels.get(match[1] ?? '')
+
+    return label === undefined ? undefined : `missing ${label} "${match[2]}"`
+  })
+
+  if (parts.length > 0 && parts.every(part => part !== undefined))
+    return `Names ${parts.join(', ')}, which no Kit provides.`
+
+  return `No Kit provides ${reason}.`
 }
 
 const counted = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`

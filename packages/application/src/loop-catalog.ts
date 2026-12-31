@@ -805,7 +805,8 @@ export const programAgents = (db: Reader, scope: LoopScope & { readonly loop?: s
             profiles,
             baseEffort: merged.agent.effort,
             baseSkills: merged.agent.skills,
-            baseInstructions: merged.agent.instructions
+            baseInstructions: merged.agent.instructions,
+            ...(providedSkills === undefined ? undefined : { providedSkills })
           })
 
           const scopedRules = scopedAgentRulesForAgent(allRules, {

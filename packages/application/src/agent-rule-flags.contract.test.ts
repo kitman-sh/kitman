@@ -11,9 +11,10 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
-import { createAgentRule, listAgentRules, showAgentRule, updateAgentRule } from './agent-rule'
+import { createAgentRule, deleteAgentRule, listAgentRules, showAgentRule, updateAgentRule } from './agent-rule'
 import { KitmanDb, KitmanDbLive } from './db'
 import { KitStore, KitStoreLive, type KitActor } from './kit.store'
+import { programAgents } from './loop-catalog'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -349,7 +350,126 @@ contract('Agent Rule flagging on Kit changes (KIT-811)', () => {
         )
 
         expect(persisted[0]?.deletedAt).toBeNull()
+
+        // Deleting a flagged rule resolves its open flag notifications.
+        yield* run(KitmanDb.use(db => deleteAgentRule(db, { workspaceId }, wsRule.id, { userId: ownerId })))
+
+        const afterDeleteNotices = yield* notificationsForRule(wsRule.id)
+
+        expect(afterDeleteNotices).toHaveLength(4)
+        expect(afterDeleteNotices.every(note => note.resolvedAt !== null)).toBe(true)
       })
+  )
+
+  it.live('unscoped programAgents skips missing skills from flagged rules and records skippedSkills', () =>
+    Effect.gen(function* () {
+      const kitName = `${prefix}-unscoped-skills-kit`
+      const kitDigest = yield* upload(bundle())
+      const setupV1 = yield* upload(setupArchiveFor(['kept-skill', 'dropped-add', 'dropped-remove']))
+
+      const v1 = yield* run(
+        KitStore.use(store =>
+          store.deploy({
+            workspaceId,
+            name: kitName,
+            digest: kitDigest,
+            declarations: {
+              loops: [],
+              agents: {
+                'unscoped-coder': {
+                  harness: 'claude',
+                  model: 'sonnet',
+                  effort: 'medium',
+                  skills: ['dropped-remove']
+                }
+              },
+              carried: [
+                {
+                  name: kitName,
+                  version: '1.0.0',
+                  setup: setupV1,
+                  loops: [],
+                  agents: ['unscoped-coder']
+                }
+              ]
+            },
+            protocolVersion: 1,
+            provenance: { repository: 'git@example.com:a/b.git', commit: '1.0.0', clean: true },
+            expectedVersion: null,
+            actor: adminActor
+          })
+        )
+      )
+
+      const rule = yield* run(
+        KitmanDb.use(db =>
+          createAgentRule(
+            db,
+            { workspaceId },
+            {
+              match: { agent: 'unscoped-coder' },
+              set: { effort: 'high', skills: { add: ['kept-skill', 'dropped-add'], remove: ['dropped-remove'] } },
+              userId: ownerId
+            }
+          )
+        )
+      )
+
+      // Redeploy keeping only 'kept-skill' so 'dropped-add' and 'dropped-remove' are flagged missing.
+      const kitDigestV2 = yield* upload(bundle())
+      const setupV2 = yield* upload(setupArchiveFor(['kept-skill']))
+
+      yield* run(
+        KitStore.use(store =>
+          store.deploy({
+            workspaceId,
+            name: kitName,
+            digest: kitDigestV2,
+            declarations: {
+              loops: [],
+              agents: {
+                'unscoped-coder': {
+                  harness: 'claude',
+                  model: 'sonnet',
+                  effort: 'medium',
+                  skills: ['dropped-remove']
+                }
+              },
+              carried: [
+                {
+                  name: kitName,
+                  version: '2.0.0',
+                  setup: setupV2,
+                  loops: [],
+                  agents: ['unscoped-coder']
+                }
+              ]
+            },
+            protocolVersion: 1,
+            provenance: { repository: 'git@example.com:a/b.git', commit: '2.0.0', clean: true },
+            expectedVersion: v1.number,
+            actor: adminActor
+          })
+        )
+      )
+
+      const listed = yield* run(KitmanDb.use(db => programAgents(db, { workspaceId })))
+      const coder = listed.find(agent => agent.id === 'unscoped-coder')
+
+      expect(coder).toMatchObject({
+        effort: 'high',
+        skills: ['dropped-remove', 'kept-skill'],
+        rules: [
+          {
+            ruleId: rule.id,
+            revision: rule.revision,
+            owner: { workspaceId },
+            fields: ['effort', 'skills'],
+            skippedSkills: ['dropped-add', 'dropped-remove']
+          }
+        ]
+      })
+    })
   )
 
   it.live(

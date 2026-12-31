@@ -873,6 +873,8 @@ export const deleteAgentRule = (
           createdAt: now
         })
 
+        yield* resolveAgentRuleFlagNotifications(tx, current.id, now)
+
         return {
           id: current.id,
           owner: ownerOfRow(current),
