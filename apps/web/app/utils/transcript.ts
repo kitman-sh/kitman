@@ -2,6 +2,7 @@ import type { AgentEvent, TranscriptEntry } from '@kitman/core'
 import {
   commandOutOfMemoryLine,
   LiveEventTypes,
+  loginOnlyProvidersIgnoredLine,
   loginRemovedLine,
   noWebSearchLine,
   openNetworkIgnoredLine,
@@ -83,6 +84,7 @@ export type TranscriptRow =
   | Row<'private_hosts_ignored', { readonly text: string }>
   | Row<'open_network_ignored', { readonly text: string }>
   | Row<'login_removed', { readonly text: string }>
+  | Row<'login_only_providers_ignored', { readonly text: string }>
   | Row<'harness_error', { readonly text: string }>
   | Row<'lifecycle', { readonly label: string }>
 
@@ -186,6 +188,9 @@ export const transcriptRows = (entries: readonly TranscriptEntry[]): readonly Tr
         break
       case 'login_removed':
         rows.push({ kind: 'login_removed', key, at, text: loginRemovedLine })
+        break
+      case 'login_only_providers_ignored':
+        rows.push({ kind: 'login_only_providers_ignored', key, at, text: loginOnlyProvidersIgnoredLine(event) })
         break
       case 'harness_error':
         rows.push({ kind: 'harness_error', key, at, text: event.text })

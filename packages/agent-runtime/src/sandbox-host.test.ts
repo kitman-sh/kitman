@@ -120,12 +120,11 @@ describe('where a Runner whose agents run in vm runs a Step', () => {
     ...(secrets === undefined ? undefined : { secrets })
   })
 
-  it('is vm for Claude Code and Codex, and its other sandbox for every other Harness', () => {
-    expect(agentSandbox(step('claude'), { inVm: true, otherwise: 'srt' })).toBe('vm')
-    expect(agentSandbox(step('codex'), { inVm: true, otherwise: 'srt' })).toBe('vm')
+  it('is vm for Claude Code, Codex, Pi and OpenCode, and its other sandbox for every other Harness', () => {
+    for (const harness of ['claude', 'codex', 'pi', 'opencode'])
+      expect(agentSandbox(step(harness), { inVm: true, otherwise: 'srt' })).toBe('vm')
 
-    for (const harness of ['opencode', 'pi'])
-      expect(agentSandbox(step(harness), { inVm: true, otherwise: 'srt' })).toBe('srt')
+    expect(agentSandbox(step('antigravity'), { inVm: true, otherwise: 'srt' })).toBe('srt')
   })
 
   it('sends Codex to vm only when the Runner reports a way in for it', () => {
@@ -154,7 +153,7 @@ describe('where a Runner whose agents run in vm runs a Step', () => {
     expect(agentSandbox(step('claude'), { inVm: true, otherwise: 'vm' })).toBe('vm')
     expect(agentSandbox(step('claude'), { inVm: false, otherwise: 'vm' })).toBeUndefined()
     expect(agentSandbox(step('claude', secrets), { inVm: true, otherwise: 'vm' })).toBeUndefined()
-    expect(agentSandbox(step('pi'), { inVm: true, otherwise: 'vm' })).toBeUndefined()
+    expect(agentSandbox(step('antigravity'), { inVm: true, otherwise: 'vm' })).toBeUndefined()
     expect(stepSandbox({ sandbox: 'docker' }, undefined, 'linux')).toBe('docker')
   })
 

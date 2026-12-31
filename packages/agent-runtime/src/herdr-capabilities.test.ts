@@ -119,7 +119,7 @@ describe('herdr Runner capabilities', () => {
 
     expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'vm', agentsInVm: true })).toMatchObject({
       harnesses: ['claude'],
-      harnessUnavailable: [{ harness: 'pi', missing: [expect.stringContaining('cannot run in vm yet')] }]
+      harnessUnavailable: [{ harness: 'pi', missing: [expect.stringContaining('cannot run in vm now')] }]
     })
   })
 
@@ -129,7 +129,7 @@ describe('herdr Runner capabilities', () => {
     expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'vm', agentsInVm: false })).toMatchObject({
       harnesses: [],
       harnessUnavailable: [
-        { harness: 'pi', missing: [expect.stringContaining('cannot run in vm yet')] },
+        { harness: 'pi', missing: [expect.stringContaining('cannot run in vm now')] },
         { harness: 'claude', missing: [expect.stringContaining('cannot run in vm now')] }
       ],
       runs: { stepKinds: [] }

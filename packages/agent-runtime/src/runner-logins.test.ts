@@ -133,24 +133,54 @@ describe('the ways in a Runner has for vm', () => {
       const shared = runnerWaysInVm({ ...kept, personal: false })
 
       expect(yield* own.pipe(withoutKey)).toEqual({})
-      expect(yield* own.pipe(withKey)).toEqual({ claude: ['api_key'] })
-      expect(yield* own.pipe(withCodexKey)).toEqual({ codex: ['api_key'] })
-      expect(yield* shared.pipe(withCodexKey)).toEqual({ codex: ['api_key'] })
-      expect(yield* own.pipe(withBothKeys)).toEqual({ claude: ['api_key'], codex: ['api_key'] })
+      expect(yield* own.pipe(withKey)).toEqual({ claude: ['api_key'], pi: ['api_key'], opencode: ['api_key'] })
+      expect(yield* own.pipe(withCodexKey)).toEqual({ codex: ['api_key'], pi: ['api_key'], opencode: ['api_key'] })
+      expect(yield* shared.pipe(withCodexKey)).toEqual({ codex: ['api_key'], pi: ['api_key'], opencode: ['api_key'] })
+      expect(yield* own.pipe(withBothKeys)).toEqual({
+        claude: ['api_key'],
+        codex: ['api_key'],
+        pi: ['api_key'],
+        opencode: ['api_key']
+      })
 
       yield* keepClaudeLogin(kept, { kind: 'setup_token', token: 'sk-ant-oat01-planted' }, Effect.void)
 
       expect(yield* own.pipe(withoutKey)).toEqual({ claude: ['subscription'] })
-      expect(yield* own.pipe(withKey)).toEqual({ claude: ['api_key', 'subscription'] })
-      expect(yield* shared.pipe(withKey)).toEqual({ claude: ['api_key'] })
-      expect(yield* own.pipe(withCodexKey)).toEqual({ claude: ['subscription'], codex: ['api_key'] })
+      expect(yield* own.pipe(withKey)).toEqual({
+        claude: ['api_key', 'subscription'],
+        pi: ['api_key'],
+        opencode: ['api_key']
+      })
+      expect(yield* shared.pipe(withKey)).toEqual({ claude: ['api_key'], pi: ['api_key'], opencode: ['api_key'] })
+      expect(yield* own.pipe(withCodexKey)).toEqual({
+        claude: ['subscription'],
+        codex: ['api_key'],
+        pi: ['api_key'],
+        opencode: ['api_key']
+      })
       expect(yield* runnerWaysInVm({ dataDir, runnerId: 'runner-2', personal: true }).pipe(withoutKey)).toEqual({})
+
+      const withGeminiKey = withEnv({ GEMINI_API_KEY: 'fake-gemini-key' })
+      expect(yield* own.pipe(withGeminiKey)).toEqual({
+        claude: ['subscription'],
+        pi: ['api_key'],
+        opencode: ['api_key']
+      })
 
       yield* keepCodexLogin(kept, sampleCodexLogin, Effect.void)
 
       expect(yield* own.pipe(withoutKey)).toEqual({ claude: ['subscription'], codex: ['subscription'] })
-      expect(yield* own.pipe(withCodexKey)).toEqual({ claude: ['subscription'], codex: ['api_key', 'subscription'] })
-      expect(yield* shared.pipe(withCodexKey)).toEqual({ codex: ['api_key'] })
+      expect(yield* own.pipe(withCodexKey)).toEqual({
+        claude: ['subscription'],
+        codex: ['api_key', 'subscription'],
+        pi: ['api_key'],
+        opencode: ['api_key']
+      })
+      expect(yield* shared.pipe(withCodexKey)).toEqual({
+        codex: ['api_key'],
+        pi: ['api_key'],
+        opencode: ['api_key']
+      })
 
       yield* removeRunnerLogin({ ...kept, harness: 'claude' })
       expect(yield* own.pipe(withoutKey)).toEqual({ codex: ['subscription'] })

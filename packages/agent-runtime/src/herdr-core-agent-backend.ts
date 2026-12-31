@@ -45,10 +45,10 @@ import {
   writeHarnessFiles
 } from './agent-step-attempt'
 import type { EnvironmentSecretRefusal } from './egress/secret-refusals'
-import { claudeKeyVariable, claudeSubscriptionVariable, codexKeyVariable, optionalEnv } from './env'
+import { claudeKeyVariable, claudeSubscriptionVariable, optionalEnv } from './env'
 import { type HarnessAdapter, providerKeyHosts, referencedLoginSecrets, sandboxedLaunch } from './harness-adapters'
 import { prepareDockerHome } from './docker-home'
-import { lacksHarnessKey, withoutSubscriptionToken } from './harness-keys'
+import { lacksHarnessKey, loginOnlyProvidersIn, vmKeyVariables, withoutSubscriptionToken } from './harness-keys'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
 import {
   dockerExecArgv,
@@ -833,12 +833,6 @@ const runnerLogin = (
  * What Egress swaps for a Step in an Environment: its own Secrets, the token of its forge, and the Runner's key unless
  * one of the Secrets is a key or the Step uses the owner's subscription login (whose hosts Egress does not decrypt).
  */
-const vmKeyVariable = (harness: string) => {
-  if (harness === 'claude') return claudeKeyVariable
-
-  return harness === 'codex' ? codexKeyVariable : undefined
-}
-
 const environmentSecrets = (
   harness: string,
   secrets: Readonly<Record<string, string>>,
@@ -847,35 +841,30 @@ const environmentSecrets = (
   usesSubscription: boolean
 ) =>
   Effect.gen(function* () {
-    const keyVariable = vmKeyVariable(harness)
+    const extraRegistry: Record<string, { readonly value: string; readonly hosts: readonly string[] }> = {}
+    const variables = new Map(Object.entries(forge?.env ?? {}))
 
-    const key =
-      keyVariable === undefined || usesSubscription || keyVariable in secrets
-        ? undefined
-        : yield* optionalEnv(keyVariable)
+    if (!usesSubscription)
+      for (const keyVariable of vmKeyVariables(harness)) {
+        if (keyVariable in secrets) continue
+        const key = yield* optionalEnv(keyVariable)
 
-    const reference = keyVariable === undefined ? undefined : secretReference(runnerSecretOwner, keyVariable)
+        if (key === undefined) continue
+        const reference = secretReference(runnerSecretOwner, keyVariable)
+        extraRegistry[reference] = { value: key, hosts: providerKeyHosts.get(keyVariable) ?? [] }
+        variables.set(keyVariable, reference)
+      }
 
     const held = yield* environmentSecretRegistry(
       {
         ...registry,
         ...(forge === undefined ? undefined : { [forge.reference]: forge.entry }),
-        ...(key === undefined || keyVariable === undefined || reference === undefined
-          ? undefined
-          : { [reference]: { value: key, hosts: providerKeyHosts.get(keyVariable) ?? [] } })
+        ...extraRegistry
       },
       references
     )
 
-    return {
-      ...held,
-      variables: {
-        ...forge?.env,
-        ...(key === undefined || keyVariable === undefined || reference === undefined
-          ? undefined
-          : { [keyVariable]: reference })
-      }
-    }
+    return { ...held, variables: Object.fromEntries(variables) }
   })
 
 const openedEnvironment = (
@@ -1405,6 +1394,16 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
           yield* environment.setHosts(policy.network === 'open' ? [] : policy.network.hosts)
           yield* requireKitCommands(kitSetup, environment.runs)
+
+          if (adapter.id === 'pi' || adapter.id === 'opencode') {
+            const opencodeBinary =
+              adapter.id === 'opencode' ? (options.srtBinaries?.opencode ?? adapter.binary) : undefined
+
+            const leftOut = yield* loginOnlyProvidersIn(adapter.id, options.home, secrets, opencodeBinary)
+
+            if (leftOut.length > 0 && request.launch.session?.loginOnlyProviders !== undefined)
+              yield* request.launch.session.loginOnlyProviders(leftOut)
+          }
 
           const home = dockerHome(environment.hostConfigDir)
 

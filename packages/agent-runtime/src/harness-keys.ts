@@ -15,7 +15,8 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
-import { claudeKeyVariable, codexKeyVariable, optionalEnv } from './env'
+import { claudeKeyVariable, codexKeyVariable, opencodeKeyVariables, optionalEnv, piKeyVariables } from './env'
+import { readOpenCodeLogin } from './opencode-login'
 
 type JsonObject = RuntimeType.JsonObject
 
@@ -150,6 +151,68 @@ const refusesOwnKey = (step: {
     return claudeKeyAnswer(yield* readObject(`${step.home}/.claude.json`), key) === 'rejected'
   })
 
+/** The Runner environment key variables accepted in `vm` for `harness`. */
+export const vmKeyVariables = (harness: string): readonly string[] => {
+  switch (harness) {
+    case 'claude':
+      return [claudeKeyVariable]
+    case 'codex':
+      return [codexKeyVariable]
+    case 'pi':
+      return piKeyVariables
+    case 'opencode':
+      return opencodeKeyVariables
+    default:
+      return []
+  }
+}
+
+const providerKeyVariables = new Map(
+  [...PiKeyProviders.entries()].map(([variable, provider]) => [provider, variable] as const)
+)
+
+const hasAnyKey = (variables: readonly string[]) =>
+  Effect.map(
+    Effect.filter(variables, name => Effect.map(optionalEnv(name), value => value !== undefined)),
+    found => found.length > 0
+  )
+
+/**
+ * Providers in the operator's Pi or OpenCode login on this machine that hold only an OAuth login and have no API key
+ * available in the Runner's environment or the Step's `secrets`. No login ever enters an Environment.
+ */
+export const loginOnlyProvidersIn = (
+  harness: string,
+  home: string,
+  secrets: Readonly<Record<string, string>>,
+  opencodeBinary = 'opencode'
+) =>
+  Effect.gen(function* () {
+    let credentials: JsonObject | undefined
+
+    if (harness === 'pi') credentials = yield* readObject(`${home}/.pi/agent/auth.json`)
+    else if (harness === 'opencode')
+      credentials = (yield* readOpenCodeLogin(opencodeBinary, `${home}/.local/share/opencode/auth.json`))?.credentials
+
+    if (credentials === undefined) return []
+
+    const oauthProviders = Object.entries(credentials)
+      .filter(([, credential]) => RuntimeType.isJsonObject(credential) && credential.type === 'oauth')
+      .map(([provider]) => provider)
+
+    const leftOut: string[] = []
+
+    for (const provider of oauthProviders) {
+      const keyVariable = providerKeyVariables.get(provider)
+      const hasSecretKey = keyVariable !== undefined && keyVariable in secrets && isSet(secrets[keyVariable])
+      const hasEnvKey = keyVariable !== undefined && (yield* optionalEnv(keyVariable)) !== undefined
+
+      if (!hasSecretKey && !hasEnvKey) leftOut.push(provider)
+    }
+
+    return [...new Set(leftOut)].sort()
+  })
+
 /** Why a Step may not start on `harness` while `level` blocks subscription logins: none of its keys sign it in there. */
 export const lacksHarnessKey = (step: {
   readonly level: PolicyLevel
@@ -169,7 +232,9 @@ export const lacksHarnessKey = (step: {
         ? {
             waysIn: {
               ...((yield* optionalEnv(claudeKeyVariable)) === undefined ? undefined : { claude: ['api_key' as const] }),
-              ...((yield* optionalEnv(codexKeyVariable)) === undefined ? undefined : { codex: ['api_key' as const] })
+              ...((yield* optionalEnv(codexKeyVariable)) === undefined ? undefined : { codex: ['api_key' as const] }),
+              ...((yield* hasAnyKey(piKeyVariables)) ? { pi: ['api_key' as const] } : undefined),
+              ...((yield* hasAnyKey(opencodeKeyVariables)) ? { opencode: ['api_key' as const] } : undefined)
             },
             recorded: []
           }

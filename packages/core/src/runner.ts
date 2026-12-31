@@ -916,7 +916,12 @@ export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
 export type RunnerVmWork = 'agents' | 'checks' | 'programs'
 
 /** The Harnesses whose agents can run in a VM; every other runs in its Runner's other sandbox. */
-export const HarnessesInVm: readonly string[] = ['claude', 'codex'] satisfies readonly PinnedHarnessId[]
+export const HarnessesInVm: readonly string[] = [
+  'claude',
+  'codex',
+  'pi',
+  'opencode'
+] satisfies readonly PinnedHarnessId[]
 
 export const harnessRunsInVm = (harness: string) => HarnessesInVm.includes(harness)
 

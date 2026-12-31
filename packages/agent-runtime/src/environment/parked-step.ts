@@ -28,6 +28,10 @@ const ParkedNote = Schema.Struct({
   env: Schema.Record(Schema.String, Schema.String),
   /** Relative session root under `home`; defaults to Claude Code's `.claude/projects`. */
   sessionsRoot: Schema.optionalKey(Schema.String),
+  /** Whether sessions live under the Step's config directory rather than `home`. */
+  sessionsInConfigDir: Schema.optionalKey(Schema.Boolean),
+  /** Relative SQLite session database path when the Harness uses one (e.g. `data/opencode/opencode.db`). */
+  sessionDatabase: Schema.optionalKey(Schema.String),
   /** The Postgres running in the parked Environment, if any. */
   postgres: Schema.optionalKey(RunningPostgres)
 })
@@ -92,14 +96,17 @@ export const parkedStep = (
       /** Whether its agent was left at work in it, rather than stopped to wait on a person. */
       isWorking,
       /** Copies the Harness's sessions to `home` of this machine. */
-      copySessions: (home: string) =>
+      copySessions: (home: string, configDir?: string) =>
         lost(
           copySessions({
             files,
             environment,
-            guestHome: note.home,
-            home,
-            ...(note.sessionsRoot === undefined ? undefined : { sessions: note.sessionsRoot })
+            guestHome: note.sessionsInConfigDir === true ? `${environmentRoot}/step` : note.home,
+            home: note.sessionsInConfigDir === true && configDir !== undefined ? configDir : home,
+            ...(note.sessionsRoot === undefined ? undefined : { sessions: note.sessionsRoot }),
+            ...(note.sessionDatabase === undefined
+              ? undefined
+              : { database: note.sessionDatabase, backupProgram: note.kitman })
           })
         ),
       /** Deletes it, so that the Step starts over. */

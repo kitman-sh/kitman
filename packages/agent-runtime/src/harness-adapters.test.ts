@@ -241,7 +241,8 @@ describe('harness adapters', () => {
             hosts: piLoginHosts,
             referenceName: 'pi-provider'
           }
-        }
+        },
+        sandboxed: { env: {}, vmArgs: ['--offline'] }
       }
     )
   })
@@ -667,10 +668,17 @@ describe('harness adapters', () => {
     ])
   })
 
-  test('mark the harnesses with no resume form as continuing from the workspace checkpoint', () => {
-    expect(HarnessAdapters.filter(adapter => adapter.session === undefined).map(adapter => adapter.id)).toEqual([
-      'opencode'
-    ])
+  test('give opencode a database session resume form and allow models.opencode.ai without sending keys there', () => {
+    const adapter = harnessAdapter('opencode')
+
+    if (adapter === undefined) throw new Error('missing opencode')
+
+    expect(adapter.providerHosts).toContain('models.opencode.ai')
+    expect(adapter.session).toEqual({
+      location: { root: 'data/opencode', layout: 'database', inConfigDir: true },
+      resume: ['--session', '{session}']
+    })
+    expect(HarnessAdapters.filter(row => row.session === undefined)).toEqual([])
   })
 
   // pi --help; claude --help; codex config reference (model_reasoning_effort).
