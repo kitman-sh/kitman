@@ -9,7 +9,7 @@ import { TaskCommands, TaskQueries, TaskRepository } from '@kitman/tasks/applica
 import { PgClient } from '@effect/sql-pg'
 import {
   CitedProposalAccessLive,
-  EmbeddingSourceRegistry,
+  EmbeddingSourceRegistryLive,
   EmbeddingStore,
   EmbeddingStoreLive,
   FeedbackForwarderFromConfig,
@@ -34,7 +34,6 @@ import {
   RelationSuggestionsService,
   makeRelationSuggestionsService,
   makeDecisionSimilarHandler,
-  makeEmbeddingSourceRegistry,
   makeKitmanFeedbackEmbeddingSource,
   makeKitmanFeedbackSimilarHandler,
   makeMemorySimilarHandler,
@@ -180,12 +179,9 @@ const DataLifecycleServiceAppLive = DataLifecycleServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive))
 )
 
-const ApiEmbeddingSourceRegistryLive = Layer.effect(
-  EmbeddingSourceRegistry,
-  Effect.gen(function* () {
-    const config = yield* AppConfig
-
-    return makeEmbeddingSourceRegistry([
+const ApiEmbeddingSourceRegistryLive = Layer.unwrap(
+  Effect.map(AppConfig, config =>
+    EmbeddingSourceRegistryLive([
       taskEmbeddingSource,
       memoryEmbeddingSource,
       decisionEmbeddingSource,
@@ -193,7 +189,7 @@ const ApiEmbeddingSourceRegistryLive = Layer.effect(
       reviewFindingEmbeddingSource,
       makeKitmanFeedbackEmbeddingSource({ destination: config.feedback })
     ])
-  })
+  )
 ).pipe(Layer.provide(AppConfigLive))
 
 const ApiSimilarKindRegistryLive = Layer.effect(
