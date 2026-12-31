@@ -1,12 +1,11 @@
-//! Made-up Inbox items, for the headless scenes Rune renders (`kitman-desktop --snap out.png --scene question`)
+//! Made-up Needs you decisions, for the headless scenes Rune renders (`kitman-desktop --snap out.png --scene question`)
 //! and for the window's tests.
 
-use std::collections::HashSet;
-
 use crate::api::{
-    Decision, DecisionOption, DecisionRecommendation, InboxItem, Notification, Question, QuestionSplit, RunDisplay,
-    RunHeader, RunOverview, SplitEntry, Subject,
+    AskedBy, Decision, DecisionInboxRow, DecisionOption, DecisionRecommendation, MissionRef, Question, QuestionSplit,
+    RunDisplay, RunHeader, RunOverview, SplitEntry,
 };
+use crate::inbox::parse_rfc3339_secs;
 use crate::ui::Ui;
 
 type Scene = (&'static str, fn(&mut Ui));
@@ -18,55 +17,57 @@ pub const SCENES: &[Scene] = &[
     ("split", split),
 ];
 
-fn item(run_id: &str, action: &str, kind: &str, title: &str, body: &str, unread: u32) -> InboxItem {
-    let subject = Subject {
-        kind: "run".into(),
-        id: run_id.into(),
-    };
-    InboxItem {
-        notifications: vec![Notification {
-            id: format!("n-{run_id}"),
-            kind: kind.into(),
-            subject: subject.clone(),
-            title: title.into(),
-            body: body.into(),
-            link: format!("/runs/{run_id}"),
-            created_at: "2026-11-08T10:00:00.000Z".into(),
-            read_at: None,
-        }],
-        subject,
-        action: Some(action.into()),
-        unread,
-        latest_at: "2026-11-08T10:00:00.000Z".into(),
-    }
-}
+const DEMO_NOW: &str = "2026-12-31T16:40:00.000Z";
 
-pub fn items() -> Vec<InboxItem> {
+pub fn items() -> Vec<DecisionInboxRow> {
     vec![
-        item(
-            "run_sso",
-            "answer",
-            "question_waiting",
-            "Build is waiting on your answer",
-            "The Question \"provider\" is open.",
-            1,
-        ),
-        item(
-            "run_cache",
-            "review",
-            "review_ready",
-            "KIT-41 is ready for review",
-            "Cache the Kit sources between Builds.",
-            1,
-        ),
-        item(
-            "run_docs",
-            "retry",
-            "run_failed",
-            "Errand failed",
-            "The typecheck failed on apps/web.",
-            0,
-        ),
+        DecisionInboxRow {
+            ref_kind: "question".into(),
+            id: "q_provider".into(),
+            title: "Which identity provider should sign-in use?".into(),
+            ask: "Which identity provider should sign-in use?".into(),
+            mission: Some(MissionRef {
+                id: "m_people".into(),
+                name: "People decide".into(),
+            }),
+            kind: Some("approval".into()),
+            held_count: 3,
+            asked_at: "2026-12-31T14:40:00.000Z".into(),
+            asked_by: AskedBy {
+                run_id: Some("run_sso".into()),
+                loop_name: Some("Build".into()),
+                agent: None,
+            },
+        },
+        DecisionInboxRow {
+            ref_kind: "question".into(),
+            id: "q_cache".into(),
+            title: "Cache Kit sources between Builds?".into(),
+            ask: "Should Builds share the fetched Kit cache across Runs?".into(),
+            mission: Some(MissionRef {
+                id: "m_cache".into(),
+                name: "Faster builds".into(),
+            }),
+            kind: Some("design".into()),
+            held_count: 1,
+            asked_at: "2026-12-30T16:40:00.000Z".into(),
+            asked_by: AskedBy {
+                run_id: Some("run_cache".into()),
+                loop_name: Some("Build".into()),
+                agent: None,
+            },
+        },
+        DecisionInboxRow {
+            ref_kind: "proposal".into(),
+            id: "p_docs".into(),
+            title: "Approve the documentation Mission draft".into(),
+            ask: "Approve this Mission draft so planning can begin.".into(),
+            mission: None,
+            kind: None,
+            held_count: 0,
+            asked_at: "2026-12-31T16:25:00.000Z".into(),
+            asked_by: AskedBy::default(),
+        },
     ]
 }
 
@@ -99,26 +100,37 @@ pub fn sso_overview() -> RunOverview {
 }
 
 pub fn inbox(ui: &mut Ui) {
-    ui.polled(Ok((items(), HashSet::new())));
+    if let Some(now) = parse_rfc3339_secs(DEMO_NOW) {
+        ui.set_now(now);
+    }
+    let rows = items();
+    let count = rows.len() as u32;
+    ui.polled(Ok((rows, count)));
 }
 
 pub fn question(ui: &mut Ui) {
     inbox(ui);
-    let sso = items().remove(0).subject;
+    let first = items().remove(0);
+    let sso = first.subject();
     ui.select(&sso);
-    ui.run_loaded(&sso.id, Ok((sso_overview(), vec![sso_question()])));
+    if let Some(run_id) = first.run_id() {
+        ui.run_loaded(run_id, Ok((sso_overview(), vec![sso_question()])));
+    }
 }
 
 pub fn free_text(ui: &mut Ui) {
     inbox(ui);
-    let sso = items().remove(0).subject;
+    let first = items().remove(0);
+    let sso = first.subject();
     ui.select(&sso);
     let mut question = sso_question();
     question.options = None;
     question.prompt = "Which database should the migration run against first?".into();
     question.recommended = Some("staging".into());
     question.recommendation_reason = Some("Production has no recent backup.".into());
-    ui.run_loaded(&sso.id, Ok((sso_overview(), vec![question])));
+    if let Some(run_id) = first.run_id() {
+        ui.run_loaded(run_id, Ok((sso_overview(), vec![question])));
+    }
 }
 
 pub fn split_question() -> Question {
@@ -180,14 +192,20 @@ pub fn layout_question() -> Question {
 
 pub fn decision(ui: &mut Ui) {
     inbox(ui);
-    let sso = items().remove(0).subject;
+    let first = items().remove(0);
+    let sso = first.subject();
     ui.select(&sso);
-    ui.run_loaded(&sso.id, Ok((sso_overview(), vec![layout_question()])));
+    if let Some(run_id) = first.run_id() {
+        ui.run_loaded(run_id, Ok((sso_overview(), vec![layout_question()])));
+    }
 }
 
 pub fn split(ui: &mut Ui) {
     inbox(ui);
-    let sso = items().remove(0).subject;
+    let first = items().remove(0);
+    let sso = first.subject();
     ui.select(&sso);
-    ui.run_loaded(&sso.id, Ok((sso_overview(), vec![split_question()])));
+    if let Some(run_id) = first.run_id() {
+        ui.run_loaded(run_id, Ok((sso_overview(), vec![split_question()])));
+    }
 }

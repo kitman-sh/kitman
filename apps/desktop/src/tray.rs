@@ -108,9 +108,9 @@ pub enum Status {
 impl Status {
     pub fn text(&self) -> String {
         match self {
-            Status::Count(0) => "Kitman: nothing needs you".into(),
-            Status::Count(1) => "Kitman: 1 item needs you".into(),
-            Status::Count(count) => format!("Kitman: {count} items need you"),
+            Status::Count(0) => "Kitman: 0 decisions need you".into(),
+            Status::Count(1) => "Kitman: 1 decision needs you".into(),
+            Status::Count(count) => format!("Kitman: {count} decisions need you"),
             Status::Problem(problem) => format!("Kitman: {problem}"),
         }
     }
@@ -162,7 +162,9 @@ mod tests {
         assert!(badge_pixels(&icon_rgba(3)) > 0);
         assert_ne!(icon_rgba(3), icon_rgba(4), "each count draws differently");
         assert_eq!(badge_text(12).as_deref(), Some("9+"));
-        assert_eq!(Status::Count(2).text(), "Kitman: 2 items need you");
+        assert_eq!(Status::Count(0).text(), "Kitman: 0 decisions need you");
+        assert_eq!(Status::Count(1).text(), "Kitman: 1 decision needs you");
+        assert_eq!(Status::Count(2).text(), "Kitman: 2 decisions need you");
     }
 
     #[test]
