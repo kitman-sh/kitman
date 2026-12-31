@@ -573,4 +573,99 @@ describe('the disk budget of Environments', () => {
         expect(older).not.toBe(newer)
       })
   )
+
+  it.effect('uses a stable firstSeenPaused order when pausedAt is unknown after a restart', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(start - hour)
+      const memory = makeMemoryFiles()
+      const fake = makeInMemoryEngine()
+      const inMemory = Context.get(yield* Layer.build(fake.layer), Engine)
+      const vmPaths = new Map<string, string>()
+
+      const rawEngine = {
+        ...inMemory,
+        remove: (id: string) =>
+          Effect.andThen(
+            inMemory.remove(id),
+            Effect.sync(() => {
+              const path = vmPaths.get(id)
+
+              if (path !== undefined) {
+                vmPaths.delete(id)
+                memory.forget(path)
+              }
+            })
+          )
+      }
+
+      const engine = pausableEngine(rawEngine)
+      const removed: string[] = []
+
+      const createPaused = (workUnitId: string, runId: string, repoBindingId: string, sizeGib: number) =>
+        Effect.gen(function* () {
+          const created = yield* engine.engine.create({
+            runnerId: 'runner-1',
+            work: { kind: 'agent', runId, workUnitId, repoBindingId },
+            image,
+            cpus: 1,
+            memory: GiB.make(4)
+          })
+
+          yield* engine.engine.start(created.id)
+          yield* engine.engine.pause(created.id)
+          const path = `${files.state}/.cache/smolvm/vms/${created.id}/mem`
+          vmPaths.set(created.id, path)
+          memory.put(path, sizeGib * gib, start)
+
+          return created.id
+        })
+
+      const disk = yield* makeEnvironmentDisk({
+        files,
+        engine,
+        settings: () => ({ environmentDiskGib: 20, concurrency: 1 }),
+        mayDelete: () => true,
+        versionInUse: Effect.succeed('1.45.0'),
+        withheldSpare: Effect.void,
+        paused: {
+          pausedAt: () => undefined,
+          remove: id =>
+            rawEngine.remove(id).pipe(
+              Effect.tap(() => Effect.sync(() => removed.push(id))),
+              Effect.as(true),
+              Effect.orElseSucceed(() => false)
+            )
+        },
+        host: {
+          space: Effect.sync(() => ({
+            paths: [files.directory],
+            size: 900 * gib,
+            available: 900 * gib - memory.bytesIn(files.directory)
+          })),
+          use: Effect.sync(() => ({
+            snapshots: memory.bytesIn(files.snapshots),
+            images: memory.bytesIn(files.images),
+            harnesses: memory.bytesIn(files.harnesses),
+            versions: memory.bytesIn(files.versions),
+            state: memory.bytesIn(files.state)
+          })),
+          flush: Effect.void,
+          pruneUnpacked: () => Effect.void
+        }
+      }).pipe(Effect.provideService(FileSystem.FileSystem, memory.fs))
+
+      // First paused Environment (`first`) is seen when within the 20 GiB budget.
+      const first = yield* createPaused('step-z', 'run-z', 'repo-z', 12)
+      yield* disk.check
+      expect(removed).toEqual([])
+
+      // Second paused Environment appears later when total (24 GiB) exceeds the 20 GiB budget.
+      yield* TestClock.setTime(start)
+      const second = yield* createPaused('step-a', 'run-a', 'repo-a', 12)
+      // An earlier check recorded `first`'s timestamp without overwriting it, so `first` is evicted before `second`.
+      yield* disk.check
+      expect(removed).toEqual([first])
+      expect(yield* engine.engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: second, state: 'paused' }])
+    })
+  )
 })

@@ -1200,4 +1200,138 @@ describe('Idle and paused Environments giving way for memory', () => {
       })
     )
   )
+
+  it.effect(
+    'holds back takeForRun when Step 2 is already in claimed and memory is short, and resumes once memory frees',
+    () =>
+      inScope(
+        Effect.gen(function* () {
+          const { engine, environments, room, host, pausedCalls, resumedCalls, startAgent, makeIdle } = yield* setup
+          // 16 GiB total, 2 GiB kept free. `idle` (4 GiB, step-1) is paused first, returning its 4 GiB.
+          host.availableBytes = 10 * gib
+          host.expectedMib = 4 * 1024
+          const idle = yield* makeIdle('step-1', 'run-1', 4)
+          yield* environments.pauseNextIdle(new Set())
+          expect(pausedCalls).toEqual([idle])
+
+          // Step 2 is already recorded in `claimed` (4 GiB).
+          yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-step-2', heldOnly: true }, () =>
+            Effect.succeed({ answer: { workUnit: unit('step-2'), expected: sized(4 * 1024) }, sought: true })
+          )
+
+          // `other` (working, 5 GiB) leaves only 3 GiB free above the 2 GiB reserve; no idle VM can be paused.
+          const other = yield* environments.using(
+            { workUnitId: 'other', kind: 'agent' },
+            startAgent('other', 'run-other', 5)
+          )
+
+          yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-other', heldOnly: true }, () =>
+            Effect.succeed({ answer: { workUnit: unit('other'), expected: sized(5 * 1024) }, sought: true })
+          )
+
+          const taking = yield* Effect.forkChild(
+            environments.takeForRun({
+              runId: 'run-1',
+              workUnitId: 'step-2',
+              repoBindingId: 'repo-1',
+              hasLogin: false
+            })
+          )
+
+          yield* settled
+          yield* TestClock.adjust('10 seconds')
+          yield* settled
+
+          // Still held back and paused while `other` holds memory.
+          expect(resumedCalls).toEqual([])
+          expect((yield* engine.list({ runnerId: 'runner-1' })).find(item => item.id === idle)?.state).toBe('paused')
+
+          // Once `other` ends, Step 2 resumes cleanly without deadlocking against its own claim.
+          yield* engine.remove(other)
+          host.availableBytes += 5 * gib
+          yield* room.finished('lease-other')
+          yield* settled
+
+          expect(yield* Fiber.join(taking)).toEqual({ id: idle, wasPaused: true })
+          expect(resumedCalls).toEqual([idle])
+          expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([
+            { id: idle, state: 'running', work: { workUnitId: 'step-2' } }
+          ])
+        })
+      )
+  )
+
+  it.effect('resumes takeForRun without double-counting Step 2 against its own claim after an idle VM pauses', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { engine, environments, room, host, pausedCalls, resumedCalls, startAgent, makeIdle } = yield* setup
+        // 16 GiB total, 2 GiB kept free. `idle` (4 GiB, step-1) is paused, returning its 4 GiB.
+        host.availableBytes = 10 * gib
+        host.expectedMib = 4 * 1024
+        const idle = yield* makeIdle('step-1', 'run-1', 4)
+        yield* environments.pauseNextIdle(new Set())
+
+        // Step 2 is already in `claimed` (4 GiB).
+        yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-step-2', heldOnly: true }, () =>
+          Effect.succeed({ answer: { workUnit: unit('step-2'), expected: sized(4 * 1024) }, sought: true })
+        )
+
+        // `other` (working, 4 GiB) + `bystander` (idle, 4 GiB) leave 0 GiB free above the 2 GiB reserve.
+        // Pausing `bystander` frees 4 GiB — exact fit for Step 2, which would deadlock if Step 2 double-counted.
+        yield* environments.using({ workUnitId: 'other', kind: 'agent' }, startAgent('other', 'run-other', 4))
+        yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-other', heldOnly: true }, () =>
+          Effect.succeed({ answer: { workUnit: unit('other'), expected: sized(4 * 1024) }, sought: true })
+        )
+        const bystander = yield* makeIdle('step-bystander', 'run-bystander', 4)
+
+        const taken = yield* environments.takeForRun({
+          runId: 'run-1',
+          workUnitId: 'step-2',
+          repoBindingId: 'repo-1',
+          hasLogin: false
+        })
+
+        expect(taken).toEqual({ id: idle, wasPaused: true })
+        expect(pausedCalls).toEqual([idle, bystander])
+        expect(resumedCalls).toEqual([idle])
+        const listed = yield* engine.list({ runnerId: 'runner-1' })
+
+        expect(listed.find(item => item.id === idle)).toMatchObject({
+          state: 'running',
+          work: { workUnitId: 'step-2' }
+        })
+        expect(listed.find(item => item.id === bystander)?.state).toBe('paused')
+      })
+    )
+  )
+
+  it.effect('resumes takeForRun when Step 2 is already in claimed and is the only work on the host', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { engine, environments, room, host, resumedCalls, makeIdle } = yield* setup
+        // 16 GiB total, 2 GiB kept free. `idle` (4 GiB, step-1) is paused, leaving 4 GiB free above reserve.
+        host.availableBytes = 6 * gib
+        host.expectedMib = 4 * 1024
+        const idle = yield* makeIdle('step-1', 'run-1', 4)
+        yield* environments.pauseNextIdle(new Set())
+
+        yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-step-2', heldOnly: true }, () =>
+          Effect.succeed({ answer: { workUnit: unit('step-2'), expected: sized(4 * 1024) }, sought: true })
+        )
+
+        const taken = yield* environments.takeForRun({
+          runId: 'run-1',
+          workUnitId: 'step-2',
+          repoBindingId: 'repo-1',
+          hasLogin: false
+        })
+
+        expect(taken).toEqual({ id: idle, wasPaused: true })
+        expect(resumedCalls).toEqual([idle])
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([
+          { id: idle, state: 'running', work: { workUnitId: 'step-2' } }
+        ])
+      })
+    )
+  )
 })

@@ -211,79 +211,90 @@ export const makeEnvironmentRoom = (options: {
           )
 
     /** The memory left for one more Environment, and the work that runs or is about to. */
-    const measure = Effect.gen(function* () {
-      const listed = yield* engine.list({ runnerId }).pipe(Effect.timeoutOption(answerTime), Effect.option)
+    const measure = (excludingKey?: string) =>
+      Effect.gen(function* () {
+        const listed = yield* engine.list({ runnerId }).pipe(Effect.timeoutOption(answerTime), Effect.option)
 
-      const present = Option.getOrElse(Option.flatten(listed), (): readonly Environment[] => []).filter(
-        ({ state }) => state !== 'stopped'
-      )
+        const present = Option.getOrElse(Option.flatten(listed), (): readonly Environment[] => []).filter(
+          ({ state }) => state !== 'stopped'
+        )
 
-      // A machine's test VM is no work, and is gone in a moment. The spare is none until a program gets it.
-      const environments = present.filter(({ work }) => work.kind !== 'other' && work.kind !== 'spare')
+        // A machine's test VM is no work, and is gone in a moment. The spare is none until a program gets it.
+        const environments = present.filter(({ work }) => work.kind !== 'other' && work.kind !== 'spare')
 
-      const byKey = new Map<string, readonly Environment[]>()
+        const byKey = new Map<string, readonly Environment[]>()
 
-      for (const environment of environments) {
-        const key = servedKey(environment.work)
-        byKey.set(key, [...(byKey.get(key) ?? []), environment])
-      }
+        for (const environment of environments) {
+          const key = servedKey(environment.work)
+          byKey.set(key, [...(byKey.get(key) ?? []), environment])
+        }
 
-      const known = new Map<string, number>()
+        const known = new Map<string, number>()
 
-      for (const { key, memoryMib } of claimed.values()) known.set(key, Math.max(memoryMib, known.get(key) ?? 0))
+        for (const { key, memoryMib } of claimed.values()) known.set(key, Math.max(memoryMib, known.get(key) ?? 0))
 
-      for (const { key, memoryMib, resuming } of unclaimed.values())
-        known.set(key, resuming === true ? Math.max(memoryMib, known.get(key) ?? 0) : memoryMib + (known.get(key) ?? 0))
+        for (const { key, memoryMib, resuming } of unclaimed.values())
+          known.set(
+            key,
+            resuming === true ? Math.max(memoryMib, known.get(key) ?? 0) : memoryMib + (known.get(key) ?? 0)
+          )
 
-      for (const key of found.keys()) if (!byKey.has(key)) found.delete(key)
+        for (const key of found.keys()) if (!byKey.has(key)) found.delete(key)
 
-      const resumingKeys = new Set(
-        [...unclaimed.values()].flatMap(({ key, resuming }) => (resuming === true ? [key] : []))
-      )
+        const resumingKeys = new Set(
+          [...unclaimed.values()].flatMap(({ key, resuming }) => (resuming === true ? [key] : []))
+        )
 
-      // A paused Environment holds no memory and takes none, unless it is resuming now.
-      const running = [...new Set([...known.keys(), ...byKey.keys()])].filter(
-        key => resumingKeys.has(key) || byKey.get(key)?.every(({ state }) => state === 'paused') !== true
-      )
+        // A paused Environment holds no memory and takes none, unless it is resuming now.
+        // When resuming a Work Unit whose paused Environment is still listed under an earlier Work Unit (before assign),
+        // exclude its own claim from `running` so it does not double-count against itself.
+        const running = [...new Set([...known.keys(), ...byKey.keys()])].filter(key => {
+          if (resumingKeys.has(key)) return true
+          const ofKey = byKey.get(key)
 
-      const stillToTake = yield* Effect.forEach(
-        running,
-        key =>
-          Effect.gen(function* () {
-            const ofKey = byKey.get(key) ?? []
-            const [first] = ofKey
-            const expected = known.get(key) ?? (first === undefined ? 0 : yield* expectedOfFound(key, first.work))
-            const used = yield* Effect.forEach(ofKey, usedBy, { concurrency: 'unbounded' })
+          if (ofKey === undefined) return key !== excludingKey
 
-            return Math.max(
-              0,
-              used.reduce((left, memoryMib) => left - memoryMib, expected)
-            )
-          }),
-        { concurrency: 'unbounded' }
-      )
+          return !ofKey.every(({ state }) => state === 'paused')
+        })
 
-      const spareToTake = yield* Effect.forEach(
-        present.filter(({ work }) => work.kind === 'spare'),
-        spare => Effect.map(usedBy(spare), used => Math.max(0, spareMemoryMib - used))
-      )
+        const stillToTake = yield* Effect.forEach(
+          running,
+          key =>
+            Effect.gen(function* () {
+              const ofKey = byKey.get(key) ?? []
+              const [first] = ofKey
+              const expected = known.get(key) ?? (first === undefined ? 0 : yield* expectedOfFound(key, first.work))
+              const used = yield* Effect.forEach(ofKey, usedBy, { concurrency: 'unbounded' })
 
-      const { availableBytes, totalBytes } = options.readMemory()
+              return Math.max(
+                0,
+                used.reduce((left, memoryMib) => left - memoryMib, expected)
+              )
+            }),
+          { concurrency: 'unbounded' }
+        )
 
-      return {
-        /** Undefined when the Engine does not say what runs, as it may run something. */
-        running: Option.isSome(Option.flatten(listed)) ? running : undefined,
-        freeMemoryMib: Math.max(
-          0,
-          Math.floor(
-            [...stillToTake, ...spareToTake].reduce(
-              (left, memoryMib) => left - memoryMib,
-              (availableBytes - memoryKeptFree(totalBytes)) / mib
+        const spareToTake = yield* Effect.forEach(
+          present.filter(({ work }) => work.kind === 'spare'),
+          spare => Effect.map(usedBy(spare), used => Math.max(0, spareMemoryMib - used))
+        )
+
+        const { availableBytes, totalBytes } = options.readMemory()
+
+        return {
+          /** Undefined when the Engine does not say what runs, as it may run something. */
+          running: Option.isSome(Option.flatten(listed)) ? running : undefined,
+          freeMemoryMib: Math.max(
+            0,
+            Math.floor(
+              [...stillToTake, ...spareToTake].reduce(
+                (left, memoryMib) => left - memoryMib,
+                (availableBytes - memoryKeptFree(totalBytes)) / mib
+              )
             )
           )
-        )
-      }
-    })
+        }
+      })
 
     /** Whether a claim other than `asker`'s that lost its turn unanswered may yet bring work for all the memory it was given. */
     const isTakenByOthers = (asker: string) =>
@@ -300,10 +311,10 @@ export const makeEnvironmentRoom = (options: {
     }
 
     /** What one more Environment may be expected to need now; undefined for no limit. */
-    const limitFor = (asker: string, mayStartAlone = false) =>
+    const limitFor = (asker: string, mayStartAlone = false, excludingKey?: string) =>
       Effect.gen(function* () {
         if (yield* isTakenByOthers(asker)) return 0
-        const { running, freeMemoryMib } = yield* measure
+        const { running, freeMemoryMib } = yield* measure(excludingKey)
 
         const isNext =
           running?.length === 0 || (mayStartAlone && running !== undefined && waiting.has(asker) && onlyWaits(running))
@@ -360,12 +371,18 @@ export const makeEnvironmentRoom = (options: {
       })
 
     /** Why work without a claim, expected to need `memoryMib`, may not start now; undefined when it may. */
-    const waitsFor = (asker: string, kind: ReservedWork['kind'], memoryMib: number, mayStartAlone = false) =>
+    const waitsFor = (
+      asker: string,
+      kind: ReservedWork['kind'],
+      memoryMib: number,
+      mayStartAlone = false,
+      excludingKey?: string
+    ) =>
       Effect.gen(function* () {
         if (options.pressure().memorySaturated) return 'the host is under memory pressure'
 
         if (kind === 'preparation' && (yield* heldNow).length > 0) return 'claimed work waits for memory before it'
-        const most = yield* limitFor(asker, mayStartAlone)
+        const most = yield* limitFor(asker, mayStartAlone, excludingKey)
 
         return most === undefined || memoryMib <= most
           ? undefined
@@ -380,7 +397,12 @@ export const makeEnvironmentRoom = (options: {
         while (true) {
           const reason = yield* waitsFor(...work)
 
-          if (reason === undefined || reason === 'claimed work waits for memory before it') return reason
+          if (
+            reason === undefined ||
+            reason === 'claimed work waits for memory before it' ||
+            (reason !== 'the host is under memory pressure' && (yield* isTakenByOthers(work[0])))
+          )
+            return reason
 
           if ((yield* pauseIdle(tried)) !== undefined) continue
 
@@ -505,10 +527,11 @@ export const makeEnvironmentRoom = (options: {
 
           const reserved = Effect.gen(function* () {
             const hasClaim = isResume !== true && claimedMib !== undefined
+            const excludingKey = isResume === true ? workUnitId : undefined
             const tried = new Set<string>()
 
             if (hasClaim) waiting.set(reservation, workUnitId)
-            const reason = yield* waitsWithoutSpare(tried, reservation, kind, memoryMib, hasClaim)
+            const reason = yield* waitsWithoutSpare(tried, reservation, kind, memoryMib, hasClaim, excludingKey)
 
             if (reason !== undefined) {
               if (!hasClaim) waiting.set(reservation, undefined)
@@ -546,7 +569,7 @@ export const makeEnvironmentRoom = (options: {
 
           if (waiting.size > 0 || (yield* heldNow).length > 0 || (yield* isTakenByOthers('spare'))) return false
 
-          return (yield* measure).freeMemoryMib >= spareMemoryMib
+          return (yield* measure()).freeMemoryMib >= spareMemoryMib
         })
       ),
       /** What is held back, what it needs and what is free, for the Runner's heartbeat. */

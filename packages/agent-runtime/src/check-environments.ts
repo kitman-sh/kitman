@@ -6,7 +6,7 @@ import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
-import type * as Scope from 'effect/Scope'
+import * as Scope from 'effect/Scope'
 import * as Semaphore from 'effect/Semaphore'
 import type { WorkUnitHold } from '@kitman/core'
 import {
@@ -485,14 +485,22 @@ export const makeCheckEnvironments = ({
             repoBindingId: spec.repoBindingId
           })
 
-          if (wasPaused && reserve !== undefined)
+          const reserveScope = wasPaused && reserve !== undefined ? yield* Scope.make() : undefined
+
+          if (reserveScope !== undefined) yield* Effect.addFinalizer(() => Scope.close(reserveScope, Exit.void))
+
+          if (reserveScope !== undefined && reserve !== undefined)
             yield* restore(
               reserve({
                 kind: 'agent',
                 workUnitId: spec.workUnitId,
                 ...(spec.repoBindingId === undefined ? undefined : { repoBindingId: spec.repoBindingId }),
-                ...(memoryMib === undefined ? undefined : { memoryMib })
+                ...(memoryMib === undefined ? undefined : { memoryMib }),
+                isResume: true
               })
+            ).pipe(
+              Scope.provide(reserveScope),
+              Effect.onExit(exit => (Exit.isFailure(exit) ? Scope.close(reserveScope, exit) : Effect.void))
             )
 
           const ready = wasPaused
@@ -506,7 +514,13 @@ export const makeCheckEnvironments = ({
               EgressUnavailable: endedBy,
               EngineRefused: ({ message }) => unresumed(id, message),
               EnvironmentLost: ({ message }) => unresumed(id, message)
-            })
+            }),
+            Effect.tap(taken =>
+              taken === undefined && reserveScope !== undefined ? Scope.close(reserveScope, Exit.void) : Effect.void
+            ),
+            Effect.onExit(exit =>
+              Exit.isFailure(exit) && reserveScope !== undefined ? Scope.close(reserveScope, exit) : Effect.void
+            )
           )
         })
       ),
