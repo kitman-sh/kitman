@@ -43,6 +43,10 @@ export const docsGroups: readonly DocsGroup[] = [
     ]
   },
   {
+    title: 'Choose and measure models',
+    pages: [{ path: 'choose-and-measure-models/see', text: 'See' }]
+  },
+  {
     title: 'Run it',
     pages: [
       { path: 'run/runners', text: 'Runners' },
