@@ -10,6 +10,7 @@ import {
   bigserial,
   boolean,
   check,
+  customType,
   date,
   doublePrecision,
   foreignKey,
@@ -22,7 +23,6 @@ import {
   timestamp,
   unique,
   uniqueIndex,
-  vector,
   type AnyPgColumn
 } from 'drizzle-orm/pg-core'
 import type {
@@ -60,6 +60,8 @@ import type {
   EffectObservationKind,
   EffectOwnerKind,
   EffectReservationPhase,
+  EmbeddingSourceStatus,
+  EmbeddingUsagePurpose,
   EnvironmentLoss,
   ExternalEffect,
   ExternalEffectLookupIdentity,
@@ -3823,54 +3825,98 @@ export const contextFeedback = pgTable(
   ]
 )
 
+const untypedHalfvec = customType<{ data: readonly number[]; driverData: string }>({
+  dataType: () => 'halfvec',
+  toDriver: value => JSON.stringify(value),
+  // SAFETY: pgvector formats halfvec columns as JSON number arrays like `[1,0.5,-0.25]`.
+  fromDriver: value => JSON.parse(value) as number[]
+})
+
 export const contextEmbeddings = pgTable(
   'context_embeddings',
   {
     id: text('id').primaryKey(),
     workspaceId: text('workspace_id').notNull(),
-    teamId: text('team_id').references(() => teams.id, {
+    ownerTeamId: text('owner_team_id').references(() => teams.id, {
       onDelete: 'cascade'
     }),
-    taskId: text('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
+    embedderId: text('embedder_id')
+      .notNull()
+      .references(() => embedders.id, { onDelete: 'cascade' }),
     sourceType: text('source_type').notNull(),
     sourceId: text('source_id').notNull(),
-    sourceVersion: text('source_version').notNull(),
+    parentType: text('parent_type').notNull(),
+    parentId: text('parent_id').notNull(),
     sliceKind: text('slice_kind').notNull(),
     sliceId: text('slice_id').notNull(),
-    status: text('status').default('active').notNull(),
-    visibility: text('visibility').default('team').notNull(),
-    contentText: text('content_text').notNull(),
     contentHash: text('content_hash').notNull(),
-    embeddingModel: text('embedding_model').notNull(),
-    embeddingVersion: text('embedding_version').notNull(),
-    embedding: vector('embedding', { dimensions: 1536 }).notNull(),
-    metadataJson: jsonb('metadata_json').$type<PersistedJsonObject>().default({}).notNull(),
+    slicerVersion: text('slicer_version').notNull(),
+    embedding: untypedHalfvec('embedding').notNull(),
     ...timestamps
   },
   table => [
-    index('context_embeddings_workspace_visibility_status_idx').on(
-      table.workspaceId,
-      table.visibility,
-      table.status,
-      table.createdAt,
-      table.id
-    ),
-    index('context_embeddings_team_status_idx').on(table.teamId, table.status, table.createdAt, table.id),
-    index('context_embeddings_task_status_idx').on(table.taskId, table.status, table.createdAt, table.id),
-    uniqueIndex('context_embeddings_source_slice_version_uidx').on(
-      table.workspaceId,
+    uniqueIndex('context_embeddings_embedder_source_slice_uidx').on(
+      table.embedderId,
       table.sourceType,
       table.sourceId,
-      table.sliceId,
-      table.sourceVersion,
-      table.embeddingModel,
-      table.embeddingVersion
+      table.sliceId
     ),
-    index('context_embeddings_vector_cosine_idx').using('hnsw', table.embedding.op('vector_cosine_ops')),
-    foreignKey({
-      name: 'context_embeddings_task_fkey',
-      columns: [table.taskId],
-      foreignColumns: [tasks.id]
-    })
+    index('context_embeddings_workspace_source_idx').on(table.workspaceId, table.sourceType, table.sourceId)
+  ]
+)
+
+/** Per-source embedding status and coalescing job for an Embedder space. */
+export const embeddingSources = pgTable(
+  'embedding_sources',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    embedderId: text('embedder_id')
+      .notNull()
+      .references(() => embedders.id, { onDelete: 'cascade' }),
+    sourceType: text('source_type').notNull(),
+    sourceId: text('source_id').notNull(),
+    parentType: text('parent_type').notNull(),
+    parentId: text('parent_id').notNull(),
+    ownerTeamId: text('owner_team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    status: text('status').$type<EmbeddingSourceStatus>().notNull(),
+    generation: bigint('generation', { mode: 'bigint' })
+      .notNull()
+      .default(sql`1`),
+    contentHash: text('content_hash'),
+    error: text('error'),
+    enqueuedAt: timestamp('enqueued_at').defaultNow().notNull(),
+    embeddedAt: timestamp('embedded_at'),
+    leaseWorkUnitId: text('lease_work_unit_id')
+  },
+  table => [
+    primaryKey({ columns: [table.embedderId, table.sourceType, table.sourceId] }),
+    index('embedding_sources_workspace_source_idx').on(table.workspaceId, table.sourceType, table.sourceId),
+    index('embedding_sources_embedder_status_idx').on(table.embedderId, table.status, table.enqueuedAt),
+    check('embedding_sources_status_check', sql`${table.status} IN ('pending', 'active', 'stale', 'failed')`)
+  ]
+)
+
+/** Daily embedding request and token counts per Workspace, Embedder, and purpose. */
+export const embeddingUsage = pgTable(
+  'embedding_usage',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    embedderId: text('embedder_id')
+      .notNull()
+      .references(() => embedders.id, { onDelete: 'cascade' }),
+    day: date('day', { mode: 'string' }).notNull(),
+    purpose: text('purpose').$type<EmbeddingUsagePurpose>().notNull(),
+    requests: bigint('requests', { mode: 'number' }).notNull().default(0),
+    inputTokens: bigint('input_tokens', { mode: 'number' }).notNull().default(0),
+    unreportedRequests: bigint('unreported_requests', { mode: 'number' }).notNull().default(0)
+  },
+  table => [
+    primaryKey({ columns: [table.embedderId, table.day, table.purpose] }),
+    index('embedding_usage_workspace_day_idx').on(table.workspaceId, table.day),
+    check('embedding_usage_purpose_check', sql`${table.purpose} IN ('index', 'query')`)
   ]
 )

@@ -6,6 +6,7 @@
     ".": "./src/schema/index.ts",
     "./admissions": "./src/admissions.ts",
     "./cursor-instant": "./src/cursor-instant.ts",
+    "./embeddings": "./src/embeddings.ts",
     "./pg": "./src/pg.ts",
     "./runs-below": "./src/runs-below.ts",
     "./task-blockers": "./src/task-blockers.ts",
