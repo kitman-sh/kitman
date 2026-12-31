@@ -660,7 +660,7 @@ export const recordRoomPlan = (
       .select({
         id: workUnits.id,
         kind: workUnits.kind,
-        runId: workUnits.runId,
+        runId: runs.id,
         createdAt: workUnits.createdAt,
         outOfMemoryJson: workUnits.outOfMemoryJson,
         runSandbox: runs.sandbox,
@@ -945,7 +945,7 @@ export const recordRoomPlan = (
         entryKey,
         unclaimedId: row.id,
         workUnitId: row.workUnitId ?? undefined,
-        runId: order?.runId,
+        runId: order?.runId ?? undefined,
         repoBindingId: row.repoBindingId,
         kind: row.kind,
         backend: 'vm',
@@ -1048,17 +1048,18 @@ export const recordRoomPlan = (
       : yield* db
           .select({
             id: workUnits.id,
-            runId: workUnits.runId,
+            runId: runs.id,
             outOfMemoryJson: workUnits.outOfMemoryJson,
             ...claimOrderFields
           })
           .from(workUnits)
+          .innerJoin(runs, eq(runs.id, workUnits.runId))
           .where(offeredOrchestration(db, fullClaimantBase, now))
 
     const queuedSteps = yield* db
       .select({
         id: workUnits.id,
-        runId: workUnits.runId,
+        runId: runs.id,
         outOfMemoryJson: workUnits.outOfMemoryJson,
         stepKey: stepAttempts.stepKey,
         repoBindingId: stepAttempts.repoBindingId,
@@ -1082,7 +1083,7 @@ export const recordRoomPlan = (
     const queuedVerifications = yield* db
       .select({
         id: workUnits.id,
-        runId: workUnits.runId,
+        runId: runs.id,
         outOfMemoryJson: workUnits.outOfMemoryJson,
         runSandbox: runs.sandbox,
         repoBindingId: runVerifications.repoBindingId,

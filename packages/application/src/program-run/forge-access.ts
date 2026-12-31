@@ -178,7 +178,7 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
       Effect.gen(function* () {
         const [unit] = yield* db.select({ runId: workUnits.runId }).from(workUnits).where(eq(workUnits.id, workUnitId))
 
-        return unit !== undefined && (yield* workflowsGrantedIn(db, unit.runId))
+        return unit !== undefined && unit.runId !== null && (yield* workflowsGrantedIn(db, unit.runId))
       }),
     imageBuild: lease =>
       db.transaction(tx =>

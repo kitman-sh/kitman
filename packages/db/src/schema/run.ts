@@ -155,7 +155,7 @@ export const controlCommands = pgTable(
   ]
 )
 
-export type WorkUnitKind = 'orchestration' | 'agent_step' | 'verification'
+export type WorkUnitKind = 'orchestration' | 'agent_step' | 'verification' | 'embedding'
 
 export type WorkUnitStatus = 'active' | 'suspended' | 'completed' | 'failed' | 'canceled'
 
@@ -166,9 +166,7 @@ export const workUnits = pgTable(
     id: text('id').primaryKey(),
     workspaceId: text('workspace_id').notNull(),
     teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
-    runId: text('run_id')
-      .notNull()
-      .references(() => runs.id, { onDelete: 'cascade' }),
+    runId: text('run_id').references(() => runs.id, { onDelete: 'cascade' }),
     kind: text('kind').$type<WorkUnitKind>().notNull(),
     /** The pool of a Runner's slots it takes, and whether other compute may run beside it. */
     resourceClass: text('resource_class').$type<ResourceClass>().default('io').notNull(),
@@ -253,13 +251,21 @@ export const workUnits = pgTable(
     index('work_units_wake_idx')
       .on(table.wakeAt)
       .where(sql`${table.status} = 'active' AND ${table.wakeAt} IS NOT NULL`),
+    index('work_units_embedding_idx')
+      .on(table.createdAt)
+      .where(sql`${table.status} = 'active' AND ${table.kind} = 'embedding'`),
     // Not the Work Unit's Workspace: a personal Runner its owner attached elsewhere leases there too.
     foreignKey({
       name: 'work_units_lease_replica_fkey',
       columns: [table.leaseRunnerReplicaId],
       foreignColumns: [runnerReplicas.id]
     }),
-    check('work_units_kind_check', sql`${table.kind} IN ('orchestration', 'agent_step', 'verification')`),
+    check('work_units_kind_check', sql`${table.kind} IN ('orchestration', 'agent_step', 'verification', 'embedding')`),
+    check('work_units_embedding_run_id_check', sql`(${table.kind} = 'embedding') = (${table.runId} IS NULL)`),
+    check(
+      'work_units_embedding_capacity_slot_check',
+      sql`${table.kind} <> 'embedding' OR ${table.capacitySlot} IS NULL`
+    ),
     check('work_units_resource_class_check', sql`${table.resourceClass} IN ('io', 'compute', 'exclusive')`),
     check('work_units_status_check', sql`${table.status} IN ('active', 'suspended', 'completed', 'failed', 'canceled')`)
   ]

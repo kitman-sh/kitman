@@ -75,6 +75,7 @@ import { ObjectStorage } from '../object-storage'
 import { SecretStore } from '../secret.store'
 import { ConfirmedFeedbackFiler } from '../confirmed-feedback-filer'
 import { DeployFileReader } from '../deploy-file-reader'
+import { EmbeddingSourceRegistry, emptyEmbeddingSourceRegistry } from '../embedding-work-units'
 import { MissionGate, Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 
 /** A journal write's authority: the orchestration Work Unit and the lease it holds. */
@@ -94,6 +95,11 @@ export const storeContext = Effect.gen(function* () {
   const objects = Option.getOrUndefined(yield* Effect.serviceOption(ObjectStorage))
   const feedbackFiler = Option.getOrUndefined(yield* Effect.serviceOption(ConfirmedFeedbackFiler))
   const deployFiles = Option.getOrUndefined(yield* Effect.serviceOption(DeployFileReader))
+
+  const embeddingSourceRegistry = Option.getOrElse(
+    yield* Effect.serviceOption(EmbeddingSourceRegistry),
+    () => emptyEmbeddingSourceRegistry
+  )
 
   /** Strips the Run's Secret values from what is about to be stored. */
   const redactorFor = (runId: string) =>
@@ -122,7 +128,8 @@ export const storeContext = Effect.gen(function* () {
     storedFailureSummary,
     objects,
     feedbackFiler,
-    deployFiles
+    deployFiles,
+    embeddingSourceRegistry
   }
 })
 
@@ -156,16 +163,25 @@ export const lockWorkUnit = (tx: Transaction, lease: ProgramLease, kind: WorkUni
     return { ...row.unit, holderServes: row.holderServes }
   })
 
+/** A Run Work Unit (never `'embedding'`), whose `runId` is always present. */
+export type RunWorkUnit = typeof workUnits.$inferSelect & {
+  readonly runId: string
+  readonly kind: Exclude<WorkUnitKind, 'embedding'>
+  readonly holderServes: boolean
+}
+
 /** Fails unless the locked Work Unit is active and `lease` still holds it, for a Runner that still serves it. */
 export const requireHeld = (
   unit: typeof workUnits.$inferSelect & { readonly holderServes: boolean },
   lease: ProgramLease
-) =>
+): Effect.Effect<RunWorkUnit, ApplicationError> =>
   Effect.gen(function* () {
     const now = yield* currentDate
 
     if (
       unit.status !== 'active' ||
+      unit.kind === 'embedding' ||
+      unit.runId === null ||
       !unit.holderServes ||
       !holdsLease(unit, claimOf(lease)) ||
       unit.leaseExpiresAt === null ||
@@ -173,7 +189,7 @@ export const requireHeld = (
     )
       return yield* staleLease()
 
-    return unit
+    return { ...unit, runId: unit.runId, kind: unit.kind }
   })
 
 export const requireLease = (tx: Transaction, lease: ProgramLease, kind: WorkUnitKind = 'orchestration') =>
@@ -251,6 +267,7 @@ const poolHasRoom = (
         // The status is a literal so a cached plan still reads the partial lease index, not every row.
         and(
           sql`${workUnits.status} = 'active'`,
+          sql`${workUnits.kind} <> 'embedding'`,
           isNotNull(workUnits.leaseId),
           eq(workUnits.leaseRunnerReplicaId, runnerReplicaId),
           gt(workUnits.leaseExpiresAt, now),
@@ -420,7 +437,9 @@ export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSele
         claimIdempotencyKey: claim.idempotencyKey,
         leaseAttempt: unit.leaseAttempt + 1,
         unrecordedLeases: unit.kind === 'orchestration' ? unit.unrecordedLeases + 1 : 0,
-        ...(unit.kind === 'orchestration' ? yield* unrecordedAfterClaim(tx, unit, now) : undefined),
+        ...(unit.kind === 'orchestration' && unit.runId !== null
+          ? yield* unrecordedAfterClaim(tx, { ...unit, runId: unit.runId }, now)
+          : undefined),
         claimRank: 0,
         updatedAt: now
       })
@@ -568,7 +587,7 @@ export const lockParent = (tx: Transaction, parentRunId: string | null) =>
 export const requireRunLease = (tx: Transaction, lease: ProgramLease, settling = false) =>
   Effect.gen(function* () {
     const [owned] = yield* tx
-      .select({ runId: workUnits.runId, parentRunId: runs.parentRunId })
+      .select({ runId: runs.id, parentRunId: runs.parentRunId })
       .from(workUnits)
       .innerJoin(runs, eq(runs.id, workUnits.runId))
       .where(and(eq(workUnits.id, lease.workUnitId), eq(workUnits.kind, 'orchestration')))
@@ -775,7 +794,7 @@ export const passedBounds = (now: Date, scope?: ClaimScope) => {
       FROM ${workUnits} AS work
       -- Looked up per row, as existsPerRow does: joined plainly, a claim can read the Runs of every Workspace.
       CROSS JOIN LATERAL (SELECT * FROM ${runs} AS own_run WHERE own_run.id = work.run_id OFFSET 0) AS work_run
-      WHERE ${inScope(sql`work.workspace_id`, scope)} AND (work.status = 'active' OR ${servedLately('work', now)})
+      WHERE ${inScope(sql`work.workspace_id`, scope)} AND work.kind <> 'embedding' AND (work.status = 'active' OR ${servedLately('work', now)})
     ) AS counted
   ), tally AS (
     SELECT unit.audience, count(*) FILTER (WHERE NOT unit.active) AS served,

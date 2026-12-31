@@ -167,6 +167,36 @@ export const leaseHolderServes = (work: {
     )
 )`
 
+/**
+ * Whether the Runner holding an embedding Work Unit's lease still serves it: the Work Unit is in the Runner's own
+ * Workspace, or in a Workspace its owner attached that personal Runner to while still a member and able to read the
+ * Team. Embedding Work Units have `run_id IS NULL`, so this does not join `runs`.
+ */
+export const embeddingHolderServes = (work: {
+  readonly leaseOwnerId: AnyPgColumn
+  readonly workspaceId: AnyPgColumn
+  readonly teamId: AnyPgColumn
+}) => sql`EXISTS (
+  SELECT 1 FROM ${runners} AS lease_holder
+  WHERE lease_holder.id = ${work.leaseOwnerId}
+    AND (
+      (lease_holder.workspace_id = ${work.workspaceId} AND ${ownerMayRead('lease_holder', work.teamId)})
+      OR (
+        lease_holder.scope_kind = 'personal'
+        AND EXISTS (
+          SELECT 1
+          FROM ${runnerWorkspaceAttachments} AS attachment
+          JOIN ${members} AS attached_member
+            ON attached_member.organization_id = attachment.workspace_id
+            AND attached_member.user_id = lease_holder.owner_user_id
+          WHERE attachment.runner_id = lease_holder.id
+            AND attachment.workspace_id = ${work.workspaceId}
+            AND ${teamReadableBy(work.teamId, sql`lease_holder.owner_user_id`)}
+        )
+      )
+    )
+)`
+
 /** `servesTeam` in SQL, for the Runner the alias `serving` names; without `teamId`, whether it serves any Team at all. */
 const servingTeam = (teamId?: AnyPgColumn) => sql`(
   ${teamId === undefined ? sql`serving.scope_kind = 'team'` : sql`serving.scope_team_id = ${teamId}`}

@@ -29,7 +29,7 @@ const outOfMemoryLimit = 3
 const needColumns = {
   ...verificationNeedColumns,
   ...agentStepNeedColumns,
-  kind: workUnits.kind,
+  kind: sql<WorkNeed['kind']>`${workUnits.kind}`.as('kind'),
   openNetwork,
   launch: stepAttempts.launchJson
 }

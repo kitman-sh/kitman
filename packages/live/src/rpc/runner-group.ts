@@ -58,7 +58,11 @@ import {
   WorkUnitRepoBinding,
   WorkUnitHold,
   WorkSize,
-  WorkToExpect
+  WorkToExpect,
+  EmbeddingClaimInput,
+  EmbeddingClaimResult,
+  EmbeddingCompleteInput,
+  EmbeddingCompleteResult
 } from '@kitman/core'
 import { ResourceClass } from '@kitman/core/resource-class'
 import * as Schema from 'effect/Schema'
@@ -239,6 +243,18 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   }),
   Rpc.make('Release', {
     payload: WorkUnitReleaseInput,
+    error: RunnerRpcError
+  }),
+  /** Claims the next eligible embedding Work Unit (query-first, then fair Workspace index work). */
+  Rpc.make('ClaimEmbedding', {
+    payload: EmbeddingClaimInput,
+    success: EmbeddingClaimResult,
+    error: RunnerRpcError
+  }),
+  /** Settles an embedding Work Unit under its fencing token. Replay or late completion is a no-op. */
+  Rpc.make('CompleteEmbedding', {
+    payload: EmbeddingCompleteInput,
+    success: EmbeddingCompleteResult,
     error: RunnerRpcError
   }),
   Rpc.make('Signals', {

@@ -159,6 +159,8 @@ export * from './embedder-index'
 
 export * from './embedding-store'
 
+export * from './embedding-work-units'
+
 export * from './kit.store'
 
 export * from './deploy-binding.store'

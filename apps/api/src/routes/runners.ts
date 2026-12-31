@@ -24,6 +24,10 @@ import {
   WorkUnitHeartbeatResult,
   WorkUnitReleaseInput,
   WorkUnitClaimResult,
+  EmbeddingClaimInput,
+  EmbeddingClaimResult,
+  EmbeddingCompleteInput,
+  EmbeddingCompleteResult,
   RunnerTeamGrant,
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
@@ -1000,6 +1004,56 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
       params: standard(Schema.Struct({ runnerId: Schema.String })),
       body: standard(WorkUnitClaimInput),
       response: { 200: standardResponse(WorkUnitClaimResult) }
+    }
+  )
+  .post(
+    '/runners/:runnerId/embeddings/claim',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        asProtocol(
+          Effect.gen(function* () {
+            const service = yield* RunnerService
+
+            if (service.claimEmbedding === undefined)
+              return yield* new InternalError({ message: 'Embedding claiming is not available' })
+
+            return yield* service.claimEmbedding(actor, params.runnerId, body)
+          })
+        )
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      body: standard(EmbeddingClaimInput),
+      response: { 200: standardResponse(EmbeddingClaimResult) }
+    }
+  )
+  .post(
+    '/runners/:runnerId/embeddings/complete',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        asProtocol(
+          Effect.gen(function* () {
+            const service = yield* RunnerService
+
+            if (service.completeEmbedding === undefined)
+              return yield* new InternalError({ message: 'Embedding completion is not available' })
+
+            return yield* service.completeEmbedding(actor, params.runnerId, body)
+          })
+        )
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      body: standard(EmbeddingCompleteInput),
+      response: { 200: standardResponse(EmbeddingCompleteResult) }
     }
   )
   .post(

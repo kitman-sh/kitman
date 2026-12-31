@@ -103,6 +103,7 @@ import { endedPmTurnIfOpen } from './pm-turn'
 import { cancelOpenQuestionsIn } from './questions'
 import { queuedWork } from './queue'
 import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
+import { expireEmbeddingLease, lapsedEmbeddingLease, lockExpiredEmbeddings } from '../embedding-work-units'
 import { expireVerificationLease, giveBackUnfetched, lockExpiredVerifications } from './verifications'
 
 /** A claimed orchestration Work Unit; `kitLoop` names the Run's Loop, whose bundle the Runner spawns. */
@@ -609,7 +610,7 @@ export const lifecycleStore = ({
 
                 const candidate = held ?? offered
 
-                if (candidate === undefined) return undefined
+                if (candidate === undefined || candidate.runId === null) return undefined
 
                 const expected = yield* sizeInEnvironment(tx, input, 'programs', {
                   work: { kind: 'program' },
@@ -625,7 +626,7 @@ export const lifecycleStore = ({
                   held ??
                   (offered === undefined ? undefined : yield* leaseWorkUnit(tx, offered, { ...input, pool: 'io' }, now))
 
-                if (unit === undefined) return undefined
+                if (unit === undefined || unit.runId === null) return undefined
 
                 if (held === undefined) {
                   yield* resolveRun(unit.runId, ['no_runner'])
@@ -684,7 +685,7 @@ export const lifecycleStore = ({
     workUnit: workUnitId =>
       db
         .select({
-          runId: workUnits.runId,
+          runId: runs.id,
           runWorkspaceId: runs.workspaceId,
           runTeamId: runs.teamId,
           kind: workUnits.kind,
@@ -695,10 +696,19 @@ export const lifecycleStore = ({
         })
         .from(workUnits)
         .innerJoin(runs, eq(runs.id, workUnits.runId))
-        .where(eq(workUnits.id, workUnitId))
+        .where(and(eq(workUnits.id, workUnitId), sql`${workUnits.kind} <> 'embedding'`))
         .limit(1)
         .pipe(Effect.map(rows => rows[0])),
-    liveLease: lease => db.transaction(tx => Effect.map(requireLease(tx, lease), unit => ({ runId: unit.runId }))),
+    liveLease: lease =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          const unit = yield* requireLease(tx, lease)
+
+          if (unit.runId === null) return yield* new ApplicationNotFoundError('Work Unit not found')
+
+          return { runId: unit.runId }
+        })
+      ),
     heartbeat: (lease, leaseDurationSeconds) => heartbeatLease(db, lease, 'orchestration', leaseDurationSeconds),
     release: (lease, crashed) =>
       Effect.gen(function* () {
@@ -752,33 +762,48 @@ export const lifecycleStore = ({
 
         // The status is a literal so a cached plan still reads the partial lease index, not every row.
         // Only a held lease expires: an unleased Work Unit has nothing to re-offer, and would be read every tick.
-        const expiredUnit = and(sql`${workUnits.status} = 'active'`, lapsedLease(now))
+        const expiredUnit = and(
+          sql`${workUnits.status} = 'active' AND ${workUnits.kind} <> 'embedding'`,
+          lapsedLease(now)
+        )
+
+        const expiredEmbeddingUnit = and(
+          sql`${workUnits.status} = 'active' AND ${workUnits.kind} = 'embedding'`,
+          lapsedEmbeddingLease(now)
+        )
 
         const expiredOrchestration = and(sql`${workUnits.kind} = 'orchestration'`, expiredUnit)
 
-        if (!(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredUnit).limit(1)))) return 0
+        if (
+          !(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredUnit).limit(1))) &&
+          !(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredEmbeddingUnit).limit(1)))
+        )
+          return 0
 
         return yield* db
           .transaction(tx =>
             Effect.gen(function* () {
               const attempts = yield* lockExpiredAgentSteps(tx, now)
               const verifications = yield* lockExpiredVerifications(tx, now)
+              const embeddings = yield* lockExpiredEmbeddings(tx, now)
 
               yield* Effect.forEach(attempts, attempt => retryIfAbandoned(tx, attempt, now), { discard: true })
               yield* Effect.forEach(verifications, verification => expireVerificationLease(tx, verification, now), {
                 discard: true
               })
+              yield* Effect.forEach(embeddings, unit => expireEmbeddingLease(tx, unit, now), { discard: true })
 
               const lapsed = yield* tx
                 .select({
                   id: workUnits.id,
-                  runId: workUnits.runId,
+                  runId: runs.id,
                   until: workUnits.leaseExpiresAt,
                   stuck: sql<boolean>`${lastLeaseRanOut(now)}`
                 })
                 .from(workUnits)
+                .innerJoin(runs, eq(runs.id, workUnits.runId))
                 .where(expiredOrchestration)
-                .for('update', { skipLocked: true })
+                .for('update', { of: workUnits, skipLocked: true })
 
               const offered = lapsed.filter(unit => !unit.stuck)
 
@@ -797,7 +822,7 @@ export const lifecycleStore = ({
                       .returning({ id: workUnits.id })
 
               return {
-                count: attempts.length + verifications.length + units.length,
+                count: attempts.length + verifications.length + embeddings.length + units.length,
                 offered,
                 stuck: lapsed.filter(unit => unit.stuck)
               }

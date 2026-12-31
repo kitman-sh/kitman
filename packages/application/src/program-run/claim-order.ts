@@ -56,7 +56,7 @@ import { offeredVerification, readsBaseProfile } from './verifications'
 const overdueRecordBatch = 200
 
 /** A kind of Work Unit, with a completed Run's Judgement apart from the agent Steps that move a Run forward. */
-export type ClaimKind = WorkUnitKind | 'finished_judgement'
+export type ClaimKind = Exclude<WorkUnitKind, 'embedding'> | 'finished_judgement'
 
 type Claimant = TeamReach &
   Omit<EnvironmentClaim, 'freeMemoryMib'> & {
@@ -259,7 +259,7 @@ const overdueSinceName = 'claim_overdue_since'
 const units = (q: Pick<Transaction, 'select'>, scope: ClaimScope, now: Date) =>
   q
     .select({
-      kind: workUnits.kind,
+      kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind'),
       claimRank: workUnits.claimRank,
       ships: claimShips,
       urgency: claimUrgency(now),
@@ -326,7 +326,11 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
     Effect.gen(function* () {
       const now = input.now ?? (yield* currentDate)
 
-      const [held] = yield* db.select({ kind: workUnits.kind }).from(workUnits).where(heldByClaim(input, now)).limit(1)
+      const [held] = yield* db
+        .select({ kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind') })
+        .from(workUnits)
+        .where(and(heldByClaim(input, now), sql`${workUnits.kind} <> 'embedding'`))
+        .limit(1)
 
       if (held !== undefined) return { kinds: [held.kind] }
 
@@ -372,7 +376,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const unitColumns = {
         id: workUnits.id,
-        runId: workUnits.runId,
+        runId: runs.id,
         workspaceId: workUnits.workspaceId,
         teamId: workUnits.teamId,
         devFor: kitVersions.deployedForUserId,

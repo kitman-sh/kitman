@@ -155,7 +155,7 @@ const heldUnder = ({
 
 const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
-    readonly kind: WorkUnitKind
+    readonly kind: Exclude<WorkUnitKind, 'embedding'>
     readonly sandbox: string | null
     readonly appliesChange: boolean
     readonly finishedWork: boolean
@@ -269,13 +269,13 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       db
         .select({
           id: workUnits.id,
-          runId: workUnits.runId,
+          runId: runs.id,
           workspaceId: workUnits.workspaceId,
           teamId: workUnits.teamId,
           devFor: kitVersions.deployedForUserId,
           devIn: kitVersions.workspaceId,
           devStatus: kitVersions.status,
-          kind: workUnits.kind,
+          kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind'),
           claims: workUnits.leaseAttempt,
           claimRank: workUnits.claimRank,
           ships: claimShips,

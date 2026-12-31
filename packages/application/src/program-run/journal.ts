@@ -393,7 +393,12 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
                   .from(runnerHarnessHolds)
                   .where(lte(runnerHarnessHolds.until, now))
               )
-              .unionAll(db.select({ runId: workUnits.runId }).from(workUnits).where(wakeWhere(now)))
+              .unionAll(
+                db
+                  .select({ runId: sql<string>`${workUnits.runId}`.as('run_id') })
+                  .from(workUnits)
+                  .where(and(wakeWhere(now), isNotNull(workUnits.runId)))
+              )
               .limit(1)
           ))
         )

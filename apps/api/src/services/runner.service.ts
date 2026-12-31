@@ -15,6 +15,10 @@ import {
   RunnerCapabilitiesUpdate as RunnerCapabilitiesUpdateSchema,
   DefaultRunnerHeartbeatStaleAfterSeconds,
   MaxEmbedderDimensions,
+  EmbeddingClaimInput,
+  EmbeddingCompleteInput,
+  type EmbeddingClaimResult,
+  type EmbeddingCompleteResult,
   mergeContainersOutsideSlice,
   type HeldVerification,
   type RefusedPush,
@@ -687,6 +691,16 @@ export interface RunnerServiceValue {
     runnerId: string,
     input: WorkUnitReleaseInput
   ) => Effect.Effect<void, Error>
+  readonly claimEmbedding?: (
+    actor: ActorContext,
+    runnerId: string,
+    input: EmbeddingClaimInput
+  ) => Effect.Effect<EmbeddingClaimResult, Error>
+  readonly completeEmbedding?: (
+    actor: ActorContext,
+    runnerId: string,
+    input: EmbeddingCompleteInput
+  ) => Effect.Effect<EmbeddingCompleteResult, Error>
   /** Wake hints for work in the Runner's workspace, delivered until the subscription is disposed. */
   readonly subscribeWorkSignals?: (
     actor: ActorContext,
@@ -3815,7 +3829,7 @@ export const RunnerServiceLive = Layer.effect(
           const orchestrationRows = yield* db
             .select({
               replicaId: workUnits.leaseRunnerReplicaId,
-              runId: workUnits.runId,
+              runId: runRecords.id,
               taskId: tasks.id,
               taskKey: tasks.taskKey,
               title: tasks.title
@@ -6132,6 +6146,8 @@ export const RunnerServiceLive = Layer.effect(
                 )
 
           switch (unit.kind) {
+            case 'embedding':
+              return yield* new BadRequestError('An embedding Work Unit uses the embedding endpoints')
             case 'orchestration':
               return yield* withNetworkRevision(yield* programs.heartbeat(lease, input.leaseDurationSeconds))
             case 'agent_step': {
@@ -6317,6 +6333,8 @@ export const RunnerServiceLive = Layer.effect(
           const lease = { ...input.lease, workUnitId: input.workUnitId, leaseOwnerId: runner.id }
 
           switch (unit.kind) {
+            case 'embedding':
+              return yield* new BadRequestError('An embedding Work Unit uses the embedding endpoints')
             case 'orchestration':
               if (unit.status !== 'active') return
 
@@ -6457,6 +6475,69 @@ export const RunnerServiceLive = Layer.effect(
               ? programs.releaseAgentStep(lease, input.tokens, input.ranModel, input.crashed)
               : programs.releaseVerification(lease, input.crashed)
           ).pipe(staleIgnored)
+        }),
+      claimEmbedding: (actor, runnerId, candidate) =>
+        Effect.gen(function* () {
+          const input = yield* Schema.decodeEffect(EmbeddingClaimInput)(candidate)
+          const runnerRow = yield* findRunner(runnerId)
+          yield* requireRunnerCredential(actor, runnerRow)
+          yield* requireClaimableReplica(runnerRow, input.runnerReplicaId, false)
+
+          if (input.spaceKeys.length === 0 || programs === undefined) return {}
+
+          // A Runner reporting no available spaces (including older Runners) is never offered an embedding unit.
+          const reported = yield* db
+            .select({
+              spaceKey: runnerEmbedderReports.spaceKey,
+              maxInputs: runnerEmbedderReports.maxInputs
+            })
+            .from(runnerEmbedderReports)
+            .where(
+              and(
+                eq(runnerEmbedderReports.replicaId, input.runnerReplicaId),
+                eq(runnerEmbedderReports.workspaceId, runnerRow.workspaceId),
+                eq(runnerEmbedderReports.status, 'available'),
+                gte(runnerEmbedderReports.dimensions, 1),
+                lte(runnerEmbedderReports.dimensions, MaxEmbedderDimensions),
+                gte(runnerEmbedderReports.maxInputs, 1),
+                inArray(runnerEmbedderReports.spaceKey, [...input.spaceKeys])
+              )
+            )
+
+          const availableSpaceKeys = [...new Set(reported.map(row => row.spaceKey))]
+
+          if (availableSpaceKeys.length === 0) return {}
+
+          const reportedMaxInputs = Math.min(...reported.map(row => row.maxInputs))
+          const maxInputs = Math.min(input.maxInputs, reportedMaxInputs)
+
+          if (maxInputs < 1) return {}
+
+          const { reach } = yield* claimantOf(runnerRow, undefined)
+
+          return yield* programs.claimEmbedding({
+            ...reach,
+            runnerId: runnerRow.id,
+            runnerReplicaId: input.runnerReplicaId,
+            spaceKeys: availableSpaceKeys,
+            maxInputs,
+            ...(input.leaseDurationSeconds === undefined
+              ? undefined
+              : { leaseDurationSeconds: input.leaseDurationSeconds })
+          })
+        }),
+      completeEmbedding: (actor, runnerId, candidate) =>
+        Effect.gen(function* () {
+          const input = yield* Schema.decodeEffect(EmbeddingCompleteInput)(candidate)
+          const runnerRow = yield* findRunner(runnerId)
+          yield* requireRunnerCredential(actor, runnerRow)
+
+          if (programs === undefined) return yield* new NotFoundError('Embedding completion is not available')
+
+          return yield* programs.completeEmbedding({
+            ...input,
+            runnerId: runnerRow.id
+          })
         }),
       pendingSteers: (actor, runnerId, workUnitId) =>
         Effect.gen(function* () {

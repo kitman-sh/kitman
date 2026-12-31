@@ -88,3 +88,151 @@ export const WorkspaceEmbedderSet = Schema.Struct({
 })
 
 export type WorkspaceEmbedderSet = (typeof WorkspaceEmbedderSet)['Type']
+
+export const EmbeddingSourceItem = Schema.Struct({
+  sourceType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  sourceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  generation: Schema.String.check(Schema.isPattern(/^\d+$/u))
+})
+
+export type EmbeddingSourceItem = (typeof EmbeddingSourceItem)['Type']
+
+export const EmbeddingSliceMeta = Schema.Struct({
+  sliceKind: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  sliceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  contentHash: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
+})
+
+export type EmbeddingSliceMeta = (typeof EmbeddingSliceMeta)['Type']
+
+export const EmbeddingIndexPayloadSource = Schema.Struct({
+  ...EmbeddingSourceItem.fields,
+  slicerVersion: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
+  slices: Schema.optionalKey(Schema.Array(EmbeddingSliceMeta))
+})
+
+export type EmbeddingIndexPayloadSource = (typeof EmbeddingIndexPayloadSource)['Type']
+
+export const EmbeddingIndexPayload = Schema.Struct({
+  purpose: Schema.Literal('index'),
+  embedderId: Id,
+  spaceKey: EmbedderSpaceKey,
+  sources: Schema.Array(EmbeddingIndexPayloadSource)
+})
+
+export type EmbeddingIndexPayload = (typeof EmbeddingIndexPayload)['Type']
+
+export const EmbeddingQueryPayload = Schema.Struct({
+  purpose: Schema.Literal('query'),
+  embedderId: Id,
+  spaceKey: EmbedderSpaceKey,
+  /** Query text is held only until the unit settles, expires, or is canceled, when this field is cleared. */
+  query: Schema.optionalKey(Schema.String)
+})
+
+export type EmbeddingQueryPayload = (typeof EmbeddingQueryPayload)['Type']
+
+export const EmbeddingWorkUnitPayload = Schema.Union([EmbeddingIndexPayload, EmbeddingQueryPayload])
+
+export type EmbeddingWorkUnitPayload = (typeof EmbeddingWorkUnitPayload)['Type']
+
+export const EmbeddingSliceText = Schema.Struct({
+  ...EmbeddingSliceMeta.fields,
+  text: Schema.String
+})
+
+export type EmbeddingSliceText = (typeof EmbeddingSliceText)['Type']
+
+export const EmbeddingClaimSource = Schema.Struct({
+  ...EmbeddingSourceItem.fields,
+  slices: Schema.Array(EmbeddingSliceText)
+})
+
+export type EmbeddingClaimSource = (typeof EmbeddingClaimSource)['Type']
+
+export const EmbeddingClaimInput = Schema.Struct({
+  runnerReplicaId: Id,
+  spaceKeys: Schema.Array(EmbedderSpaceKey).check(Schema.isMaxLength(50)),
+  maxInputs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  leaseDurationSeconds: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(3600))
+  )
+})
+
+export type EmbeddingClaimInput = (typeof EmbeddingClaimInput)['Type']
+
+export const EmbeddingClaimUnit = Schema.Struct({
+  id: Id,
+  workspaceId: Id,
+  teamId: Schema.NullOr(Id),
+  embedderId: Id,
+  spaceKey: EmbedderSpaceKey,
+  dimensions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MaxEmbedderDimensions)),
+  purpose: EmbeddingUsagePurpose,
+  fencingToken: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  leaseId: Id,
+  leaseExpiresAt: Timestamp,
+  sources: Schema.optionalKey(Schema.Array(EmbeddingClaimSource)),
+  query: Schema.optionalKey(Schema.String)
+})
+
+export type EmbeddingClaimUnit = (typeof EmbeddingClaimUnit)['Type']
+
+export const EmbeddingClaimResult = Schema.Struct({
+  workUnit: Schema.optionalKey(EmbeddingClaimUnit)
+})
+
+export type EmbeddingClaimResult = (typeof EmbeddingClaimResult)['Type']
+
+export const EmbeddingResultItem = Schema.Struct({
+  sourceType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  sourceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  sliceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  vector: Schema.Array(Schema.Finite)
+})
+
+export type EmbeddingResultItem = (typeof EmbeddingResultItem)['Type']
+
+export const EmbeddingRefusedItem = Schema.Struct({
+  sourceType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  sourceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
+})
+
+export type EmbeddingRefusedItem = (typeof EmbeddingRefusedItem)['Type']
+
+export const EmbeddingUsageReport = Schema.Struct({
+  inputTokens: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type EmbeddingUsageReport = (typeof EmbeddingUsageReport)['Type']
+
+export const EmbeddingErrorCode = Schema.Literals(['rate_limited', 'unavailable', 'too_large'])
+
+export type EmbeddingErrorCode = (typeof EmbeddingErrorCode)['Type']
+
+export const EmbeddingErrorReport = Schema.Struct({
+  code: EmbeddingErrorCode,
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
+})
+
+export type EmbeddingErrorReport = (typeof EmbeddingErrorReport)['Type']
+
+export const EmbeddingCompleteInput = Schema.Struct({
+  unitId: Id,
+  fencingToken: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  results: Schema.Array(EmbeddingResultItem),
+  refused: Schema.Array(EmbeddingRefusedItem),
+  usage: Schema.NullOr(EmbeddingUsageReport),
+  error: Schema.optionalKey(EmbeddingErrorReport)
+})
+
+export type EmbeddingCompleteInput = (typeof EmbeddingCompleteInput)['Type']
+
+export const EmbeddingCompleteResult = Schema.Struct({
+  settled: Schema.Boolean,
+  status: Schema.optionalKey(Schema.Literals(['completed', 'failed'])),
+  reason: Schema.optionalKey(Schema.String)
+})
+
+export type EmbeddingCompleteResult = (typeof EmbeddingCompleteResult)['Type']

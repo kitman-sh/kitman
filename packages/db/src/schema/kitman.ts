@@ -4014,6 +4014,9 @@ export const embeddingSources = pgTable(
     primaryKey({ columns: [table.embedderId, table.sourceType, table.sourceId] }),
     index('embedding_sources_workspace_source_idx').on(table.workspaceId, table.sourceType, table.sourceId),
     index('embedding_sources_embedder_status_idx').on(table.embedderId, table.status, table.enqueuedAt),
+    index('embedding_sources_lease_work_unit_idx')
+      .on(table.leaseWorkUnitId)
+      .where(sql`${table.leaseWorkUnitId} IS NOT NULL`),
     check('embedding_sources_status_check', sql`${table.status} IN ('pending', 'active', 'stale', 'failed')`)
   ]
 )
@@ -4039,4 +4042,16 @@ export const embeddingUsage = pgTable(
     index('embedding_usage_workspace_day_idx').on(table.workspaceId, table.day),
     check('embedding_usage_purpose_check', sql`${table.purpose} IN ('index', 'query')`)
   ]
+)
+
+/** Last time each Workspace had an embedding Work Unit claimed, for fair turn-taking. */
+export const embeddingTurns = pgTable(
+  'embedding_turns',
+  {
+    workspaceId: text('workspace_id')
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    lastClaimedAt: timestamp('last_claimed_at').notNull()
+  },
+  table => [index('embedding_turns_last_claimed_at_idx').on(table.lastClaimedAt)]
 )
