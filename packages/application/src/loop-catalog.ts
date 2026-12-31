@@ -579,7 +579,7 @@ export const resolveProgramAgent = (db: Reader, input: LoopScope & { readonly ag
       : { layer: resolved.layer, agent: resolved.agent, fieldLayers: resolved.fieldLayers }
   )
 
-const buildProgramAgent = (
+export const buildProgramAgent = (
   merged: ResolvedAgentWithProvenance,
   entry: KitAgent,
   ruleResolution: AgentRuleResolution,
@@ -706,7 +706,7 @@ const toScopedRuleSummary = (rule: AgentRule): ProgramAgentScopedRule => {
   }
 }
 
-const buildResolvedAgentSources = (
+export const buildResolvedAgentSources = (
   merged: ResolvedAgentWithProvenance,
   ruleResolution: AgentRuleResolution
 ): ResolvedProgramAgentSources => {
@@ -822,7 +822,7 @@ const buildResolvedAgentSources = (
   }
 }
 
-const loadAgentRuleContext = (db: Reader, scope: LoopScope) =>
+export const loadAgentRuleContext = (db: Reader, scope: LoopScope) =>
   Effect.gen(function* () {
     const workspaceRules = (yield* listAgentRules(db, { workspaceId: scope.workspaceId })).items
 
@@ -1048,7 +1048,7 @@ export const programAgents = (db: Reader, scope: LoopScope & { readonly loop?: s
     )
   })
 
-const programLoop = (id: string, resolved: { readonly layer: LoopLayer; readonly entry: KitLoop }) => {
+export const programLoop = (id: string, resolved: { readonly layer: LoopLayer; readonly entry: KitLoop }) => {
   const manifest = RuntimeType.isJsonObject(resolved.entry.manifest) ? resolved.entry.manifest : {}
   const offers = Array.isArray(manifest.offers) ? manifest.offers : []
 

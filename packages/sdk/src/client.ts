@@ -374,6 +374,8 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
+  AgentResolveRequest,
+  AgentResolveResponse,
   ResolvedProgramAgent,
   SecretList,
   NetworkHostList,
@@ -2295,6 +2297,10 @@ export class KitmanClient {
 
   resolvedAgent(workspaceId: string, options: ResolvedAgentOptions): Promise<ResolvedProgramAgent> {
     return this.run(this.effectClient.resolvedAgent(workspaceId, options))
+  }
+
+  resolveAgent(workspaceId: string, input: AgentResolveRequest): Promise<AgentResolveResponse> {
+    return this.run(this.effectClient.resolveAgent(workspaceId, input))
   }
 
   reportAgents(workspaceId: string, options: AgentReportOptions): Promise<AgentReport> {

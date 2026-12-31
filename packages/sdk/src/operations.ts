@@ -2520,6 +2520,16 @@ const operationSpecs: readonly OperationSpec[] = [
       'One Agent as it resolves in the Workspace or `options.teamId` (optionally within `options.loop`), with explicit sources naming the layer, Agent Rule, or Model Profile that set each field.'
   },
   {
+    name: 'resolveAgent',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['agents', 'resolve'],
+    tags: ['agents'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Dry-run resolve an Agent for the Workspace or `input.teamId`, optional `input.loop`/`input.role`, optional `input.taskId`, and optional `input.facts` without writing anything. Returns resolved Agent fields, ordered candidates with sources, rules considered and matched, Classifier results and stages, and every Fact read with its value and origin (`given`, `task`, or `unknown`).'
+  },
+  {
     name: 'reportAgents',
     parameters: ['workspaceId', 'options'],
     namespacePath: ['agents', 'report'],

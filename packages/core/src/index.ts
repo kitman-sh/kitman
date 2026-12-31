@@ -298,6 +298,8 @@ export * from './model-profile'
 
 export * from './agent-rule'
 
+export * from './agent-resolve'
+
 export * from './facts'
 
 export * from './classifier'

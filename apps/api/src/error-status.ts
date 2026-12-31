@@ -217,7 +217,8 @@ const ApplicationBadRequestCodes = new Set([
   'model_profile_missing',
   'agent_rule_invalid',
   'agent_rule_revision_deleted',
-  'agent_rule_reorder_invalid'
+  'agent_rule_reorder_invalid',
+  'fact_invalid'
 ])
 
 const ApplicationNotFoundCodes = new Set([

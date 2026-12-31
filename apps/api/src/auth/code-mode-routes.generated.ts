@@ -320,6 +320,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/workspaces/{}/agent-rules": {"operation":"agentRules.create","readOnly":false},
   "POST /v1/workspaces/{}/agent-rules/reorder": {"operation":"agentRules.reorder","readOnly":false},
   "POST /v1/workspaces/{}/agent-rules/{}/restore": {"operation":"agentRules.restore","readOnly":false},
+  "POST /v1/workspaces/{}/agents/resolve": {"operation":"agents.resolve","readOnly":true},
   "POST /v1/workspaces/{}/claims/{}/hold": {"operation":"claims.hold","readOnly":false},
   "POST /v1/workspaces/{}/claims/{}/release": {"operation":"claims.release","readOnly":false},
   "POST /v1/workspaces/{}/classifiers": {"operation":"classifiers.create","readOnly":false},

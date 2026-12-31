@@ -54,6 +54,7 @@ import type {
   ClassifierDeleted,
   ClassifierHistory,
   ClassifierList,
+  AgentResolveResponse,
   AgentRule,
   AgentRuleList,
   AgentRuleMatch,
@@ -157,7 +158,10 @@ import {
   baseBranchLayerWords,
   AgentEfforts,
   AgentRuleFactPredicate,
+  choiceSourceWords,
   ClassifierCreate,
+  createFactCatalogue,
+  WorkFactCatalogue,
   canonicalAgentRuleMatch,
   describeEmbedderRoute,
   isValidEmbedderUsageDay,
@@ -589,6 +593,8 @@ export type CommandFlags = {
   role?: RunnerRole
   /** `agent set`/`agent unset`: the Loop's own name for the Agent (the Step's role). */
   agentRole?: string
+  /** `agent resolve`: repeatable `--fact <name>=<value>` overrides. */
+  facts?: string[]
   /** `agent set`/`agent unset`: match every Agent in every Loop (omit `match.agent`). */
   allAgents?: boolean
   /** `agent set`: fields to remove from an existing rule (`candidates`, `effort`, `skills`, `instructions`). */
@@ -996,6 +1002,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       else flags.instructionsFile = value
     } else if (group === 'agent' && (action === 'set' || action === 'unset') && arg === '--all-agents') {
       flags.allAgents = true
+    } else if (group === 'agent' && action === 'resolve' && arg === '--fact') {
+      const value = args[++index]
+
+      if (value === undefined || value === '') throw new Error('--fact requires <name>=<value>')
+      flags.facts = [...(flags.facts ?? []), value]
     } else if (group === 'agent' && (action === 'set' || action === 'unset') && arg === '--when') {
       const value = args[++index]
 
@@ -1360,7 +1371,8 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
         if (value !== 'all' && value !== 'selected') throw new Error('--team-access must be all or selected')
         flags.teamAccess = value
       } else if (arg === '--role') {
-        if (group === 'agent' && (action === 'set' || action === 'unset')) flags.agentRole = value
+        if (group === 'agent' && (action === 'set' || action === 'unset' || action === 'resolve'))
+          flags.agentRole = value
         else {
           if (value !== 'deploy') throw new Error('--role must be deploy')
           flags.role = value
@@ -8882,6 +8894,17 @@ const agentSetOptions = new Set([
   '--workspace'
 ])
 
+const agentResolveOptions = new Set([
+  '--team',
+  '--loop',
+  '--role',
+  '--task',
+  '--fact',
+  '--json',
+  '--api-url',
+  '--workspace'
+])
+
 const agentUnsetOptions = new Set([
   '--all-agents',
   '--when',
@@ -8892,6 +8915,217 @@ const agentUnsetOptions = new Set([
   '--api-url',
   '--workspace'
 ])
+
+const parseAgentResolveFacts = (
+  entries: readonly string[]
+): Effect.Effect<Record<string, JsonValue> | undefined, CliError> =>
+  Effect.gen(function* () {
+    if (entries.length === 0) return undefined
+
+    const catalogue = createFactCatalogue(WorkFactCatalogue)
+    const parsed: Record<string, JsonValue> = {}
+
+    for (const entry of entries) {
+      const separator = entry.indexOf('=')
+
+      if (separator <= 0)
+        return yield* new CliError({
+          message: `Invalid --fact "${entry}"; expected <name>=<value>.`
+        })
+
+      const name = entry.slice(0, separator).trim()
+      const rawValue = entry.slice(separator + 1)
+
+      if (name === '')
+        return yield* new CliError({
+          message: `Invalid --fact "${entry}"; expected <name>=<value>.`
+        })
+
+      if (rawValue.startsWith('[')) {
+        const decoded = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))(rawValue).pipe(
+          Effect.mapError(
+            () =>
+              new CliError({
+                message: `Invalid value for Fact "${name}": expected a JSON array of strings, got ${rawValue}`
+              })
+          )
+        )
+
+        parsed[name] = [...decoded]
+        continue
+      }
+
+      const definition = Object.hasOwn(catalogue, name) ? catalogue[name] : undefined
+
+      if (definition !== undefined) {
+        switch (definition.type) {
+          case 'int': {
+            const num = Number(rawValue)
+
+            if (rawValue.trim() === '' || !Number.isInteger(num) || !Number.isSafeInteger(num))
+              return yield* new CliError({
+                message: `Invalid value for Fact "${name}": expected an integer, got "${rawValue}".`
+              })
+
+            parsed[name] = num
+            break
+          }
+
+          case 'number': {
+            const num = Number(rawValue)
+
+            if (rawValue.trim() === '' || !Number.isFinite(num))
+              return yield* new CliError({
+                message: `Invalid value for Fact "${name}": expected a finite number, got "${rawValue}".`
+              })
+
+            parsed[name] = num
+            break
+          }
+
+          case 'string_set':
+          case 'path_set': {
+            const items = rawValue === '' ? [] : rawValue.split(',')
+            const existing = parsed[name]
+
+            parsed[name] = Array.isArray(existing) ? [...existing, ...items] : items
+            break
+          }
+
+          case 'string':
+          case 'id':
+          case 'enum':
+          case 'path':
+            parsed[name] = rawValue
+            break
+        }
+
+        continue
+      }
+
+      if (name.startsWith('tag.')) {
+        const existing = parsed[name]
+
+        if (rawValue.includes(',')) {
+          const items = rawValue === '' ? [] : rawValue.split(',')
+
+          parsed[name] = Array.isArray(existing)
+            ? [...existing, ...items]
+            : RuntimeType.isString(existing)
+              ? [existing, ...items]
+              : items
+        } else if (Array.isArray(existing)) {
+          parsed[name] = [...existing, rawValue]
+        } else if (RuntimeType.isString(existing)) {
+          parsed[name] = [existing, rawValue]
+        } else {
+          parsed[name] = rawValue
+        }
+
+        continue
+      }
+
+      parsed[name] = rawValue
+    }
+
+    return parsed
+  })
+
+const formatAgentResolveOutput = (result: AgentResolveResponse): string => {
+  const owner = result.owner.teamId === undefined ? 'workspace' : `team:${result.owner.teamId}`
+
+  const headerParts = [
+    `owner ${owner}`,
+    ...(result.agent.loop === undefined ? [] : [`loop ${result.agent.loop}`]),
+    ...(result.agent.role === undefined ? [] : [`role ${result.agent.role}`]),
+    ...(result.task === undefined ? [] : [`task ${result.task.key}`])
+  ]
+
+  const lines: string[] = [
+    `Resolved Agent ${result.agent.id} (${headerParts.join(', ')})`,
+    `  layer: ${result.agent.layer}  kit: ${result.agent.kit}`,
+    `  harness: ${result.agent.harness ?? '(unset)'}  model: ${result.agent.model ?? '(unset)'}  effort: ${result.agent.effort ?? '(unset)'}`
+  ]
+
+  if (result.agent.skills !== undefined && result.agent.skills.length > 0)
+    lines.push(`  skills: ${result.agent.skills.join(', ')}`)
+
+  lines.push('Candidates:')
+
+  if (result.candidates.length === 0) {
+    lines.push('  (none)')
+  } else {
+    for (const [index, candidate] of result.candidates.entries()) {
+      const summary = [
+        candidate.harness ?? 'default Harness',
+        candidate.model ?? 'default model',
+        ...(candidate.effort === undefined ? [] : [`${candidate.effort} effort`])
+      ].join(' · ')
+
+      lines.push(`  ${index + 1}. ${summary}  (${choiceSourceWords(candidate.source)})`)
+    }
+  }
+
+  lines.push('Rules:')
+
+  if (result.rules.length === 0) {
+    lines.push('  (none)')
+  } else {
+    for (const rule of result.rules) {
+      const ruleOwner = rule.owner.teamId === undefined ? 'workspace' : `team:${rule.owner.teamId}`
+      const status = rule.matched ? 'matched' : 'no match'
+      const kind = rule.conditional ? 'conditional' : 'unconditional'
+      const fields = rule.fields.length === 0 ? '' : ` set [${rule.fields.join(', ')}]`
+
+      const skipped =
+        rule.skippedSkills === undefined || rule.skippedSkills.length === 0
+          ? ''
+          : ` (skipped skills: ${rule.skippedSkills.join(', ')})`
+
+      lines.push(
+        `  [${status}] ${rule.ruleId} (rev ${rule.revision}, ${ruleOwner}, ${kind}): ${formatAgentRuleMatch(rule.match)}${fields}${skipped}`
+      )
+    }
+  }
+
+  lines.push('Classifiers:')
+
+  if (result.classifiers.length === 0) {
+    lines.push('  (none)')
+  } else {
+    for (const classifier of result.classifiers) {
+      const tagText =
+        classifier.tags === 'unknown' ? 'unknown' : classifier.tags.length === 0 ? '(none)' : classifier.tags.join(', ')
+
+      const stageText = classifier.stage === undefined ? '' : ` via ${classifier.stage}`
+
+      lines.push(`  ${classifier.name} (rev ${classifier.revision}, ${classifier.cardinality}): ${tagText}${stageText}`)
+    }
+  }
+
+  lines.push('Facts:')
+
+  if (result.facts.length === 0) {
+    lines.push('  (none)')
+  } else {
+    for (const fact of result.facts) {
+      const valueText =
+        fact.value.status === 'unknown'
+          ? 'unknown'
+          : fact.value.status === 'redacted'
+            ? `${fact.value.count} (paths hidden)`
+            : Array.isArray(fact.value.value)
+              ? fact.value.value.length === 0
+                ? '(none)'
+                : fact.value.value.join(', ')
+              : String(fact.value.value)
+
+      lines.push(`  ${fact.name} = ${valueText}  [${fact.origin}]`)
+    }
+  }
+
+  return lines.join('\n')
+}
 
 const decodeAgentRuleWhen = Schema.decodeUnknownEffect(Schema.fromJsonString(AgentRuleFactPredicate))
 
@@ -9555,8 +9789,41 @@ function agentCommand(args: readonly string[]): CliEffect {
       )
     }
 
+    if (command.action === 'resolve') {
+      const takes =
+        'it takes <agent> [--team <team>] [--loop <loop>] [--role <role>] [--task <task>] [--fact <name>=<value>]... [--json]'
+
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentResolveOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent resolve does not take ${refusedOption}; ${takes}` })
+
+      const agentArg = command.args[0]
+
+      if (agentArg === undefined || command.args.length > 1)
+        return yield* new CliError({ message: `Usage: kitman agent resolve ${takes.slice('it takes '.length)}` })
+
+      const facts = yield* parseAgentResolveFacts(command.flags.facts ?? [])
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team ?? (yield* optionalActiveTeamId(command.flags))
+      const teamId = teamRef === undefined ? undefined : (yield* teamNamed(client, workspaceId, teamRef)).id
+
+      const resolved = yield* client.resolveAgent(workspaceId, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        agent: agentArg,
+        ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop }),
+        ...(command.flags.agentRole === undefined ? undefined : { role: command.flags.agentRole }),
+        ...(command.flags.taskId === undefined ? undefined : { taskId: command.flags.taskId }),
+        ...(facts === undefined ? undefined : { facts })
+      })
+
+      if (command.flags.json) return yield* printJson(resolved)
+
+      return yield* Console.log(formatAgentResolveOutput(resolved))
+    }
+
     return yield* new CliError({
-      message: `Unknown agent command: ${command.action}. Use kitman agent list, report, rules, set, or unset.`
+      message: `Unknown agent command: ${command.action}. Use kitman agent list, report, resolve, rules, set, or unset.`
     })
   })
 }

@@ -296,6 +296,7 @@ export interface KitmanSdkNamespaces {
   readonly agents: {
     readonly listPrograms: ClientMethod<'listProgramAgents'>
     readonly resolved: ClientMethod<'resolvedAgent'>
+    readonly resolve: ClientMethod<'resolveAgent'>
     readonly report: ClientMethod<'reportAgents'>
   }
   readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly apply: ClientMethod<'applyProposal'>; readonly listMission: ClientMethod<'listMissionProposals'>; readonly proposeMission: ClientMethod<'proposeMission'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'> }

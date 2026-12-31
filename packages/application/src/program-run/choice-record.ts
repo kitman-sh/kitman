@@ -39,7 +39,7 @@ const sameChoice = (left: AgentChoice, right: AgentChoice) =>
  * index 0 is `kit_agent` naming which Agent in the extends chain set each field;
  * each fallback is `kit_fallback` naming the Kit, Agent, and fallback index.
  */
-const kitCandidatesOf = (resolved: ResolvedAgentWithProvenance): readonly ChoiceRecordCandidate[] => {
+export const kitCandidatesOf = (resolved: ResolvedAgentWithProvenance): readonly ChoiceRecordCandidate[] => {
   const { agent, fieldOrigins, origin } = resolved
   const kit = origin.kit ?? platformKit
   const kitChoices = agentChoices(agent)
