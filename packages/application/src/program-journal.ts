@@ -17,7 +17,7 @@ import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
 import { occupationEnded } from './run-idle'
-import { enqueueRunDiffStatIn } from './run-diff-stat'
+import { enqueueRunDiffStatIn } from './run-diff-stat-records'
 import { failPendingSteers } from './steering'
 
 /** A transaction, or the database inside the caller's ambient one. */

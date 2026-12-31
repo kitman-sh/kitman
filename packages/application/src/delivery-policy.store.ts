@@ -26,7 +26,7 @@ import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { KitmanDb } from './db'
 import { linkBySignal, tasksOf } from './change-request-tasks'
 import { observedChangeRequest } from './notifications'
-import { enqueueChangeRequestDiffStatsIn } from './run-diff-stat'
+import { enqueueChangeRequestDiffStatsIn } from './run-diff-stat-records'
 import { Notifications, TaskProgress } from '@kitman/tasks/application'
 
 type DeliverySafeEvidence = { readonly [key: string]: JsonValue }
