@@ -263,6 +263,7 @@ const runnerBadgeLabel = (online: boolean, count: number) =>
           label="Retry all failed"
           :loading="retryingKey === '__all__'"
           :disabled="retryingKey !== null"
+          :title="retryingKey !== null && retryingKey !== '__all__' ? 'Wait for the other retry to finish' : undefined"
           @click="runRetry()"
         />
       </div>
@@ -341,6 +342,11 @@ const runnerBadgeLabel = (online: boolean, count: number) =>
                 label="Retry"
                 :loading="retryingKey === `${source.sourceType}:${source.sourceId}`"
                 :disabled="retryingKey !== null"
+                :title="
+                  retryingKey !== null && retryingKey !== `${source.sourceType}:${source.sourceId}`
+                    ? 'Wait for the other retry to finish'
+                    : undefined
+                "
                 @click="runRetry(source)"
               />
             </li>
