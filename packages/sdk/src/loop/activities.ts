@@ -5,6 +5,8 @@ import {
   SimilarDefaultLimit,
   SimilarInput,
   SimilarResult,
+  SuggestRelationsRequest,
+  SuggestRelationsResult,
   WorkDomain
 } from '@kitman/core'
 import {
@@ -2723,6 +2725,27 @@ export const FindingFatesStep = defineStep({
     })
 })
 
+/**
+ * Records judged `relation_suggestions` (`source: 'run'`, `run_id`, `step`) for candidate Tasks returned by a
+ * `similar` step of the same Run. Refuses any candidate not returned by a `similar` step of this Run.
+ */
+export const SuggestRelationsStep = defineStep({
+  id: 'suggestRelations',
+  kind: 'suggest_relations',
+  capability: undefined,
+  request: SuggestRelationsRequest,
+  result: SuggestRelationsResult,
+  double: request =>
+    Effect.succeed({
+      suggestions: request.suggestions.map(entry => ({
+        candidateTaskId: entry.candidateTaskId,
+        verdict: entry.verdict,
+        reason: entry.reason,
+        state: 'open' as const
+      }))
+    })
+})
+
 /** Every Step Kitman performs for a Loop; a Runner and `testLoop` provide each one's service. */
 export const hostSteps = [
   ChangeRequestStep,
@@ -2779,6 +2802,7 @@ export const hostSteps = [
   BlockersInBaseStep,
   SimilarStep,
   FindingFatesStep,
+  SuggestRelationsStep,
   ProposalStep,
   ReadEventsStep,
   ListMissionsStep,
@@ -3192,6 +3216,12 @@ export const similar = SimilarStep.step
  * journaled under `(Run, name)`.
  */
 export const findingFates = FindingFatesStep.step
+
+/**
+ * Records judged `relation_suggestions` (`source: 'run'`, `run_id`, `step`) for candidate Tasks returned by a
+ * `similar` step of the same Run, journaled under `(Run, name)`.
+ */
+export const suggestRelations = SuggestRelationsStep.step
 
 /**
  * The Missions of a Vision, or the one Mission, that the Run's Delivery Owner may see, read when the Step runs, with

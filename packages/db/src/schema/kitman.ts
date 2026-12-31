@@ -185,6 +185,8 @@ export type ProgramStepLaunch = {
   readonly sandbox?: 'docker'
   /** The Agent switches its own web search off. */
   readonly webSearch?: PolicyValue
+  /** The Agent runs with no tools other than Kitman's, no package cache writes, and Kitman + provider hosts only. */
+  readonly toolless?: boolean
   /** The Agent's tool capabilities beyond the base tools. */
   readonly tools?: readonly AgentCapability[]
   /** The skills the Agent lists. */

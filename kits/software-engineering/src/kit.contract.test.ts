@@ -284,6 +284,13 @@ const declaredIntents = {
       "The Output's `verdict` says pass, fail or pending, and `pairs`, `totals` and `cleanup` record the results."
     ]
   },
+  dedupe: {
+    goal: 'Suggest duplicate or related Tasks for a Task entering Triage without modifying any Task, relation, or state.',
+    doneWhen: [
+      "The Output's `status` is one of `suggested`, `no_candidates` and `no_team`.",
+      'When `status` is not `suggested`, `suggestions` is empty.'
+    ]
+  },
   deploy: {
     goal: 'Deploy the released tag it was given to its Deploy Target, or say why the target does not run it.',
     doneWhen: [
@@ -443,6 +450,7 @@ const Ending = Schema.Struct({
   left: Schema.optionalKey(Schema.Array(Reasoned)),
   tickets: Schema.optionalKey(Schema.Array(Schema.Struct({ status: Schema.String }))),
   findings: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String }))),
+  suggestions: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   gaps: Schema.optionalKey(Schema.Array(Schema.String)),
   unreached: Schema.optionalKey(Schema.Array(Schema.String)),
   outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -521,6 +529,24 @@ const endings = {
       nothing_to_do: { status: 'nothing_to_do', reason: 'The branch already has it' },
       conflict: { status: 'conflict', reason: 'src/a.ts conflicts' },
       opened: { status: 'opened', reason: 'Opened and merged', changeRequest, landed: conducted }
+    }
+  }),
+  dedupe: endingsOf({
+    conditions: [
+      ['`status` is a value of the schema', statusIn],
+      [
+        '`status` is `suggested`, or `suggestions` is empty',
+        output => output.status === 'suggested' || (output.suggestions ?? []).length === 0
+      ]
+    ],
+    outputs: {
+      suggested: {
+        status: 'suggested',
+        taskId: 'task-1',
+        suggestions: [{ candidateTaskId: 'task-2', verdict: 'duplicate_of', reason: 'Same bug report', state: 'open' }]
+      },
+      no_candidates: { status: 'no_candidates', taskId: 'task-1', suggestions: [] },
+      no_team: { status: 'no_team', taskId: 'task-1', suggestions: [] }
     }
   }),
   'compare-setups': endingsOf({

@@ -43,6 +43,7 @@ import { conversationsStore, type ConversationsStore } from './program-run/conve
 import { embeddingWorkUnitsStore, type EmbeddingWorkUnitsStoreValue } from './embedding-work-units'
 import { similarStore, type SimilarStore } from './program-run/similar'
 import { findingFatesStore, type FindingFatesStore } from './program-run/finding-fates'
+import { suggestRelationsStore, type SuggestRelationsStore } from './program-run/suggest-relations'
 import { storeContext } from './program-run/shared'
 
 export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
@@ -130,6 +131,12 @@ export {
   readJournaledFindingFatesResult
 } from './program-run/finding-fates'
 
+export {
+  readJournaledSuggestRelationsResult,
+  suggestRelationsJournalName,
+  suggestRelationsStore
+} from './program-run/suggest-relations'
+
 export type {
   ChangeRequestRepository,
   HostEffectTarget,
@@ -180,7 +187,8 @@ export type ProgramRunStoreValue = AdmissionStore &
   ConversationsStore &
   EmbeddingWorkUnitsStoreValue &
   SimilarStore &
-  FindingFatesStore
+  FindingFatesStore &
+  SuggestRelationsStore
 
 export class ProgramRunStore extends Context.Service<ProgramRunStore, ProgramRunStoreValue>()('ProgramRunStore') {}
 
@@ -229,7 +237,8 @@ export const ProgramRunStoreLive = Layer.effect(
       ...conversationsStore(context),
       ...embeddingWorkUnitsStore(context.db, context.embeddingSourceRegistry, context.queryEmbeddingWaiters),
       ...similarStore(context),
-      ...findingFatesStore(context)
+      ...findingFatesStore(context),
+      ...suggestRelationsStore(context)
     })
   )
 )

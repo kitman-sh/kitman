@@ -803,6 +803,12 @@
         "value": {
           "fates": []
         }
+      },
+      "suggest_relations/suggest-relations/1": {
+        "_tag": "Success",
+        "value": {
+          "suggestions": []
+        }
       }
     },
     "deferreds": {}
@@ -1296,6 +1302,9 @@
     },
     "findingFates": {
       "fates": []
+    },
+    "suggestRelations": {
+      "suggestions": []
     }
   },
   "steps": [
@@ -1750,6 +1759,10 @@
     {
       "name": "finding-fates",
       "kind": "finding_fates"
+    },
+    {
+      "name": "suggest-relations",
+      "kind": "suggest_relations"
     },
     {
       "name": "proposal",

@@ -235,7 +235,8 @@ export const AgentDeclaration = Schema.Struct({
     Schema.Union([Schema.Struct({ hosts: Schema.Array(Schema.String) }), Schema.Literal('open')])
   ),
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
-  webSearch: Schema.optionalKey(PolicyValue)
+  webSearch: Schema.optionalKey(PolicyValue),
+  toolless: Schema.optionalKey(Schema.Boolean)
 })
 
 export type AgentDeclaration = typeof AgentDeclaration.Type

@@ -245,6 +245,44 @@ describe("agentStepSandboxPolicy's network", () => {
     ])
     expect(agentStepSandboxPolicy(work, 'https://kitman.test', runner, 'srt')).not.toHaveProperty('runnerHosts')
   })
+
+  it('fences toolless Steps to no package cache writes and Kitman + provider hosts only', () => {
+    const toollessWork: AgentStepWorkUnit = {
+      ...work,
+      repoBinding: {
+        id: 'repo-1',
+        provider: 'github',
+        host: 'github.com',
+        owner: 'acme',
+        name: 'app',
+        defaultTargetBranch: 'main'
+      },
+      network: 'open',
+      hosts: ['docs.example.com'],
+      blockedHosts: [{ host: 'console.anthropic.com', level: 'workspace' }],
+      brief: { ...work.brief, harness: 'claude', toolless: true }
+    }
+
+    const runnerWithCache = { ...runner, packageCache: '/runner/.kitman/cache' }
+    const srtPolicy = agentStepSandboxPolicy(toollessWork, 'https://kitman.test', runnerWithCache, 'srt')
+
+    expect(srtPolicy.writablePaths).toEqual([])
+    expect(srtPolicy.readAllowedPaths).not.toContain('/runner/.kitman/cache/workspace-1')
+    expect(srtPolicy.environment).toEqual({})
+    expect(srtPolicy.network).toEqual({ hosts: ['kitman.test', 'api.anthropic.com', 'claude.ai'] })
+    expect(srtPolicy).not.toHaveProperty('runnerHosts')
+
+    const vmPolicy = agentStepSandboxPolicy(
+      { ...toollessWork, privateHosts: ['db.internal'] },
+      'https://kitman.test',
+      runnerWithCache,
+      'vm'
+    )
+
+    expect(vmPolicy.writablePaths).toEqual([])
+    expect(vmPolicy.network).toEqual({ hosts: ['kitman.test', 'api.anthropic.com', 'claude.ai'] })
+    expect(vmPolicy.privateHosts).toEqual(['kitman.test:443'])
+  })
 })
 
 describe('agentStepOutOfTime', () => {

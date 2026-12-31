@@ -1151,6 +1151,28 @@ describe('Runner RPC group', () => {
             answer: { fates: [{ ref: 'art-1:src/a.ts:10', fate: 'dismissed' }] },
             result: { fates: [{ ref: 'art-1:src/a.ts:10', fate: 'dismissed' }] }
           },
+          suggestRelations: {
+            request: {
+              taskId: 'task-1',
+              suggestions: [{ candidateTaskId: 'task-2', verdict: 'duplicate_of', reason: 'Same bug' }]
+            },
+            reaches: [
+              'suggestRelations',
+              {
+                step: 's',
+                input: {
+                  taskId: 'task-1',
+                  suggestions: [{ candidateTaskId: 'task-2', verdict: 'duplicate_of', reason: 'Same bug' }]
+                }
+              }
+            ],
+            answer: {
+              suggestions: [{ candidateTaskId: 'task-2', verdict: 'duplicate_of', reason: 'Same bug', state: 'open' }]
+            },
+            result: {
+              suggestions: [{ candidateTaskId: 'task-2', verdict: 'duplicate_of', reason: 'Same bug', state: 'open' }]
+            }
+          },
           proposal: {
             request: { proposalId: 'proposal-1', revision: 2 },
             reaches: ['missionProposal', { proposalId: 'proposal-1', revision: 2 }],

@@ -99,6 +99,7 @@
     }
   ],
   "compare-setups": [],
+  "dedupe": [],
   "deploy": [
     {
       "name": "built",

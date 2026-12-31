@@ -8903,5 +8903,98 @@
       },
       "definitions": {}
     }
+  },
+  "suggestRelations": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "candidateTaskId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240
+                },
+                "verdict": {
+                  "type": "string",
+                  "enum": ["duplicate_of", "related", "distinct"]
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                }
+              },
+              "required": ["candidateTaskId", "verdict", "reason"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["taskId", "suggestions"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "candidateTaskId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240
+                },
+                "verdict": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": ["duplicate_of", "related", "distinct"]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "type": "string",
+                  "enum": ["open", "accepted", "dismissed"]
+                }
+              },
+              "required": ["candidateTaskId", "verdict", "reason", "state"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["suggestions"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
   }
 }

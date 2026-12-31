@@ -134,6 +134,12 @@ describe("the Kit's Agents", () => {
         effort: 'high',
         skills: ['pm', 'grilling'],
         opens: expect.stringMatching(/^You are a PM\./)
+      }),
+      own({
+        id: 'dedupe-judge',
+        role: 'judge',
+        effort: 'medium',
+        opens: expect.stringMatching(/^You are a duplicate triage judge\./)
       })
     ])
   })

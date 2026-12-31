@@ -21,6 +21,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import type { PgClient } from '@effect/sql-pg'
 import type { KitmanDbValue } from './db'
+import type { Transaction } from './program-journal'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { QueryEmbeddingActor } from './query-embedding'
 import type { SimilarServiceValue } from './similar'
@@ -176,6 +177,99 @@ export interface MakeRelationSuggestionsServiceOptions {
   readonly taskCommands: TaskCommands['Service']
 }
 
+const readSuggestionRowIn = (
+  db: KitmanDbValue | Transaction,
+  workspaceId: string,
+  taskId: string,
+  candidateTaskId: string
+) =>
+  db
+    .select()
+    .from(relationSuggestions)
+    .where(
+      and(
+        eq(relationSuggestions.workspaceId, workspaceId),
+        eq(relationSuggestions.taskId, taskId),
+        eq(relationSuggestions.candidateTaskId, candidateTaskId)
+      )
+    )
+    .limit(1)
+    .pipe(Effect.map(([row]) => row))
+
+/**
+ * Upserts a suggestion for `(taskId, candidateTaskId)` on `db` or a transaction.
+ * Updates `source`, `run_id`, `step`, `verdict`, `reason` ONLY while the row is `open`.
+ * An `accepted` or `dismissed` row keeps its state and fields and is never reopened.
+ */
+export const upsertRelationSuggestionIn = (
+  db: KitmanDbValue | Transaction,
+  input: UpsertRelationSuggestionInput
+): Effect.Effect<RelationSuggestionRecord, Error> =>
+  Effect.gen(function* () {
+    if (input.taskId === input.candidateTaskId) {
+      return yield* new ApplicationError(
+        'invalid_relation_suggestion',
+        'A Task cannot be suggested as a duplicate of itself.'
+      )
+    }
+
+    const now = toDate(wallClockMillis())
+    const id = createId()
+    const runId = input.runId ?? null
+    const step = input.step ?? null
+    const verdict = input.verdict ?? null
+    const reason = input.reason ?? null
+
+    yield* db.execute(sql`
+      INSERT INTO ${relationSuggestions} (
+        id,
+        workspace_id,
+        task_id,
+        candidate_task_id,
+        source,
+        run_id,
+        step,
+        verdict,
+        reason,
+        state,
+        created_at,
+        updated_at
+      ) VALUES (
+        ${id},
+        ${input.workspaceId},
+        ${input.taskId},
+        ${input.candidateTaskId},
+        ${input.source},
+        ${runId},
+        ${step},
+        ${verdict},
+        ${reason},
+        'open',
+        ${now},
+        ${now}
+      )
+      ON CONFLICT (task_id, candidate_task_id) DO UPDATE SET
+        source = EXCLUDED.source,
+        run_id = EXCLUDED.run_id,
+        step = EXCLUDED.step,
+        verdict = EXCLUDED.verdict,
+        reason = EXCLUDED.reason,
+        updated_at = EXCLUDED.updated_at
+      WHERE ${relationSuggestions.state} = 'open'
+    `)
+
+    const stored = yield* readSuggestionRowIn(db, input.workspaceId, input.taskId, input.candidateTaskId)
+
+    if (stored === undefined) {
+      return yield* new ApplicationError(
+        'invalid_relation_suggestion',
+        'Could not save relation suggestion for these Tasks.'
+      )
+    }
+
+    return toRecord(stored)
+  })
+
 export const makeRelationSuggestionsService = (
   options: MakeRelationSuggestionsServiceOptions
 ): RelationSuggestionsServiceValue => {
@@ -198,18 +292,7 @@ export const makeRelationSuggestionsService = (
       )
 
   const readSuggestionRow = (workspaceId: string, taskId: string, candidateTaskId: string) =>
-    db
-      .select()
-      .from(relationSuggestions)
-      .where(
-        and(
-          eq(relationSuggestions.workspaceId, workspaceId),
-          eq(relationSuggestions.taskId, taskId),
-          eq(relationSuggestions.candidateTaskId, candidateTaskId)
-        )
-      )
-      .limit(1)
-      .pipe(Effect.map(([row]) => row))
+    readSuggestionRowIn(db, workspaceId, taskId, candidateTaskId)
 
   const requireHumanOrDelegated = (
     actor: RelationSuggestionActor,
@@ -265,71 +348,7 @@ export const makeRelationSuggestionsService = (
     })
 
   return RelationSuggestionsService.of({
-    upsert: input =>
-      Effect.gen(function* () {
-        if (input.taskId === input.candidateTaskId) {
-          return yield* new ApplicationError(
-            'invalid_relation_suggestion',
-            'A Task cannot be suggested as a duplicate of itself.'
-          )
-        }
-
-        const now = toDate(wallClockMillis())
-        const id = createId()
-        const runId = input.runId ?? null
-        const step = input.step ?? null
-        const verdict = input.verdict ?? null
-        const reason = input.reason ?? null
-
-        yield* db.execute(sql`
-          INSERT INTO ${relationSuggestions} (
-            id,
-            workspace_id,
-            task_id,
-            candidate_task_id,
-            source,
-            run_id,
-            step,
-            verdict,
-            reason,
-            state,
-            created_at,
-            updated_at
-          ) VALUES (
-            ${id},
-            ${input.workspaceId},
-            ${input.taskId},
-            ${input.candidateTaskId},
-            ${input.source},
-            ${runId},
-            ${step},
-            ${verdict},
-            ${reason},
-            'open',
-            ${now},
-            ${now}
-          )
-          ON CONFLICT (task_id, candidate_task_id) DO UPDATE SET
-            source = EXCLUDED.source,
-            run_id = EXCLUDED.run_id,
-            step = EXCLUDED.step,
-            verdict = EXCLUDED.verdict,
-            reason = EXCLUDED.reason,
-            updated_at = EXCLUDED.updated_at
-          WHERE ${relationSuggestions.state} = 'open'
-        `)
-
-        const stored = yield* readSuggestionRow(input.workspaceId, input.taskId, input.candidateTaskId)
-
-        if (stored === undefined) {
-          return yield* new ApplicationError(
-            'invalid_relation_suggestion',
-            'Could not save relation suggestion for these Tasks.'
-          )
-        }
-
-        return toRecord(stored)
-      }),
+    upsert: input => upsertRelationSuggestionIn(db, input),
 
     list: input =>
       Effect.gen(function* () {

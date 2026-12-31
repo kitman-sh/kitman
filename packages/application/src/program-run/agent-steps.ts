@@ -734,7 +734,7 @@ const lostItHere = ({ runnerId, carriesOn }: AwaitedClaim) =>
     : and(eq(workUnits.leaseOwnerId, runnerId), notInArray(workUnits.id, [...carriesOn]))
 
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
-  const toolless = sql`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`
+  const toolless = sql`(${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL OR (${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`
   const platforms = projectPlatformsOf(input)
 
   const inProject = (where: SQL | undefined) =>
@@ -1359,6 +1359,9 @@ export const agentStepsStore = ({
               ...(agent?.network === undefined ? undefined : { network: agent.network }),
               ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
               ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
+              ...(agent?.toolless === true && (agent.tools === undefined || agent.tools.length === 0)
+                ? { toolless: true }
+                : undefined),
               ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
               ...(effectiveSkills === undefined ? undefined : { skills: effectiveSkills }),
               ...(frozenInstructions === undefined ? undefined : { instructions: frozenInstructions }),

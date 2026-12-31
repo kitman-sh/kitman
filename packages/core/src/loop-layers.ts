@@ -66,6 +66,8 @@ export type AgentFields = {
   readonly sandbox?: 'docker'
   /** Switches web search off for its Steps; one that extends it cannot switch it on again. */
   readonly webSearch?: PolicyValue
+  /** Runs its Steps with no tools other than Kitman's, no write access to the package cache, and Kitman + provider hosts only. */
+  readonly toolless?: boolean
 }
 
 export type AgentListing = AgentFields & {
@@ -361,21 +363,40 @@ export const resolveAgentWithProvenance = (
 
   // A layer that changes the Harness without naming a model drops the inherited one, as a fallback with no model uses
   // the Harness's own: another Harness's model would not launch.
-  const { model: _model, ...withoutModel } = parent?.agent ?? {}
-  const { model: _modelLayer, ...layersWithoutModel } = parent?.fieldLayers ?? {}
-  const { model: _modelOrigin, ...originsWithoutModel } = parent?.fieldOrigins ?? {}
   const dropsModel = fields.harness !== undefined && fields.model === undefined
+
+  // A layer that declares non-empty tools without explicitly setting toolless drops inherited toolless so the child
+  // actually receives its requested tools.
+  const dropsToolless = fields.tools !== undefined && fields.tools.length > 0 && fields.toolless === undefined
+  const parentAgent: Partial<ResolvedAgent> = parent?.agent ?? {}
+  const parentLayers: AgentFieldLayers = parent?.fieldLayers ?? {}
+  const parentOrigins: AgentFieldOrigins = parent?.fieldOrigins ?? {}
+  const { model: _model, toolless: _toolless, ...parentAgentRest } = parentAgent
+  const { model: _modelLayer, toolless: _toollessLayer, ...parentLayersRest } = parentLayers
+  const { model: _modelOrigin, toolless: _toollessOrigin, ...parentOriginsRest } = parentOrigins
 
   return {
     layer: resolved.layer,
     agent: {
-      ...(dropsModel ? withoutModel : parent?.agent),
+      ...parentAgentRest,
+      ...(dropsModel || parentAgent.model === undefined ? undefined : { model: parentAgent.model }),
+      ...(dropsToolless || parentAgent.toolless === undefined ? undefined : { toolless: parentAgent.toolless }),
       ...fields,
       id,
       ...(instructions === undefined ? undefined : { instructions })
     },
-    fieldLayers: { ...(dropsModel ? layersWithoutModel : parent?.fieldLayers), ...ownLayers },
-    fieldOrigins: { ...(dropsModel ? originsWithoutModel : parent?.fieldOrigins), ...ownOrigins },
+    fieldLayers: {
+      ...parentLayersRest,
+      ...(dropsModel || parentLayers.model === undefined ? undefined : { model: parentLayers.model }),
+      ...(dropsToolless || parentLayers.toolless === undefined ? undefined : { toolless: parentLayers.toolless }),
+      ...ownLayers
+    },
+    fieldOrigins: {
+      ...parentOriginsRest,
+      ...(dropsModel || parentOrigins.model === undefined ? undefined : { model: parentOrigins.model }),
+      ...(dropsToolless || parentOrigins.toolless === undefined ? undefined : { toolless: parentOrigins.toolless }),
+      ...ownOrigins
+    },
     extendsChain: [id, ...(parent?.extendsChain ?? [])],
     origin
   }
