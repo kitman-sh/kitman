@@ -232,3 +232,5 @@ export { missionDelivery, MissionReleases, MissionReleasesLive, releaseMission }
 export { settleCommandReleaseTagActIn, type CommandReleaseOutcome } from './mission-delivery-grant'
 
 export * from './choice-explanation'
+
+export { liveHarnessUsage, liveHolds, recordHarnessUsage, runnerHarnessUsageLeft } from './program-run/quota-wait'

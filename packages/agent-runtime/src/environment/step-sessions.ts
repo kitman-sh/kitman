@@ -17,6 +17,9 @@ const chunkBytes = 4 * 1024 * 1024
 /** The agent may write any files there, so no more of them than these are listed or copied to this machine. */
 const limits = { files: 1_000, bytes: 1024 ** 3, listedBytes: 1024 ** 2 }
 
+/** Upper bound on the Claude Code status line JSON copied back from an Environment. */
+const maxRateLimitsBytes = 64 * 1024
+
 const list = `cd "$1" 2>/dev/null || exit 0
 find . -type f -name '*.jsonl' -printf '%s %P\\n' | head -c "$2"`
 
@@ -34,6 +37,8 @@ type SessionPlaces = {
   readonly home: string
   /** Relative session root under the home directory; defaults to Claude Code's `.claude/projects`. */
   readonly sessions?: string
+  /** Optional status line rate-limits snapshot copied from guest to host (Claude Code subscriptions only). */
+  readonly rateLimits?: { readonly guestFile: string; readonly hostFile: string }
 }
 
 /**
@@ -84,6 +89,28 @@ const sessionCopier = (options: SessionPlaces) =>
         }
       })
 
+    const { rateLimits } = options
+
+    const copyRateLimits =
+      rateLimits === undefined
+        ? Effect.void
+        : Effect.gen(function* () {
+            const { guestFile, hostFile } = rateLimits
+
+            const encoded = yield* run(
+              `[ -f "$1" ] && head -c "$2" -- "$1" | base64 -w0 || true`,
+              guestFile,
+              String(maxRateLimitsBytes)
+            )
+
+            const trimmed = encoded.trim()
+
+            if (trimmed.length === 0) return
+            const bytes = Uint8Array.fromBase64(trimmed)
+            yield* fs.makeDirectory(path.dirname(hostFile), { recursive: true })
+            yield* fs.writeFile(hostFile, bytes)
+          }).pipe(Effect.ignore)
+
     const update = Effect.gen(function* () {
       for (const line of (yield* run(list, guest, String(limits.listedBytes))).split('\n')) {
         const [, size, name] = sessionFile.exec(line) ?? []
@@ -92,6 +119,8 @@ const sessionCopier = (options: SessionPlaces) =>
 
         if (copied.has(name) || copied.size < limits.files) yield* copy(name, Number(size))
       }
+
+      yield* copyRateLimits
     })
 
     return { update }

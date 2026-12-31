@@ -317,6 +317,7 @@ import {
   notifyRunnerPeople as notifyRunnerPeopleOf,
   runsBesideSlots,
   isDeployVerification,
+  liveHarnessUsage,
   runsHeldBy,
   runsNamed,
   servedRepository,
@@ -4495,15 +4496,19 @@ export const RunnerServiceLive = Layer.effect(
             )
             .orderBy(asc(runnerHarnessHolds.harness), asc(runnerHarnessHolds.model))
 
+          const usage = yield* liveHarnessUsage(db, [runnerId], now)
+
           return {
             items: rows.map(row => ({
               harness: row.harness,
               model: row.model,
+              ...(row.wayIn === null ? undefined : { wayIn: row.wayIn }),
               reason: row.reason,
               until: row.until.toISOString(),
               ...(row.quotaResetsAt === null ? undefined : { quotaResetsAt: row.quotaResetsAt.toISOString() }),
               since: row.createdAt.toISOString()
-            }))
+            })),
+            usage: usage.map(({ runnerId: _runnerId, ...entry }) => entry)
           } satisfies RunnerHarnessHoldList
         }),
       listEmbedders: (actor, runnerId) =>
@@ -6020,7 +6025,8 @@ export const RunnerServiceLive = Layer.effect(
                         ...(input.ranIn === undefined ? undefined : { ranIn: input.ranIn }),
                         ...(input.wayIn === undefined ? undefined : { wayIn: input.wayIn })
                       }
-                    : undefined
+                    : undefined,
+                  input.usageReading
                 )
               )
 
@@ -6179,6 +6185,9 @@ export const RunnerServiceLive = Layer.effect(
                   ? {
                       ...(input.outcome.tokens === undefined ? undefined : { tokens: input.outcome.tokens }),
                       ...(input.outcome.ranModel === undefined ? undefined : { ranModel: input.outcome.ranModel }),
+                      ...(input.outcome.usageReading === undefined
+                        ? undefined
+                        : { usageReading: input.outcome.usageReading }),
                       status: 'completed',
                       ...(input.outcome.revision === undefined ? undefined : { revision: input.outcome.revision }),
                       ...(input.outcome.boundary === undefined ? undefined : { boundary: input.outcome.boundary }),
@@ -6199,6 +6208,9 @@ export const RunnerServiceLive = Layer.effect(
                       failureSummary: input.outcome.failureSummary ?? `Agent Step ${input.outcome.status}`,
                       ...(input.outcome.tokens === undefined ? undefined : { tokens: input.outcome.tokens }),
                       ...(input.outcome.ranModel === undefined ? undefined : { ranModel: input.outcome.ranModel }),
+                      ...(input.outcome.usageReading === undefined
+                        ? undefined
+                        : { usageReading: input.outcome.usageReading }),
                       ...(input.outcome.status === 'failed' && input.outcome.harnessHold !== undefined
                         ? { harnessHold: input.outcome.harnessHold }
                         : undefined),

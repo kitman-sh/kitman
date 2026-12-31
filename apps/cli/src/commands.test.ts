@@ -4081,6 +4081,7 @@ describe('CLI commands', () => {
             {
               harness: 'antigravity',
               model: 'default',
+              wayIn: 'both',
               reason: 'out_of_quota',
               until: '2026-12-15T21:59:17.000Z',
               resets: 'as its provider said',
@@ -4089,6 +4090,7 @@ describe('CLI commands', () => {
             {
               harness: 'codex',
               model: 'gpt-5',
+              wayIn: 'both',
               reason: 'login_refused',
               until: '2026-12-15T20:30:00.000Z',
               resets: 'backoff',
@@ -4102,6 +4104,82 @@ describe('CLI commands', () => {
         expect(yield* failureMessage(run(['runner', 'holds', 'clear', 'runner-1', ...api], fetch))).toContain(
           'runner holds clear requires --harness <harness>'
         )
+      })
+    )
+  )
+
+  it.live('runner show includes usage readings beside Harness Holds', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/state') return Response.json(runner())
+
+          if (pathname === '/v1/runners/runner-1/harness-holds')
+            return Response.json({
+              items: [
+                {
+                  harness: 'claude',
+                  model: '',
+                  wayIn: 'subscription',
+                  reason: 'out_of_quota',
+                  until: '2026-12-15T21:59:17.000Z',
+                  quotaResetsAt: '2026-12-15T21:59:17.000Z',
+                  since: '2026-12-15T20:00:00.000Z'
+                }
+              ],
+              usage: [
+                {
+                  harness: 'codex',
+                  model: '',
+                  wayIn: 'subscription',
+                  windows: [
+                    { usedPercent: 42, windowMinutes: 300, resetsAt: '2026-12-15T22:00:00.000Z' },
+                    { usedPercent: 18, windowMinutes: 10_080, resetsAt: '2026-12-20T22:00:00.000Z' }
+                  ],
+                  readAt: '2026-12-15T20:05:00.000Z'
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'show', 'runner-1', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [
+            {
+              id: 'runner-1',
+              harnessHolds: [
+                {
+                  harness: 'claude',
+                  model: 'default',
+                  wayIn: 'subscription',
+                  reason: 'out_of_quota'
+                }
+              ],
+              harnessUsage: [
+                {
+                  harness: 'codex',
+                  model: 'default',
+                  wayIn: 'subscription',
+                  windows: [
+                    { usedPercent: 42, windowMinutes: 300, resetsAt: '2026-12-15T22:00:00.000Z' },
+                    { usedPercent: 18, windowMinutes: 10_080, resetsAt: '2026-12-20T22:00:00.000Z' }
+                  ],
+                  readAt: '2026-12-15T20:05:00.000Z'
+                }
+              ]
+            }
+          ]
+        })
       })
     )
   )

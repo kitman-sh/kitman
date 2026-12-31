@@ -11,7 +11,12 @@ import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
 import type { ChildProcessSpawner } from 'effect/process'
-import { type AgentStepLaunch, AgentStepFailure, attemptTempDirectory } from '../agent-step-attempt'
+import {
+  type AgentStepLaunch,
+  AgentStepFailure,
+  attemptTempDirectory,
+  claudeRateLimitsFileName
+} from '../agent-step-attempt'
 import type { CheckpointTree } from '../agent-step-executor'
 import { certificateVariables } from '../certificate-trust'
 import type { OfferedSnapshots, RunnerCertificate } from '../check-environment'
@@ -638,7 +643,21 @@ export const openStepEnvironment = (
     yield* checkpointsRead(checkout.treeNow)
 
     const following = Effect.map(
-      followSessions({ files, environment, guestHome, home: homeHere, sessions: sessionsRoot }),
+      followSessions({
+        files,
+        environment,
+        guestHome,
+        home: homeHere,
+        sessions: sessionsRoot,
+        ...(subscription === undefined
+          ? undefined
+          : {
+              rateLimits: {
+                guestFile: `${guestConfigDir}/${claudeRateLimitsFileName}`,
+                hostFile: `${step.configDir}/${claudeRateLimitsFileName}`
+              }
+            })
+      }),
       ({ lastUpdate }) => void (updateSessions = lastUpdate)
     )
 

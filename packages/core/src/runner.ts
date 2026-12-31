@@ -32,7 +32,13 @@ import {
 import { nativeExtensionIdentity } from './extension'
 import type { DeliveryMode } from './team-context'
 import type { ControlCommandList } from './run'
-import { HarnessWayIn, HarnessWayInKinds, RunnerExecutionBackend, RunSandbox } from './execution-backend'
+import {
+  HarnessWayIn,
+  HarnessWayInKinds,
+  RunnerExecutionBackend,
+  RunnerHarnessUsageEntry,
+  RunSandbox
+} from './execution-backend'
 import { WorkUnitLeaseProjection } from './work-unit'
 import { PersonalDevelopmentProfileName } from './personal-development-profile'
 
@@ -1229,6 +1235,8 @@ export const RunnerHarnessHoldEntry = Schema.Struct({
   harness: Schema.String,
   /** Empty for the Harness's own default model. */
   model: Schema.String,
+  /** Which way in is held; absent holds both, as holds from before this or without a known way in do. */
+  wayIn: Schema.optionalKey(HarnessWayIn),
   reason: Schema.Literals(HarnessHoldReasons),
   until: Timestamp,
   /** The reset the provider named; absent when `until` is Kitman's backoff. */
@@ -1237,7 +1245,9 @@ export const RunnerHarnessHoldEntry = Schema.Struct({
 })
 
 export const RunnerHarnessHoldList = Schema.Struct({
-  items: Schema.Array(RunnerHarnessHoldEntry)
+  items: Schema.Array(RunnerHarnessHoldEntry),
+  /** Latest rate-limit usage readings per `(harness, model, wayIn)`, with windows past their reset dropped. */
+  usage: Schema.optionalKey(Schema.Array(RunnerHarnessUsageEntry))
 })
 
 export const RunnerHarnessHoldClearResult = Schema.Struct({

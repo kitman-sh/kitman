@@ -5,7 +5,7 @@ import { BuildDigests, PlatformDigests } from './build-digests'
 import { BuildPlatform } from './build-platform'
 import { CalverFormat } from './calver'
 import { CheckStall } from './check-stall'
-import { HarnessWayIn, RunnerExecutionBackend, RunSandbox } from './execution-backend'
+import { HarnessUsageReading, HarnessWayIn, RunnerExecutionBackend, RunSandbox } from './execution-backend'
 import { Id, Timestamp } from './common'
 import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
@@ -1149,6 +1149,8 @@ export const WorkUnitHeartbeatInput = Schema.Struct({
   ranIn: Schema.optionalKey(RunnerExecutionBackend),
   /** With `ranIn` `vm`: what signed the Harness in. */
   wayIn: Schema.optionalKey(HarnessWayIn),
+  /** Latest rate-limit usage reading the Harness reported for this attempt: only shares, windows, and times. */
+  usageReading: Schema.optionalKey(HarnessUsageReading),
   /** The Secrets an agent Step holds references to, and their versions, for Kitman to say which are revoked. */
   secrets: Schema.optionalKey(
     Schema.Array(
@@ -1479,6 +1481,8 @@ export const WorkUnitOutcome = Schema.Struct({
   tokens: Schema.optionalKey(AttemptTokens),
   /** The model an agent Step's Harness ran, as its session named it. */
   ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  /** Latest rate-limit usage reading the Harness reported for this attempt: only shares, windows, and times. */
+  usageReading: Schema.optionalKey(HarnessUsageReading),
   failureSummary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))),
   /** A failure's cause on the Runner's own host, as the Runner found it, such as its disk being full. */
   hostCause: Schema.optionalKey(RunnerHostCause),

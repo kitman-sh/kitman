@@ -18244,6 +18244,51 @@ false
 "minLength": 1,
 "maxLength": 200
 },
+"usageReading": {
+"type": "object",
+"properties": {
+"windows": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"usedPercent": {
+"type": "number",
+"minimum": 0,
+"maximum": 1000
+},
+"windowMinutes": {
+"type": "integer",
+"minimum": 1,
+"maximum": 525600
+},
+"resetsAt": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+}
+},
+"required": [
+"usedPercent",
+"windowMinutes"
+],
+"additionalProperties": false
+},
+"minItems": 1,
+"maxItems": 16
+},
+"readAt": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+}
+},
+"required": [
+"windows",
+"readAt"
+],
+"additionalProperties": false
+},
 "failureSummary": {
 "type": "string",
 "minLength": 1,
@@ -53158,6 +53203,13 @@ null
 "model": {
 "type": "string"
 },
+"wayIn": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
 "reason": {
 "type": "string",
 "enum": [
@@ -57550,6 +57602,51 @@ true
 "api_key",
 "subscription"
 ]
+},
+"usageReading": {
+"type": "object",
+"properties": {
+"windows": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"usedPercent": {
+"type": "number",
+"minimum": 0,
+"maximum": 1000
+},
+"windowMinutes": {
+"type": "integer",
+"minimum": 1,
+"maximum": 525600
+},
+"resetsAt": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+}
+},
+"required": [
+"usedPercent",
+"windowMinutes"
+],
+"additionalProperties": false
+},
+"minItems": 1,
+"maxItems": 16
+},
+"readAt": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+}
+},
+"required": [
+"windows",
+"readAt"
+],
+"additionalProperties": false
 },
 "secrets": {
 "type": "array",
@@ -71918,6 +72015,13 @@ true
 "model": {
 "type": "string"
 },
+"wayIn": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
 "reason": {
 "type": "string",
 "enum": [
@@ -71946,6 +72050,68 @@ true
 "reason",
 "until",
 "since"
+],
+"additionalProperties": false
+}
+},
+"usage": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"wayIn": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"windows": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"usedPercent": {
+"type": "number",
+"minimum": 0,
+"maximum": 1000
+},
+"windowMinutes": {
+"type": "integer",
+"minimum": 1,
+"maximum": 525600
+},
+"resetsAt": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+}
+},
+"required": [
+"usedPercent",
+"windowMinutes"
+],
+"additionalProperties": false
+}
+},
+"readAt": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+}
+},
+"required": [
+"harness",
+"model",
+"wayIn",
+"windows",
+"readAt"
 ],
 "additionalProperties": false
 }

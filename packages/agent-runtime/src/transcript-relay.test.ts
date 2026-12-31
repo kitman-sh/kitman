@@ -30,15 +30,24 @@ import {
   claudeLoginLost,
   claudeOutOfQuota,
   claudeProviderRefusal,
+  claudeStatusLineUsage,
   codexProviderRefusal,
+  codexUsageReading,
   opencodeProviderRefusal,
   antigravityError,
   antigravityProviderRefusal,
   loggedProviderRefusal,
   piProviderRefusal,
+  readClaudeStatusLineUsage,
   sessionLines,
   transcriptRelay
 } from './transcript-relay'
+import {
+  claudeRateLimitsFileName,
+  claudeStatusLineScript,
+  claudeStatusLineScriptName,
+  usesClaudeSubscription
+} from './agent-step-attempt'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 
 class SocketClosed extends Data.TaggedError('SocketClosed')<{ readonly message: string }> {}
@@ -3654,6 +3663,145 @@ describe('Codex refused by its provider', () => {
       expect(yield* relay.refusal).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+})
+
+describe('Harness usage readings', () => {
+  const codexCounted = (primary: JsonValue, secondary: JsonValue, extra: Record<string, JsonValue> = {}) => ({
+    timestamp: '2026-11-03T16:41:02.000Z',
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: null,
+      rate_limits: {
+        limit_id: 'codex',
+        limit_name: 'secret-plan-label',
+        primary,
+        secondary,
+        credits: { balance: '999.99', has_credits: true },
+        plan_type: 'pro',
+        ...extra
+      }
+    }
+  })
+
+  it.effect('reads both windows from a recorded Codex session and ignores trailing null windows', () =>
+    Effect.gen(function* () {
+      const { relay, wrote } = yield* fileRelay('codex')
+
+      yield* wrote(
+        codexCounted(
+          { used_percent: 62.5, window_minutes: 300, resets_at: 1_793_741_755 },
+          { used_percent: 18, window_minutes: 10_080, resets_at: 1_794_100_000 }
+        ),
+        codexCounted(null, null, { limit_id: 'premium' })
+      )
+
+      expect(yield* relay.usage).toEqual({
+        readAt: '2026-11-03T16:41:02.000Z',
+        windows: [
+          { usedPercent: 62.5, windowMinutes: 300, resetsAt: '2026-11-03T21:35:55.000Z' },
+          { usedPercent: 18, windowMinutes: 10_080, resetsAt: '2026-11-08T01:06:40.000Z' }
+        ]
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('reads both windows from a recorded Claude Code status line input via the config dir script', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-claude-usage-' })
+      const scriptPath = `${configDir}/${claudeStatusLineScriptName}`
+      const rateLimitsPath = `${configDir}/${claudeRateLimitsFileName}`
+      yield* fs.writeFileString(scriptPath, claudeStatusLineScript)
+
+      const recordedInput = {
+        session_id: 'sess-should-not-leave',
+        transcript_path: '/home/owner/.claude/projects/secret.jsonl',
+        cwd: '/home/owner/private-repo',
+        model: { id: 'claude-sonnet-4-6', display_name: 'Sonnet' },
+        cost: { total_cost_usd: 1.23 },
+        access_token: 'sk-ant-oat01-never-send',
+        rate_limits: {
+          five_hour: { used_percentage: 23.5, resets_at: 1_793_741_755 },
+          seven_day: { used_percentage: 41.2, resets_at: 1_794_100_000 }
+        }
+      }
+
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+      const proc = yield* spawner.spawn(
+        ChildProcess.make('sh', [scriptPath], {
+          stdin: Stream.make(new TextEncoder().encode(encodeJsonStringSync(recordedInput)))
+        })
+      )
+
+      expect(yield* proc.exitCode).toBe(0)
+
+      const reading = yield* readClaudeStatusLineUsage(rateLimitsPath)
+
+      expect(reading).toBeDefined()
+      expect(reading?.windows).toEqual([
+        { usedPercent: 23.5, windowMinutes: 300, resetsAt: '2026-11-03T21:35:55.000Z' },
+        { usedPercent: 41.2, windowMinutes: 10_080, resetsAt: '2026-11-08T01:06:40.000Z' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it('sends nothing but shares, windows and times for both Codex and Claude Code', () => {
+    const codexReading = codexUsageReading(
+      {
+        limit_id: 'codex',
+        plan_type: 'pro',
+        credits: { balance: '42.00' },
+        account_email: 'owner@example.com',
+        primary: { used_percent: 55, window_minutes: 300, resets_at: 1_793_741_755, extra: 'drop-me' },
+        secondary: { used_percent: 12, window_minutes: 10_080, resets_at: 1_794_100_000 }
+      },
+      Date.parse('2026-11-03T16:41:02.000Z')
+    )
+
+    const claudeReading = claudeStatusLineUsage(
+      {
+        session_id: 'sess-secret',
+        account: { email: 'owner@example.com', org: 'private-org' },
+        oauth_token: 'sk-ant-oat01-secret',
+        cwd: '/tmp/secret',
+        cost: { total_cost_usd: 9.99 },
+        rate_limits: {
+          five_hour: { used_percentage: 80, resets_at: 1_793_741_755, plan: 'max' },
+          seven_day: { used_percentage: 30, resets_at: 1_794_100_000 }
+        }
+      },
+      Date.parse('2026-11-03T16:41:02.000Z')
+    )
+
+    for (const reading of [codexReading, claudeReading]) {
+      expect(reading).toBeDefined()
+
+      if (reading === undefined) throw new Error('expected usage reading')
+      expect(Object.keys(reading).toSorted()).toEqual(['readAt', 'windows'])
+
+      for (const entry of reading.windows) {
+        expect(Object.keys(entry).toSorted()).toEqual(['resetsAt', 'usedPercent', 'windowMinutes'])
+      }
+
+      const serialized = encodeUnknownJsonStringSync(reading)
+      expect(serialized).not.toContain('owner@example.com')
+      expect(serialized).not.toContain('secret')
+      expect(serialized).not.toContain('plan')
+      expect(serialized).not.toContain('credits')
+      expect(serialized).not.toContain('cost')
+      expect(serialized).not.toContain('session_id')
+    }
+  })
+
+  it('enables the Claude status line helper for subscriptions only, not API keys', () => {
+    expect(usesClaudeSubscription({ wayIn: 'subscription' })).toBe(true)
+    expect(usesClaudeSubscription({ secrets: { CLAUDE_CODE_OAUTH_TOKEN: 'ref' } })).toBe(true)
+    expect(usesClaudeSubscription({ wayIn: 'api_key' })).toBe(false)
+    expect(usesClaudeSubscription({ secrets: { ANTHROPIC_API_KEY: 'ref' } })).toBe(false)
+    expect(usesClaudeSubscription({})).toBe(false)
+  })
 })
 
 describe('OpenCode refused by its provider', () => {

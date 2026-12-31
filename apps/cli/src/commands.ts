@@ -42,6 +42,7 @@ import type {
   RunnerRescope,
   RunnerReplica,
   RunnerHarnessHoldEntry,
+  RunnerHarnessUsageEntry,
   RunnerCapabilities,
   ContextPackMode,
   FixFlowRecoveryAction,
@@ -3205,19 +3206,63 @@ function runnerCommand(args: readonly string[]) {
         )
       )
 
-      yield* printRows(
-        [
-          {
-            ...runnerRow(shown),
-            ...room,
-            ...(environments === undefined ? undefined : environmentsRow(environments)),
-            ...(shown.unclaimedEnvironments === undefined
-              ? undefined
-              : unclaimedEnvironmentsRow(shown.unclaimedEnvironments))
-          }
-        ],
-        command.flags.json
+      const holdsAndUsage = yield* client.listRunnerHarnessHolds(runner.id).pipe(
+        Effect.catchIf(
+          error => error.status === 403 || error.status === 404,
+          () => Effect.undefined
+        )
       )
+
+      const shownRow = {
+        ...runnerRow(shown),
+        ...room,
+        ...(environments === undefined ? undefined : environmentsRow(environments)),
+        ...(shown.unclaimedEnvironments === undefined
+          ? undefined
+          : unclaimedEnvironmentsRow(shown.unclaimedEnvironments))
+      }
+
+      if (command.flags.json)
+        yield* printJson({
+          items: [
+            {
+              ...shownRow,
+              ...(holdsAndUsage === undefined
+                ? undefined
+                : {
+                    harnessHolds: holdsAndUsage.items.map(harnessHoldRow),
+                    harnessUsage: (holdsAndUsage.usage ?? []).map(harnessUsageRow)
+                  })
+            }
+          ]
+        })
+      else {
+        const holdsSummary =
+          holdsAndUsage === undefined
+            ? undefined
+            : {
+                harnessHolds: holdsAndUsage.items
+                  .map(
+                    hold =>
+                      `${hold.harness}${hold.model === '' ? '' : `/${hold.model}`}(${hold.wayIn ?? 'both'}):${hold.reason}`
+                  )
+                  .join(', '),
+                harnessUsage: (holdsAndUsage.usage ?? [])
+                  .map(entry => {
+                    const windows = entry.windows
+                      .map(
+                        window =>
+                          `${window.windowMinutes}m:${window.usedPercent}%${window.resetsAt === undefined ? '' : `@${window.resetsAt}`}`
+                      )
+                      .join(',')
+
+                    return `${entry.harness}${entry.model === '' ? '' : `/${entry.model}`}(${entry.wayIn})[${windows}]`
+                  })
+                  .join('; ')
+              }
+
+        yield* printRows([{ ...shownRow, ...holdsSummary }], false)
+      }
 
       return yield* room === undefined ? Effect.void : Console.error(roomStartsNothing)
     }
@@ -5998,6 +6043,14 @@ function startCanonicalHerdrRunnerCommand(input: {
                   ...(ranIn === 'vm'
                     ? { wayIn: work.wayIn === 'subscription' ? ('subscription' as const) : ('api_key' as const) }
                     : undefined)
+                })
+              ),
+            reportUsage: (work, usageReading) =>
+              Effect.asVoid(
+                heartbeat({
+                  workUnitId: work.id,
+                  lease: leaseOf(work),
+                  usageReading
                 })
               ),
             forgeAccess: rpcForgeAccess(rpc),
@@ -10892,10 +10945,25 @@ function harnessHoldRow(hold: RunnerHarnessHoldEntry) {
   return {
     harness: hold.harness,
     model: hold.model === '' ? 'default' : hold.model,
+    wayIn: hold.wayIn ?? 'both',
     reason: hold.reason,
     until: hold.until,
     resets: hold.quotaResetsAt === undefined ? 'backoff' : 'as its provider said',
     since: hold.since
+  }
+}
+
+function harnessUsageRow(entry: RunnerHarnessUsageEntry) {
+  return {
+    harness: entry.harness,
+    model: entry.model === '' ? 'default' : entry.model,
+    wayIn: entry.wayIn,
+    windows: entry.windows.map(window => ({
+      usedPercent: window.usedPercent,
+      windowMinutes: window.windowMinutes,
+      ...(window.resetsAt === undefined ? undefined : { resetsAt: window.resetsAt })
+    })),
+    readAt: entry.readAt
   }
 }
 

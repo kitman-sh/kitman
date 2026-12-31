@@ -14,6 +14,7 @@ import {
   type ForgeAccessPurpose,
   type ForgeTransferPurpose,
   type HeldConstraints,
+  type HarnessUsageReading,
   type ProfileConstraints,
   type ProjectPlatform,
   type RunnerAppliedChange,
@@ -103,7 +104,14 @@ import {
   type TranscriptSource
 } from './harness-sessions'
 import { transcriptJournal } from './transcript-journal'
-import { loggedProviderRefusal, sessionLines, transcriptRelay, type ProviderRefusal } from './transcript-relay'
+import { claudeRateLimitsFileName, usesClaudeSubscription } from './agent-step-attempt'
+import {
+  loggedProviderRefusal,
+  readClaudeStatusLineUsage,
+  sessionLines,
+  transcriptRelay,
+  type ProviderRefusal
+} from './transcript-relay'
 import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnosis'
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
@@ -2315,6 +2323,8 @@ type AgentStepExecutorInput = {
   readonly heartbeat: (work: AgentStepWorkUnit) => Effect.Effect<WorkUnitHeartbeatResult, Error>
   /** Tells Kitman, under the Step's lease, that its Harness started. */
   readonly harnessStarted?: (work: AgentStepWorkUnit, ranIn: RunnerExecutionBackend) => Effect.Effect<void, Error>
+  /** Reports the latest rate-limit usage reading (only shares, windows, and times) under the Step's lease. */
+  readonly reportUsage?: (work: AgentStepWorkUnit, reading: HarnessUsageReading) => Effect.Effect<void, Error>
   readonly checkpoints?: StepCheckpoints
   /** Resumes the Environment an earlier attempt was parked in; with it, a Step in `vm` is parked without a checkpoint. */
   readonly parkedStep?: (attemptId: string) => Effect.Effect<ParkedStep | undefined, Error, Scope.Scope>
@@ -3340,7 +3350,36 @@ const stepAttempt =
       /** What the Harness said of the error state it stopped in, which the Transcript records. */
       let harnessErrorSaid: string | undefined
       let loggedRefusal: ProviderRefusal | undefined
+      let lastUsageReading: HarnessUsageReading | undefined
+      let reportedUsageReadAt: string | undefined
       const attemptScope = yield* Effect.scope
+
+      const readUsage =
+        adapter === undefined || work.wayIn === 'api_key'
+          ? Effect.undefined
+          : adapter.id === 'codex'
+            ? relay === undefined
+              ? Effect.undefined
+              : relay.usage
+            : adapter.id === 'claude' && usesClaudeSubscription(agentWork)
+              ? readClaudeStatusLineUsage(`${configDir}/${claudeRateLimitsFileName}`)
+              : Effect.undefined
+
+      const refreshUsage = Effect.gen(function* () {
+        const reading = yield* readUsage
+
+        if (reading === undefined) return
+        lastUsageReading = reading
+
+        if (input.reportUsage === undefined || reading.readAt === reportedUsageReadAt) return
+        reportedUsageReadAt = reading.readAt
+        yield* input
+          .reportUsage(work, reading)
+          .pipe(Effect.catch(error => Effect.logDebug('runner_usage_report_failed', error.message)))
+      })
+
+      const withUsage = (outcome: WorkUnitOutcome): WorkUnitOutcome =>
+        lastUsageReading === undefined ? outcome : { ...outcome, usageReading: lastUsageReading }
 
       const relayed =
         relay === undefined || adapter === undefined
@@ -3356,6 +3395,7 @@ const stepAttempt =
               })
 
               yield* relay.read(source)
+              yield* refreshUsage
               yield* logins.tell
             }).pipe(
               Effect.catchTag('RunnerLoginInvalid', error => Effect.logDebug('runner_transcript_unread', error.message))
@@ -3619,6 +3659,7 @@ const stepAttempt =
 
               // A session the agent made slow to read still gets its lifecycle entry, which has a limit of its own.
               yield* relayed.pipe(Effect.timeout('5 seconds'), Effect.ignore)
+              yield* refreshUsage.pipe(Effect.timeout('2 seconds'), Effect.ignore)
 
               // Its Transcript, and what it spends, are told on by the claim that takes the Step again.
               if (input.leftAtWork?.(work.id) === true)
@@ -3724,28 +3765,28 @@ const stepAttempt =
         }
 
         if (refused !== undefined)
-          return {
+          return withUsage({
             status: 'failed',
             failureSummary: explained(refused.summary, refused.kind),
             harnessHold: refusalHold(refused),
             ...spent
-          } satisfies WorkUnitOutcome
+          } satisfies WorkUnitOutcome)
 
         if (
           (backend === 'docker' || (backend === 'vm' && work.wayIn === 'subscription')) &&
           'restart' in ran &&
           ran.restart?.reason === 'login_revoked'
         )
-          return {
+          return withUsage({
             status: 'failed',
             failureSummary: explained(ran.summary, undefined),
             harnessHold: refusalHold({ summary: ran.summary, kind: 'login_refused' }),
             ...spent
-          } satisfies WorkUnitOutcome
+          } satisfies WorkUnitOutcome)
 
         const recordedWhy = ' Its Transcript records what the Harness said of the error.'
 
-        return {
+        return withUsage({
           status: ran.status,
           failureSummary: explained(
             harnessErrorSaid === undefined || ran.summary.length + recordedWhy.length > loopSafeTextMaxLength
@@ -3759,7 +3800,7 @@ const stepAttempt =
           ...('failureClass' in ran && ran.failureClass !== undefined ? { failureClass: ran.failureClass } : undefined),
           ...('hostCause' in ran && ran.hostCause !== undefined ? { hostCause: ran.hostCause } : undefined),
           ...spent
-        } satisfies WorkUnitOutcome
+        } satisfies WorkUnitOutcome)
       }
 
       const state = yield* input.heartbeat(work)
@@ -3767,20 +3808,20 @@ const stepAttempt =
       if (state.settled) return { status: 'settled' as const, ...spent }
 
       if (state.outputSubmitted !== true)
-        return {
+        return withUsage({
           status: 'failed',
           failureSummary: 'The agent finished without submitting its Output',
           ...spent
-        } satisfies WorkUnitOutcome
+        } satisfies WorkUnitOutcome)
 
       if (work.checkout !== 'write' || work.branch === undefined)
-        return { status: 'completed', ...spent } satisfies WorkUnitOutcome
+        return withUsage({ status: 'completed', ...spent } satisfies WorkUnitOutcome)
 
       const unmerged =
         merge === undefined ? undefined : yield* concludeMerge(worktree, merge, state.outputMerged === true)
 
       if (unmerged !== undefined)
-        return { status: 'failed', failureSummary: unmerged, ...spent } satisfies WorkUnitOutcome
+        return withUsage({ status: 'failed', failureSummary: unmerged, ...spent } satisfies WorkUnitOutcome)
 
       const concluded =
         applied?.kind === 'conflict'
@@ -3788,14 +3829,16 @@ const stepAttempt =
           : undefined
 
       if (concluded?.kind === 'failed')
-        return { status: 'failed', failureSummary: concluded.reason, ...spent } satisfies WorkUnitOutcome
+        return withUsage({ status: 'failed', failureSummary: concluded.reason, ...spent } satisfies WorkUnitOutcome)
 
       if (concluded?.kind === 'already') appliedChange = { status: 'already' }
 
       if (concluded?.kind === 'applied')
         appliedChange = { status: 'applied', revision: concluded.revision, clean: false }
 
-      return yield* deliver(work.branch, spent, workCheckpoint)
+      const delivered = yield* deliver(work.branch, spent, workCheckpoint)
+
+      return delivered.status === 'deferred' ? delivered : withUsage(delivered)
     }).pipe(Effect.scoped)
 
 /**
