@@ -11,6 +11,7 @@ import type {
   RunnerTeamGrantDeleteResult,
   RunnerRegistrationResult,
   RunnerRemoveResult,
+  RunnerRoom,
   RunnerUpdateRequested,
   RunnerRescope,
   RunnerSettingsHistory,
@@ -112,6 +113,35 @@ export function runnerHarnessHoldsQueryKey(runnerId: string) {
 
 export function runnerSettingsHistoryQueryKey(runnerId: string) {
   return ['kitman', 'runners', 'settings-history', runnerId] as const
+}
+
+export function useRunnerRoomQuery(
+  runnerId: Ref<string>,
+  options: { readonly enabled?: Ref<boolean>; readonly days?: Ref<number> } = {}
+) {
+  const config = useRuntimeConfig()
+  const client = createKitmanClient(config.public.kitmanApiBaseUrl)
+
+  return useQuery<RunnerRoom>({
+    queryKey: computed(() => runnerRoomQueryKey(runnerId.value, options.days?.value)),
+    enabled: useHydratedQueryEnabled(() => runnerId.value.length > 0 && (options.enabled?.value ?? true)),
+    queryFn: ({ signal }) => {
+      const days = options.days?.value
+
+      return kitmanRequest(
+        'getRunnerRoom',
+        client.getRunnerRoom(runnerId.value, days === undefined ? {} : { days }),
+        signal
+      )
+    },
+    retry: false,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false
+  })
+}
+
+export function runnerRoomQueryKey(runnerId: string, days?: number) {
+  return ['kitman', 'runners', 'room', runnerId, ...(days === undefined ? [] : [days])] as const
 }
 
 export function runnerOperationsQueryKey(workspaceId: string) {
