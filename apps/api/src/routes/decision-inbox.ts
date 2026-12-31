@@ -1,8 +1,16 @@
 import { rawQuery } from '../raw-query'
 import * as Schema from 'effect/Schema'
 import { Numeric, standard, standardResponse } from '@kitman/core/schema'
-import type { CitedProposalAccess, ProgramRunStore } from '@kitman/application'
-import { DecisionInboxCount, DecisionInboxDecision, DecisionInboxNeedsYou, DecisionRef } from '@kitman/core'
+import type { CitedProposalAccess, KitmanDb, ProgramRunStore } from '@kitman/application'
+import {
+  DecisionInboxClosed,
+  DecisionInboxClosedFilter,
+  DecisionInboxCount,
+  DecisionInboxDecision,
+  DecisionInboxInProgress,
+  DecisionInboxNeedsYou,
+  DecisionRef
+} from '@kitman/core'
 import type { TaskQueries } from '@kitman/tasks/application'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
@@ -10,8 +18,10 @@ import type { ActorContext } from '../auth/actor-context'
 import type { RunEffect } from '../plugins/effect'
 import type { Db } from '../infra/db'
 import {
+  readDecisionInboxClosed,
   readDecisionInboxCount,
   readDecisionInboxDecision,
+  readDecisionInboxInProgress,
   readDecisionInboxNeedsYou,
   resolveDecisionInboxViewer
 } from '../services/decision-inbox.service'
@@ -22,6 +32,7 @@ import { createAuthenticatedRouteContextParser, routeContextCandidates } from '.
 
 type DecisionInboxServices =
   | Db
+  | KitmanDb
   | WorkspaceAccessService
   | ProposalService
   | CitedProposalAccess
@@ -53,6 +64,12 @@ const NeedsYouQuery = Schema.Struct({
 
 const DecisionQuery = Schema.Struct({
   messagesLimit: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)))
+})
+
+const ClosedQuery = Schema.Struct({
+  limit: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))),
+  cursor: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))),
+  filter: Schema.optionalKey(DecisionInboxClosedFilter)
 })
 
 export const DecisionInboxRoutes = new Elysia({ tags: ['Decision Inbox'] })
@@ -127,6 +144,56 @@ export const DecisionInboxRoutes = new Elysia({ tags: ['Decision Inbox'] })
       response: { 200: standardResponse(DecisionInboxCount) },
       detail: {
         description: 'Exact Needs you count for your rail badge and desktop app.'
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/decision-inbox/in-progress',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const viewer = yield* resolveDecisionInboxViewer(actor, params.workspaceId)
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* readDecisionInboxInProgress(viewer)) as never
+        })
+      )
+    },
+    {
+      params: standard(WorkspaceParams),
+      response: { 200: standardResponse(DecisionInboxInProgress) },
+      detail: {
+        description:
+          'Top-level Runs whose Delivery Owner is you that have not settled (plus unretried failed, canceled, or expired Runs on open Tasks), with projected status, actions, Task, and current Step by display name, ordered by projected since.'
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/decision-inbox/closed',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const viewer = yield* resolveDecisionInboxViewer(actor, params.workspaceId)
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* readDecisionInboxClosed(actor, viewer, query)) as never
+        })
+      )
+    },
+    {
+      params: standard(WorkspaceParams),
+      transform: rawQuery,
+      query: standard(ClosedQuery),
+      response: { 200: standardResponse(DecisionInboxClosed) },
+      detail: {
+        description:
+          'Settled Questions and Proposals you could have decided, newest first, with cursor pagination, optional filter (pm, mine, or no_longer_needed), precedent names, write-backs, closedBecause, and overturnable flag.'
       }
     }
   )
