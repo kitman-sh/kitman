@@ -8,6 +8,8 @@ import {
   type ContextPackGenerate,
   type ContextPackLatestQuery,
   type ContextPackMode,
+  type ContextPackRelatedMode,
+  type ContextPackRelatedRef,
   type ContextPackRelevanceSummary,
   type ContextPackRetrievalInput,
   type ContextPackRetrievedContext,
@@ -16,11 +18,20 @@ import {
 import {
   assembleContextPack,
   ContextPackTooLargeError,
+  projectContextPackRelated,
   type ContextPackReadinessSnapshot,
   type ContextPackStandingOrders,
-  type ContextPackTaskDependencySnapshot
+  type ContextPackTaskDependencySnapshot,
+  type ProjectedRelatedItem
 } from '@kitman/context'
-import { ChangeRequestTasks, ownerChainKits, repositoryProfileChecks } from '@kitman/application'
+import {
+  ChangeRequestTasks,
+  ownerChainKits,
+  repositoryProfileChecks,
+  SimilarKindRegistry,
+  SimilarService,
+  type SimilarSourceRecord
+} from '@kitman/application'
 import {
   changeRequests,
   changeRequestTasks,
@@ -40,11 +51,13 @@ import {
   workSessionUpdates,
   workSessions
 } from '@kitman/db'
+import { TeamReader } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import type { ActorContext } from '../auth/actor-context'
+import * as Option from 'effect/Option'
+import { teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { BadRequestError, InternalError, NotFoundError, toApiError } from '../http-error'
 import { Db } from '../infra/db'
 import { AuditService } from './audit.service'
@@ -107,6 +120,28 @@ type ProposalRow = typeof proposals.$inferSelect
 /** A mission Proposal is for a Vision the Pack's readers may not see, so no Pack carries one. */
 const notMissionProposal = ne(proposals.targetType, 'mission')
 
+const ContextPackRelatedKinds = ['memory', 'decision', 'task', 'run_output'] as const
+
+type RelatedLookupResult = {
+  readonly relatedRefs: readonly ContextPackRelatedRef[]
+  readonly relatedMode: ContextPackRelatedMode
+}
+
+function normalizeContextPackRelatedRefs(
+  refs: ContextPackRow['relevanceSummaryJson']['relatedRefs']
+): readonly ContextPackRelatedRef[] | undefined {
+  if (refs === undefined) return undefined
+
+  return refs
+    .map(({ kind, id, matchedBy, rank }) => ({ kind, id, matchedBy, rank }))
+    .sort(
+      (left, right) =>
+        left.rank - right.rank ||
+        (left.kind < right.kind ? -1 : left.kind > right.kind ? 1 : 0) ||
+        (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+    )
+}
+
 type RepoBindingRow = typeof repoBindings.$inferSelect
 
 type TaskRow = typeof tasks.$inferSelect
@@ -119,11 +154,18 @@ function normalizeContextPackRelevanceSummary(
   summary: ContextPackRow['relevanceSummaryJson']
 ): ContextPackRelevanceSummary {
   const readiness = summary.readiness
+  const relatedRefs = normalizeContextPackRelatedRefs(summary.relatedRefs)
 
-  if (readiness === undefined) return summary
+  const base: ContextPackRelevanceSummary = {
+    ...summary,
+    ...(relatedRefs === undefined ? undefined : { relatedRefs }),
+    ...(summary.relatedMode === undefined ? undefined : { relatedMode: summary.relatedMode })
+  }
+
+  if (readiness === undefined) return base
 
   return {
-    ...summary,
+    ...base,
     readiness: {
       scopeAvailable: readiness.scopeAvailable,
       acceptanceCriteriaAvailable: readiness.acceptanceCriteriaAvailable,
@@ -208,6 +250,8 @@ export const ContextPackServiceLive = Layer.effect(
     const audit = yield* AuditService
     const liveEvents = yield* LiveEventService
     const workspaceAccess = yield* WorkspaceAccessService
+    const similarService = Option.getOrUndefined(yield* Effect.serviceOption(SimilarService))
+    const similarRegistry = Option.getOrUndefined(yield* Effect.serviceOption(SimilarKindRegistry))
     const domainChanges = createDomainChangeModule(liveEvents)
 
     const findTeam = (teamId: string) =>
@@ -729,6 +773,219 @@ export const ContextPackServiceLive = Layer.effect(
         return yield* new NotFoundError('ContextPack retrieval reference not found')
       })
 
+    const fetchRelatedForTask = (
+      actor: ActorContext,
+      workspaceId: string,
+      teamId: string | undefined,
+      taskId: string
+    ): Effect.Effect<RelatedLookupResult | undefined> => {
+      if (similarService === undefined) return Effect.undefined
+
+      return similarService
+        .find({
+          workspaceId,
+          actor: {
+            actorType: actor.actorType,
+            actorId: actor.actorId,
+            ...(actor.actorType === 'delegated_agent' ? { delegatedByUserId: actor.delegatedByUserId } : undefined)
+          },
+          scope: teamId === undefined ? 'workspace' : { teamId },
+          to: { kind: 'task', id: taskId },
+          kinds: [...ContextPackRelatedKinds]
+        })
+        .pipe(
+          Effect.provideService(TeamReader, teamReaderOf(actor)),
+          Effect.map((result): RelatedLookupResult => ({
+            relatedRefs: result.items.map(({ kind, id, matchedBy, rank }) => ({ kind, id, matchedBy, rank })),
+            relatedMode: result.mode
+          })),
+          Effect.catch(error =>
+            Effect.logWarning('context_pack_related_unavailable', {
+              workspaceId,
+              taskId,
+              reason: error instanceof Error ? error.message : String(error)
+            }).pipe(
+              Effect.as<RelatedLookupResult>({
+                relatedRefs: [],
+                relatedMode: 'unavailable'
+              })
+            )
+          )
+        )
+    }
+
+    const loadGraphTaskIds = (workspaceId: string, taskId: string): Effect.Effect<readonly string[], Error> =>
+      Effect.gen(function* () {
+        const [taskRows, relationRows] = yield* Effect.all([
+          db
+            .select({ id: tasks.id, parentId: tasks.parentId })
+            .from(tasks)
+            .where(and(eq(tasks.workspaceId, workspaceId), or(eq(tasks.id, taskId), eq(tasks.parentId, taskId))))
+            .limit(200),
+          db
+            .select({ taskId: taskRelations.taskId, relatedTaskId: taskRelations.relatedTaskId })
+            .from(taskRelations)
+            .where(
+              and(
+                eq(taskRelations.workspaceId, workspaceId),
+                or(eq(taskRelations.taskId, taskId), eq(taskRelations.relatedTaskId, taskId))
+              )
+            )
+            .limit(200)
+        ])
+
+        const ids = new Set<string>([taskId])
+
+        for (const row of taskRows) {
+          if (row.id === taskId && row.parentId !== null) ids.add(row.parentId)
+
+          if (row.parentId === taskId) ids.add(row.id)
+        }
+
+        for (const relation of relationRows) {
+          if (relation.taskId === taskId) ids.add(relation.relatedTaskId)
+          else if (relation.relatedTaskId === taskId) ids.add(relation.taskId)
+        }
+
+        return [...ids]
+      })
+
+    const readAuthorizedRelatedItems = (
+      actor: ActorContext,
+      workspaceId: string,
+      relatedRefs: readonly ContextPackRelatedRef[]
+    ): Effect.Effect<readonly ProjectedRelatedItem[]> => {
+      if (similarRegistry === undefined || relatedRefs.length === 0) return Effect.succeed([])
+
+      const idsByKind = new Map<string, string[]>()
+
+      for (const ref of relatedRefs) {
+        const ids = idsByKind.get(ref.kind)
+
+        if (ids === undefined) idsByKind.set(ref.kind, [ref.id])
+        else if (!ids.includes(ref.id)) ids.push(ref.id)
+      }
+
+      const reader = teamReaderOf(actor)
+
+      return Effect.gen(function* () {
+        const authorizedByKey = new Map<string, SimilarSourceRecord>()
+
+        for (const [kind, ids] of idsByKind) {
+          const handler = similarRegistry.get(kind)
+
+          if (handler === undefined) continue
+
+          const records = yield* (
+            handler.readMany !== undefined
+              ? handler.readMany({ workspaceId, ids })
+              : Effect.gen(function* () {
+                  const found = new Map<string, SimilarSourceRecord>()
+
+                  for (const id of ids) {
+                    const record = yield* handler.read({ workspaceId, id })
+
+                    if (record !== undefined) found.set(id, record)
+                  }
+
+                  return found
+                })
+          ).pipe(
+            Effect.provideService(TeamReader, reader),
+            Effect.catch(error =>
+              Effect.logWarning('context_pack_related_read_failed', {
+                workspaceId,
+                kind,
+                reason: error instanceof Error ? error.message : String(error)
+              }).pipe(Effect.as(new Map<string, SimilarSourceRecord>()))
+            )
+          )
+
+          for (const [id, record] of records) {
+            authorizedByKey.set(`${kind}\0${id}`, record)
+          }
+        }
+
+        const projected: ProjectedRelatedItem[] = []
+
+        for (const ref of relatedRefs) {
+          const record = authorizedByKey.get(`${ref.kind}\0${ref.id}`)
+
+          if (record === undefined) continue
+
+          projected.push({
+            kind: ref.kind,
+            id: ref.id,
+            title: record.title,
+            link: record.link,
+            matchedBy: ref.matchedBy,
+            rank: ref.rank
+          })
+        }
+
+        return projected
+      })
+    }
+
+    const projectRelated = (
+      actor: ActorContext,
+      contextPack: ContextPackRow,
+      result: ContextPackResult
+    ): Effect.Effect<ContextPackResult, Error> =>
+      Effect.gen(function* () {
+        const storedRefs = normalizeContextPackRelatedRefs(contextPack.relevanceSummaryJson.relatedRefs)
+
+        if (storedRefs === undefined || storedRefs.length === 0) return result
+
+        const [graphTaskIds, authorizedItems] = yield* Effect.all([
+          loadGraphTaskIds(contextPack.workspaceId, contextPack.taskId).pipe(
+            Effect.catch(error =>
+              Effect.logWarning('context_pack_related_graph_read_failed', {
+                workspaceId: contextPack.workspaceId,
+                taskId: contextPack.taskId,
+                reason: error instanceof Error ? error.message : String(error)
+              }).pipe(Effect.as<readonly string[]>([contextPack.taskId]))
+            )
+          ),
+          readAuthorizedRelatedItems(actor, contextPack.workspaceId, storedRefs)
+        ])
+
+        const dependencyTaskIds = contextPack.contextIndexJson
+          .filter(entry => entry.kind === 'task_dependency')
+          .map(entry => entry.title)
+
+        const includedTaskIds = [...new Set([...graphTaskIds, ...dependencyTaskIds])]
+
+        const baseBudget = result.budget ?? contextPack.budgetJson
+
+        const projected = projectContextPackRelated({
+          contentMarkdown: result.contentMarkdown,
+          budget: { ...baseBudget, markdownChars: result.contentMarkdown.length },
+          relatedItems: authorizedItems,
+          includedTaskIds,
+          includedMemoryIds: contextPack.includedMemoryIdsJson,
+          includedDecisionIds: contextPack.includedDecisionIdsJson
+        })
+
+        // Expose only refs this reader is authorized to see, re-numbered so dropped refs leave no gap or count.
+        const visibleRefs: ContextPackRelatedRef[] = authorizedItems.map((item, index) => ({
+          kind: item.kind,
+          id: item.id,
+          matchedBy: item.matchedBy,
+          rank: index + 1
+        }))
+
+        const relevanceSummary =
+          result.relevanceSummary === undefined ? undefined : { ...result.relevanceSummary, relatedRefs: visibleRefs }
+
+        return {
+          ...result,
+          contentMarkdown: projected.contentMarkdown,
+          budget: projected.budget,
+          ...(relevanceSummary === undefined ? undefined : { relevanceSummary })
+        }
+      })
+
     const assemble = (
       mode: ContextPackMode,
       item: TaskRow,
@@ -749,7 +1006,8 @@ export const ContextPackServiceLive = Layer.effect(
       updateRows: readonly WorkSessionUpdateRow[],
       commentRows: readonly { readonly actorType: string; readonly content: string; readonly createdAt: Date }[],
       related: Effect.Success<ReturnType<typeof loadRelatedTasks>>,
-      standingOrders: readonly ContextPackStandingOrders[]
+      standingOrders: readonly ContextPackStandingOrders[],
+      relatedLookup: RelatedLookupResult | undefined
     ) =>
       Effect.try({
         try: () =>
@@ -830,6 +1088,9 @@ export const ContextPackServiceLive = Layer.effect(
               startedAt: session.startedAt.toISOString(),
               createdAt: session.createdAt.toISOString()
             })),
+            ...(relatedLookup === undefined
+              ? undefined
+              : { relatedRefs: relatedLookup.relatedRefs, relatedMode: relatedLookup.relatedMode }),
             sessionUpdates: updateRows.flatMap(update =>
               update.sessionId === null
                 ? []
@@ -876,7 +1137,8 @@ export const ContextPackServiceLive = Layer.effect(
             updateRows,
             comments,
             relatedTasks,
-            standingOrders
+            standingOrders,
+            relatedLookup
           } = yield* Effect.all(
             {
               team: teamId === undefined ? Effect.undefined : findTeam(teamId),
@@ -918,7 +1180,8 @@ export const ContextPackServiceLive = Layer.effect(
               updateRows: loadSessionUpdates(item.id),
               comments: loadComments(item.id),
               relatedTasks: loadRelatedTasks(item),
-              standingOrders: run?.runId === undefined ? Effect.succeed([]) : standing.ofRun(run.runId)
+              standingOrders: run?.runId === undefined ? Effect.succeed([]) : standing.ofRun(run.runId),
+              relatedLookup: fetchRelatedForTask(actor, item.workspaceId, teamId, item.id)
             },
             { concurrency: 6 }
           )
@@ -960,38 +1223,47 @@ export const ContextPackServiceLive = Layer.effect(
             updateRows,
             comments,
             relatedTasks,
-            []
+            [],
+            relatedLookup
           )
 
-          // Standing orders reach this Run's brief alone: a stored pack is read by whoever reads its Task.
-          const forRun = (pack: ContextPackResult) =>
-            standingOrders.length === 0
-              ? Effect.succeed(pack)
-              : Effect.map(
-                  assemble(
-                    mode,
-                    item,
-                    state,
-                    labels,
-                    type,
-                    team,
-                    work,
-                    kits,
-                    memoryRows,
-                    decisionRows,
-                    proposalRows,
-                    dependencies.snapshots,
-                    repoBindingRows,
-                    deliverySettings?.defaultRepoBindingId ?? undefined,
-                    readiness,
-                    sessionRows,
-                    updateRows,
-                    comments,
-                    relatedTasks,
-                    standingOrders
-                  ),
-                  briefed => ({ ...pack, contentMarkdown: briefed.contentMarkdown })
-                )
+          // Standing orders reach this Run's brief alone; Related entries are projected per reader on return.
+          const forRun = (row: ContextPackRow) =>
+            Effect.gen(function* () {
+              const base = toContextPackResult(row)
+
+              const briefed =
+                standingOrders.length === 0
+                  ? base
+                  : yield* Effect.map(
+                      assemble(
+                        mode,
+                        item,
+                        state,
+                        labels,
+                        type,
+                        team,
+                        work,
+                        kits,
+                        memoryRows,
+                        decisionRows,
+                        proposalRows,
+                        dependencies.snapshots,
+                        repoBindingRows,
+                        deliverySettings?.defaultRepoBindingId ?? undefined,
+                        readiness,
+                        sessionRows,
+                        updateRows,
+                        comments,
+                        relatedTasks,
+                        standingOrders,
+                        relatedLookup
+                      ),
+                      result => ({ ...base, contentMarkdown: result.contentMarkdown })
+                    )
+
+              return yield* projectRelated(actor, row, briefed)
+            })
 
           const snapshot = {
             teamId: teamId ?? null,
@@ -1037,7 +1309,7 @@ export const ContextPackServiceLive = Layer.effect(
             )
             .limit(1)
 
-          if (unchanged !== undefined) return yield* forRun(toContextPackResult(unchanged))
+          if (unchanged !== undefined) return yield* forRun(unchanged)
 
           const inserted = yield* domainChanges.commit<ContextPackRow>({
             actor,
@@ -1108,7 +1380,7 @@ export const ContextPackServiceLive = Layer.effect(
             }
           })
 
-          return yield* forRun(toContextPackResult(inserted))
+          return yield* forRun(inserted)
         }),
       get: (actor, contextPackId) =>
         Effect.gen(function* () {
@@ -1118,7 +1390,7 @@ export const ContextPackServiceLive = Layer.effect(
 
           yield* requireTeamAccess(actor, contextPack.workspaceId)
 
-          return toContextPackResult(contextPack)
+          return yield* projectRelated(actor, contextPack, toContextPackResult(contextPack))
         }),
       latest: (actor, taskId, query) =>
         Effect.gen(function* () {
@@ -1136,7 +1408,7 @@ export const ContextPackServiceLive = Layer.effect(
 
           if (!contextPack) return yield* new NotFoundError('ContextPack not found')
 
-          return toContextPackResult(contextPack)
+          return yield* projectRelated(actor, contextPack, toContextPackResult(contextPack))
         }),
       retrieve: (actor, input) =>
         Effect.gen(function* () {

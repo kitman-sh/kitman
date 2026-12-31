@@ -21081,6 +21081,58 @@ false
 "deliveryTargetAvailable"
 ],
 "additionalProperties": false
+},
+"relatedRefs": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"task",
+"memory",
+"decision",
+"run_output",
+"review_finding",
+"kitman_feedback"
+]
+},
+"id": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"matchedBy": {
+"type": "string",
+"enum": [
+"lexical",
+"vector",
+"both"
+]
+},
+"rank": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"kind",
+"id",
+"matchedBy",
+"rank"
+],
+"additionalProperties": false
+}
+},
+"relatedMode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only",
+"unavailable"
+]
 }
 },
 "required": [
@@ -38112,6 +38164,58 @@ true
 "deliveryTargetAvailable"
 ],
 "additionalProperties": false
+},
+"relatedRefs": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"task",
+"memory",
+"decision",
+"run_output",
+"review_finding",
+"kitman_feedback"
+]
+},
+"id": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"matchedBy": {
+"type": "string",
+"enum": [
+"lexical",
+"vector",
+"both"
+]
+},
+"rank": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"kind",
+"id",
+"matchedBy",
+"rank"
+],
+"additionalProperties": false
+}
+},
+"relatedMode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only",
+"unavailable"
+]
 }
 },
 "required": [
@@ -40991,6 +41095,58 @@ true
 "deliveryTargetAvailable"
 ],
 "additionalProperties": false
+},
+"relatedRefs": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"task",
+"memory",
+"decision",
+"run_output",
+"review_finding",
+"kitman_feedback"
+]
+},
+"id": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"matchedBy": {
+"type": "string",
+"enum": [
+"lexical",
+"vector",
+"both"
+]
+},
+"rank": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"kind",
+"id",
+"matchedBy",
+"rank"
+],
+"additionalProperties": false
+}
+},
+"relatedMode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only",
+"unavailable"
+]
 }
 },
 "required": [
