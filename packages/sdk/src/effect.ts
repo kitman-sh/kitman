@@ -264,8 +264,11 @@ import type {
   RunList,
   MyTeams,
   ReviewQueue,
+  DecisionInboxClosed,
+  DecisionInboxClosedFilter,
   DecisionInboxCount,
   DecisionInboxDecision,
+  DecisionInboxInProgress,
   DecisionInboxNeedsYou,
   DecisionRef,
   LatestLoopRuns,
@@ -4058,6 +4061,27 @@ export class KitmanEffectClient {
     })
   }
 
+  /** Top-level Runs whose Delivery Owner is you that have not settled (plus unretried failed, canceled, or expired Runs on open Tasks). */
+  getDecisionInboxInProgress(workspaceId: string): Effect.Effect<DecisionInboxInProgress, KitmanClientError> {
+    return this.request(
+      'getDecisionInboxInProgress',
+      `/workspaces/${segment(workspaceId)}/decision-inbox/in-progress`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Settled Questions and Proposals you could have decided, newest first, with cursor pagination. */
+  getDecisionInboxClosed(
+    workspaceId: string,
+    options: DecisionInboxClosedOptions = {}
+  ): Effect.Effect<DecisionInboxClosed, KitmanClientError> {
+    return this.request(
+      'getDecisionInboxClosed',
+      `/workspaces/${segment(workspaceId)}/decision-inbox/closed${decisionInboxClosedQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
   markInboxRead(workspaceId: string, input: InboxSubjects): Effect.Effect<InboxCounts, KitmanClientError> {
     return this.request('markInboxRead', `/workspaces/${segment(workspaceId)}/inbox/read`, {
       method: 'POST',
@@ -5535,6 +5559,12 @@ export type DecisionInboxNeedsYouOptions = { readonly limit?: number; readonly c
 
 export type DecisionInboxDecisionOptions = { readonly messagesLimit?: number }
 
+export type DecisionInboxClosedOptions = {
+  readonly limit?: number
+  readonly cursor?: string
+  readonly filter?: DecisionInboxClosedFilter
+}
+
 export type LoopScopeOptions = { readonly teamId?: string }
 
 /** Where a Loop's offered Schedule turns on or off: a team-repository Schedule names its Team and RepoBinding. */
@@ -5636,6 +5666,19 @@ function decisionInboxDecisionQuery(options: DecisionInboxDecisionOptions): stri
   return options.messagesLimit === undefined
     ? ''
     : `?${new URLSearchParams({ messagesLimit: String(options.messagesLimit) }).toString()}`
+}
+
+function decisionInboxClosedQuery(options: DecisionInboxClosedOptions): string {
+  const params = new URLSearchParams()
+
+  if (options.limit !== undefined) params.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) params.set('cursor', options.cursor)
+
+  if (options.filter !== undefined) params.set('filter', options.filter)
+  const query = params.toString()
+
+  return query === '' ? '' : `?${query}`
 }
 
 function replacementQuery(input: WorkflowStateReplacement): string {

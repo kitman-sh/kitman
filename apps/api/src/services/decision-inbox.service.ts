@@ -1,42 +1,61 @@
 import {
   type CitedProposalAccess,
+  currentStepTitles,
   heldTasks,
+  KitmanDb,
   ProgramRunStore,
   questionFromRow,
-  readQuestion
+  readQuestion,
+  runDisplays,
+  runFromRow,
+  runManifests
 } from '@kitman/application'
 import {
+  answerLabel,
   firstSentence,
   proposalDecision,
+  type DecisionChoice,
+  type DecisionChosenBy,
   type DecisionInboxAskedBy,
+  type DecisionInboxClosed,
+  type DecisionInboxClosedFilter,
   type DecisionInboxCount,
   type DecisionInboxDecision,
   type DecisionInboxHandedOn,
   type DecisionInboxHeldTask,
+  type DecisionInboxInProgress,
+  type DecisionInboxInProgressRow,
   type DecisionInboxMissionRef,
   type DecisionInboxNeedsYou,
+  type DecisionInboxPrecedent,
   type DecisionInboxRow,
   type DecisionRef,
   type PmQuestionKind,
-  type Proposal
+  type Precedent,
+  type Proposal,
+  type RecordedWriteBack
 } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
-import { toDate } from '@kitman/core/time'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { currentDate, toDate } from '@kitman/core/time'
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import {
   decisions,
   members,
+  memories,
   missions,
   missionUpdates,
+  proposalApplications,
   proposalRevisions,
   proposals,
   questions,
+  repoBindings,
   runs,
   stepAttempts,
   tasks,
   visions
 } from '@kitman/db'
-import { readableMission, readableRun, readableTeam, readableVision } from '@kitman/db/team-reader'
+import { readableMission, readableRun, readableTeam, readableVision, TeamReader } from '@kitman/db/team-reader'
 import { TaskQueries } from '@kitman/tasks/application'
 import { TaskId, UserId } from '@kitman/tasks/domain'
 import { and, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
@@ -63,6 +82,182 @@ const defaultNeedsYouLimit = 50
 const maxNeedsYouLimit = 100
 
 const defaultMessagesLimit = 50
+
+const defaultClosedLimit = 50
+
+const maxClosedLimit = 100
+
+const ClosedCursor = Schema.Struct({
+  settledAt: Schema.String,
+  ref: Schema.Literals(['question', 'proposal']),
+  id: Schema.String
+})
+
+type ClosedCursor = (typeof ClosedCursor)['Type']
+
+const encodeClosedCursor = (cursor: ClosedCursor): string =>
+  Buffer.from(encodeUnknownJsonStringSync(cursor), 'utf8').toString('base64url')
+
+const decodeClosedCursor = (raw: string): ClosedCursor | undefined => {
+  try {
+    const decoded = decodeJsonStringOption(Buffer.from(raw, 'base64url').toString('utf8'))
+
+    if (Option.isNone(decoded)) return undefined
+    const parsed = Schema.decodeUnknownOption(ClosedCursor)(decoded.value)
+
+    return Option.isSome(parsed) ? parsed.value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const settledProposalStatuses = ['approved', 'rejected', 'applied', 'reverted', 'superseded', 'canceled'] as const
+
+const unsettledRunStatuses = ['pending', 'running', 'blocked'] as const
+
+const failedOrStoppedRunStatuses = ['failed', 'expired', 'canceled'] as const
+
+const compareClosedRows = (
+  a: { readonly settledAt: string; readonly ref: 'question' | 'proposal'; readonly id: string },
+  b: { readonly settledAt: string; readonly ref: 'question' | 'proposal'; readonly id: string }
+): number => {
+  const timeDiff = Date.parse(b.settledAt) - Date.parse(a.settledAt)
+
+  if (timeDiff !== 0) return timeDiff
+
+  if (a.ref !== b.ref) return a.ref < b.ref ? -1 : 1
+
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
+const compareInProgressRows = (a: DecisionInboxInProgressRow, b: DecisionInboxInProgressRow): number => {
+  const aSince = a.status.since === null ? Number.POSITIVE_INFINITY : Date.parse(a.status.since)
+  const bSince = b.status.since === null ? Number.POSITIVE_INFINITY : Date.parse(b.status.since)
+
+  if (aSince !== bSince) return aSince - bSince
+
+  return a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0
+}
+
+const deriveQuestionChosenBy = (question: typeof questions.$inferSelect): DecisionChosenBy | undefined => {
+  const answer = question.answerJson
+
+  if (answer === null) return undefined
+
+  if (answer.byAuto === true) return { auto: true }
+
+  if (answer.settledBy === 'unanswered' || answer.byDefault === true) return { unanswered: true }
+
+  if (question.answeredByRunId !== null) {
+    return {
+      pm: {
+        runId: question.answeredByRunId,
+        ...(question.pmTurnLevel === null ? undefined : { level: question.pmTurnLevel })
+      }
+    }
+  }
+
+  if (answer.answeredByUserId !== undefined) return { person: answer.answeredByUserId }
+
+  return undefined
+}
+
+const deriveQuestionChoice = (question: typeof questions.$inferSelect): DecisionChoice | undefined => {
+  const answer = question.answerJson
+
+  if (answer === null) return undefined
+
+  if (answer.drafted !== undefined) return { label: redactCredentials(answer.drafted.label) }
+
+  if (question.contract === 'decision') {
+    const option = question.decisionOptionsJson?.find(candidate => candidate.id === answer.value)
+
+    if (option !== undefined) return { optionId: option.id, label: redactCredentials(option.label) }
+
+    return { label: redactCredentials(answer.value) }
+  }
+
+  return { label: redactCredentials(answerLabel(questionFromRow(question), answer.value)) }
+}
+
+const proposalStatusChoiceLabel = (status: Proposal['status']): string => {
+  switch (status) {
+    case 'approved':
+      return 'Approved'
+    case 'rejected':
+      return 'Rejected'
+    case 'applied':
+      return 'Applied'
+    case 'reverted':
+      return 'Reverted'
+    case 'superseded':
+      return 'Superseded'
+    case 'canceled':
+      return 'Canceled'
+    case 'proposed':
+      return 'Proposed'
+    case 'in_review':
+      return 'In review'
+  }
+}
+
+const redactWriteBacks = (rows: readonly RecordedWriteBack[] | null): readonly RecordedWriteBack[] =>
+  rows === null
+    ? []
+    : rows.map(row => (row.reason === undefined ? row : { ...row, reason: redactCredentials(row.reason) }))
+
+const formatPrecedent = (
+  precedent: Precedent | null,
+  names: {
+    readonly decisions: ReadonlyMap<string, string>
+    readonly memories: ReadonlyMap<string, string>
+    readonly missions: ReadonlyMap<string, string>
+    readonly repos: ReadonlyMap<string, string>
+  }
+): DecisionInboxPrecedent | undefined => {
+  if (precedent === null) return undefined
+
+  if ('decision' in precedent) {
+    const title = names.decisions.get(precedent.decision)
+
+    return {
+      decision: precedent.decision,
+      ...(title === undefined ? undefined : { title: redactCredentials(title) })
+    }
+  }
+
+  if ('tasteMemory' in precedent) {
+    const content = names.memories.get(precedent.tasteMemory)
+
+    return {
+      tasteMemory: precedent.tasteMemory,
+      ...(content === undefined ? undefined : { content: redactCredentials(content) })
+    }
+  }
+
+  if ('mission' in precedent) {
+    const missionName = names.missions.get(precedent.mission.missionId)
+
+    return {
+      mission: {
+        missionId: precedent.mission.missionId,
+        ...(missionName === undefined ? undefined : { missionName: redactCredentials(missionName) }),
+        part: precedent.mission.part
+      }
+    }
+  }
+
+  const repoName = names.repos.get(precedent.guide.repoBindingId)
+
+  return {
+    guide: {
+      repoBindingId: precedent.guide.repoBindingId,
+      ...(repoName === undefined ? undefined : { repoName }),
+      path: redactCredentials(precedent.guide.path),
+      section: redactCredentials(precedent.guide.section)
+    }
+  }
+}
 
 const NeedsYouCursor = Schema.Struct({
   heldCount: Schema.Int,
@@ -1081,4 +1276,685 @@ export const readDecisionInboxDecision = (
       proposal: decisionView,
       messages: { items: [] }
     } satisfies DecisionInboxDecision
+  })
+
+/**
+ * Reads top-level Runs whose Delivery Owner is the viewer that have not settled, plus unclosed failed, canceled, or
+ * expired Runs that have no newer Run on the same open Task, ordered by projected `since` ascending (`null` last).
+ */
+export const readDecisionInboxInProgress = (
+  viewer: DecisionInboxViewer
+): Effect.Effect<DecisionInboxInProgress, Error, KitmanDb | ProgramRunStore> =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const store = yield* ProgramRunStore
+    const now = yield* currentDate
+
+    const runRows = yield* db
+      .select()
+      .from(runs)
+      .where(
+        and(
+          eq(runs.workspaceId, viewer.workspaceId),
+          isNull(runs.parentRunId),
+          readableRun(viewer.reader),
+          sql`${runs.triggerJson}->'metadata'->>'requestedByUserId' = ${viewer.userId}`,
+          or(
+            inArray(runs.status, [...unsettledRunStatuses]),
+            and(
+              inArray(runs.status, [...failedOrStoppedRunStatuses]),
+              isNull(runs.latestClosureJson),
+              sql`NOT EXISTS (
+                SELECT 1 FROM "runs" AS newer
+                WHERE newer."workspace_id" = ${runs.workspaceId}
+                  AND newer."parent_run_id" IS NULL
+                  AND (
+                    newer."retried_by_run_id" = ${runs.id}
+                    OR (
+                      ${runs.taskId} IS NOT NULL
+                      AND newer."task_id" = ${runs.taskId}
+                      AND (
+                        newer."created_at" > ${runs.createdAt}
+                        OR (newer."created_at" = ${runs.createdAt} AND newer."id" > ${runs.id})
+                      )
+                    )
+                  )
+              )`,
+              or(
+                isNull(runs.taskId),
+                sql`EXISTS (
+                  SELECT 1 FROM "tasks" AS open_task
+                  WHERE open_task."id" = ${runs.taskId}
+                    AND open_task."state_category" NOT IN ('completed', 'canceled')
+                )`
+              )
+            )
+          )
+        )
+      )
+
+    if (runRows.length === 0) return { items: [] }
+
+    const runIds = runRows.map(row => row.id)
+    const shownRuns = runRows.map(runFromRow)
+    const taskIds = [...new Set(runRows.flatMap(row => (row.taskId === null ? [] : [row.taskId])))]
+
+    const { shownOf, stepTitles, manifestOf, taskRows } = yield* Effect.all(
+      {
+        shownOf: runDisplays(db, store, shownRuns, now).pipe(Effect.provideService(TeamReader, viewer.reader)),
+        stepTitles: currentStepTitles(db, store, runIds, now).pipe(Effect.provideService(TeamReader, viewer.reader)),
+        manifestOf: runManifests(db, runRows),
+        taskRows:
+          taskIds.length === 0
+            ? Effect.succeed([])
+            : db
+                .select({
+                  id: tasks.id,
+                  key: tasks.taskKey,
+                  title: tasks.title,
+                  missionId: tasks.missionId
+                })
+                .from(tasks)
+                .where(
+                  and(
+                    eq(tasks.workspaceId, viewer.workspaceId),
+                    inArray(tasks.id, taskIds),
+                    readableTeam(tasks.teamId, viewer.reader)
+                  )
+                )
+      },
+      { concurrency: 'unbounded' }
+    )
+
+    const tasksById = new Map(taskRows.map(row => [row.id, row]))
+
+    const missionIds = [
+      ...new Set(
+        runRows.flatMap(row => {
+          const taskMissionId = row.taskId === null ? null : (tasksById.get(row.taskId)?.missionId ?? null)
+          const missionId = taskMissionId ?? row.contextJson?.mission?.id ?? null
+
+          return missionId === null ? [] : [missionId]
+        })
+      )
+    ]
+
+    const missionRows =
+      missionIds.length === 0
+        ? []
+        : yield* db
+            .select({ id: missions.id, name: missions.name })
+            .from(missions)
+            .where(
+              and(
+                eq(missions.workspaceId, viewer.workspaceId),
+                inArray(missions.id, missionIds),
+                readableMission(missions.id, viewer.reader)
+              )
+            )
+
+    const missionsById = new Map(missionRows.map(row => [row.id, row.name]))
+
+    const items: DecisionInboxInProgressRow[] = runRows.flatMap((row, index) => {
+      const run = shownRuns[index]
+
+      if (run === undefined) return []
+      const { projectedStatus } = shownOf(run)
+      const manifest = manifestOf(row)
+
+      const loopTitle =
+        RuntimeType.isJsonObject(manifest) && RuntimeType.isString(manifest.title) ? manifest.title : row.loopId
+
+      const task = row.taskId === null ? undefined : tasksById.get(row.taskId)
+      const missionId = task?.missionId ?? row.contextJson?.mission?.id ?? undefined
+      const mission = missionRefOf(missionId, missionsById)
+      const currentStep = stepTitles.get(row.id)
+
+      return [
+        {
+          runId: row.id,
+          loop: { id: row.loopId, title: loopTitle },
+          status: projectedStatus,
+          actions: projectedStatus.action === undefined ? [] : [projectedStatus.action],
+          ...(task === undefined ? undefined : { task: { id: task.id, key: task.key, title: task.title } }),
+          ...(mission === undefined ? undefined : { mission }),
+          ...(currentStep === undefined ? undefined : { currentStep })
+        }
+      ]
+    })
+
+    items.sort(compareInProgressRows)
+
+    return { items }
+  })
+
+/** Reads settled Questions and Proposals the viewer could have decided, newest first, with cursor pagination. */
+export const readDecisionInboxClosed = (
+  actor: ActorContext,
+  viewer: DecisionInboxViewer,
+  options: { readonly limit?: number; readonly cursor?: string; readonly filter?: DecisionInboxClosedFilter } = {}
+): Effect.Effect<DecisionInboxClosed, Error, Db | CitedProposalAccess | ForgeContentAccess> =>
+  Effect.gen(function* () {
+    const db = yield* Db
+    const limit = Math.min(Math.max(options.limit ?? defaultClosedLimit, 1), maxClosedLimit)
+    const after = options.cursor === undefined ? undefined : decodeClosedCursor(options.cursor)
+
+    if (options.cursor !== undefined && after === undefined)
+      return yield* new BadRequestError('The cursor is not one a page of Closed returned')
+
+    const filter = options.filter
+    const includeProposals = filter === undefined || filter === 'mine'
+
+    const { settledQuestions, settledProposals, hidden } = yield* Effect.all(
+      {
+        settledQuestions: db
+          .select({
+            question: questions,
+            runLoopId: runs.loopId,
+            runTaskId: runs.taskId,
+            runContextJson: runs.contextJson
+          })
+          .from(questions)
+          .innerJoin(runs, eq(runs.id, questions.runId))
+          .where(
+            and(
+              eq(questions.workspaceId, viewer.workspaceId),
+              eq(runs.workspaceId, viewer.workspaceId),
+              ne(questions.status, 'open'),
+              filter === 'no_longer_needed' ? eq(questions.status, 'no_longer_needed') : undefined,
+              readableRun(viewer.reader),
+              or(
+                sql`${questions.responderPolicyJson}->'eligibleMemberIds' @> jsonb_build_array(${viewer.userId}::text)`,
+                viewer.workspaceAdmin
+                  ? sql`(${questions.responderPolicyJson}->>'allowWorkspaceAdmins')::boolean`
+                  : sql`false`
+              )
+            )
+          ),
+        settledProposals: !includeProposals
+          ? Effect.succeed([])
+          : db
+              .select()
+              .from(proposals)
+              .where(
+                and(
+                  eq(proposals.workspaceId, viewer.workspaceId),
+                  inArray(proposals.status, [...settledProposalStatuses]),
+                  readableMissionProposal(viewer.reader),
+                  or(
+                    eq(proposals.targetType, 'mission'),
+                    isNull(proposals.teamId),
+                    readableTeam(proposals.teamId, viewer.reader)
+                  )
+                )
+              ),
+        hidden: !includeProposals ? Effect.succeed([]) : hiddenFrom(actor, viewer.workspaceId)
+      },
+      { concurrency: 'unbounded' }
+    )
+
+    const questionIds = settledQuestions.map(row => row.question.id)
+    const hiddenProposalIds = new Set(hidden.flatMap(subject => (subject.kind === 'proposal' ? [subject.id] : [])))
+    const visibleProposals = settledProposals.filter(proposal => !hiddenProposalIds.has(proposal.id))
+    const visibleProposalIds = visibleProposals.map(proposal => proposal.id)
+
+    const taskIds = [
+      ...new Set(
+        settledQuestions.flatMap(row => {
+          const taskId = row.question.taskId ?? row.runTaskId
+
+          return taskId === null ? [] : [taskId]
+        })
+      )
+    ]
+
+    const stepAttemptIds = [
+      ...new Set(
+        settledQuestions.flatMap(row => (row.question.stepAttemptId === null ? [] : [row.question.stepAttemptId]))
+      )
+    ]
+
+    const proposalRunIds = [
+      ...new Set(
+        visibleProposals.flatMap(proposal =>
+          proposal.proposedByActorId.startsWith('run:') ? [proposal.proposedByActorId.slice('run:'.length)] : []
+        )
+      )
+    ]
+
+    const visionIds = [
+      ...new Set(
+        visibleProposals.flatMap(proposal =>
+          proposal.targetType === 'mission' && proposal.targetId !== null ? [proposal.targetId] : []
+        )
+      )
+    ]
+
+    const missionProposalIds = visibleProposals.flatMap(proposal =>
+      proposal.targetType === 'mission' ? [proposal.id] : []
+    )
+
+    const {
+      decisionRows,
+      applicationRows,
+      taskRows,
+      attemptRows,
+      proposalRuns,
+      visionRows,
+      missionProposalRevisions,
+      soleTeamIds
+    } = yield* Effect.all(
+      {
+        decisionRows:
+          questionIds.length === 0
+            ? Effect.succeed([])
+            : db
+                .select()
+                .from(decisions)
+                .where(and(eq(decisions.workspaceId, viewer.workspaceId), inArray(decisions.questionId, questionIds)))
+                .orderBy(desc(decisions.createdAt), desc(decisions.id)),
+        applicationRows:
+          visibleProposalIds.length === 0
+            ? Effect.succeed([])
+            : db
+                .select({
+                  proposalId: proposalApplications.proposalId,
+                  action: proposalApplications.action,
+                  actorType: proposalApplications.actorType,
+                  actorId: proposalApplications.actorId,
+                  createdAt: proposalApplications.createdAt
+                })
+                .from(proposalApplications)
+                .where(inArray(proposalApplications.proposalId, visibleProposalIds))
+                .orderBy(desc(proposalApplications.createdAt), desc(proposalApplications.id)),
+        taskRows:
+          taskIds.length === 0
+            ? Effect.succeed([])
+            : db
+                .select({ id: tasks.id, title: tasks.title, missionId: tasks.missionId })
+                .from(tasks)
+                .where(
+                  and(
+                    eq(tasks.workspaceId, viewer.workspaceId),
+                    inArray(tasks.id, taskIds),
+                    readableTeam(tasks.teamId, viewer.reader)
+                  )
+                ),
+        attemptRows:
+          stepAttemptIds.length === 0
+            ? Effect.succeed([])
+            : db
+                .select({
+                  id: stepAttempts.id,
+                  agentId: sql<string | null>`${stepAttempts.launchJson}->>'agentId'`
+                })
+                .from(stepAttempts)
+                .where(and(eq(stepAttempts.workspaceId, viewer.workspaceId), inArray(stepAttempts.id, stepAttemptIds))),
+        proposalRuns:
+          proposalRunIds.length === 0
+            ? Effect.succeed([])
+            : db
+                .select({ id: runs.id, loopId: runs.loopId })
+                .from(runs)
+                .where(and(eq(runs.workspaceId, viewer.workspaceId), inArray(runs.id, proposalRunIds))),
+        visionRows:
+          visionIds.length === 0
+            ? Effect.succeed([])
+            : db
+                .select({ id: visions.id, name: visions.name, ownerId: visions.ownerId })
+                .from(visions)
+                .where(and(eq(visions.workspaceId, viewer.workspaceId), inArray(visions.id, visionIds))),
+        missionProposalRevisions:
+          missionProposalIds.length === 0
+            ? Effect.succeed([])
+            : db
+                .select({
+                  proposalId: proposalRevisions.proposalId,
+                  revisionNumber: proposalRevisions.revisionNumber,
+                  missionName: sql<string | null>`${proposalRevisions.payloadJson}->'mission'->>'name'`
+                })
+                .from(proposalRevisions)
+                .where(inArray(proposalRevisions.proposalId, missionProposalIds))
+                .orderBy(desc(proposalRevisions.revisionNumber)),
+        soleTeamIds: (() => {
+          const soleCandidates = visibleProposals.filter(
+            proposal =>
+              proposal.delegatedByUserId === viewer.userId &&
+              proposal.targetType === 'task' &&
+              proposal.approvalPolicyJson.mode === 'require_other_team_member' &&
+              actor.actorType === 'human' &&
+              proposal.proposedByActorType === 'delegated_agent' &&
+              proposal.proposedByActorId.startsWith('run:')
+          )
+
+          return soleCandidates.length === 0
+            ? Effect.succeed(new Map<string, string | null>())
+            : proposalTeamIds(db, soleCandidates)
+        })()
+      },
+      { concurrency: 'unbounded' }
+    )
+
+    // Pick the newest Decision row per Question id (descending order above).
+    const decisionByQuestionId = new Map<string, typeof decisions.$inferSelect>()
+
+    for (const row of decisionRows) {
+      if (row.questionId !== null && !decisionByQuestionId.has(row.questionId)) {
+        decisionByQuestionId.set(row.questionId, row)
+      }
+    }
+
+    // Batch check open overturn Questions for PM-chosen active Decisions.
+    const candidateOverturnDecisionIds = [...decisionByQuestionId.values()].flatMap(decision =>
+      decision.chosenByJson !== null && 'pm' in decision.chosenByJson && decision.status === 'active'
+        ? [decision.id]
+        : []
+    )
+
+    const openOverturnRows =
+      candidateOverturnDecisionIds.length === 0
+        ? []
+        : yield* db
+            .select({ decisionId: sql<string | null>`${questions.overturnsJson}->>'decisionId'` })
+            .from(questions)
+            .where(
+              and(
+                eq(questions.workspaceId, viewer.workspaceId),
+                eq(questions.status, 'open'),
+                isNotNull(questions.overturnsJson),
+                sql`${questions.overturnsJson}->>'decisionId' IN (${sql.join(
+                  candidateOverturnDecisionIds.map(id => sql`${id}`),
+                  sql`, `
+                )})`
+              )
+            )
+
+    const openOverturnDecisionIds = new Set(
+      openOverturnRows.flatMap(row => (row.decisionId === null ? [] : [row.decisionId]))
+    )
+
+    // Resolve precedent reference names with reader visibility checks.
+    const precedentDecisionIds = new Set<string>()
+    const precedentMemoryIds = new Set<string>()
+    const precedentMissionIds = new Set<string>()
+    const precedentRepoIds = new Set<string>()
+
+    for (const decision of decisionByQuestionId.values()) {
+      const precedent = decision.precedentJson
+
+      if (precedent === null) continue
+
+      if ('decision' in precedent) precedentDecisionIds.add(precedent.decision)
+      else if ('tasteMemory' in precedent) precedentMemoryIds.add(precedent.tasteMemory)
+      else if ('mission' in precedent) precedentMissionIds.add(precedent.mission.missionId)
+      else precedentRepoIds.add(precedent.guide.repoBindingId)
+    }
+
+    const tasksById = new Map(taskRows.map(row => [row.id, row]))
+
+    const agentsByAttempt = new Map(
+      attemptRows.flatMap(row => (row.agentId === null ? [] : [[row.id, row.agentId] as const]))
+    )
+
+    const loopsByRunId = new Map(proposalRuns.map(row => [row.id, row.loopId]))
+    const visionsById = new Map(visionRows.map(row => [row.id, { name: row.name, ownerId: row.ownerId }]))
+    const missionNamesByProposal = new Map<string, string>()
+
+    for (const row of missionProposalRevisions) {
+      if (row.missionName !== null && !missionNamesByProposal.has(row.proposalId)) {
+        missionNamesByProposal.set(row.proposalId, row.missionName)
+      }
+    }
+
+    const allMissionIds = [
+      ...new Set([
+        ...precedentMissionIds,
+        ...settledQuestions.flatMap(row => {
+          const taskId = row.question.taskId ?? row.runTaskId
+          const taskMissionId = taskId === null ? null : (tasksById.get(taskId)?.missionId ?? null)
+          const missionId = row.question.pmMissionId ?? taskMissionId ?? row.runContextJson?.mission?.id ?? null
+
+          return missionId === null ? [] : [missionId]
+        }),
+        ...visibleProposals.flatMap(proposal => (proposal.missionId === null ? [] : [proposal.missionId]))
+      ])
+    ]
+
+    const { precedentDecisions, precedentMemories, missionRows, precedentRepos } = yield* Effect.all(
+      {
+        precedentDecisions:
+          precedentDecisionIds.size === 0
+            ? Effect.succeed([])
+            : db
+                .select({ id: decisions.id, title: decisions.title })
+                .from(decisions)
+                .where(
+                  and(
+                    eq(decisions.workspaceId, viewer.workspaceId),
+                    inArray(decisions.id, [...precedentDecisionIds]),
+                    or(ne(decisions.scopeType, 'mission'), readableMission(decisions.scopeId, viewer.reader)),
+                    or(ne(decisions.scopeType, 'vision'), readableVision(decisions.scopeId, viewer.reader)),
+                    or(ne(decisions.scopeType, 'team'), readableTeam(decisions.scopeId, viewer.reader))
+                  )
+                ),
+        precedentMemories:
+          precedentMemoryIds.size === 0
+            ? Effect.succeed([])
+            : db
+                .select({ id: memories.id, content: memories.content })
+                .from(memories)
+                .where(
+                  and(
+                    eq(memories.workspaceId, viewer.workspaceId),
+                    inArray(memories.id, [...precedentMemoryIds]),
+                    or(ne(memories.scopeType, 'mission'), readableMission(memories.scopeId, viewer.reader)),
+                    or(ne(memories.scopeType, 'vision'), readableVision(memories.scopeId, viewer.reader)),
+                    or(ne(memories.scopeType, 'team'), readableTeam(memories.scopeId, viewer.reader))
+                  )
+                ),
+        missionRows:
+          allMissionIds.length === 0
+            ? Effect.succeed([])
+            : db
+                .select({ id: missions.id, name: missions.name })
+                .from(missions)
+                .where(
+                  and(
+                    eq(missions.workspaceId, viewer.workspaceId),
+                    inArray(missions.id, allMissionIds),
+                    readableMission(missions.id, viewer.reader)
+                  )
+                ),
+        precedentRepos:
+          precedentRepoIds.size === 0
+            ? Effect.succeed([])
+            : db
+                .select({ id: repoBindings.id, owner: repoBindings.owner, name: repoBindings.name })
+                .from(repoBindings)
+                .where(
+                  and(
+                    eq(repoBindings.workspaceId, viewer.workspaceId),
+                    inArray(repoBindings.id, [...precedentRepoIds]),
+                    or(isNull(repoBindings.teamId), readableTeam(repoBindings.teamId, viewer.reader))
+                  )
+                )
+      },
+      { concurrency: 'unbounded' }
+    )
+
+    const missionsById = new Map(missionRows.map(row => [row.id, row.name]))
+
+    const precedentNames = {
+      decisions: new Map(precedentDecisions.map(row => [row.id, row.title])),
+      memories: new Map(precedentMemories.map(row => [row.id, row.content])),
+      missions: missionsById,
+      repos: new Map(precedentRepos.map(row => [row.id, `${row.owner}/${row.name}`]))
+    }
+
+    const questionItems: DecisionInboxClosed['items'][number][] = settledQuestions.flatMap(row => {
+      const { question } = row
+      const decision = decisionByQuestionId.get(question.id)
+      const chosenBy = decision?.chosenByJson ?? deriveQuestionChosenBy(question)
+
+      if (filter === 'pm' && (chosenBy === undefined || !('pm' in chosenBy))) return []
+
+      if (
+        filter === 'mine' &&
+        !(
+          (chosenBy !== undefined && 'person' in chosenBy && chosenBy.person === viewer.userId) ||
+          question.answerJson?.answeredByUserId === viewer.userId
+        )
+      )
+        return []
+
+      const choice = decision?.choiceJson
+        ? {
+            ...(decision.choiceJson.optionId === undefined ? undefined : { optionId: decision.choiceJson.optionId }),
+            label: redactCredentials(decision.choiceJson.label)
+          }
+        : deriveQuestionChoice(question)
+
+      const precedent = formatPrecedent(decision?.precedentJson ?? null, precedentNames)
+      const taskId = question.taskId ?? row.runTaskId
+      const task = taskId === null ? undefined : tasksById.get(taskId)
+      const missionId = question.pmMissionId ?? task?.missionId ?? row.runContextJson?.mission?.id ?? undefined
+      const mission = missionRefOf(missionId, missionsById)
+      const kind = decision?.kind ?? questionKindOf(question)
+      const agent = question.stepAttemptId === null ? undefined : agentsByAttempt.get(question.stepAttemptId)
+      const prompt = redactCredentials(question.prompt)
+      const ask = firstSentence(prompt)
+      const settledAt = (question.resolvedAt ?? question.updatedAt).toISOString()
+
+      const overturnable =
+        decision !== undefined &&
+        decision.chosenByJson !== null &&
+        'pm' in decision.chosenByJson &&
+        decision.status === 'active' &&
+        !openOverturnDecisionIds.has(decision.id)
+
+      return [
+        {
+          ref: 'question',
+          id: question.id,
+          ...(decision === undefined ? undefined : { decisionId: decision.id }),
+          title: redactCredentials(task?.title ?? ask),
+          ask,
+          ...(mission === undefined ? undefined : { mission }),
+          ...(kind === undefined ? undefined : { kind }),
+          status: question.status,
+          settledAt,
+          askedAt: question.createdAt.toISOString(),
+          askedBy: {
+            runId: question.runId,
+            loop: row.runLoopId,
+            ...(agent === undefined ? undefined : { agent })
+          },
+          ...(chosenBy === undefined ? undefined : { chosenBy }),
+          ...(choice === undefined ? undefined : { choice }),
+          ...(precedent === undefined ? undefined : { precedent }),
+          writeBacks: redactWriteBacks(decision?.writeBacksJson ?? null),
+          ...(question.closedBecause === null ? undefined : { closedBecause: question.closedBecause }),
+          overturnable
+        }
+      ]
+    })
+
+    const latestApplicationByProposal = new Map<string, (typeof applicationRows)[number]>()
+
+    for (const row of applicationRows) {
+      if (!latestApplicationByProposal.has(row.proposalId)) {
+        latestApplicationByProposal.set(row.proposalId, row)
+      }
+    }
+
+    const aloneByTeam = new Map<string, boolean>()
+
+    for (const teamId of soleTeamIds.values()) {
+      const key = teamId ?? '__workspace__'
+
+      if (!aloneByTeam.has(key)) {
+        aloneByTeam.set(key, yield* aloneInTeam(db, viewer.workspaceId, teamId, viewer.userId))
+      }
+    }
+
+    const proposalItems: DecisionInboxClosed['items'][number][] = visibleProposals.flatMap(proposal => {
+      const visionOwnerId =
+        proposal.targetType === 'mission' && proposal.targetId !== null
+          ? (visionsById.get(proposal.targetId)?.ownerId ?? null)
+          : null
+
+      const teamId = soleTeamIds.get(proposal.id) ?? null
+      const key = teamId ?? '__workspace__'
+
+      const couldDecide = proposalActionAuthority({
+        actor,
+        ...(viewer.workspaceAdmin ? { workspaceRole: 'admin' } : { workspaceRole: 'member' }),
+        action: 'approve',
+        status: 'proposed',
+        policyMode: proposal.approvalPolicyJson.mode,
+        proposedByActorType: proposal.proposedByActorType,
+        proposedByActorId: proposal.proposedByActorId,
+        delegatedByUserId: proposal.delegatedByUserId,
+        targetType: proposal.targetType,
+        nobodyElseCanApprove: aloneByTeam.get(key) === true,
+        visionOwnerId
+      }).available
+
+      if (!couldDecide) return []
+
+      const application = latestApplicationByProposal.get(proposal.id)
+
+      const chosenBy: DecisionChosenBy | undefined =
+        application !== undefined && (application.actorType === 'human' || application.actorType === 'delegated_agent')
+          ? { person: application.actorId }
+          : undefined
+
+      if (filter === 'mine' && !(chosenBy !== undefined && 'person' in chosenBy && chosenBy.person === viewer.userId))
+        return []
+
+      const mission = missionRefOf(proposal.missionId ?? undefined, missionsById)
+
+      const visionName =
+        proposal.targetType === 'mission' && proposal.targetId !== null
+          ? visionsById.get(proposal.targetId)?.name
+          : undefined
+
+      const settledAt = (application?.createdAt ?? proposal.updatedAt).toISOString()
+
+      return [
+        {
+          ref: 'proposal',
+          id: proposal.id,
+          title: redactCredentials(proposal.title),
+          ask: redactCredentials(proposalAskText(proposal, visionName, missionNamesByProposal.get(proposal.id))),
+          ...(mission === undefined ? undefined : { mission }),
+          status: proposal.status,
+          settledAt,
+          askedAt: proposal.createdAt.toISOString(),
+          askedBy: proposalAskedBy(proposal, loopsByRunId),
+          ...(chosenBy === undefined ? undefined : { chosenBy }),
+          choice: { label: proposalStatusChoiceLabel(proposal.status) },
+          writeBacks: [],
+          overturnable: false
+        }
+      ]
+    })
+
+    const ranked = [...questionItems, ...proposalItems].sort(compareClosedRows)
+    const remaining = after === undefined ? ranked : ranked.filter(item => compareClosedRows(item, after) > 0)
+    const items = remaining.slice(0, limit)
+    const last = remaining.length > limit ? items.at(-1) : undefined
+
+    return {
+      items,
+      ...(last === undefined
+        ? undefined
+        : {
+            nextCursor: encodeClosedCursor({
+              settledAt: last.settledAt,
+              ref: last.ref,
+              id: last.id
+            })
+          })
+    }
   })

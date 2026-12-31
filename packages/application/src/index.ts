@@ -139,6 +139,7 @@ export {
   programLoops,
   resolveProgramAgent,
   resolveProgramLoop,
+  runManifests,
   unboundSchedules,
   type LoopScope
 } from './loop-catalog'
