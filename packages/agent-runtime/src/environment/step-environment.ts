@@ -141,6 +141,7 @@ const RunNote = Schema.Struct({
   runId: Schema.String,
   repoBindingId: Schema.optionalKey(Schema.String),
   hasLogin: Schema.Boolean,
+  harnessId: Schema.optionalKey(Schema.String),
   harness: Schema.String,
   kitman: Schema.String,
   env: Schema.Record(Schema.String, Schema.String),
@@ -236,7 +237,13 @@ done
 for pid in $(targets); do kill -KILL "$pid" 2>/dev/null || :; done`
 
 /** Removes the previous Step's checkout, config, and session files while keeping installed packages and shared harnesses. */
-const cleanStepFiles = `rm -rf "$1/checkout-1" "$1/checkout-1.change" "$1/checkout-1.checkpoint-"* "$1/git" "$1/newer" "$1/checkout-state" "$1/step" "$1/step-next" "$1/parts" "$1/parked" "$2/.claude/projects"`
+const cleanStepFiles = `rm -rf "$1/checkout-1" "$1/checkout-1.change" "$1/checkout-1.checkpoint-"* "$1/git" "$1/newer" "$1/checkout-state" "$1/step" "$1/step-next" "$1/parts" "$1/parked"
+if [ -n "\${2-}" ]; then
+  case "\${3-}" in
+    ""|/*|*/|.|..|./*|../*|*/.|*/..|*/./*|*/../*|*//*) ;;
+    *) rm -rf "$2/$3" ;;
+  esac
+fi`
 
 const lossPrefix = 'environment_lost: '
 
@@ -609,7 +616,8 @@ export const openStepEnvironment = (
         note === undefined ||
         note.runId !== step.runId ||
         note.repoBindingId !== step.repoBindingId ||
-        note.hasLogin !== (subscription !== undefined)
+        note.hasLogin !== (subscription !== undefined) ||
+        note.harnessId !== harnessId
       ) {
         yield* environments.discard(id)
 
@@ -830,12 +838,13 @@ export const openStepEnvironment = (
         command: ['sh', '-c', endStepProcesses, 'sh', herdrCore, readCommandScript],
         user: '0'
       })
-      yield* own(environment, cleanStepFiles, environmentRoot, guestHome)
+      yield* own(environment, cleanStepFiles, environmentRoot, guestHome, sessionsRoot)
 
       const note = {
         runId: step.runId,
         ...(step.repoBindingId === undefined ? undefined : { repoBindingId: step.repoBindingId }),
         hasLogin: subscription !== undefined,
+        harnessId,
         harness,
         kitman,
         env,
