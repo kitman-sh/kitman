@@ -2812,6 +2812,14 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'The work each Runner you can see is doing now, and how many slots it has.'
   },
   {
+    name: 'listRunnerModels',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['runners', 'models'],
+    tags: ['runners'],
+    summary:
+      'For each Harness, the union of models offered by online Runners eligible for the Workspace or `options.teamId`, with which Runners offer each model and where the list is unknown.'
+  },
+  {
     name: 'listForegroundRunners',
     parameters: ['teamId'],
     namespacePath: ['runners', 'listForeground'],

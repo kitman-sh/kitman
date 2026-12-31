@@ -110,6 +110,8 @@ import type {
   RunnerHeartbeatInput,
   RunnerList,
   RunnerActivityList,
+  RunnerModelsList,
+  RunnerModelsQuery,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -4331,6 +4333,17 @@ export class KitmanEffectClient {
 
   listRunnerActivity(workspaceId: string): Effect.Effect<RunnerActivityList, KitmanClientError> {
     return this.request('listRunnerActivity', `/workspaces/${segment(workspaceId)}/runners/activity`, {
+      headers: this.headers()
+    })
+  }
+
+  listRunnerModels(
+    workspaceId: string,
+    options: RunnerModelsQuery = {}
+  ): Effect.Effect<RunnerModelsList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listRunnerModels', `/workspaces/${segment(workspaceId)}/runners/models${query}`, {
       headers: this.headers()
     })
   }

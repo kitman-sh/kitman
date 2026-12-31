@@ -104,6 +104,8 @@ export * from './herdr-capabilities'
 
 export * from './harness-detection'
 
+export * from './harness-models'
+
 export * from './embedder-detection'
 
 export * from './herdr-executor'

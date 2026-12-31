@@ -18,6 +18,8 @@ import {
   RunnerHeartbeatInput,
   RunnerList,
   RunnerActivityList,
+  RunnerModelsList,
+  RunnerModelsQuery,
   WorkUnitClaimInput,
   WorkUnitCompletion,
   WorkUnitHeartbeatInput,
@@ -111,6 +113,29 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
         {
           params: standard(Schema.Struct({ workspaceId: Schema.String })),
           response: { 200: standardResponse(RunnerActivityList) }
+        }
+      )
+      .get(
+        '/models',
+        ({ params, query, ...context }) => {
+          const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+          const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+          return run(
+            Effect.gen(function* () {
+              const service = yield* RunnerService
+
+              if (service.listModels === undefined)
+                return yield* new InternalError({ message: 'Runner model listing is unavailable' })
+
+              return yield* service.listModels(actor, params.workspaceId, query)
+            })
+          )
+        },
+        {
+          params: standard(Schema.Struct({ workspaceId: Schema.String })),
+          query: standard(RunnerModelsQuery),
+          response: { 200: standardResponse(RunnerModelsList) }
         }
       )
       .post(

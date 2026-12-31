@@ -179,6 +179,8 @@ import type {
   RunnerHeartbeatInput,
   RunnerList,
   RunnerActivityList,
+  RunnerModelsList,
+  RunnerModelsQuery,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -1858,6 +1860,10 @@ export class KitmanClient {
 
   listRunnerActivity(workspaceId: string): Promise<RunnerActivityList> {
     return this.run(this.effectClient.listRunnerActivity(workspaceId))
+  }
+
+  listRunnerModels(workspaceId: string, options: RunnerModelsQuery = {}): Promise<RunnerModelsList> {
+    return this.run(this.effectClient.listRunnerModels(workspaceId, options))
   }
 
   listForegroundRunners(teamId: string): Promise<RunnerList> {
