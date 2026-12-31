@@ -151,6 +151,10 @@ export { recordDeployNeedsSshAgent } from './deploy-ssh-agents'
 
 export * from './owner'
 
+export * from './embedder-index'
+
+export * from './embedding-store'
+
 export * from './kit.store'
 
 export * from './deploy-binding.store'

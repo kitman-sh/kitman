@@ -19,6 +19,14 @@ export const EmbedderState = Schema.Literals(['backfilling', 'active', 'retired'
 
 export type EmbedderState = (typeof EmbedderState)['Type']
 
+export const EmbeddingSourceStatus = Schema.Literals(['pending', 'active', 'stale', 'failed'])
+
+export type EmbeddingSourceStatus = (typeof EmbeddingSourceStatus)['Type']
+
+export const EmbeddingUsagePurpose = Schema.Literals(['index', 'query'])
+
+export type EmbeddingUsagePurpose = (typeof EmbeddingUsagePurpose)['Type']
+
 export const WorkspaceEmbedderRunnerStatus = Schema.Literals(['online', 'no_runner_online'])
 
 export type WorkspaceEmbedderRunnerStatus = (typeof WorkspaceEmbedderRunnerStatus)['Type']
