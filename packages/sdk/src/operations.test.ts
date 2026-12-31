@@ -84,6 +84,10 @@ describe('public SDK operation descriptors', () => {
     const reportAgents = publicOperationDescriptors.find(item => item.name === 'reportAgents')
 
     expect(reportAgents?.readOnly).toBe(true)
+    expect(publicOperationDescriptors.find(item => item.name === 'listProgramAgents')).toMatchObject({
+      readOnly: true,
+      idempotent: true
+    })
     expect(reportAgents?.inputSchema).toMatchObject({
       properties: {
         options: {

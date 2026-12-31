@@ -63,6 +63,7 @@ describe('kitman loop', () => {
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
+
         const api = fakeApi({ 'GET /v1/workspaces/workspace-1/program-loops': json({ items: [resolved] }) })
 
         yield* kitman(['loop', 'list'], api.fetch)
@@ -354,6 +355,7 @@ describe('kitman loop', () => {
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
+
         const api = fakeApi({ ...teamsRoute, 'GET /v1/workspaces/workspace-1/program-agents': json({ items: [] }) })
 
         yield* kitman(['agent', 'list'], api.fetch)
@@ -376,15 +378,16 @@ describe('kitman loop', () => {
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
+
         const api = fakeApi({ ...teamsRoute, 'GET /v1/workspaces/workspace-1/program-agents': json({ items: [] }) })
 
         const refused = (args: readonly string[]) => Effect.map(Effect.flip(kitman(args, api.fetch)), e => e.message)
 
         expect(yield* refused(['agent', 'list', '--limit', '5'])).toBe(
-          'kitman agent list does not take --limit; it takes --team <team> and --json'
+          'kitman agent list does not take --limit; it takes --team <team>, --loop <loop> and --json'
         )
         expect(yield* refused(['agent', 'list', 'reviewer'])).toBe(
-          'kitman agent list takes no arguments; it takes --team <team> and --json'
+          'kitman agent list takes no arguments; it takes --team <team>, --loop <loop> and --json'
         )
         expect(api.requests.some(request => request.url.includes('program-agents'))).toBe(false)
       })
@@ -401,6 +404,107 @@ describe('kitman loop', () => {
 
         expect(api.requests[0]?.url).toBe(`${apiUrl}/v1/workspaces/workspace-1/program-agents?teamId=nope`)
         expect(refused.message).toBe('No Team nope in the Workspace')
+      })
+    )
+  )
+
+  it.live('renders applied rules, profiles, and loop/role-scoped rules as "also in <loop>/<role>"', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const agent = {
+          id: 'implementer',
+          layer: 'workspace',
+          kit: '@acme/agents',
+          harness: 'claude',
+          model: 'opus',
+          effort: 'high',
+          rules: [{ ruleId: 'rule-1', revision: 2, owner: { workspaceId: 'workspace-1' }, fields: ['candidates'] }],
+          profiles: [{ name: 'opus', profileId: 'prof-1', revision: 3, owner: { workspaceId: 'workspace-1' } }],
+          scopedRules: [
+            {
+              ruleId: 'rule-2',
+              revision: 1,
+              owner: { workspaceId: 'workspace-1' },
+              loop: 'build',
+              role: 'coder',
+              fields: ['effort']
+            },
+            {
+              ruleId: 'rule-3',
+              revision: 4,
+              owner: { workspaceId: 'workspace-1' },
+              loop: 'release',
+              fields: ['candidates']
+            }
+          ]
+        }
+
+        const api = fakeApi({
+          ...teamsRoute,
+          'GET /v1/workspaces/workspace-1/program-agents': json({ items: [agent] })
+        })
+
+        yield* kitman(['agent', 'list'], api.fetch)
+        const lines = yield* loggedLines
+
+        expect(lines.some(line => line.includes('rules rule-1@r2') && line.includes('profiles opus@r3'))).toBe(true)
+        expect(lines).toContain('  also in build/coder (rule rule-2 rev 1, set effort)')
+        expect(lines).toContain('  also in release/* (rule rule-3 rev 4, set candidates)')
+      })
+    )
+  )
+
+  it.live('passes --loop to the API and renders each role of the Loop', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const agent = {
+          id: 'code-reviewer',
+          role: 'reviewer',
+          loop: 'build',
+          layer: 'workspace',
+          kit: '@acme/agents',
+          harness: 'codex',
+          model: 'gpt-6.3-astra',
+          effort: 'high',
+          rules: [{ ruleId: 'rule-9', revision: 1, owner: { workspaceId: 'workspace-1' }, fields: ['candidates'] }]
+        }
+
+        const api = fakeApi({
+          ...teamsRoute,
+          'GET /v1/workspaces/workspace-1/program-agents': json({ items: [agent] })
+        })
+
+        yield* kitman(['agent', 'list', '--team', 'kit', '--loop', 'build'], api.fetch)
+        const lines = yield* loggedLines
+
+        expect(api.requests[0]?.url).toBe(`${apiUrl}/v1/workspaces/workspace-1/program-agents?teamId=kit&loop=build`)
+        expect(lines[0]).toBe("Agents in Loop build as Team KIT's Runs resolve them, with matching Agent Rules:")
+        expect(lines.some(line => line.startsWith('reviewer  code-reviewer  workspace'))).toBe(true)
+      })
+    )
+  )
+
+  it.live('reports a missing Loop clearly on 404', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          ...teamsRoute,
+          'GET /v1/workspaces/workspace-1/program-agents': () =>
+            new Response(JSON.stringify({ message: 'Loop "missing" not found' }), {
+              status: 404,
+              headers: { 'content-type': 'application/json' }
+            })
+        })
+
+        const refused = yield* Effect.flip(kitman(['agent', 'list', '--loop', 'missing'], api.fetch))
+
+        expect(refused.message).toBe('No Loop missing in the Workspace')
       })
     )
   )
@@ -536,6 +640,7 @@ describe('kitman loop input', () => {
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
+
         const api = fakeApi({})
 
         const offAlone = yield* Effect.flip(kitman(['loop', 'input', 'release', '--off'], api.fetch))

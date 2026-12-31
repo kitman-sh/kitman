@@ -3,7 +3,13 @@ import { ChoiceRecord, type ChoiceSource } from './choice-record'
 import type { StepRoutingSource } from './model-routing'
 import { skippedReasonWords } from './step-fallback'
 
-export const ChoiceExplanationSectionKinds = ['launched', 'candidates', 'skipped', 'no_record'] as const
+export const ChoiceExplanationSectionKinds = [
+  'launched',
+  'candidates',
+  'rules_and_profiles',
+  'skipped',
+  'no_record'
+] as const
 
 export const ChoiceExplanationSectionKind = Schema.Literals(ChoiceExplanationSectionKinds)
 
@@ -84,6 +90,10 @@ export const choiceSourceWords = (source: ChoiceSource): string => {
       return `Model routing (${routingSourceWords[source.source]}): role ${source.role}, domain ${source.domain}, posture ${source.posture}`
     case 'run_override':
       return 'Run override'
+    case 'agent_rule':
+      return `Agent Rule ${source.ruleId} (rev ${source.revision})`
+    case 'profile':
+      return `Model Profile ${source.profileId} (rev ${source.revision})`
     case 'unknown':
       return 'Unknown source'
   }
@@ -145,6 +155,25 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
       detail: choiceSourceWords(candidate.source)
     }))
   })
+
+  const appliedRules = record.rules ?? []
+  const appliedProfiles = record.profiles ?? []
+
+  if (appliedRules.length > 0 || appliedProfiles.length > 0)
+    sections.push({
+      kind: 'rules_and_profiles',
+      title: 'Rules and Profiles',
+      items: [
+        ...appliedRules.map(rule => ({
+          label: `Rule ${rule.ruleId} (rev ${rule.revision})`,
+          detail: `${rule.owner.teamId === undefined ? 'Workspace' : `Team ${rule.owner.teamId}`} · set ${rule.fields.join(', ')}${rule.candidatesDropped === true ? ' (candidates dropped: provider terms not accepted)' : ''}`
+        })),
+        ...appliedProfiles.map(profile => ({
+          label: `Profile ${profile.name} (${profile.profileId}, rev ${profile.revision})`,
+          detail: profile.owner.teamId === undefined ? 'Workspace' : `Team ${profile.owner.teamId}`
+        }))
+      ]
+    })
 
   if (record.claim !== undefined && record.claim.skipped.length > 0)
     sections.push({

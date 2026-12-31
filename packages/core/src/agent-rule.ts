@@ -1,8 +1,14 @@
 import * as Schema from 'effect/Schema'
 import * as RuntimeType from './runtime-type'
 import { Id, Timestamp } from './common'
-import { AgentEfforts, matchesAgentFamily } from './loop-layers'
-import { ModelProfileHarness, ModelProfileName, ModelProfileOwner } from './model-profile'
+import { AgentEfforts, matchesAgentFamily, type AgentChoice, type AgentEffort } from './loop-layers'
+import {
+  antigravityRejectsEffort,
+  ModelProfileHarness,
+  ModelProfileName,
+  ModelProfileOwner,
+  type ModelProfile
+} from './model-profile'
 
 /** The Owner of an Agent Rule: the Workspace, or one of its Teams. */
 export const AgentRuleOwner = ModelProfileOwner
@@ -200,6 +206,193 @@ export const agentRuleProfileNames = (set: AgentRuleSetInput | AgentRuleSet): st
 
   return [...names]
 }
+
+/** Fields an unconditional Agent Rule can set on an Agent. */
+export type AgentRuleSetField = 'candidates' | 'effort'
+
+/** Summary of an applied Agent Rule recorded on a Choice Record or `agent list`. */
+export interface AppliedAgentRuleRef {
+  readonly ruleId: string
+  readonly revision: number
+  readonly owner: AgentRuleOwner
+  readonly fields: readonly AgentRuleSetField[]
+}
+
+/** Summary of an expanded Model Profile recorded on a Choice Record or `agent list`. */
+export interface ExpandedModelProfileRef {
+  readonly name: string
+  readonly profileId: string
+  readonly revision: number
+  readonly owner: ModelProfileOwner
+}
+
+/** Concrete candidate produced by an Agent Rule's `candidates`, keeping its rule or Profile source. */
+export interface ResolvedRuleCandidate {
+  readonly choice: AgentChoice & { readonly harness: string }
+  readonly source:
+    | { readonly kind: 'agent_rule'; readonly ruleId: string; readonly revision: number }
+    | { readonly kind: 'profile'; readonly profileId: string; readonly revision: number }
+}
+
+export interface AgentRuleResolution {
+  /** Matching rules in application order (Workspace position order, then Team position order). */
+  readonly rules: readonly AppliedAgentRuleRef[]
+  /** Winning `candidates` rule, if any matching rule set `candidates`. */
+  readonly candidatesRule?: AppliedAgentRuleRef
+  /** Expanded candidates from the winning `candidates` rule with effective effort filling entries without effort. */
+  readonly candidates?: readonly ResolvedRuleCandidate[]
+  /** Winning `effort` set by matching rules, if any matching rule set `effort`. */
+  readonly effort?: AgentEffort
+  /** Winning `effort` rule, if any matching rule set `effort`. */
+  readonly effortRule?: AppliedAgentRuleRef
+  /** Model Profiles expanded into `candidates`, unique in first-use order. */
+  readonly profiles: readonly ExpandedModelProfileRef[]
+  /** Profile names referenced by the winning `candidates` rule that were not found. */
+  readonly missingProfiles: readonly string[]
+}
+
+/**
+ * Applies unconditional Agent Rules in declared order: Workspace rules in position order,
+ * then Team rules in position order. Every matching rule applies and a later field wins.
+ * `effort` fills candidates that do not name an effort; it never overrides a candidate's own effort.
+ */
+export const resolveAgentRules = (input: {
+  readonly target: {
+    readonly agent: { readonly id: string; readonly extendsChain: readonly string[] }
+    readonly role?: string | undefined
+    readonly loop?: string | undefined
+  }
+  readonly workspaceRules: readonly AgentRule[]
+  readonly teamRules: readonly AgentRule[]
+  readonly profiles: readonly ModelProfile[]
+  readonly baseEffort?: AgentEffort | undefined
+}): AgentRuleResolution => {
+  const appliedRules: AppliedAgentRuleRef[] = []
+  let winningCandidates: readonly AgentRuleCandidate[] | undefined
+  let candidatesRule: AppliedAgentRuleRef | undefined
+  let winningEffort: AgentEffort | undefined
+  let effortRule: AppliedAgentRuleRef | undefined
+
+  for (const rule of [...input.workspaceRules, ...input.teamRules]) {
+    if (!agentRuleMatches(rule.match, input.target)) continue
+
+    const fields: AgentRuleSetField[] = []
+
+    if (rule.set.candidates !== undefined) fields.push('candidates')
+
+    if (rule.set.effort !== undefined) fields.push('effort')
+
+    const ref: AppliedAgentRuleRef = {
+      ruleId: rule.id,
+      revision: rule.revision,
+      owner: rule.owner,
+      fields
+    }
+
+    appliedRules.push(ref)
+
+    if (rule.set.candidates !== undefined) {
+      winningCandidates = rule.set.candidates
+      candidatesRule = ref
+    }
+
+    if (rule.set.effort !== undefined) {
+      winningEffort = rule.set.effort
+      effortRule = ref
+    }
+  }
+
+  const effectiveEffort = winningEffort ?? input.baseEffort
+
+  if (winningCandidates === undefined || candidatesRule === undefined)
+    return {
+      rules: appliedRules,
+      ...(winningEffort === undefined ? undefined : { effort: winningEffort }),
+      ...(effortRule === undefined ? undefined : { effortRule }),
+      profiles: [],
+      missingProfiles: []
+    }
+
+  const profileByName = new Map(input.profiles.map(profile => [profile.name, profile]))
+  const candidates: ResolvedRuleCandidate[] = []
+  const usedProfiles: ExpandedModelProfileRef[] = []
+  const seenProfileIds = new Set<string>()
+  const missingProfiles: string[] = []
+
+  for (const entry of winningCandidates) {
+    if (RuntimeType.isString(entry)) {
+      const profile = profileByName.get(entry)
+
+      if (profile === undefined) {
+        if (!missingProfiles.includes(entry)) missingProfiles.push(entry)
+        continue
+      }
+
+      if (!seenProfileIds.has(profile.id)) {
+        seenProfileIds.add(profile.id)
+        usedProfiles.push({
+          name: profile.name,
+          profileId: profile.id,
+          revision: profile.revision,
+          owner: profile.owner
+        })
+      }
+
+      const effort =
+        profile.effort ?? (antigravityRejectsEffort(profile.harness, profile.model) ? undefined : effectiveEffort)
+
+      candidates.push({
+        choice: {
+          harness: profile.harness,
+          model: profile.model,
+          ...(effort === undefined ? undefined : { effort })
+        },
+        source: {
+          kind: 'profile',
+          profileId: profile.id,
+          revision: profile.revision
+        }
+      })
+    } else {
+      const effort =
+        entry.effort ?? (antigravityRejectsEffort(entry.harness, entry.model) ? undefined : effectiveEffort)
+
+      candidates.push({
+        choice: {
+          harness: entry.harness,
+          ...(entry.model === undefined ? undefined : { model: entry.model }),
+          ...(effort === undefined ? undefined : { effort })
+        },
+        source: {
+          kind: 'agent_rule',
+          ruleId: candidatesRule.ruleId,
+          revision: candidatesRule.revision
+        }
+      })
+    }
+  }
+
+  return {
+    rules: appliedRules,
+    candidatesRule,
+    candidates,
+    ...(winningEffort === undefined ? undefined : { effort: winningEffort }),
+    ...(effortRule === undefined ? undefined : { effortRule }),
+    profiles: usedProfiles,
+    missingProfiles
+  }
+}
+
+/** Returns rules scoped to a `loop` or `role` whose `agent` key matches the given Agent family. */
+export const scopedAgentRulesForAgent = (
+  rules: readonly AgentRule[],
+  agent: { readonly id: string; readonly extendsChain: readonly string[] }
+): AgentRule[] =>
+  rules.filter(
+    rule =>
+      (rule.match.loop !== undefined || rule.match.role !== undefined) &&
+      agentRuleMatches(rule.match.agent === undefined ? {} : { agent: rule.match.agent }, { agent })
+  )
 
 export const AgentRuleQuery = Schema.Struct({
   teamId: Schema.optionalKey(Id)

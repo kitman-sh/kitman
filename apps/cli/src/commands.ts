@@ -97,6 +97,7 @@ import type {
   AgentReport,
   AgentReportDimension,
   ProgramAgent,
+  ProgramAgentScopedRule,
   ProgramLoop,
   LoopDetail,
   MyTeams,
@@ -8088,7 +8089,7 @@ function docsCommand(args: readonly string[]): CliEffect {
   })
 }
 
-const agentListOptions = new Set(['--team', '--json', '--api-url', '--workspace'])
+const agentListOptions = new Set(['--team', '--loop', '--json', '--api-url', '--workspace'])
 
 const agentRulesOptions = new Set(['--team', '--json', '--api-url', '--workspace'])
 
@@ -8266,6 +8267,7 @@ function agentCommand(args: readonly string[]): CliEffect {
 
     const agentLine = (agent: ProgramAgent) =>
       [
+        ...(agent.role === undefined ? [] : [agent.role]),
         agent.id,
         agent.layer,
         `kit ${agent.kit}`,
@@ -8276,13 +8278,26 @@ function agentCommand(args: readonly string[]): CliEffect {
         fallbacksField(agent),
         listField(agent, 'tools'),
         listField(agent, 'skills'),
-        agent.webSearch === undefined ? '' : `web search ${agent.webSearch}`
+        agent.webSearch === undefined ? '' : `web search ${agent.webSearch}`,
+        agent.rules === undefined || agent.rules.length === 0
+          ? ''
+          : `rules ${agent.rules.map(rule => `${rule.ruleId}@r${rule.revision}`).join(', ')}`,
+        agent.profiles === undefined || agent.profiles.length === 0
+          ? ''
+          : `profiles ${agent.profiles.map(profile => `${profile.name}@r${profile.revision}`).join(', ')}`
       ]
         .filter(field => field !== '')
         .join('  ')
 
+    const scopedRuleLines = (agent: ProgramAgent): readonly string[] =>
+      (agent.scopedRules ?? []).map((rule: ProgramAgentScopedRule) => {
+        const scope = `${rule.loop ?? '*'}/${rule.role ?? '*'}`
+
+        return `  also in ${scope} (rule ${rule.ruleId} rev ${rule.revision}, set ${rule.fields.join(', ')})`
+      })
+
     if (command.action === 'list') {
-      const takes = 'it takes --team <team> and --json'
+      const takes = 'it takes --team <team>, --loop <loop> and --json'
       const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentListOptions.has(arg))
 
       if (refusedOption !== undefined)
@@ -8293,13 +8308,27 @@ function agentCommand(args: readonly string[]): CliEffect {
 
       const workspaceId = yield* activeWorkspaceId(command.flags)
       const teamRef = command.flags.team ?? (yield* optionalActiveTeamId(command.flags))
+      const loopRef = command.flags.loop
 
       const listed = yield* client
-        .listProgramAgents(workspaceId, teamRef === undefined ? {} : { teamId: teamRef })
+        .listProgramAgents(workspaceId, {
+          ...(teamRef === undefined ? undefined : { teamId: teamRef }),
+          ...(loopRef === undefined ? undefined : { loop: loopRef })
+        })
         .pipe(
           Effect.catchIf(
-            error => teamRef !== undefined && error.status === 404,
-            () => Effect.fail(new CliError({ message: `No Team ${teamRef} in the Workspace` }))
+            error => (teamRef !== undefined || loopRef !== undefined) && error.status === 404,
+            error =>
+              Effect.fail(
+                new CliError({
+                  message:
+                    loopRef !== undefined && /loop/i.test(error.message)
+                      ? `No Loop ${loopRef} in the Workspace`
+                      : teamRef !== undefined
+                        ? `No Team ${teamRef} in the Workspace`
+                        : error.message
+                })
+              )
           )
         )
 
@@ -8308,11 +8337,17 @@ function agentCommand(args: readonly string[]): CliEffect {
       const team = teamRef === undefined ? undefined : yield* teamNamed(client, workspaceId, teamRef)
 
       const heading =
-        team === undefined
-          ? "Agents as the Workspace resolves them, the workspace layer only; --team <team> adds a Team's layer:"
-          : `Agents as ${command.flags.team === undefined ? 'the active ' : ''}Team ${team.key}'s Runs resolve them, each field with the layer it came from:`
+        loopRef !== undefined
+          ? team === undefined
+            ? `Agents in Loop ${loopRef} as the Workspace resolves them, with matching Agent Rules:`
+            : `Agents in Loop ${loopRef} as ${command.flags.team === undefined ? 'the active ' : ''}Team ${team.key}'s Runs resolve them, with matching Agent Rules:`
+          : team === undefined
+            ? "Agents as the Workspace resolves them, the workspace layer only; --team <team> adds a Team's layer:"
+            : `Agents as ${command.flags.team === undefined ? 'the active ' : ''}Team ${team.key}'s Runs resolve them, each field with the layer it came from:`
 
-      return yield* Effect.forEach([heading, ...listed.items.map(agentLine)], line => Console.log(line), {
+      const lines = listed.items.flatMap(agent => [agentLine(agent), ...scopedRuleLines(agent)])
+
+      return yield* Effect.forEach([heading, ...lines], line => Console.log(line), {
         discard: true
       })
     }

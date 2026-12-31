@@ -56,6 +56,7 @@ import {
   type MarketplaceListOptions,
   type InboxListOptions,
   type LoopScopeOptions,
+  type ProgramAgentListOptions,
   type AgentReportOptions,
   type ReleaseListOptions,
   type DeployListOptions,
@@ -514,6 +515,7 @@ export type {
   MarketplaceListOptions,
   InboxListOptions,
   LoopScopeOptions,
+  ProgramAgentListOptions,
   AgentReportOptions,
   ReleaseListOptions,
   DeployListOptions,
@@ -2172,7 +2174,7 @@ export class KitmanClient {
     return this.run(this.effectClient.listAutomaticStarts(teamId, options))
   }
 
-  listProgramAgents(workspaceId: string, options: LoopScopeOptions = {}): Promise<ProgramAgentList> {
+  listProgramAgents(workspaceId: string, options: ProgramAgentListOptions = {}): Promise<ProgramAgentList> {
     return this.run(this.effectClient.listProgramAgents(workspaceId, options))
   }
 

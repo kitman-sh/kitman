@@ -34,6 +34,13 @@ export const AntigravityEffortUnsupportedModels = ['gemini-pro-orchestrator-neon
 /** Antigravity effort-suffixed model IDs (`agy` 1.6.6 rejects `--effort` alongside these). */
 export const AntigravityEffortSuffixPattern = /-(?:low|medium|high|xhigh)$/
 
+/** Whether `antigravity` rejects a separate `effort` flag for the given model id (`agy` 1.6.6). */
+export const antigravityRejectsEffort = (harness?: string, model?: string): boolean =>
+  harness === 'antigravity' &&
+  model !== undefined &&
+  (AntigravityEffortUnsupportedModels.some(unsupported => unsupported === model) ||
+    AntigravityEffortSuffixPattern.test(model))
+
 /**
  * The model id Antigravity would launch for a given Profile model and optional effort.
  * Leaves already-suffixed models and effort-unsupported models unchanged.

@@ -834,14 +834,26 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           const scope = yield* requireLoopScope(actor, { workspaceId: params.workspaceId, teamId: query.teamId })
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
-          return { items: yield* KitmanDb.use(db => programAgents(db, scope)) } as never
+          return {
+            items: yield* KitmanDb.use(db =>
+              programAgents(db, {
+                ...scope,
+                ...(query.loop === undefined ? undefined : { loop: query.loop })
+              })
+            )
+          } as never
         })
       )
     },
     {
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       transform: rawQuery,
-      query: standard(Schema.Struct({ teamId: Schema.optionalKey(Schema.String) })),
+      query: standard(
+        Schema.Struct({
+          teamId: Schema.optionalKey(Schema.String),
+          loop: Schema.optionalKey(Schema.String)
+        })
+      ),
       response: { 200: standardResponse(ProgramAgentList) }
     }
   )
