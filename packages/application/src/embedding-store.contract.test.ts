@@ -27,6 +27,7 @@ import * as Schema from 'effect/Schema'
 import { KitmanDb, KitmanDbLive } from './db'
 import { EmbedderIndex, EmbedderIndexLive, embedderIndexName, quoteSqlLiteral } from './embedder-index'
 import { EmbeddingStore, EmbeddingStoreLive, type EmbeddingCursor } from './embedding-store'
+import { ApplicationError } from './errors'
 import { Owners, OwnersLive, type OwnerActor } from './owner'
 import { secretKeyringFrom } from './secret-keyring'
 import { newTestKey } from './secret-keyring.fixture'
@@ -49,6 +50,8 @@ const emb3Id = `${id}-emb-3`
 const emb5Id = `${id}-emb-5`
 
 const embIndexId = `${id}-emb-idx`
+
+const embCapId = `${id}-emb-cap`
 
 const adaId = `${id}-ada`
 
@@ -152,6 +155,7 @@ contract('EmbeddingStore and EmbedderIndex on real Postgres', () => {
           yield* Effect.ignore(index.drop({ embedderId: emb3Id }))
           yield* Effect.ignore(index.drop({ embedderId: emb5Id }))
           yield* Effect.ignore(index.drop({ embedderId: embIndexId }))
+          yield* Effect.ignore(index.drop({ embedderId: embCapId }))
         })
       )
       .then(() => runtime.dispose())
@@ -340,7 +344,19 @@ contract('EmbeddingStore and EmbedderIndex on real Postgres', () => {
           { embedderId: pageEmbId, dimensions: 3, slicerVersion: 's1' },
           [{ sliceKind: 'body', sliceId: 's0', contentHash: 'hc2', embedding: [1, 0, 0] }]
         )
-        // Two slices at EXACT tied distance (both [0, 1, 0] -> cosine distance 1 from [1, 0, 0]).
+        // Three slices at EXACT tied distance (all [0, 1, 0] -> cosine distance 1 from [1, 0, 0]) spanning page boundary.
+        yield* store.replaceSlices(
+          {
+            workspaceId,
+            sourceType: 'task',
+            sourceId: 't-tie-c',
+            parentType: 'task',
+            parentId: 't-tie-c',
+            ownerTeamId: teamA
+          },
+          { embedderId: pageEmbId, dimensions: 3, slicerVersion: 's1' },
+          [{ sliceKind: 'body', sliceId: 's0', contentHash: 'hc5', embedding: [0, 1, 0] }]
+        )
         yield* store.replaceSlices(
           {
             workspaceId,
@@ -392,23 +408,102 @@ contract('EmbeddingStore and EmbedderIndex on real Postgres', () => {
         expect(Object.keys(page1.cursor ?? {})).toEqual([])
         expect(yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(page1.cursor)).toBe('{}')
 
-        // Page 2 with opaque continuation returns the remaining tied slice and ends exhausted.
+        // Page 2 with opaque continuation returns the remaining 2 tied slices; because count === limit, exhausted is false until page 3.
         const page2 = yield* store.nearest({
           embedderId: pageEmbId,
           dimensions: 3,
           vector: [1, 0, 0],
           workspaceId,
           visibleTeamIds: [teamA],
-          kinds: ['decision', 'task'],
+          kinds: ['task', 'decision'],
           limit: 2,
           after: page1.cursor
         })
 
-        expect(page2.exhausted).toBe(true)
-        expect(page2.cursor).toBeUndefined()
+        expect(page2.exhausted).toBe(false)
+        expect(page2.cursor).toBeDefined()
         expect(page2.slices.map(slice => `${slice.sourceType}:${slice.sourceId}:${slice.sliceId}`)).toEqual([
-          'task:t-tie-b:s0'
+          'task:t-tie-b:s0',
+          'task:t-tie-c:s0'
         ])
+
+        const page3 = yield* store.nearest({
+          embedderId: pageEmbId,
+          dimensions: 3,
+          vector: [1, 0, 0],
+          workspaceId,
+          visibleTeamIds: [teamA],
+          kinds: ['task', 'decision'],
+          limit: 2,
+          after: page2.cursor
+        })
+
+        expect(page3.exhausted).toBe(true)
+        expect(page3.cursor).toBeUndefined()
+        expect(page3.slices).toEqual([])
+
+        // Reusing a cursor with mismatched kinds or dimensions is rejected with invalid_embedding_cursor.
+        const wrongKinds = yield* Effect.flip(
+          store.nearest({
+            embedderId: pageEmbId,
+            dimensions: 3,
+            vector: [1, 0, 0],
+            workspaceId,
+            visibleTeamIds: [teamA],
+            kinds: ['task'],
+            limit: 2,
+            after: page1.cursor
+          })
+        )
+
+        expect(wrongKinds).toBeInstanceOf(ApplicationError)
+        expect(wrongKinds).toMatchObject({ code: 'invalid_embedding_cursor' })
+
+        const wrongDims = yield* Effect.flip(
+          store.nearest({
+            embedderId: pageEmbId,
+            dimensions: 5,
+            vector: [1, 0, 0, 0, 0],
+            workspaceId,
+            visibleTeamIds: [teamA],
+            kinds: ['decision', 'task'],
+            limit: 2,
+            after: page1.cursor
+          })
+        )
+
+        expect(wrongDims).toBeInstanceOf(ApplicationError)
+        expect(wrongDims).toMatchObject({ code: 'invalid_embedding_cursor' })
+
+        // Three tied rows spanning the page boundary at limit 2 return [tieA, tieB] then [tieC].
+        const tiePage1 = yield* store.nearest({
+          embedderId: pageEmbId,
+          dimensions: 3,
+          vector: [1, 0, 0],
+          workspaceId,
+          visibleTeamIds: [teamA],
+          kinds: ['task'],
+          limit: 2
+        })
+
+        expect(tiePage1.exhausted).toBe(false)
+        expect(tiePage1.cursor).toBeDefined()
+        expect(tiePage1.slices.map(slice => slice.sourceId)).toEqual(['t-tie-a', 't-tie-b'])
+
+        const tiePage2 = yield* store.nearest({
+          embedderId: pageEmbId,
+          dimensions: 3,
+          vector: [1, 0, 0],
+          workspaceId,
+          visibleTeamIds: [teamA],
+          kinds: ['task'],
+          limit: 2,
+          after: tiePage1.cursor
+        })
+
+        expect(tiePage2.exhausted).toBe(true)
+        expect(tiePage2.cursor).toBeUndefined()
+        expect(tiePage2.slices.map(slice => slice.sourceId)).toEqual(['t-tie-c'])
 
         // Forged cursor is rejected.
         const forged = yield* Effect.exit(
@@ -439,7 +534,114 @@ contract('EmbeddingStore and EmbedderIndex on real Postgres', () => {
           limit: 10
         })
 
-        expect(predicated.slices.map(slice => slice.sourceId)).toEqual(['d-ws', 't-tie-b'])
+        expect(predicated.slices.map(slice => slice.sourceId)).toEqual(['d-ws', 't-tie-b', 't-tie-c'])
+      })
+    )
+  )
+
+  it.live('returns exhausted: true when hnsw.max_scan_tuples stops the scan early, including with after set', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const store = yield* EmbeddingStore
+        const index = yield* EmbedderIndex
+        const now = toDate(wallClockMillis())
+
+        yield* db.insert(embedders).values({
+          id: embCapId,
+          workspaceId,
+          spaceKey: '8'.repeat(64),
+          model: 'm-cap',
+          revision: 'r1',
+          dimensions: 3,
+          state: 'active',
+          createdBy: adaId,
+          createdAt: now,
+          updatedAt: now
+        })
+
+        // Populate 1500 rows where only every 100th row (15 total) is visible to teamA.
+        yield* db.execute(sql`
+          INSERT INTO context_embeddings (
+            id, workspace_id, owner_team_id, embedder_id, source_type, source_id,
+            parent_type, parent_id, slice_kind, slice_id, content_hash, slicer_version,
+            embedding, created_at, updated_at
+          )
+          SELECT
+            ${id} || '-cap-' || g,
+            ${workspaceId},
+            CASE WHEN g % 100 = 0 THEN ${teamA} ELSE ${teamHidden} END,
+            ${embCapId},
+            'task',
+            'cap-' || g,
+            'task',
+            'cap-' || g,
+            'body',
+            's0',
+            'hcap-' || g,
+            's1',
+            ('[' || (0.01 + g::float / 5000) || ',' || (0.99 - g::float / 5000) || ',0]')::halfvec,
+            now(),
+            now()
+          FROM generate_series(1, 1500) g
+        `)
+
+        expect(yield* index.ensure({ embedderId: embCapId, dimensions: 3 })).toMatchObject({ status: 'created' })
+        yield* db.execute(sql`ANALYZE context_embeddings`)
+
+        const firstPage = yield* store.nearest({
+          embedderId: embCapId,
+          dimensions: 3,
+          vector: [1, 0, 0],
+          workspaceId,
+          visibleTeamIds: [teamA],
+          kinds: ['task'],
+          limit: 2
+        })
+
+        expect(firstPage.exhausted).toBe(false)
+        expect(firstPage.cursor).toBeDefined()
+
+        const capped = yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            yield* tx.execute(sql`SET LOCAL enable_seqscan = off`)
+            yield* tx.execute(sql`SET LOCAL enable_bitmapscan = off`)
+            yield* tx.execute(sql`SET LOCAL enable_sort = off`)
+            yield* tx.execute(sql`SET LOCAL hnsw.ef_search = 4`)
+            yield* tx.execute(sql`SET LOCAL hnsw.max_scan_tuples = 10`)
+
+            const initial = yield* store.nearest({
+              embedderId: embCapId,
+              dimensions: 3,
+              vector: [1, 0, 0],
+              workspaceId,
+              visibleTeamIds: [teamA],
+              kinds: ['task'],
+              limit: 10
+            })
+
+            const afterCursor = yield* store.nearest({
+              embedderId: embCapId,
+              dimensions: 3,
+              vector: [1, 0, 0],
+              workspaceId,
+              visibleTeamIds: [teamA],
+              kinds: ['task'],
+              limit: 10,
+              after: firstPage.cursor
+            })
+
+            return { initial, afterCursor }
+          })
+        )
+
+        expect(capped.initial.slices.length).toBeLessThan(10)
+        expect(capped.initial.exhausted).toBe(true)
+        expect(capped.initial.cursor).toBeUndefined()
+
+        expect(capped.afterCursor.slices.length).toBeLessThan(10)
+        expect(capped.afterCursor.exhausted).toBe(true)
+        expect(capped.afterCursor.cursor).toBeUndefined()
       })
     )
   )
@@ -725,6 +927,20 @@ contract('EmbeddingStore and EmbedderIndex on real Postgres', () => {
 
           yield* Effect.ensuring(
             Effect.gen(function* () {
+              const failedMem = yield* Effect.exit(
+                owners.move({ workspaceId, ref: { kind: 'memory', id: memId }, team: teamA, actor: adaOwner })
+              )
+
+              expect(failedMem._tag).toBe('Failure')
+
+              const [memAfter] = yield* db
+                .select({ scopeType: memories.scopeType, scopeId: memories.scopeId })
+                .from(memories)
+                .where(eq(memories.id, memId))
+
+              expect(memAfter).toEqual({ scopeType: 'team', scopeId: teamB })
+              expect(yield* ownersOf('memory', memId)).toEqual({ emb: [teamB], src: [teamB] })
+
               const failedDec = yield* Effect.exit(
                 owners.move({ workspaceId, ref: { kind: 'decision', id: decId }, team: teamA, actor: adaOwner })
               )

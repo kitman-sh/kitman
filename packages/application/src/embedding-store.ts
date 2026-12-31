@@ -22,6 +22,8 @@ export interface EmbeddingCursor {
 interface EmbeddingCursorState {
   readonly embedderId: string
   readonly workspaceId: string
+  readonly dimensions: number
+  readonly kinds: readonly string[]
   readonly distance: string
   readonly sourceType: string
   readonly sourceId: string
@@ -29,6 +31,11 @@ interface EmbeddingCursorState {
 }
 
 const cursorStates = new WeakMap<EmbeddingCursor, EmbeddingCursorState>()
+
+const normalizeKinds = (kinds: readonly string[]): readonly string[] => [...new Set(kinds)].sort()
+
+const sameKinds = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((kind, index) => kind === b[index])
 
 const makeCursor = (state: EmbeddingCursorState): EmbeddingCursor => {
   // SAFETY: Empty frozen object carries the unique brand symbol; state lives exclusively in `cursorStates`.
@@ -42,13 +49,21 @@ const makeCursor = (state: EmbeddingCursorState): EmbeddingCursor => {
 const readCursor = (
   cursor: EmbeddingCursor | undefined,
   embedderId: string,
-  workspaceId: string
+  workspaceId: string,
+  dimensions: number,
+  kinds: readonly string[]
 ): Effect.Effect<EmbeddingCursorState | undefined, ApplicationError> => {
   if (cursor === undefined) return Effect.undefined
 
   const state = cursorStates.get(cursor)
 
-  if (state === undefined || state.embedderId !== embedderId || state.workspaceId !== workspaceId)
+  if (
+    state === undefined ||
+    state.embedderId !== embedderId ||
+    state.workspaceId !== workspaceId ||
+    state.dimensions !== dimensions ||
+    !sameKinds(state.kinds, kinds)
+  )
     return Effect.fail(new ApplicationError('invalid_embedding_cursor', 'Embedding continuation cursor is invalid'))
 
   return Effect.succeed(state)
@@ -224,9 +239,10 @@ export const EmbeddingStoreLive = Layer.effect(
           if (!Number.isInteger(input.limit) || input.limit < 1)
             return yield* new ApplicationError('invalid_embedding_limit', 'Limit must be a positive integer')
 
-          const after = yield* readCursor(input.after, validEmbedderId, input.workspaceId)
+          const sortedKinds = normalizeKinds(input.kinds)
+          const after = yield* readCursor(input.after, validEmbedderId, input.workspaceId, validDimensions, sortedKinds)
 
-          if (input.kinds.length === 0) return { slices: [], cursor: undefined, exhausted: true }
+          if (sortedKinds.length === 0) return { slices: [], cursor: undefined, exhausted: true }
 
           const dimsSql = sql.raw(String(validDimensions))
           const embedderLiteralSql = sql.raw(quoteSqlLiteral(validEmbedderId))
@@ -260,6 +276,10 @@ export const EmbeddingStoreLive = Layer.effect(
 
           const rows = yield* db.transaction(tx =>
             Effect.gen(function* () {
+              // KIT-868 specifies `relaxed_order` (matching `strict_order` index plans on pgvector 0.8.7 while
+              // avoiding strict-order recall/latency overhead). Trade-off: `relaxed_order` can emit tuples slightly
+              // out of distance order across iterative batches, which may cause `FETCH FIRST ... WITH TIES` to stop
+              // before a later batch's tied row and `afterFilter` to skip it across pages.
               yield* tx.execute(sql`SET LOCAL hnsw.iterative_scan = relaxed_order`)
 
               const result = yield* tx.execute<NearestRow>(sql`
@@ -326,6 +346,8 @@ export const EmbeddingStoreLive = Layer.effect(
               : makeCursor({
                   embedderId: validEmbedderId,
                   workspaceId: input.workspaceId,
+                  dimensions: validDimensions,
+                  kinds: sortedKinds,
                   distance: last.distance,
                   sourceType: last.source_type,
                   sourceId: last.source_id,

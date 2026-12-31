@@ -159,7 +159,94 @@ contract('the context_embeddings_halfvec_store migration', () => {
             }
           ])
 
-          // embedding_sources and embedding_usage tables exist with expected columns and checks.
+          // embedding_sources and embedding_usage tables exist with expected PKs, FKs, indexes, column types, and checks.
+          const extraPks = yield* sql<{ readonly table_name: string; readonly conname: string; readonly def: string }>`
+            SELECT rel.relname AS table_name, c.conname, pg_get_constraintdef(c.oid) AS def
+            FROM pg_constraint c
+            JOIN pg_class rel ON rel.oid = c.conrelid
+            WHERE rel.relname IN ('embedding_sources', 'embedding_usage')
+              AND rel.relnamespace = current_schema()::regnamespace
+              AND c.contype = 'p'
+            ORDER BY rel.relname, c.conname
+          `
+
+          expect(extraPks).toEqual([
+            {
+              table_name: 'embedding_sources',
+              conname: 'embedding_sources_pkey',
+              def: 'PRIMARY KEY (embedder_id, source_type, source_id)'
+            },
+            {
+              table_name: 'embedding_usage',
+              conname: 'embedding_usage_pkey',
+              def: 'PRIMARY KEY (embedder_id, day, purpose)'
+            }
+          ])
+
+          const extraFks = yield* sql<{ readonly table_name: string; readonly conname: string; readonly def: string }>`
+            SELECT rel.relname AS table_name, c.conname, pg_get_constraintdef(c.oid) AS def
+            FROM pg_constraint c
+            JOIN pg_class rel ON rel.oid = c.conrelid
+            WHERE rel.relname IN ('embedding_sources', 'embedding_usage')
+              AND rel.relnamespace = current_schema()::regnamespace
+              AND c.contype = 'f'
+            ORDER BY rel.relname, c.conname
+          `
+
+          expect(extraFks).toEqual([
+            {
+              table_name: 'embedding_sources',
+              conname: 'embedding_sources_embedder_id_embedders_id_fkey',
+              def: 'FOREIGN KEY (embedder_id) REFERENCES embedders(id) ON DELETE CASCADE'
+            },
+            {
+              table_name: 'embedding_sources',
+              conname: 'embedding_sources_owner_team_id_teams_id_fkey',
+              def: 'FOREIGN KEY (owner_team_id) REFERENCES teams(id) ON DELETE CASCADE'
+            },
+            {
+              table_name: 'embedding_sources',
+              conname: 'embedding_sources_workspace_id_organizations_id_fkey',
+              def: 'FOREIGN KEY (workspace_id) REFERENCES organizations(id) ON DELETE CASCADE'
+            },
+            {
+              table_name: 'embedding_usage',
+              conname: 'embedding_usage_embedder_id_embedders_id_fkey',
+              def: 'FOREIGN KEY (embedder_id) REFERENCES embedders(id) ON DELETE CASCADE'
+            },
+            {
+              table_name: 'embedding_usage',
+              conname: 'embedding_usage_workspace_id_organizations_id_fkey',
+              def: 'FOREIGN KEY (workspace_id) REFERENCES organizations(id) ON DELETE CASCADE'
+            }
+          ])
+
+          const extraIndexes = yield* sql<{ readonly tablename: string; readonly indexname: string }>`
+            SELECT tablename, indexname
+            FROM pg_indexes
+            WHERE schemaname = current_schema()
+              AND tablename IN ('embedding_sources', 'embedding_usage')
+            ORDER BY tablename, indexname
+          `
+
+          expect(extraIndexes).toEqual([
+            { tablename: 'embedding_sources', indexname: 'embedding_sources_embedder_status_idx' },
+            { tablename: 'embedding_sources', indexname: 'embedding_sources_pkey' },
+            { tablename: 'embedding_sources', indexname: 'embedding_sources_workspace_source_idx' },
+            { tablename: 'embedding_usage', indexname: 'embedding_usage_pkey' },
+            { tablename: 'embedding_usage', indexname: 'embedding_usage_workspace_day_idx' }
+          ])
+
+          const generationCol = yield* sql<{ readonly data_type: string; readonly udt_name: string }>`
+            SELECT data_type, udt_name
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'embedding_sources'
+              AND column_name = 'generation'
+          `
+
+          expect(generationCol).toEqual([{ data_type: 'bigint', udt_name: 'int8' }])
+
           yield* sql`
             INSERT INTO embedding_sources (
               workspace_id, embedder_id, source_type, source_id, parent_type, parent_id,
