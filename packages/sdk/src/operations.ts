@@ -327,6 +327,16 @@ const operationSpecs: readonly OperationSpec[] = [
       "Authorized embedding source counts per status and kind, per-kind enumeration progress, and online Runner status for the Workspace's active and backfilling Embedders."
   },
   {
+    name: 'findSimilar',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['similar', 'find'],
+    tags: ['search'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Find related work using fixed-depth RRF (k = 60) over full-text and vector rankings under caller authorization. Never returns similarity scores or distances.'
+  },
+  {
     name: 'getWorkspaceEmbedderUsage',
     parameters: ['workspaceId', ['options', false]],
     namespacePath: ['workspaces', 'embedder', 'usage'],

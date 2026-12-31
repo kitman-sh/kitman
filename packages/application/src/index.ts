@@ -172,6 +172,10 @@ export * from './embedding-work-units'
 
 export * from './query-embedding'
 
+export * from './similar'
+
+export * from './similar-task'
+
 export * from './task-embedding-source'
 
 export * from './memory-embedding-source'

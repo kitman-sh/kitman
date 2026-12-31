@@ -399,6 +399,8 @@ import type {
   WorkspaceEmbedder,
   WorkspaceEmbedderSet,
   WorkspaceEmbedderStatus,
+  SimilarInput,
+  SimilarResult,
   WorkspaceEmbedderUsage,
   WorkspaceEmbedderUsageQuery,
   WorkspaceList,
@@ -1120,6 +1122,14 @@ export class KitmanEffectClient {
   getWorkspaceEmbedderStatus(workspaceId: string): Effect.Effect<WorkspaceEmbedderStatus, KitmanClientError> {
     return this.request('getWorkspaceEmbedderStatus', `/workspaces/${segment(workspaceId)}/embedder/status`, {
       headers: this.headers()
+    })
+  }
+
+  findSimilar(workspaceId: string, input: SimilarInput): Effect.Effect<SimilarResult, KitmanClientError> {
+    return this.request('findSimilar', `/workspaces/${segment(workspaceId)}/similar`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
     })
   }
 
