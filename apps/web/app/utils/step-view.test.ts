@@ -3,8 +3,10 @@ import { describe, expect, test } from 'vitest'
 import { formatKitmanDate } from '~~/shared/types/date-format'
 import {
   briefView,
+  choiceExplanationView,
   firstAttempt,
   liveStep,
+  NO_CHOICE_RECORD_NOTE,
   routingProvenanceBadges,
   routingProvenanceView,
   skippedChoiceLines,
@@ -250,5 +252,67 @@ describe('routingProvenanceView and routingProvenanceBadges', () => {
     const { crossVendorAvoided: _avoided, ...withoutCrossVendor } = provenance
 
     expect(routingProvenanceBadges(withoutCrossVendor)).toHaveLength(4)
+  })
+})
+
+describe('choiceExplanationView', () => {
+  test('collapses an explanation holding only no_record to the older-attempt note', () => {
+    expect(
+      choiceExplanationView({
+        sections: [
+          {
+            kind: 'no_record',
+            title: 'No Choice Record',
+            items: [
+              { label: 'This attempt ran before Choice Records were recorded.' },
+              { label: 'Reported model', detail: 'claude-sonnet-5-5' }
+            ]
+          }
+        ]
+      })
+    ).toEqual({ state: 'no_record', note: NO_CHOICE_RECORD_NOTE })
+  })
+
+  test('passes known and unseen section kinds through in order while omitting empty sections', () => {
+    expect(
+      choiceExplanationView({
+        sections: [
+          { kind: 'launched', title: 'Launched', items: [{ label: 'claude · opus' }] },
+          { kind: 'empty_future', title: 'Empty', items: [] },
+          {
+            kind: 'bandit_arm',
+            title: 'Arm',
+            items: [{ label: 'Selected arm B', detail: 'UCB score 0.91' }]
+          }
+        ]
+      })
+    ).toEqual({
+      state: 'sections',
+      sections: [
+        { kind: 'launched', title: 'Launched', items: [{ label: 'claude · opus' }] },
+        {
+          kind: 'bandit_arm',
+          title: 'Arm',
+          items: [{ label: 'Selected arm B', detail: 'UCB score 0.91' }]
+        }
+      ]
+    })
+  })
+
+  test('keeps sections when no_record appears alongside another section', () => {
+    expect(
+      choiceExplanationView({
+        sections: [
+          { kind: 'no_record', title: 'No Choice Record', items: [{ label: 'Legacy note' }] },
+          { kind: 'classifier', title: 'Classifier', items: [{ label: 'frontend' }] }
+        ]
+      })
+    ).toEqual({
+      state: 'sections',
+      sections: [
+        { kind: 'no_record', title: 'No Choice Record', items: [{ label: 'Legacy note' }] },
+        { kind: 'classifier', title: 'Classifier', items: [{ label: 'frontend' }] }
+      ]
+    })
   })
 })

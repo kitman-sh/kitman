@@ -1,4 +1,4 @@
-import type { RunShow } from '@kitman/core'
+import type { ChoiceExplainResponse, RunShow } from '@kitman/core'
 import { planReviewAnswer } from '@kitman/core/plan-review'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
@@ -453,4 +453,328 @@ test('a Step’s Transcript opens at its beginning, with a control to jump to it
   expect(log.element.scrollTop).toBe(6000)
 
   wrapper.unmount()
+})
+
+const agentRun = (
+  runId: string,
+  attempts: readonly { readonly id: string; readonly attempt: number; readonly status: 'succeeded' | 'failed' }[] = [
+    { id: 'attempt-1', attempt: 1, status: 'succeeded' }
+  ]
+): RunShow => ({
+  ...shown,
+  run: { ...shown.run, id: runId, status: 'completed' },
+  display: { state: 'succeeded', retried: false },
+  graph: {
+    columns: [
+      [
+        {
+          id: 'agent_work/review',
+          name: 'review',
+          kind: 'agent',
+          status: 'succeeded',
+          startedAt: at,
+          endedAt: at,
+          attempts: [...attempts]
+        }
+      ]
+    ],
+    needs: []
+  }
+})
+
+const settle = async () => {
+  await flushPromises()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  await flushPromises()
+}
+
+const openWhyThisModel = async (wrapper: Awaited<ReturnType<typeof mountSuspended>>) => {
+  const toggle = wrapper.get('[aria-controls="step-why-this-model"]')
+
+  await toggle.trigger('click')
+  await settle()
+}
+
+test('Why this model renders launched, candidates, and skipped sections with reported model, reason words, and until', async () => {
+  const runId = 'run-why-recorded'
+
+  const explainResponse: ChoiceExplainResponse = {
+    attemptId: 'attempt-1',
+    runId,
+    stepKey: 'review',
+    agentId: 'code-reviewer',
+    record: null,
+    reportedModel: 'claude-opus-5-5-20261201',
+    explanation: {
+      sections: [
+        {
+          kind: 'launched',
+          title: 'Launched',
+          items: [
+            { label: 'claude · opus' },
+            { label: 'Launched model id', detail: 'claude-opus-5-5' },
+            { label: 'Reported model', detail: 'claude-opus-5-5-20261201' }
+          ]
+        },
+        {
+          kind: 'candidates',
+          title: 'Candidates',
+          items: [
+            {
+              label: '1. codex · gpt-6.3-astra · high effort',
+              detail: 'Kit @kitman-sh/software-engineering, agent code-reviewer'
+            },
+            {
+              label: '2. claude · opus',
+              detail: 'Kit @kitman-sh/software-engineering, fallback #1 of agent reviewer'
+            }
+          ]
+        },
+        {
+          kind: 'skipped',
+          title: 'Skipped',
+          items: [
+            {
+              label: 'codex · gpt-6.3-astra · high effort',
+              detail: 'out of quota (until 2026-12-30T22:00:00.000Z)'
+            }
+          ]
+        }
+      ]
+    }
+  }
+
+  const requestedUrls: string[] = []
+
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString(), 'http://kitman.test')
+
+    requestedUrls.push(url.pathname)
+
+    if (url.pathname === '/v1/choices/attempt-1/explain') return Response.json(explainResponse)
+
+    return url.pathname.endsWith('/overview') ? Response.json(agentRun(runId)) : Response.json({ items: [], files: [] })
+  })
+
+  const wrapper = await mountSuspended(RunStepView, {
+    props: { runId, nodeId: 'agent_work/review', now: new Date(at), retryable: false, pending: false }
+  })
+
+  await settle()
+  // Lazy fetch: should not request choices.explain before the disclosure is opened.
+  expect(requestedUrls).not.toContain('/v1/choices/attempt-1/explain')
+
+  await openWhyThisModel(wrapper)
+  expect(requestedUrls).toContain('/v1/choices/attempt-1/explain')
+
+  const panel = wrapper.get('#step-why-this-model')
+  const renderedSections = panel.findAll('[data-choice-section]')
+
+  expect(renderedSections.map(section => section.attributes('data-choice-section'))).toEqual([
+    'launched',
+    'candidates',
+    'skipped'
+  ])
+  expect(renderedSections.map(section => section.get('h4').text())).toEqual(['Launched', 'Candidates', 'Skipped'])
+  expect(renderedSections[0]?.text()).toContain('claude-opus-5-5-20261201')
+  expect(renderedSections[1]?.text()).toContain('Kit @kitman-sh/software-engineering, agent code-reviewer')
+  expect(renderedSections[2]?.text()).toContain('out of quota')
+  expect(renderedSections[2]?.text()).toContain('until 2026-12-30T22:00:00.000Z')
+})
+
+test('Why this model renders unseen section kinds generically with their title and items', async () => {
+  const runId = 'run-why-unseen'
+
+  const explainResponse: ChoiceExplainResponse = {
+    attemptId: 'attempt-1',
+    runId,
+    stepKey: 'review',
+    agentId: 'code-reviewer',
+    record: null,
+    explanation: {
+      sections: [
+        {
+          kind: 'routing_rules_v99',
+          title: 'Matched rules',
+          items: [
+            { label: 'Require strong reviewer for migrations', detail: 'Workspace rule #4' },
+            { label: 'No effort downgrade' }
+          ]
+        },
+        {
+          kind: 'bandit_arm_v99',
+          title: 'Arm selected',
+          items: [{ label: 'Arm B (opus)', detail: 'Exploration probability 0.12' }]
+        },
+        {
+          kind: 'empty_future_kind',
+          title: 'Should be omitted',
+          items: []
+        }
+      ]
+    }
+  }
+
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString(), 'http://kitman.test')
+
+    if (url.pathname === '/v1/choices/attempt-1/explain') return Response.json(explainResponse)
+
+    return url.pathname.endsWith('/overview') ? Response.json(agentRun(runId)) : Response.json({ items: [], files: [] })
+  })
+
+  const wrapper = await mountSuspended(RunStepView, {
+    props: { runId, nodeId: 'agent_work/review', now: new Date(at), retryable: false, pending: false }
+  })
+
+  await settle()
+  await openWhyThisModel(wrapper)
+
+  const panel = wrapper.get('#step-why-this-model')
+  const renderedSections = panel.findAll('[data-choice-section]')
+
+  expect(renderedSections.map(section => section.attributes('data-choice-section'))).toEqual([
+    'routing_rules_v99',
+    'bandit_arm_v99'
+  ])
+  expect(renderedSections[0]?.get('h4').text()).toBe('Matched rules')
+  expect(renderedSections[0]?.text()).toContain('Require strong reviewer for migrations')
+  expect(renderedSections[0]?.text()).toContain('Workspace rule #4')
+  expect(renderedSections[0]?.text()).toContain('No effort downgrade')
+  expect(renderedSections[1]?.get('h4').text()).toBe('Arm selected')
+  expect(renderedSections[1]?.text()).toContain('Arm B (opus)')
+  expect(renderedSections[1]?.text()).toContain('Exploration probability 0.12')
+  expect(panel.text()).not.toContain('Should be omitted')
+})
+
+test('Why this model shows the older-attempt note and no empty sections when only no_record is returned', async () => {
+  const runId = 'run-why-legacy'
+
+  const explainResponse: ChoiceExplainResponse = {
+    attemptId: 'attempt-1',
+    runId,
+    stepKey: 'review',
+    agentId: 'implementer',
+    record: null,
+    reportedModel: 'claude-sonnet-5-5',
+    explanation: {
+      sections: [
+        {
+          kind: 'no_record',
+          title: 'No Choice Record',
+          items: [
+            { label: 'This attempt ran before Choice Records were recorded.' },
+            { label: 'Reported model', detail: 'claude-sonnet-5-5' }
+          ]
+        }
+      ]
+    }
+  }
+
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString(), 'http://kitman.test')
+
+    if (url.pathname === '/v1/choices/attempt-1/explain') return Response.json(explainResponse)
+
+    return url.pathname.endsWith('/overview') ? Response.json(agentRun(runId)) : Response.json({ items: [], files: [] })
+  })
+
+  const wrapper = await mountSuspended(RunStepView, {
+    props: { runId, nodeId: 'agent_work/review', now: new Date(at), retryable: false, pending: false }
+  })
+
+  await settle()
+  await openWhyThisModel(wrapper)
+
+  const panel = wrapper.get('#step-why-this-model')
+
+  expect(panel.text()).toBe('Recorded before Kitman kept Choice Records')
+  expect(panel.findAll('[data-choice-section]')).toEqual([])
+  expect(panel.findAll('section')).toEqual([])
+})
+
+test('Why this model handles error retry and never leaks stale data across rapid attempt switches', async () => {
+  const runId = 'run-why-switch'
+
+  let attempt1Calls = 0
+  let resolveAttempt2: ((response: Response) => void) | undefined
+
+  const responseFor = (attemptId: string, label: string): ChoiceExplainResponse => ({
+    attemptId,
+    runId,
+    stepKey: 'review',
+    agentId: 'code-reviewer',
+    record: null,
+    explanation: {
+      sections: [{ kind: 'launched', title: 'Launched', items: [{ label }] }]
+    }
+  })
+
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString(), 'http://kitman.test')
+
+    if (url.pathname === '/v1/choices/attempt-1/explain') {
+      attempt1Calls++
+
+      if (attempt1Calls === 1) return Response.json({ message: 'Temporary failure' }, { status: 500 })
+
+      return Response.json(responseFor('attempt-1', 'Attempt 1 model'))
+    }
+
+    if (url.pathname === '/v1/choices/attempt-2/explain')
+      return await new Promise<Response>(resolve => {
+        resolveAttempt2 = resolve
+      })
+
+    return url.pathname.endsWith('/overview')
+      ? Response.json(
+          agentRun(runId, [
+            { id: 'attempt-1', attempt: 1, status: 'failed' },
+            { id: 'attempt-2', attempt: 2, status: 'succeeded' }
+          ])
+        )
+      : Response.json({ items: [], files: [] })
+  })
+
+  const wrapper = await mountSuspended(RunStepView, {
+    props: { runId, nodeId: 'agent_work/review', now: new Date(at), retryable: false, pending: false }
+  })
+
+  await settle()
+
+  // Switch to Attempt 1 first so we can verify error -> Retry -> success
+  const attempt1Chip = wrapper.findAll('button').find(button => button.text().includes('Attempt 1'))
+
+  if (attempt1Chip === undefined) throw new Error('Attempt 1 chip not found')
+  await attempt1Chip.trigger('click')
+  await openWhyThisModel(wrapper)
+
+  const panel = wrapper.get('#step-why-this-model')
+
+  expect(panel.text()).toContain('Could not load why this model was chosen')
+
+  const retryButton = panel.findAll('button').find(button => button.text() === 'Retry')
+
+  if (retryButton === undefined) throw new Error('Retry button not found')
+  await retryButton.trigger('click')
+  await settle()
+
+  expect(panel.text()).toContain('Attempt 1 model')
+
+  // Switch to Attempt 2 while its request stays pending: Attempt 1 content must NOT remain visible
+  const attempt2Chip = wrapper.findAll('button').find(button => button.text().includes('Attempt 2'))
+
+  if (attempt2Chip === undefined) throw new Error('Attempt 2 chip not found')
+  await attempt2Chip.trigger('click')
+  await settle()
+
+  expect(panel.text()).not.toContain('Attempt 1 model')
+  expect(panel.find('[aria-label="Loading why this model was chosen"]').exists()).toBe(true)
+
+  // Resolving Attempt 2 populates Attempt 2's explanation
+  resolveAttempt2?.(Response.json(responseFor('attempt-2', 'Attempt 2 model')))
+  await settle()
+
+  expect(panel.text()).toContain('Attempt 2 model')
+  expect(panel.text()).not.toContain('Attempt 1 model')
 })

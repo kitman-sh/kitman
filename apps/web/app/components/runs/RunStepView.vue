@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { RunShow, StepAttemptList } from '@kitman/core'
+import type { ChoiceExplainResponse, RunShow, StepAttemptList } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { browserFetchJson } from '~/utils/browser-request'
 import { queryReadView } from '~/utils/kitman-atoms'
@@ -10,6 +10,7 @@ import { questionView } from '~/utils/questionnaire'
 import { evidenceByStep, neverRanLabel, outputClaims, testsNeverRan } from '~/utils/run-timeline'
 import {
   briefView,
+  choiceExplanationView,
   firstAttempt,
   routingProvenanceBadges,
   routingProvenanceView,
@@ -73,6 +74,63 @@ const attempt = computed(() => {
     node.value.attempts.find(candidate => candidate.id === chosen.value) ??
     firstAttempt(node.value.attempts, shown.value.display.state)
   )
+})
+
+const workspaceId = computed(() => shown.value?.run.workspaceId)
+
+const teamId = computed(() => shown.value?.run.teamId)
+
+const attemptId = computed(() => attempt.value?.id)
+
+const whyModelOpen = ref(false)
+
+const choiceExplainQuery = useQuery<ChoiceExplainResponse>({
+  queryKey: computed(() => [
+    'kitman',
+    'choice-explain',
+    workspaceId.value ?? null,
+    teamId.value ?? null,
+    props.runId,
+    attemptId.value ?? null
+  ]),
+  enabled: computed(
+    () => isAgent.value && whyModelOpen.value && workspaceId.value !== undefined && attemptId.value !== undefined
+  ),
+  retry: false,
+  queryFn: ({ signal }) => {
+    const id = attemptId.value
+
+    if (id === undefined) throw new Error('No attempt selected')
+
+    return browserFetchJson<ChoiceExplainResponse>(
+      'explainChoice',
+      `${config.public.kitmanApiBaseUrl}/v1/choices/${encodeURIComponent(id)}/explain`,
+      { credentials: 'include', signal }
+    )
+  }
+})
+
+const choiceExplainView = computed(() => {
+  const currentAttemptId = attemptId.value
+  const raw = choiceExplainQuery.data.value
+
+  const matchesCurrent =
+    raw !== undefined &&
+    currentAttemptId !== undefined &&
+    raw.attemptId === currentAttemptId &&
+    raw.runId === props.runId
+
+  return queryReadView({
+    data: matchesCurrent ? raw : undefined,
+    error: choiceExplainQuery.error.value,
+    isFetching: choiceExplainQuery.isFetching.value
+  })
+})
+
+const choiceContent = computed(() => {
+  const view = choiceExplainView.value
+
+  return view.state === 'ready' || view.state === 'stale' ? choiceExplanationView(view.value.explanation) : undefined
 })
 
 const attemptChips = computed(() =>
@@ -163,10 +221,11 @@ const toggle = (section: StepSection | 'findings') => {
 const title = useTemplateRef<HTMLElement>('title')
 
 watch(
-  () => props.nodeId,
+  () => [props.runId, props.nodeId],
   () => {
     chosen.value = undefined
     toggled.value = {}
+    whyModelOpen.value = false
   }
 )
 
@@ -268,6 +327,57 @@ const answered = computed(() => {
         <p v-if="attempt?.failureSummary" class="mt-2 text-sm text-muted">{{ attempt.failureSummary }}</p>
       </div>
       <p v-else-if="attempt?.failureSummary" class="text-sm text-muted">{{ attempt.failureSummary }}</p>
+
+      <RunsRunStepSection
+        v-if="isAgent && attempt"
+        id="step-why-this-model"
+        title="Why this model"
+        :aside="`Attempt ${attempt.attempt}`"
+        :open="whyModelOpen"
+        @toggle="whyModelOpen = !whyModelOpen"
+      >
+        <template v-if="whyModelOpen">
+          <USkeleton v-if="choiceExplainView.state === 'loading'" class="h-16" aria-label="Loading why this model was chosen" />
+          <UAlert
+            v-else-if="choiceExplainView.state === 'failed'"
+            color="error"
+            variant="soft"
+            icon="i-lucide-circle-alert"
+            title="Could not load why this model was chosen"
+            :description="choiceExplainView.message"
+            :actions="[{ label: 'Retry', color: 'neutral', variant: 'outline', onClick: () => void choiceExplainQuery.refetch() }]"
+          />
+          <template v-else-if="choiceContent">
+            <UAlert
+              v-if="choiceExplainView.state === 'stale'"
+              color="warning"
+              variant="soft"
+              icon="i-lucide-cloud-off"
+              title="Showing why this model was chosen as last read"
+              :description="choiceExplainView.message"
+              :actions="[{ label: 'Retry', color: 'neutral', variant: 'outline', onClick: () => void choiceExplainQuery.refetch() }]"
+            />
+            <p v-if="choiceContent.state === 'no_record'" class="text-sm text-muted">{{ choiceContent.note }}</p>
+            <div v-else-if="choiceContent.sections.length > 0" class="kitman-step-choice-sections">
+              <section
+                v-for="(explanationSection, index) in choiceContent.sections"
+                :key="`${explanationSection.kind}-${index}`"
+                class="kitman-step-choice-section"
+                :data-choice-section="explanationSection.kind"
+              >
+                <h4 class="kitman-step-choice-title">{{ explanationSection.title }}</h4>
+                <ul class="kitman-step-choice-items">
+                  <li v-for="(item, itemIndex) in explanationSection.items" :key="`${itemIndex}-${item.label}`">
+                    <span class="font-medium text-highlighted">{{ item.label }}</span>
+                    <span v-if="item.detail" class="text-xs text-muted">{{ item.detail }}</span>
+                  </li>
+                </ul>
+              </section>
+            </div>
+            <p v-else class="text-sm text-muted">No explanation details were recorded.</p>
+          </template>
+        </template>
+      </RunsRunStepSection>
 
       <template v-for="section in sections" :key="section">
         <div v-if="section === 'question' && question" :class="['kitman-run-banner', `kitman-status-${status?.role}`]">
