@@ -2,6 +2,7 @@ import { Elysia } from 'elysia'
 import { ApprovalQueueRoutes } from './routes/approval-queue'
 import { RunnerRoutes } from './routes/runners'
 import { AuditEventRoutes } from './routes/audit-events'
+import { ChoiceRoutes } from './routes/choices'
 import { ChangeRequestRoutes } from './routes/change-requests'
 import { ContextFeedbackRoutes } from './routes/context-feedback'
 import { ContextPackRoutes } from './routes/context-packs'
@@ -96,6 +97,7 @@ export const KitmanApiRoutes = new Elysia()
   .use(ContextFeedbackRoutes)
   .use(AuditEventRoutes)
   .use(LoopRoutes)
+  .use(ChoiceRoutes)
   .use(ReviewSubmissionRoutes)
   .use(TranscriptRoutes)
   .use(MarketplaceRoutes)

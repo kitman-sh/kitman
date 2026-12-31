@@ -208,6 +208,7 @@ import type {
   RunnerSettingsHistory,
   RunnerEnvironments,
   RunnerEnvironmentsQuery,
+  ChoiceExplainResponse,
   RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
@@ -1755,6 +1756,10 @@ export class KitmanClient {
 
   listStepAttempts(runId: string): Promise<{ readonly items: readonly StepAttempt[] }> {
     return this.run(this.effectClient.listStepAttempts(runId))
+  }
+
+  explainChoice(attemptId: string): Promise<ChoiceExplainResponse> {
+    return this.run(this.effectClient.explainChoice(attemptId))
   }
 
   pauseRun(runId: string): Promise<Run> {

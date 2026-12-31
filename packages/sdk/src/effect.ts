@@ -334,6 +334,7 @@ import type {
   Run,
   RunDisplayState,
   StepAttempt,
+  ChoiceExplainResponse,
   Question,
   QuestionAnswerCreate,
   PairingCode,
@@ -3511,6 +3512,12 @@ export class KitmanEffectClient {
 
   listStepAttempts(runId: string): Effect.Effect<{ readonly items: readonly StepAttempt[] }, KitmanClientError> {
     return this.request('listStepAttempts', `/runs/${segment(runId)}/step-attempts`, {
+      headers: this.headers()
+    })
+  }
+
+  explainChoice(attemptId: string): Effect.Effect<ChoiceExplainResponse, KitmanClientError> {
+    return this.request('explainChoice', `/choices/${segment(attemptId)}/explain`, {
       headers: this.headers()
     })
   }

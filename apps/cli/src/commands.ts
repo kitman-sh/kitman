@@ -79,6 +79,7 @@ import type {
   RunDisplayState,
   RunListItem,
   KitPlanResult,
+  ChoiceExplainResponse,
   KitList,
   KitSummary,
   ProgramAgent,
@@ -8458,6 +8459,27 @@ export const firstWait = (client: KitmanEffectClient, runId: string) =>
     return 'pending' as const
   })
 
+/** Renders server-provided explanation sections generically without inspecting `section.kind`. */
+export const choiceExplanationLines = (
+  attempts: readonly { readonly attempt: number; readonly response: ChoiceExplainResponse }[]
+): readonly string[] => {
+  const lines: string[] = []
+
+  for (const { attempt, response } of attempts) {
+    if (lines.length > 0) lines.push('')
+    lines.push(`Step ${response.stepKey} attempt ${attempt} (${response.attemptId})`)
+
+    for (const section of response.explanation.sections) {
+      lines.push(`  ${section.title}`)
+
+      for (const item of section.items)
+        lines.push(item.detail === undefined ? `    - ${item.label}` : `    - ${item.label} — ${item.detail}`)
+    }
+  }
+
+  return lines
+}
+
 function runCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args)
@@ -8711,6 +8733,28 @@ function runCommand(args: readonly string[]): CliEffect {
           yield* client.listRunFiles(runId, command.flags.stepKey === undefined ? {} : { step: command.flags.stepKey }),
           runFileLines
         )
+
+      case 'explain': {
+        const step = command.flags.stepKey
+
+        const matching = (yield* client.listStepAttempts(runId)).items
+          .filter(candidate => step === undefined || candidate.stepKey === step)
+          .sort((left, right) => left.sequence - right.sequence || left.attempt - right.attempt)
+
+        if (matching.length === 0)
+          return yield* new CliError({
+            message: `Run ${runId} has no ${step === undefined ? 'Step attempts' : `attempt of ${step}`}`
+          })
+
+        const explained = yield* Effect.forEach(matching, attempt =>
+          Effect.map(client.explainChoice(attempt.id), response => ({ attempt: attempt.attempt, response }))
+        )
+
+        if (command.flags.json) return yield* printJson(explained.map(item => item.response))
+
+        return yield* Effect.forEach(choiceExplanationLines(explained), line => Console.log(line), { discard: true })
+      }
+
       case 'show': {
         const shown = {
           ...(yield* client.showRun(runId)),

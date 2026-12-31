@@ -2310,6 +2310,17 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runs']
   },
   {
+    name: 'explainChoice',
+    parameters: ['attemptId'],
+    namespacePath: ['choices', 'explain'],
+    tags: ['choices', 'runs'],
+    summary: 'Explain why a StepAttempt ran on its Harness, model and effort.',
+    examples: ["await kitman.choices.explain('attempt-123')"],
+    readOnly: true,
+    idempotent: true,
+    destructive: false
+  },
+  {
     name: 'startRun',
     parameters: ['input'],
     namespacePath: ['runs', 'start'],
