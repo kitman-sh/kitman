@@ -189,7 +189,15 @@ export const VisionRepositoryLive = Layer.effect(
         }).pipe(Effect.orDie),
       delete: vision =>
         Effect.gen(function* () {
-          yield* db.delete(visions).where(eq(visions.id, vision.id))
+          const deleted = yield* db
+            .delete(visions)
+            .where(eq(visions.id, vision.id))
+            .returning({ workspaceId: visions.workspaceId })
+
+          if (deleted.length > 0) {
+            yield* deleteEmbeddingSourcesForMemoryScopeIn(db, vision.workspaceId, 'vision', vision.id)
+          }
+
           yield* announced(vision.workspaceId, true)
         }).pipe(Effect.orDie),
       link: (vision, projectId) =>

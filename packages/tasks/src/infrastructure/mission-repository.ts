@@ -330,7 +330,17 @@ export const MissionRepositoryLive = Layer.effect(
           .where(eq(missions.id, projectId))
           .returning({ workspaceId: missions.workspaceId })
           .pipe(
-            Effect.flatMap(rows => Effect.forEach(rows, row => announced(row.workspaceId), { discard: true })),
+            Effect.flatMap(rows =>
+              Effect.forEach(
+                rows,
+                row =>
+                  Effect.gen(function* () {
+                    yield* deleteEmbeddingSourcesForMemoryScopeIn(db, row.workspaceId, 'mission', projectId)
+                    yield* announced(row.workspaceId)
+                  }),
+                { discard: true }
+              )
+            ),
             Effect.orDie
           ),
       lock: projectId =>

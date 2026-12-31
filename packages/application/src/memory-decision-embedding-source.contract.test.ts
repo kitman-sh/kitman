@@ -1096,4 +1096,330 @@ contract('Memory and Decision embedding sources, privacy, parent transfers, and 
       )
     )
   )
+
+  it.live('self-heals drifted owner_team_id on claim without leasing to stale Team and lets new Team claim', () =>
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const fx = yield* makeFixture('drift')
+          const teamARunner = yield* fx.makeRunner('team-a')
+          const teamBRunner = yield* fx.makeRunner('team-b')
+          const memClaimId = `${fx.workspaceId}-mem-drift-claim`
+          const memCompleteId = `${fx.workspaceId}-mem-drift-complete`
+
+          yield* db.insert(memories).values([
+            {
+              id: memClaimId,
+              workspaceId: fx.workspaceId,
+              scopeType: 'team',
+              scopeId: fx.teamB.id,
+              content: 'Drifted memory claim test',
+              status: 'accepted',
+              createdByActorType: 'human',
+              createdByActorId: fx.userId
+            },
+            {
+              id: memCompleteId,
+              workspaceId: fx.workspaceId,
+              scopeType: 'team',
+              scopeId: fx.teamB.id,
+              content: 'Drifted memory complete test',
+              status: 'accepted',
+              createdByActorType: 'human',
+              createdByActorId: fx.userId
+            }
+          ])
+
+          // Simulate READ COMMITTED race: memory belongs to teamB, but embedding_sources/context_embeddings say teamA.
+          yield* db.insert(embeddingSources).values({
+            workspaceId: fx.workspaceId,
+            embedderId: fx.embedderId,
+            sourceType: 'memory',
+            sourceId: memClaimId,
+            parentType: 'memory',
+            parentId: memClaimId,
+            ownerTeamId: fx.teamA.id,
+            status: 'pending',
+            generation: 1n,
+            enqueuedAt: fx.now
+          })
+          yield* db.insert(contextEmbeddings).values({
+            id: `${memClaimId}-stale-vec`,
+            workspaceId: fx.workspaceId,
+            ownerTeamId: fx.teamA.id,
+            embedderId: fx.embedderId,
+            sourceType: 'memory',
+            sourceId: memClaimId,
+            parentType: 'memory',
+            parentId: memClaimId,
+            sliceKind: 'body',
+            sliceId: 'body',
+            contentHash: 'stale-h',
+            slicerVersion: 'memory-v1',
+            embedding: [1, 0, 0]
+          })
+
+          // teamA's Runner must NOT lease it, and claiming self-heals owner_team_id to teamB.
+          const claimA = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                workspaceId: fx.workspaceId,
+                runnerId: teamARunner.runnerId,
+                runnerReplicaId: teamARunner.replicaId,
+                teamIds: [fx.teamA.id],
+                wholeWorkspace: false,
+                spaceKeys: [space3],
+                maxInputs: 16,
+                now: fx.now
+              },
+              registry
+            )
+          )
+
+          expect(claimA.workUnit).toBeUndefined()
+
+          const [healedSource] = yield* db
+            .select()
+            .from(embeddingSources)
+            .where(and(eq(embeddingSources.sourceType, 'memory'), eq(embeddingSources.sourceId, memClaimId)))
+
+          const [healedVec] = yield* db
+            .select({ ownerTeamId: contextEmbeddings.ownerTeamId })
+            .from(contextEmbeddings)
+            .where(and(eq(contextEmbeddings.sourceType, 'memory'), eq(contextEmbeddings.sourceId, memClaimId)))
+
+          expect(healedSource?.ownerTeamId).toBe(fx.teamB.id)
+          expect(healedSource?.leaseWorkUnitId).toBeNull()
+          expect(healedSource?.generation).toBe(1n)
+          expect(healedVec?.ownerTeamId).toBe(fx.teamB.id)
+
+          // teamB's Runner subsequently claims the self-healed row.
+          const claimB = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                workspaceId: fx.workspaceId,
+                runnerId: teamBRunner.runnerId,
+                runnerReplicaId: teamBRunner.replicaId,
+                teamIds: [fx.teamB.id],
+                wholeWorkspace: false,
+                spaceKeys: [space3],
+                maxInputs: 16,
+                now: fx.now
+              },
+              registry
+            )
+          )
+
+          const unitB = requireDefined(claimB.workUnit, 'teamB claim workUnit')
+
+          expect(unitB.purpose).toBe('index')
+          expect(unitB.sources?.map(s => s.sourceId)).toEqual([memClaimId])
+
+          // Defense-in-depth on complete: if owner_team_id drifted while leased, complete retargets & skips writing vectors.
+          yield* db.insert(embeddingSources).values({
+            workspaceId: fx.workspaceId,
+            embedderId: fx.embedderId,
+            sourceType: 'memory',
+            sourceId: memCompleteId,
+            parentType: 'memory',
+            parentId: memCompleteId,
+            ownerTeamId: fx.teamB.id,
+            status: 'pending',
+            generation: 1n,
+            enqueuedAt: fx.now
+          })
+
+          const claimForComplete = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                workspaceId: fx.workspaceId,
+                runnerId: teamBRunner.runnerId,
+                runnerReplicaId: teamBRunner.replicaId,
+                teamIds: [fx.teamB.id],
+                wholeWorkspace: false,
+                spaceKeys: [space3],
+                maxInputs: 16,
+                now: fx.now
+              },
+              registry
+            )
+          )
+
+          const completeUnit = requireDefined(claimForComplete.workUnit, 'complete drift workUnit')
+
+          yield* db.update(memories).set({ scopeId: fx.teamA.id }).where(eq(memories.id, memCompleteId))
+
+          yield* db.transaction(tx =>
+            completeEmbeddingIn(
+              tx,
+              {
+                unitId: completeUnit.id,
+                fencingToken: completeUnit.fencingToken,
+                runnerId: teamBRunner.runnerId,
+                results: (completeUnit.sources ?? []).flatMap(source =>
+                  source.slices.map(slice => ({
+                    sourceType: source.sourceType,
+                    sourceId: source.sourceId,
+                    sliceId: slice.sliceId,
+                    vector: [0, 1, 0]
+                  }))
+                ),
+                refused: [],
+                usage: { inputTokens: 5 },
+                now: fx.now
+              },
+              registry
+            )
+          )
+
+          const [afterDriftComplete] = yield* db
+            .select()
+            .from(embeddingSources)
+            .where(and(eq(embeddingSources.sourceType, 'memory'), eq(embeddingSources.sourceId, memCompleteId)))
+
+          expect(afterDriftComplete?.ownerTeamId).toBe(fx.teamA.id)
+          expect(afterDriftComplete?.leaseWorkUnitId).toBeNull()
+          expect(afterDriftComplete?.generation).toBe(2n)
+          expect(afterDriftComplete?.status).toBe('pending')
+          expect(
+            yield* db
+              .select({ id: contextEmbeddings.id })
+              .from(contextEmbeddings)
+              .where(and(eq(contextEmbeddings.sourceType, 'memory'), eq(contextEmbeddings.sourceId, memCompleteId)))
+          ).toEqual([])
+        })
+      )
+    )
+  )
+
+  it.live('deletes active Memory embeddings and sources when a Mission or Vision is deleted', () =>
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const missionCommands = yield* MissionCommands
+          const visionCommands = yield* VisionCommands
+          const fx = yield* makeFixture('delete-scope')
+
+          const mission = yield* missionCommands.create({
+            workspaceId: fx.workspaceId,
+            name: 'Delete Mission',
+            actor: fx.actor
+          })
+
+          const vision = yield* visionCommands.create({
+            workspaceId: fx.workspaceId,
+            name: 'Delete Vision',
+            actor: fx.actor
+          })
+
+          const mMemId = `${fx.workspaceId}-m-del`
+          const vMemId = `${fx.workspaceId}-v-del`
+
+          yield* db.insert(memories).values([
+            {
+              id: mMemId,
+              workspaceId: fx.workspaceId,
+              scopeType: 'mission',
+              scopeId: mission.id,
+              content: 'Mission memory to clean up',
+              status: 'accepted',
+              createdByActorType: 'human',
+              createdByActorId: fx.userId
+            },
+            {
+              id: vMemId,
+              workspaceId: fx.workspaceId,
+              scopeType: 'vision',
+              scopeId: vision.id,
+              content: 'Vision memory to clean up',
+              status: 'accepted',
+              createdByActorType: 'human',
+              createdByActorId: fx.userId
+            }
+          ])
+
+          for (const id of [mMemId, vMemId]) {
+            yield* db.insert(embeddingSources).values({
+              workspaceId: fx.workspaceId,
+              embedderId: fx.embedderId,
+              sourceType: 'memory',
+              sourceId: id,
+              parentType: 'memory',
+              parentId: id,
+              ownerTeamId: null,
+              status: 'active',
+              generation: 1n,
+              enqueuedAt: fx.now
+            })
+            yield* db.insert(contextEmbeddings).values({
+              id: `${id}-vec`,
+              workspaceId: fx.workspaceId,
+              ownerTeamId: null,
+              embedderId: fx.embedderId,
+              sourceType: 'memory',
+              sourceId: id,
+              parentType: 'memory',
+              parentId: id,
+              sliceKind: 'body',
+              sliceId: 'body',
+              contentHash: 'h',
+              slicerVersion: 'memory-v1',
+              embedding: [1, 0, 0]
+            })
+          }
+
+          yield* missionCommands.delete({
+            workspaceId: fx.workspaceId,
+            projectId: MissionId.make(mission.id),
+            actor: fx.actor
+          })
+
+          expect(
+            yield* db
+              .select()
+              .from(embeddingSources)
+              .where(and(eq(embeddingSources.sourceType, 'memory'), eq(embeddingSources.sourceId, mMemId)))
+          ).toEqual([])
+          expect(
+            yield* db
+              .select()
+              .from(contextEmbeddings)
+              .where(and(eq(contextEmbeddings.sourceType, 'memory'), eq(contextEmbeddings.sourceId, mMemId)))
+          ).toEqual([])
+
+          // Vision Memory remains untouched until the Vision itself is deleted.
+          expect(
+            yield* db
+              .select()
+              .from(embeddingSources)
+              .where(and(eq(embeddingSources.sourceType, 'memory'), eq(embeddingSources.sourceId, vMemId)))
+          ).toHaveLength(1)
+
+          yield* visionCommands.delete({
+            workspaceId: fx.workspaceId,
+            visionId: VisionId.make(vision.id),
+            actor: fx.actor
+          })
+
+          expect(
+            yield* db
+              .select()
+              .from(embeddingSources)
+              .where(and(eq(embeddingSources.sourceType, 'memory'), eq(embeddingSources.sourceId, vMemId)))
+          ).toEqual([])
+          expect(
+            yield* db
+              .select()
+              .from(contextEmbeddings)
+              .where(and(eq(contextEmbeddings.sourceType, 'memory'), eq(contextEmbeddings.sourceId, vMemId)))
+          ).toEqual([])
+        })
+      )
+    )
+  )
 })

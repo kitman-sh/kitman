@@ -123,6 +123,7 @@ export const OwnersLive = Layer.effect(
               .select({ teamId: repoBindings.teamId })
               .from(repoBindings)
               .where(and(eq(repoBindings.id, ref.id), eq(repoBindings.workspaceId, workspaceId)))
+              .for('update')
 
             if (row === undefined) return yield* new ApplicationError('repo_binding_not_found', 'Repository not found')
 
@@ -159,6 +160,7 @@ export const OwnersLive = Layer.effect(
                   notInArray(memories.scopeType, ['vision', 'mission'])
                 )
               )
+              .for('update')
 
             const from = yield* scopedOwner(row, 'Memory')
 
@@ -180,6 +182,7 @@ export const OwnersLive = Layer.effect(
               .select({ scopeType: decisions.scopeType, scopeId: decisions.scopeId })
               .from(decisions)
               .where(and(eq(decisions.id, ref.id), eq(decisions.workspaceId, workspaceId)))
+              .for('update')
 
             const from = yield* scopedOwner(row, 'Decision')
 

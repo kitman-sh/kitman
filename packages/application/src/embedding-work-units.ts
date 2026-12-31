@@ -24,6 +24,7 @@ import {
   teams,
   workUnits
 } from '@kitman/db'
+import { retargetEmbeddingSourceIn } from '@kitman/db/embeddings'
 import { and, asc, eq, inArray, isNotNull, isNull, lte, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -452,6 +453,22 @@ const claimWorkspaceIndexIn = (
                 sourceType: candidate.source.sourceType,
                 sourceId: candidate.source.sourceId
               },
+              candidate.source.embedderId
+            )
+            continue
+          }
+
+          // Self-heal owner_team_id drift (e.g. a concurrent parent move and enqueue under READ COMMITTED).
+          // Scoped to this embedderId to avoid cross-embedder AB-BA deadlocks; skips leasing to the stale Team.
+          if (!sameTeam(readResult.effectiveTeamId, candidate.source.ownerTeamId)) {
+            yield* retargetEmbeddingSourceIn(
+              tx,
+              {
+                workspaceId: candidate.source.workspaceId,
+                sourceType: candidate.source.sourceType,
+                sourceId: candidate.source.sourceId
+              },
+              readResult.effectiveTeamId,
               candidate.source.embedderId
             )
             continue
@@ -903,6 +920,21 @@ export const completeEmbeddingIn = (
               sourceType: claimedSource.sourceType,
               sourceId: claimedSource.sourceId
             },
+            embedder.id
+          )
+          continue
+        }
+
+        // Defense-in-depth: retarget and skip without writing stale-team vectors if owner_team_id drifted.
+        if (!sameTeam(currentSource.effectiveTeamId, current.ownerTeamId)) {
+          yield* retargetEmbeddingSourceIn(
+            tx,
+            {
+              workspaceId: unit.workspaceId,
+              sourceType: claimedSource.sourceType,
+              sourceId: claimedSource.sourceId
+            },
+            currentSource.effectiveTeamId,
             embedder.id
           )
           continue

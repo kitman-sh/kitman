@@ -374,12 +374,18 @@ const retargetSourceSet = {
 }
 
 /**
- * Updates `owner_team_id` for a source in both `embedding_sources` and `context_embeddings`, clearing any leased
- * unit and incrementing `generation` when leased so an in-flight Runner from the old Team is fenced out.
+ * Updates `owner_team_id` for a source (optionally scoped to one Embedder) in both `embedding_sources` and
+ * `context_embeddings`, clearing any leased unit and incrementing `generation` when leased so an in-flight Runner
+ * from the old Team is fenced out.
  * Updates `embedding_sources` first to match the lock order used by claim/complete/delete paths.
- * Call inside the same transaction as the source's own owner update.
+ * Call inside the same transaction as the source's own owner update (or when self-healing drift on an already-locked row).
  */
-export const retargetEmbeddingSourceIn = (db: EmbeddingDb, source: EmbeddingSourceRef, ownerTeamId: string | null) =>
+export const retargetEmbeddingSourceIn = (
+  db: EmbeddingDb,
+  source: EmbeddingSourceRef,
+  ownerTeamId: string | null,
+  embedderId?: string
+) =>
   Effect.gen(function* () {
     yield* db
       .update(embeddingSources)
@@ -388,7 +394,8 @@ export const retargetEmbeddingSourceIn = (db: EmbeddingDb, source: EmbeddingSour
         and(
           eq(embeddingSources.workspaceId, source.workspaceId),
           eq(embeddingSources.sourceType, source.sourceType),
-          eq(embeddingSources.sourceId, source.sourceId)
+          eq(embeddingSources.sourceId, source.sourceId),
+          embedderId === undefined ? undefined : eq(embeddingSources.embedderId, embedderId)
         )
       )
 
@@ -399,7 +406,8 @@ export const retargetEmbeddingSourceIn = (db: EmbeddingDb, source: EmbeddingSour
         and(
           eq(contextEmbeddings.workspaceId, source.workspaceId),
           eq(contextEmbeddings.sourceType, source.sourceType),
-          eq(contextEmbeddings.sourceId, source.sourceId)
+          eq(contextEmbeddings.sourceId, source.sourceId),
+          embedderId === undefined ? undefined : eq(contextEmbeddings.embedderId, embedderId)
         )
       )
   })
