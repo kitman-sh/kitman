@@ -1,4 +1,9 @@
-import { buildChoiceExplanation, KitmanDb, readChoiceExplanationRow } from '@kitman/application'
+import {
+  buildChoiceExplanation,
+  KitmanDb,
+  readChoiceExplanationMetadata,
+  readChoiceExplanationRow
+} from '@kitman/application'
 import { ChoiceExplainResponse } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
@@ -61,7 +66,10 @@ export const ChoiceRoutes = new Elysia({ prefix: '/choices', tags: ['Choices'] }
                 ...(row.teamId === null ? undefined : { teamId: row.teamId })
               }))
 
-        return yield* buildChoiceExplanation(row, { forgeContentReadable })
+        const metadata =
+          row.choiceRecordJson === null ? undefined : yield* KitmanDb.use(db => readChoiceExplanationMetadata(db, row))
+
+        return yield* buildChoiceExplanation(row, { forgeContentReadable, ...metadata })
       })
     )
   },

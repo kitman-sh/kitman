@@ -1,7 +1,12 @@
 import { describe, expect, test } from '@effect/vitest'
 import * as Schema from 'effect/Schema'
 import { ChoiceRecord } from './choice-record'
-import { choiceSourceWords, explainChoiceRecord } from './choice-explanation'
+import {
+  choiceExplanationClassifierKey,
+  choiceExplanationRuleKey,
+  choiceSourceWords,
+  explainChoiceRecord
+} from './choice-explanation'
 import { knownIntFact, knownPathSetFact, knownStringFact, unknownFact } from './facts'
 
 const baseRecord: ChoiceRecord = {
@@ -667,5 +672,151 @@ describe('explainChoiceRecord', () => {
         { label: 'work.paths.planned', detail: '1 (paths hidden)' }
       ]
     })
+  })
+
+  test('formats conditional rule predicates in words, read Facts, Classifier names, and conflicting-labels reasons while keeping path redaction', () => {
+    const record = Schema.decodeSync(ChoiceRecord)({
+      version: 1,
+      agent: baseRecord.agent,
+      candidates: [
+        {
+          harness: 'claude',
+          model: 'opus',
+          source: { kind: 'profile', profileId: 'prof-opus', revision: 2 }
+        }
+      ],
+      rules: [
+        {
+          ruleId: 'rule-fe',
+          revision: 3,
+          owner: { workspaceId: 'ws-1' },
+          fields: ['candidates'],
+          matched: true
+        },
+        {
+          ruleId: 'rule-be',
+          revision: 2,
+          owner: { workspaceId: 'ws-1', teamId: 'team-1' },
+          fields: [],
+          matched: false
+        }
+      ],
+      facts: {
+        'step.round': unknownFact,
+        'tag.area': knownStringFact('frontend'),
+        'work.paths.planned': knownPathSetFact(['apps/web/app/secret.vue'])
+      },
+      classifiers: [
+        {
+          classifierId: 'clf-area',
+          revision: 4,
+          stage: 'static',
+          tags: ['frontend'],
+          reasons: [
+            {
+              stage: 'human',
+              code: 'conflicting_labels',
+              labels: ['area:backend', 'area:frontend']
+            },
+            {
+              stage: 'static',
+              code: 'entry_matched',
+              entryIndex: 0,
+              tags: ['frontend'],
+              facts: ['work.paths.planned']
+            }
+          ]
+        },
+        {
+          classifierId: 'clf-risk',
+          revision: 1,
+          tags: 'unknown',
+          reasons: [
+            {
+              stage: 'human',
+              code: 'conflicting_labels',
+              labels: ['risk:high', 'risk:low']
+            },
+            {
+              stage: 'static',
+              code: 'no_match'
+            }
+          ]
+        }
+      ]
+    })
+
+    const explanation = explainChoiceRecord({
+      record,
+      canReadPaths: false,
+      rulePredicates: {
+        [choiceExplanationRuleKey('rule-fe', 3)]: { fact: 'tag.area', in: ['frontend', 'design'] },
+        [choiceExplanationRuleKey('rule-be', 2)]: {
+          all: [
+            { fact: 'tag.area', in: ['backend', 'systems'] },
+            { fact: 'step.round', gt: 1 }
+          ]
+        }
+      },
+      classifierNames: {
+        [choiceExplanationClassifierKey('clf-area', 4)]: 'area',
+        [choiceExplanationClassifierKey('clf-risk', 1)]: 'risk'
+      }
+    })
+
+    expect(explanation.sections.find(section => section.kind === 'rules_and_profiles')).toEqual({
+      kind: 'rules_and_profiles',
+      title: 'Rules and Profiles',
+      items: [
+        {
+          label: 'Rule rule-fe (rev 3)',
+          detail: 'Workspace · set candidates · when tag.area in frontend, design'
+        }
+      ]
+    })
+
+    expect(explanation.sections.find(section => section.kind === 'conditional_rules')).toEqual({
+      kind: 'conditional_rules',
+      title: 'Conditional rules',
+      items: [
+        {
+          label: 'Rule rule-fe (rev 3)',
+          detail: 'Workspace · matched · when tag.area in frontend, design · read tag.area · set candidates'
+        },
+        {
+          label: 'Rule rule-be (rev 2)',
+          detail:
+            'Team team-1 · did not match · when tag.area in backend, systems and step.round > 1 · read step.round, tag.area'
+        }
+      ]
+    })
+
+    expect(explanation.sections.find(section => section.kind === 'classifiers')).toEqual({
+      kind: 'classifiers',
+      title: 'Classifiers',
+      items: [
+        {
+          label: 'area (clf-area, rev 4)',
+          detail:
+            'frontend via static (human conflicting labels: area:backend, area:frontend; static entry #1 matched from work.paths.planned)'
+        },
+        {
+          label: 'risk (clf-risk, rev 1)',
+          detail: 'unknown (human conflicting labels: risk:high, risk:low; static: no match)'
+        }
+      ]
+    })
+
+    expect(explanation.sections.find(section => section.kind === 'facts')).toEqual({
+      kind: 'facts',
+      title: 'Facts',
+      items: [
+        { label: 'step.round', detail: 'unknown' },
+        { label: 'tag.area', detail: 'frontend' },
+        { label: 'work.paths.planned', detail: '1 (paths hidden)' }
+      ]
+    })
+
+    expect(JSON.stringify(explanation)).not.toContain('apps/web/app/secret.vue')
   })
 })

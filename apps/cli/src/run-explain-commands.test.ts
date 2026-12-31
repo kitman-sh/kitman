@@ -144,6 +144,79 @@ describe('kitman run explain', () => {
     )
   )
 
+  it.live(
+    'prints Conditional rules, Classifiers, and Facts sections including conflicting labels and hidden paths',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          yield* loggedIn
+
+          const answer = explainResponse('attempt-1', 'review', [
+            {
+              kind: 'conditional_rules',
+              title: 'Conditional rules',
+              items: [
+                {
+                  label: 'Rule rule-fe (rev 3)',
+                  detail: 'Workspace · matched · when tag.area in frontend, design · read tag.area · set candidates'
+                },
+                {
+                  label: 'Rule rule-be (rev 2)',
+                  detail: 'Team team-1 · did not match · when tag.area in backend, systems · read tag.area'
+                }
+              ]
+            },
+            {
+              kind: 'classifiers',
+              title: 'Classifiers',
+              items: [
+                {
+                  label: 'area (clf-area, rev 4)',
+                  detail:
+                    'frontend via static (human conflicting labels: area:backend, area:frontend; static entry #1 matched from work.paths.planned)'
+                }
+              ]
+            },
+            {
+              kind: 'facts',
+              title: 'Facts',
+              items: [
+                { label: 'step.round', detail: 'unknown' },
+                { label: 'tag.area', detail: 'frontend' },
+                { label: 'work.paths.planned', detail: '1 (paths hidden)' }
+              ]
+            }
+          ])
+
+          const fetch = fakeFetch(url => {
+            const parsed = new URL(url)
+
+            if (parsed.pathname === '/v1/runs/run-1/step-attempts')
+              return Response.json({ items: [attempt('attempt-1', 'review', 1, 1)] })
+
+            if (parsed.pathname === '/v1/choices/attempt-1/explain') return Response.json(answer)
+
+            return new Response('not found', { status: 404 })
+          })
+
+          yield* kitman(['run', 'explain', 'run-1', '--step', 'review'], fetch)
+
+          expect(yield* loggedLines).toEqual([
+            'Step review attempt 1 (attempt-1)',
+            '  Conditional rules',
+            '    - Rule rule-fe (rev 3) — Workspace · matched · when tag.area in frontend, design · read tag.area · set candidates',
+            '    - Rule rule-be (rev 2) — Team team-1 · did not match · when tag.area in backend, systems · read tag.area',
+            '  Classifiers',
+            '    - area (clf-area, rev 4) — frontend via static (human conflicting labels: area:backend, area:frontend; static entry #1 matched from work.paths.planned)',
+            '  Facts',
+            '    - step.round — unknown',
+            '    - tag.area — frontend',
+            '    - work.paths.planned — 1 (paths hidden)'
+          ])
+        })
+      )
+  )
+
   it.live('fails clearly when no attempts match --step', () =>
     cliTest(() =>
       Effect.gen(function* () {
