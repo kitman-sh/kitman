@@ -1,4 +1,10 @@
-import { harnessRunsInVm, NetworkHost, type AgentSandboxPolicy, type PinnedHarnessId } from '@kitman/core'
+import {
+  harnessRunsInVm,
+  NetworkHost,
+  PinnedHarnessIds,
+  type AgentSandboxPolicy,
+  type PinnedHarnessId
+} from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
 import { inGib } from '@kitman/core/run-queue'
 import { secretPlaceholder, secretReference } from '@kitman/core/secret'
@@ -297,7 +303,7 @@ const refusal = ({ brief, apiUrl }: AgentStepLaunch) => {
   if (!harnessRunsInVm(brief.harness))
     return new AgentStepFailure({
       reason: 'harness_unsupported_in_sandbox',
-      summary: `${brief.harness} cannot run in vm yet; only Claude Code and Codex can. Run this Step with Claude Code or Codex, or in another sandbox.`
+      summary: `${brief.harness} cannot run in vm yet; only Claude Code, Codex, Pi and OpenCode can. Run this Step with one of those, or in another sandbox.`
     })
 
   if (!apiUrl.startsWith('https://'))
@@ -524,8 +530,13 @@ export const openStepEnvironment = (
 
     const fs = yield* FileSystem.FileSystem
 
-    const harnessId: PinnedHarnessId = step.launch.brief.harness === 'codex' ? 'codex' : 'claude'
-    const sessionsRoot = harnessAdapter(harnessId)?.session?.location.root ?? sessions
+    const harnessId: PinnedHarnessId = PinnedHarnessIds.find(id => id === step.launch.brief.harness) ?? 'claude'
+
+    const adapter = harnessAdapter(harnessId)
+    const sessionLocation = adapter?.session?.location
+    const sessionsInConfigDir = sessionLocation?.inConfigDir === true
+    const sessionsRoot = sessionLocation?.root ?? sessions
+    const sessionDatabase = adapter?.sandboxHome?.sessionDatabase
 
     const subscription = yield* Effect.gen(function* () {
       if (step.launch.wayIn !== 'subscription') return undefined
@@ -911,6 +922,8 @@ export const openStepEnvironment = (
         kitman,
         env,
         ...(sessionsRoot === sessions ? undefined : { sessionsRoot }),
+        ...(sessionsInConfigDir ? { sessionsInConfigDir: true } : undefined),
+        ...(sessionDatabase === undefined ? undefined : { sessionDatabase }),
         ...(parkedPostgres === undefined ? undefined : { postgres: parkedPostgres })
       })
 
@@ -956,9 +969,13 @@ export const openStepEnvironment = (
         : {
             session: {
               ...session,
-              ...(transcript === undefined || !underAny([homeHere], transcript)
+              ...(transcript === undefined
                 ? undefined
-                : { transcript: `${guestHome}${transcript.slice(homeHere.length)}` })
+                : underAny([homeHere], transcript)
+                  ? { transcript: `${guestHome}${transcript.slice(homeHere.length)}` }
+                  : underAny([step.configDir], transcript)
+                    ? { transcript: `${guestConfigDir}${transcript.slice(step.configDir.length)}` }
+                    : undefined)
             }
           })
     }
@@ -1066,9 +1083,10 @@ export const openStepEnvironment = (
       followSessions({
         files,
         environment,
-        guestHome,
-        home: homeHere,
+        guestHome: sessionsInConfigDir ? guestConfigDir : guestHome,
+        home: sessionsInConfigDir ? step.configDir : homeHere,
         sessions: sessionsRoot,
+        ...(sessionDatabase === undefined ? undefined : { database: sessionDatabase, backupProgram: kitman }),
         ...(subscription === undefined
           ? undefined
           : {
@@ -1140,7 +1158,9 @@ export const openStepEnvironment = (
           yield* own(environment, 'rm -rf "$@"', parts, next)
           // The kept Environment has the sessions themselves, and these are copies of them.
           yield* bringDirectory(environment, step.configDir, `${name}-next`, [
-            `--exclude=.${homeHere.slice(step.configDir.length)}/${sessionsRoot}`
+            sessionsInConfigDir
+              ? `--exclude=./${sessionsRoot}`
+              : `--exclude=.${homeHere.slice(step.configDir.length)}/${sessionsRoot}`
           ])
           yield* own(environment, replaceConfig, guestConfigDir, attemptTempDirectory(guestConfigDir), next)
         }

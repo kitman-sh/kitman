@@ -7,7 +7,7 @@ import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
-import { claudeKeyVariable, codexKeyVariable, optionalEnv } from './env'
+import { claudeKeyVariable, codexKeyVariable, opencodeKeyVariables, optionalEnv, piKeyVariables } from './env'
 import { runnerDataLayout } from './runner-storage'
 
 const ClaudeAiOauth = Schema.StructWithRest(Schema.Struct({ accessToken: Schema.NonEmptyString }), [
@@ -177,6 +177,15 @@ export const runnerWaysInVm = (kept: Omit<KeptLogin, 'harness'> & { readonly per
     const hasKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
     const hasCodexKey = (yield* optionalEnv(codexKeyVariable)) !== undefined
 
+    const hasAny = (variables: readonly string[]) =>
+      Effect.map(
+        Effect.filter(variables, name => Effect.map(optionalEnv(name), value => value !== undefined)),
+        found => found.length > 0
+      )
+
+    const hasPiKey = yield* hasAny(piKeyVariables)
+    const hasOpenCodeKey = yield* hasAny(opencodeKeyVariables)
+
     const hasClaudeLogin =
       kept.personal && (yield* hasRunnerLogin({ ...kept, harness: 'claude' }).pipe(Effect.orElseSucceed(() => false)))
 
@@ -190,9 +199,14 @@ export const runnerWaysInVm = (kept: Omit<KeptLogin, 'harness'> & { readonly per
       ...(hasCodexLogin ? (['subscription'] as const) : [])
     ]
 
+    const pi = hasPiKey ? (['api_key'] as const) : []
+    const opencode = hasOpenCodeKey ? (['api_key'] as const) : []
+
     return {
       ...(claude.length === 0 ? undefined : { claude }),
-      ...(codex.length === 0 ? undefined : { codex })
+      ...(codex.length === 0 ? undefined : { codex }),
+      ...(pi.length === 0 ? undefined : { pi }),
+      ...(opencode.length === 0 ? undefined : { opencode })
     } satisfies HarnessWaysIn
   })
 

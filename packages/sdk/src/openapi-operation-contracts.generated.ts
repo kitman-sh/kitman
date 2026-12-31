@@ -98082,6 +98082,36 @@ null
 "kind": {
 "type": "string",
 "enum": [
+"login_only_providers_ignored"
+]
+},
+"harness": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"providers": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+}
+},
+"required": [
+"kind",
+"harness",
+"providers"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "harness_error"
 ]
 },

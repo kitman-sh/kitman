@@ -66,7 +66,12 @@ export { commandOutOfMemoryLine } from './run-queue'
 
 export { loginRemovedLine } from './transcript'
 
-export { openNetworkIgnoredLine, privateHostsIgnoredLine, refusedNetworkHostText } from './network-host'
+export {
+  loginOnlyProvidersIgnoredLine,
+  openNetworkIgnoredLine,
+  privateHostsIgnoredLine,
+  refusedNetworkHostText
+} from './network-host'
 
 export { changeDiscarded, writtenFromText } from './notification'
 

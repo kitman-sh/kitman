@@ -25,8 +25,17 @@ find . -type f -name '*.jsonl' -printf '%s %P\\n' | head -c "$2"`
 
 const read = 'tail -c "+$2" -- "$1" | head -c "$3" | base64 -w0'
 
-/** A session file as Claude Code names them, which stays under the directory it is in. */
-const sessionFile = /^(\d+) ((?:[\w-][\w.-]*\/){1,4}[\w-][\w.-]*\.jsonl)$/u
+const snapshotDb = `set -e
+src="$1"; snap="$2"; backup="$3"
+[ -f "$src" ] || exit 0
+rm -f "$snap" "$snap-wal" "$snap-shm"
+"$backup" opencode-backup "$src" "$snap"
+[ -f "$snap" ] && stat -c '%s' "$snap"`
+
+const cleanupDb = 'rm -f "$1" "$1-wal" "$1-shm"'
+
+/** A session file as Claude Code, Codex or Pi names them, staying under the session root (depth 0 when PI_CODING_AGENT_SESSION_DIR is set). */
+const sessionFile = /^(\d+) ((?:[\w-][\w.-]*\/){0,4}[\w-][\w.-]*\.jsonl)$/u
 
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
   left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index])
@@ -42,6 +51,10 @@ type SessionPlaces = {
   readonly sessions?: string
   /** Optional status line rate-limits snapshot copied from guest to host (Claude Code subscriptions only). */
   readonly rateLimits?: { readonly guestFile: string; readonly hostFile: string }
+  /** Relative SQLite database path under `guestHome` and `home` (e.g. `data/opencode/opencode.db`), copied consistently. */
+  readonly database?: string
+  /** Program in the Environment supporting `opencode-backup <src> <dst>` for consistent SQLite snapshots. */
+  readonly backupProgram?: string
 }
 
 /**
@@ -52,7 +65,8 @@ const sessionCopier = (options: SessionPlaces) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const { files, environment, guestHome, home, sessions: sessionsRoot = sessions } = options
+    const { files, environment, guestHome, home, sessions: sessionsRoot = sessions, database, backupProgram } = options
+
     const guest = `${guestHome}/${sessionsRoot}`
     const copied = new Map<string, number>()
     let copiedBytes = 0
@@ -120,7 +134,48 @@ const sessionCopier = (options: SessionPlaces) =>
             yield* fs.writeFile(hostFile, bytes, { mode: 0o600 })
           }).pipe(Effect.ignore)
 
+    const copyDatabase = (relativeDb: string, backup: string) =>
+      Effect.gen(function* () {
+        const src = `${guestHome}/${relativeDb}`
+        const snap = `${src}.kitman-snap`
+        const local = path.join(home, relativeDb)
+        const next = `${local}.next`
+
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            const said = (yield* run(snapshotDb, src, snap, backup)).trim()
+            const size = Number(said)
+
+            if (said === '' || !Number.isFinite(size) || size <= 0) return
+            yield* fs.makeDirectory(path.dirname(local), { recursive: true })
+            yield* fs.writeFile(next, new Uint8Array())
+
+            for (let at = 0; at < size && copiedBytes < limits.bytes;) {
+              const chunk = yield* run(read, snap, String(at + 1), String(Math.min(chunkBytes, size - at)))
+              const bytes = Uint8Array.fromBase64(chunk.trim())
+
+              if (bytes.byteLength === 0) break
+              at += bytes.byteLength
+              copiedBytes += bytes.byteLength
+              yield* fs.writeFile(next, bytes, { flag: 'a' })
+            }
+
+            // Replace atomically and drop any stale WAL/SHM files beside the host copy.
+            yield* Effect.ignore(fs.remove(`${local}-wal`, { force: true }))
+            yield* Effect.ignore(fs.remove(`${local}-shm`, { force: true }))
+            yield* fs.rename(next, local)
+          }),
+          Effect.ignore(run(cleanupDb, snap))
+        )
+      })
+
     const update = Effect.gen(function* () {
+      if (database !== undefined && backupProgram !== undefined) {
+        yield* copyDatabase(database, backupProgram)
+
+        return
+      }
+
       for (const line of (yield* run(list, guest, String(limits.listedBytes))).split('\n')) {
         const [, size, name] = sessionFile.exec(line) ?? []
 

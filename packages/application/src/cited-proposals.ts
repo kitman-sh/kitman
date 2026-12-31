@@ -191,6 +191,7 @@ const entryText = (limit: number) => {
     when 'private_hosts_ignored' then concat('private hosts ignored by ', ${event} ->> 'sandbox')
     when 'open_network_ignored' then concat('open network ignored by ', ${event} ->> 'sandbox')
     when 'login_removed' then 'the Runner''s subscription login was removed'
+    when 'login_only_providers_ignored' then concat('login-only providers left out for ', ${event} ->> 'harness')
     end, ''), ${limit})`
 }
 

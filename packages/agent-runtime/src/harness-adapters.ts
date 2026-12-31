@@ -185,7 +185,7 @@ export type HarnessAdapter = {
      */
     readonly location: {
       readonly root: string
-      readonly layout: 'per_directory' | 'by_date' | 'per_directory_stamped' | 'per_conversation'
+      readonly layout: 'per_directory' | 'by_date' | 'per_directory_stamped' | 'per_conversation' | 'database'
       readonly inConfigDir?: true
       /** Subagents write to `<id>/subagents/` beside the session file. */
       readonly subagentFiles?: true
@@ -514,6 +514,8 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     // the skills pi would find itself, such as `~/.agents/skills`. Skills passed to `--skill` still load.
     autoPermissionArgs: ['--no-approve'],
     requiredArgs: ['--no-skills'],
+    // In `vm`, `--offline` keeps Pi from making startup network requests for model catalogs.
+    vmArgs: ['--offline'],
     // pi's docs: an `mcp__` entry in `--tools` drops every other tool, and `-ne -e builtin:mcp` keeps only pi's own
     // MCP support.
     toolless: { args: ['--tools', 'mcp__kitman__*', '--no-extensions', '-e', 'builtin:mcp'] },
@@ -564,6 +566,9 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
       'generativelanguage.googleapis.com',
       'openrouter.ai',
       'opencode.ai',
+      // OpenCode 2.6.7 fetches its built-in model catalog from models.opencode.ai; custom providers that list their
+      // models work without it. providerKeyHosts never includes this host, so API keys are never sent there.
+      'models.opencode.ai',
       'models.dev'
     ],
     // By OpenCode's provider ids, from models.dev. A login for a provider not listed here is left out of a Step.
@@ -593,6 +598,10 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     // https://opencode.ai/config.json: McpLocalConfig.timeout, which also bounds its tool calls.
     mcpToolTimeout: { kind: 'server_field', field: 'timeout', unit: 'ms' },
     sessionDatabase: '.local/share/opencode/opencode.db',
+    session: {
+      location: { root: 'data/opencode', layout: 'database', inConfigDir: true },
+      resume: ['--session', '{session}']
+    },
     // srt's default TMPDIR is a directory OpenCode cannot create.
     tempDirectoryVariable: 'CLAUDE_CODE_TMPDIR',
     sandboxHome: {

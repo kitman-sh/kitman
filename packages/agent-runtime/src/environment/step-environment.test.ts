@@ -151,9 +151,11 @@ describe('an Environment for a Step', () => {
   it.effect.each([
     {
       name: 'another Harness',
-      launch: { brief: { stepAttemptId: 'attempt-1', harness: 'pi', prompt: 'Do the Task.', outputSchema: {} } },
+      launch: {
+        brief: { stepAttemptId: 'attempt-1', harness: 'antigravity', prompt: 'Do the Task.', outputSchema: {} }
+      },
       reason: 'harness_unsupported_in_sandbox',
-      says: 'pi cannot run in vm yet'
+      says: 'antigravity cannot run in vm yet'
     },
     {
       name: 'a Kitman without HTTPS, where its credential would not be swapped',

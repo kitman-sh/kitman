@@ -6,7 +6,8 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Path from 'effect/Path'
-import { harnessKeysIn, lacksHarnessKey } from './harness-keys'
+import { ChildProcessSpawner } from 'effect/process'
+import { harnessKeysIn, lacksHarnessKey, loginOnlyProvidersIn } from './harness-keys'
 
 const home = '/home/me'
 
@@ -17,7 +18,11 @@ const machine = (files: Readonly<Record<string, JsonObject>>, env: Readonly<Reco
       readFileString: path => Effect.succeed(path in files ? encodeUnknownJsonStringSync(files[path]) : '')
     }),
     Path.layer,
-    ConfigProvider.layer(ConfigProvider.fromUnknown(env))
+    ConfigProvider.layer(ConfigProvider.fromUnknown(env)),
+    Layer.succeed(
+      ChildProcessSpawner.ChildProcessSpawner,
+      ChildProcessSpawner.make(() => Effect.die('unused'))
+    )
   )
 
 const claudeKey = 'sk-ant-api03-a-key-that-is-long-enough'
@@ -166,5 +171,49 @@ describe('a Step while subscription logins are blocked', () => {
       expect(yield* lacksHarnessKey({ ...withOpenAi, model: 'anthropic/claude-opus-5-6' })).toContain('anthropic on pi')
       expect(yield* lacksHarnessKey({ ...step, backend: 'vm' })).toContain('no API key for claude')
     }).pipe(Effect.provide(machine({ '/home/me/.pi/agent/auth.json': piLogin })))
+  )
+
+  it.effect('finds providers with only an OAuth login left out and named for Pi and OpenCode', () =>
+    Effect.gen(function* () {
+      const piLeftOut = yield* loginOnlyProvidersIn('pi', home, { OPENAI_API_KEY: 'sk' }).pipe(
+        Effect.provide(
+          machine({
+            '/home/me/.pi/agent/auth.json': {
+              anthropic: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 },
+              openai: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 },
+              'openai-codex': { type: 'oauth', access: 'a', refresh: 'r', expires: 1 },
+              groq: { type: 'api_key', key: 'gsk' }
+            }
+          })
+        )
+      )
+
+      expect(piLeftOut).toEqual(['anthropic', 'openai-codex'])
+
+      const opencodeLeftOut = yield* loginOnlyProvidersIn('opencode', home, {}, 'opencode').pipe(
+        Effect.provide(
+          machine(
+            {
+              '/home/me/.local/share/opencode/auth.json': {
+                anthropic: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 },
+                'github-copilot': { type: 'oauth', access: 'a', refresh: 'r', expires: 1 },
+                google: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 },
+                openrouter: { type: 'api', key: 'or' }
+              }
+            },
+            { ANTHROPIC_API_KEY: claudeKey }
+          )
+        )
+      )
+
+      expect(opencodeLeftOut).toEqual(['github-copilot', 'google'])
+    })
+  )
+
+  it.effect('recognizes Pi and OpenCode API keys for vm when subscription logins are blocked', () =>
+    Effect.gen(function* () {
+      expect(yield* lacksHarnessKey({ ...step, harness: 'pi', backend: 'vm' })).toBeUndefined()
+      expect(yield* lacksHarnessKey({ ...step, harness: 'opencode', backend: 'vm' })).toBeUndefined()
+    }).pipe(Effect.provide(machine({}, { GEMINI_API_KEY: 'g' })))
   )
 })

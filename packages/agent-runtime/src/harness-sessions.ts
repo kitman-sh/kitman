@@ -280,6 +280,28 @@ export const findSession = (
         : { id: newest.id, name: conversationTranscript, path: newest.path, ...confined }
     }
 
+    if (location.layout === 'database') {
+      const database = `${root}/opencode.db`
+      const fs = yield* FileSystem.FileSystem
+
+      if (!(yield* fs.exists(database))) return undefined
+
+      const store = {
+        database,
+        ...(confined?.confinedTo === undefined ? undefined : { confinedTo: confined.confinedTo })
+      }
+
+      if (place.id !== undefined) return { id: place.id, name: 'opencode.db', path: database, ...confined }
+
+      // OpenCode names its own sessions; read the newest root session for this worktree directly.
+      const session = yield* readOpencode(store, 'newestSession', {
+        worktree: place.worktree,
+        startedAt: 0
+      }).pipe(Effect.orElseSucceed(() => null))
+
+      return session === null ? undefined : { id: session.id, name: 'opencode.db', path: database, ...confined }
+    }
+
     if (location.layout === 'per_directory_stamped') {
       if (place.id === undefined) return undefined
       const ending = `_${place.id}.jsonl`
@@ -844,12 +866,19 @@ export const restoreSession = (
       per_directory: `${root}/${projectDirectory(place.worktree)}`,
       per_directory_stamped: `${root}/${stampedDirectory(place.worktree)}`,
       by_date: `${root}/${today}`,
-      per_conversation: `${root}/${place.session.id}`
+      per_conversation: `${root}/${place.session.id}`,
+      database: root
     }[location.layout]
 
     const path = `${directory}/${place.session.name}`
     // A conversation's transcript is in directories of its own below.
     yield* fs.makeDirectory(path.slice(0, path.lastIndexOf('/')), { recursive: true })
+
+    if (location.layout === 'database') {
+      yield* Effect.ignore(fs.remove(`${path}-wal`, { force: true }))
+      yield* Effect.ignore(fs.remove(`${path}-shm`, { force: true }))
+    }
+
     const content = yield* (yield* Compression).decompress(place.session.content)
     yield* fs.writeFile(path, content)
 

@@ -1417,6 +1417,8 @@ export type StepSession = {
   readonly forge?: AgentForgeAccess
   /** What people sent an agent at work there while no Runner was. */
   readonly steers?: readonly string[]
+  /** Reports providers left out in `vm` because they have only an OAuth login and no API key. */
+  readonly loginOnlyProviders?: (providers: readonly string[]) => Effect.Effect<void>
 }
 
 /** A session with what its attempt runs in, whatever its Runner runs new Steps in meanwhile. */
@@ -2753,7 +2755,7 @@ const carriedOnIn = (
 
     const home = dockerHome(configDir)
 
-    yield* parked.copySessions(home)
+    yield* parked.copySessions(home, configDir)
 
     const transcript = yield* findSession(adapter, { home, confinedTo: configDir, worktree, id: parked.sessionId })
 
@@ -3028,7 +3030,8 @@ const stepAttempt =
       if (backend === 'srt' && writableSessions !== undefined) yield* freshDirectory(writableSessions)
 
       const sessions =
-        adapter?.session?.location.inConfigDir === true
+        adapter?.session?.location.inConfigDir === true &&
+        (adapter.sessionDatabase === undefined || backend === 'docker' || backend === 'vm')
           ? { home: configDir }
           : backend === 'docker' || backend === 'vm'
             ? { home: dockerHome(configDir), confinedTo: configDir }
@@ -3062,6 +3065,7 @@ const stepAttempt =
 
       // A paused Codex subscription VM would keep the writable auth.json mount and a stale refresh token in memory.
       const codexSubscription = backend === 'vm' && work.wayIn === 'subscription' && work.brief.harness === 'codex'
+      let relayRef: ReturnType<typeof transcriptRelay> | undefined
 
       const session: PlacedSession = {
         id: transcript?.id ?? (yield* newSessionId),
@@ -3081,7 +3085,19 @@ const stepAttempt =
           : undefined),
         ...(parkedIn === undefined ? undefined : { parkedIn: parkedIn.step }),
         ...(forge?.access === undefined ? undefined : { forge: forge.access }),
-        ...(isWorking && work.steers !== undefined ? { steers: work.steers } : undefined)
+        ...(isWorking && work.steers !== undefined ? { steers: work.steers } : undefined),
+        ...(backend === 'vm' && adapter !== undefined
+          ? {
+              loginOnlyProviders: (providers: readonly string[]) =>
+                relayRef === undefined || providers.length === 0
+                  ? Effect.void
+                  : relayRef.recordOnce({
+                      kind: 'login_only_providers_ignored',
+                      harness: adapter.id,
+                      providers: [...providers]
+                    })
+            }
+          : undefined)
       }
 
       // A Harness that names its own sessions is found by its worktree until it resumes one Kitman restored.
@@ -3214,6 +3230,9 @@ const stepAttempt =
             sameSessionStamp(last.sessionStamp, yield* sessionStamp(file).pipe(Effect.orElseSucceed(() => undefined)))
 
           // The workspace is pushed by now, so a session the Runner refuses to read still leaves it recorded.
+          // A SQLite database snapshot already has its auth tables cleared; byte redaction would corrupt its pages.
+          const isDatabase = adapter?.session?.location.layout === 'database'
+
           const packed: { readonly content: Uint8Array; readonly stamp?: SessionStamp } | undefined = keepsConversation
             ? conversation === undefined
               ? undefined
@@ -3221,7 +3240,7 @@ const stepAttempt =
             : file === undefined || unchanged
               ? undefined
               : yield* sessionFiles
-                  .pack(file, logins.bytes())
+                  .pack(file, isDatabase ? undefined : logins.bytes())
                   .pipe(
                     Effect.catch(error =>
                       Effect.as(Effect.logWarning('runner_session_unread', error.message), undefined)
@@ -3334,7 +3353,9 @@ const stepAttempt =
               harness: adapter.id,
               send: entries => transcripts(work, entries),
               skipLines:
-                transcript === undefined ? 0 : yield* sessionLines(transcript).pipe(Effect.orElseSucceed(() => 0)),
+                transcript === undefined || adapter.session?.location.layout === 'database'
+                  ? 0
+                  : yield* sessionLines(transcript).pipe(Effect.orElseSucceed(() => 0)),
               sequence: Math.max(work.transcriptSequence ?? 0, sentTo),
               startedAt,
               redact: logins.json,
@@ -3343,6 +3364,8 @@ const stepAttempt =
                 ? { noted: noted => Effect.provideContext(journal.write(noted), local) }
                 : undefined)
             })
+
+      relayRef = relay
 
       if (relay !== undefined) logins.tellThrough(relay.recordOnce({ kind: 'login_removed' }))
 

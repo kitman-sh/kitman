@@ -1082,4 +1082,52 @@ describe('harness sessions', () => {
       yield* pruneClaudeWorktreeProjectDir(place.worktree, place.home)
     }).pipe(Effect.scoped, Effect.provide(services))
   )
+
+  it.effect('finds and restores an OpenCode database session without stale WAL or SHM files', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const compression = yield* Compression
+      const place = yield* machine
+      const dbDir = `${place.home}/data/opencode`
+      const dbPath = `${dbDir}/opencode.db`
+      yield* fs.makeDirectory(dbDir, { recursive: true })
+      const db = new DatabaseSync(dbPath)
+      db.exec(`
+        create table session_v2 (id text primary key, directory text, parent_id text, time_created integer);
+        insert into session_v2 values ('ses_abc123', '${place.worktree}', null, 100);
+      `)
+      db.close()
+
+      const found = yield* findSession(adapter('opencode'), place)
+      expect(found).toEqual({
+        id: 'ses_abc123',
+        name: 'opencode.db',
+        path: dbPath,
+        confinedTo: place.home
+      })
+
+      const target = yield* machine
+      const targetDbDir = `${target.home}/data/opencode`
+      const targetDbPath = `${targetDbDir}/opencode.db`
+      yield* fs.makeDirectory(targetDbDir, { recursive: true })
+      yield* fs.writeFileString(`${targetDbPath}-wal`, 'stale-wal')
+      yield* fs.writeFileString(`${targetDbPath}-shm`, 'stale-shm')
+
+      const content = yield* compression.zstd.compress(yield* fs.readFile(dbPath))
+
+      const restored = yield* restoreSession(adapter('opencode'), {
+        ...target,
+        session: { id: 'ses_abc123', name: 'opencode.db', content }
+      })
+
+      expect(restored).toEqual({
+        id: 'ses_abc123',
+        name: 'opencode.db',
+        path: targetDbPath,
+        confinedTo: target.home
+      })
+      expect(yield* fs.exists(`${targetDbPath}-wal`)).toBe(false)
+      expect(yield* fs.exists(`${targetDbPath}-shm`)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
 })

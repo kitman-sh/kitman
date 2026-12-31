@@ -12,7 +12,7 @@ import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the reader is a plain synchronous process
-import { lstatSync, readFileSync, realpathSync, writeSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { compiled } from './srt-sandbox'
@@ -797,4 +797,49 @@ export const runOpencodeReader = () => {
   const input = request.input as never
 
   process.stdout.write(encodeUnknownJsonStringSync(answerFrom(store, reading, input, true)))
+}
+
+/** Tables OpenCode uses to store logins or secrets, always cleared from any snapshot leaving an Environment. */
+const opencodeAuthTables = ['account', 'account_state', 'control_account', 'credential', 'env_secret'] as const
+
+/**
+ * Writes a consistent single-file snapshot of OpenCode's SQLite database `source` to `target` using `VACUUM INTO`
+ * (safe while WAL mode is active), removes any auth/credential rows, and leaves no `-wal` or `-shm` files behind.
+ */
+export const runOpencodeBackup = (source: string | undefined, target: string | undefined) => {
+  if (source === undefined || target === undefined) throw new Error('usage: kitman opencode-backup <source> <target>')
+
+  if (!existsSync(source)) return
+
+  rmSync(target, { force: true })
+  rmSync(`${target}-wal`, { force: true })
+  rmSync(`${target}-shm`, { force: true })
+
+  const reader = new DatabaseSync(source, { readOnly: true })
+
+  try {
+    reader.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`)
+  } finally {
+    reader.close()
+  }
+
+  const snapshot = new DatabaseSync(target)
+
+  try {
+    const tables = new Set(
+      snapshot
+        .prepare("select name from sqlite_master where type = 'table'")
+        .all()
+        .map(row => row.name)
+    )
+
+    for (const table of opencodeAuthTables) if (tables.has(table)) snapshot.exec(`delete from "${table}"`)
+
+    snapshot.exec('pragma journal_mode = DELETE;')
+  } finally {
+    snapshot.close()
+  }
+
+  rmSync(`${target}-wal`, { force: true })
+  rmSync(`${target}-shm`, { force: true })
 }

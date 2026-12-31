@@ -140,6 +140,7 @@ import {
   inputSourceWords,
   loopInputFields,
   commandOutOfMemoryLine,
+  loginOnlyProvidersIgnoredLine,
   loginRemovedLine,
   noWebSearchLine,
   openNetworkIgnoredLine,
@@ -356,7 +357,7 @@ import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
 import type { EnvironmentRoom } from '@kitman/agent-runtime/environment-room'
-import { claudeKeyVariable, codexKeyVariable } from '@kitman/agent-runtime/env'
+import { claudeKeyVariable, codexKeyVariable, piKeyVariables } from '@kitman/agent-runtime/env'
 import { harnessKeysIn } from '@kitman/agent-runtime/harness-keys'
 import { hasRunnerLogin, runnerLoginFile, runnerLoginTexts, runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
@@ -4342,6 +4343,11 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const holdsClaudeKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
     const holdsCodexKey = (yield* optionalEnv(codexKeyVariable)) !== undefined
+
+    const holdsPiOrOpenCodeKey =
+      (yield* Effect.filter(piKeyVariables, name => Effect.map(optionalEnv(name), value => value !== undefined)))
+        .length > 0
+
     const loginDataDir = yield* herdrRunnerRootDir
     const claudeLoginFile = runnerLoginFile({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'claude' })
     const codexLoginFile = runnerLoginFile({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'codex' })
@@ -4360,14 +4366,16 @@ function startCanonicalHerdrRunnerCommand(input: {
         Effect.orElseSucceed(() => false)
       ))
 
+    const vmKeyNames = [...new Set([claudeKeyVariable, codexKeyVariable, ...piKeyVariables])].join(', ')
+
     /** What agents need of this Runner to run in VMs, beside what its checks need too. */
     const agentsLackForVm = [
-      ...(holdsClaudeKey || holdsClaudeLogin || holdsCodexKey || holdsCodexLogin
+      ...(holdsClaudeKey || holdsClaudeLogin || holdsCodexKey || holdsCodexLogin || holdsPiOrOpenCodeKey
         ? []
         : [
             personal
-              ? `the Runner has no ${claudeKeyVariable}, no ${codexKeyVariable} and no Claude or Codex login (\`kitman runner login add claude ${input.runnerId}\` or \`kitman runner login add codex ${input.runnerId}\`)`
-              : `the Runner's environment has no ${claudeKeyVariable} or ${codexKeyVariable}`
+              ? `the Runner has no ${vmKeyNames} and no Claude or Codex login (\`kitman runner login add claude ${input.runnerId}\` or \`codex\`)`
+              : `the Runner's environment has no ${vmKeyNames}`
           ]),
       ...(new URL(input.apiUrl).protocol === 'https:' ? [] : ['its Kitman is not served over HTTPS'])
     ]
@@ -8573,6 +8581,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return openNetworkIgnoredLine(event)
     case 'login_removed':
       return loginRemovedLine
+    case 'login_only_providers_ignored':
+      return loginOnlyProvidersIgnoredLine(event)
     case 'harness_error':
       return `harness error: ${event.text}`
     case 'lifecycle':
