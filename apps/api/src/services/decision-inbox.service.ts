@@ -115,7 +115,9 @@ export const resolveDecisionInboxViewer = (actor: ActorContext, workspaceId: str
 const handedOnOf = (
   rows: (typeof questions.$inferSelect)['handedOnJson']
 ): readonly DecisionInboxHandedOn[] | undefined =>
-  rows === null || rows.length === 0 ? undefined : rows.map(({ level, kind, reason }) => ({ level, kind, reason }))
+  rows === null || rows.length === 0
+    ? undefined
+    : rows.map(({ level, kind, reason }) => ({ level, kind, reason: redactCredentials(reason) }))
 
 const questionKindOf = (question: typeof questions.$inferSelect): PmQuestionKind | undefined =>
   question.handedOnJson?.at(-1)?.kind ?? question.decisionKind ?? question.pmKind ?? undefined
