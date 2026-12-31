@@ -18,6 +18,16 @@ function isNamespaceNode<ValueType>(value: ValueType): value is ValueType & Name
 export interface KitmanSdkNamespaces {
   readonly lifecycle: { readonly capabilities: ClientMethod<'getLifecycleCapabilities'> }
   readonly auth: { readonly whoami: ClientMethod<'whoami'> }
+  readonly me: {
+    readonly getPreferences: ClientMethod<'getMyPreferences'>
+    readonly updatePreferences: ClientMethod<'updateMyPreferences'>
+    readonly push: {
+      readonly get: ClientMethod<'getPushSettings'>
+      readonly registerDevice: ClientMethod<'registerPushDevice'>
+      readonly updateDevice: ClientMethod<'updatePushDevice'>
+      readonly removeDevice: ClientMethod<'removePushDevice'>
+    }
+  }
   readonly workspaces: {
     readonly list: ClientMethod<'listWorkspaces'>
     readonly create: ClientMethod<'createWorkspace'>

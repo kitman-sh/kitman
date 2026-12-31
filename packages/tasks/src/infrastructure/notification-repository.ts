@@ -1,10 +1,8 @@
-import { createId, pushEventOf, readableNotificationPayload } from '@kitman/core'
+import { createId, readableNotificationPayload } from '@kitman/core'
 import {
   memories,
   notifications,
   missionUpdates,
-  pushOutbox,
-  pushSubscriptions,
   runs,
   tasks,
   taskThreadEntries,
@@ -16,7 +14,7 @@ import { readableMission, readableRun, readableTeam } from '@kitman/db/team-read
 import { and, desc, eq, inArray, isNull, not, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import { NotificationRepository, type Hidden, type NotificationDraft, type StoredNotification } from '../application'
+import { NotificationRepository, type Hidden, type StoredNotification } from '../application'
 import { mentionsIn, TaskId, UserId, type InboxFilter, type NotificationSubject, type TaskCannotStart } from '../domain'
 import { TasksDb } from './db'
 
@@ -103,48 +101,6 @@ export const NotificationRepositoryLive = Layer.effect(
   Effect.gen(function* () {
     const db = yield* TasksDb
 
-    /** Queues new Notifications for push, for recipients with a device on that takes their event. */
-    const queuePushes = (
-      draft: NotificationDraft,
-      inserted: readonly { readonly id: string; readonly recipientUserId: string }[]
-    ) =>
-      Effect.gen(function* () {
-        const event = pushEventOf(draft.kind, { fromPm: draft.fromPm === true })
-
-        if (event === undefined || inserted.length === 0) return
-
-        const devices = yield* db
-          .selectDistinct({ userId: pushSubscriptions.userId })
-          .from(pushSubscriptions)
-          .where(
-            and(
-              inArray(
-                pushSubscriptions.userId,
-                inserted.map(row => row.recipientUserId)
-              ),
-              eq(pushSubscriptions.enabled, true),
-              sql`${event} = ANY(${pushSubscriptions.events})`
-            )
-          )
-
-        const pushed = new Set(devices.map(device => device.userId))
-        const rows = inserted.filter(row => pushed.has(row.recipientUserId))
-
-        if (rows.length === 0) return
-
-        yield* db.insert(pushOutbox).values(
-          rows.map(row => ({
-            notificationId: row.id,
-            recipientUserId: row.recipientUserId,
-            kind: draft.kind,
-            subjectKind: draft.subject.kind,
-            subjectId: draft.subject.id,
-            dueAt: draft.at,
-            createdAt: draft.at
-          }))
-        )
-      })
-
     return NotificationRepository.of({
       insert: draft =>
         db
@@ -164,11 +120,7 @@ export const NotificationRepositoryLive = Layer.effect(
             }))
           )
           .onConflictDoNothing()
-          .returning({ id: notifications.id, recipientUserId: notifications.recipientUserId })
-          .pipe(
-            Effect.flatMap(inserted => queuePushes(draft, inserted)),
-            Effect.orDie
-          ),
+          .pipe(Effect.asVoid, Effect.orDie),
       resolve: input =>
         db
           .update(notifications)

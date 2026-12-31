@@ -255,6 +255,10 @@ import type {
   QuestionReplyCreate,
   ReadQuestion,
   QuestionAnswerCreate,
+  PushDevice,
+  PushDeviceChange,
+  PushDeviceInput,
+  PushSettings,
   UserPreferences,
   UserPreferencesUpdate,
   Memory,
@@ -679,6 +683,22 @@ export class KitmanClient {
 
   updateMyPreferences(input: UserPreferencesUpdate): Promise<UserPreferences> {
     return this.run(this.effectClient.updateMyPreferences(input))
+  }
+
+  getPushSettings(): Promise<PushSettings> {
+    return this.run(this.effectClient.getPushSettings())
+  }
+
+  registerPushDevice(input: PushDeviceInput): Promise<PushDevice> {
+    return this.run(this.effectClient.registerPushDevice(input))
+  }
+
+  updatePushDevice(deviceId: string, input: PushDeviceChange): Promise<PushDevice> {
+    return this.run(this.effectClient.updatePushDevice(deviceId, input))
+  }
+
+  removePushDevice(deviceId: string): Promise<{ readonly removed: boolean }> {
+    return this.run(this.effectClient.removePushDevice(deviceId))
   }
 
   listWorkspaces(): Promise<WorkspaceList> {

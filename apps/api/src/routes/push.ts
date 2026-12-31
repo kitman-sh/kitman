@@ -47,17 +47,28 @@ export const PushRoutes = new Elysia({ prefix: '/me/push', tags: ['Me'] })
           }
         })
       ),
-    { response: { 200: standardResponse(PushSettings) } }
+    {
+      response: { 200: standardResponse(PushSettings) },
+      detail: {
+        description: 'Read your Web Push settings and registered devices, including each device’s `decisions` toggle.'
+      }
+    }
   )
   .put('/devices', ({ body, ...context }) => forPerson(context, userId => pushDevices.register(userId, body)), {
     body: standard(PushDeviceInput),
-    response: { 200: standardResponse(PushDevice) }
+    response: { 200: standardResponse(PushDevice) },
+    detail: { description: 'Register or take over a Web Push device subscription. `decisions` defaults to `true`.' }
   })
   .patch(
     '/devices/:deviceId',
     ({ params, body, ...context }) =>
       forPerson(context, userId => Effect.flatMap(pushDevices.change(userId, params.deviceId, body), found)),
-    { params: DeviceParams, body: standard(PushDeviceChange), response: { 200: standardResponse(PushDevice) } }
+    {
+      params: DeviceParams,
+      body: standard(PushDeviceChange),
+      response: { 200: standardResponse(PushDevice) },
+      detail: { description: 'Update a registered Web Push device’s `enabled` or `decisions` setting.' }
+    }
   )
   .delete(
     '/devices/:deviceId',
@@ -67,5 +78,9 @@ export const PushRoutes = new Elysia({ prefix: '/me/push', tags: ['Me'] })
           removed ? Effect.succeed({ removed }) : Effect.fail(new NotFoundError('No such device'))
         )
       ),
-    { params: DeviceParams, response: { 200: standardResponse(Schema.Struct({ removed: Schema.Boolean })) } }
+    {
+      params: DeviceParams,
+      response: { 200: standardResponse(Schema.Struct({ removed: Schema.Boolean })) },
+      detail: { description: 'Remove a registered Web Push device subscription.' }
+    }
   )

@@ -149,6 +149,10 @@ import type {
   RunnerRemoveResult,
   RunnerUpdateRequested,
   Me,
+  PushDevice,
+  PushDeviceChange,
+  PushDeviceInput,
+  PushSettings,
   UserPreferences,
   UserPreferencesUpdate,
   ContextPackGenerate,
@@ -1090,6 +1094,33 @@ export class KitmanEffectClient {
       method: 'PATCH',
       headers: this.headers(true),
       body: JSON.stringify(input)
+    })
+  }
+
+  getPushSettings(): Effect.Effect<PushSettings, KitmanClientError> {
+    return this.request('getPushSettings', '/me/push', { headers: this.headers() })
+  }
+
+  registerPushDevice(input: PushDeviceInput): Effect.Effect<PushDevice, KitmanClientError> {
+    return this.request('registerPushDevice', '/me/push/devices', {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updatePushDevice(deviceId: string, input: PushDeviceChange): Effect.Effect<PushDevice, KitmanClientError> {
+    return this.request('updatePushDevice', `/me/push/devices/${segment(deviceId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  removePushDevice(deviceId: string): Effect.Effect<{ readonly removed: boolean }, KitmanClientError> {
+    return this.request('removePushDevice', `/me/push/devices/${segment(deviceId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
     })
   }
 

@@ -298,6 +298,37 @@ const operationSpecs: readonly OperationSpec[] = [
     idempotent: true,
     summary: 'Update your personal preferences, such as `undoWindow` (seconds from 0 to 300; 0 settles at once).'
   },
+  {
+    name: 'getPushSettings',
+    parameters: [],
+    namespacePath: ['me', 'push', 'get'],
+    tags: ['me'],
+    readOnly: true,
+    summary: 'Read your Web Push settings and registered devices, including each device’s `decisions` toggle.'
+  },
+  {
+    name: 'registerPushDevice',
+    parameters: ['input'],
+    namespacePath: ['me', 'push', 'registerDevice'],
+    tags: ['me'],
+    idempotent: true,
+    summary: 'Register or take over a Web Push device subscription. `decisions` defaults to `true`.'
+  },
+  {
+    name: 'updatePushDevice',
+    parameters: ['deviceId', 'input'],
+    namespacePath: ['me', 'push', 'updateDevice'],
+    tags: ['me'],
+    idempotent: true,
+    summary: 'Update a registered Web Push device’s `enabled` or `decisions` setting.'
+  },
+  {
+    name: 'removePushDevice',
+    parameters: ['deviceId'],
+    namespacePath: ['me', 'push', 'removeDevice'],
+    tags: ['me'],
+    summary: 'Remove a registered Web Push device subscription.'
+  },
   { name: 'listWorkspaces', namespacePath: ['workspaces', 'list'], tags: ['workspaces'] },
   { name: 'createWorkspace', parameters: ['input'], namespacePath: ['workspaces', 'create'], tags: ['workspaces'] },
   {

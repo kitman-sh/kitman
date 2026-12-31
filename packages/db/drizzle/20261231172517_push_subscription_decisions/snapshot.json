@@ -1,0 +1,400 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "51bf9dff-594c-4bc3-9009-a22122444067",
+  "prevIds": [
+    "2522f6c3-4781-43ad-a0a3-1987e8243e20"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_push_outbox"
+      ],
+      "writes": [
+        "s|tbl|public.decision_push_outbox",
+        "n|tbl|public.decision_push_outbox",
+        "e|tbl|public.decision_push_outbox",
+        "n|rel|public.decision_push_outbox",
+        "n|type|public.decision_push_outbox",
+        "n|rel|public.decision_push_outbox_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "push_subscriptions",
+        "decisions"
+      ],
+      "writes": [
+        "s|col|public.push_subscriptions.decisions",
+        "n|col|public.push_subscriptions.decisions",
+        "e|col|public.push_subscriptions.decisions"
+      ],
+      "reads": [
+        "n|tbl|public.push_subscriptions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "decision_push_outbox",
+        "decision_push_outbox_due_idx"
+      ],
+      "writes": [
+        "s|idx|public.decision_push_outbox_due_idx",
+        "n|idx|public.decision_push_outbox_due_idx",
+        "e|idx|public.decision_push_outbox_due_idx",
+        "n|rel|public.decision_push_outbox_due_idx"
+      ],
+      "reads": [
+        "n|tbl|public.decision_push_outbox",
+        "n|sch|public",
+        "n|col|public.decision_push_outbox.due_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "decision_push_outbox",
+        "decision_push_outbox_decision_idx"
+      ],
+      "writes": [
+        "s|idx|public.decision_push_outbox_decision_idx",
+        "n|idx|public.decision_push_outbox_decision_idx",
+        "e|idx|public.decision_push_outbox_decision_idx",
+        "n|rel|public.decision_push_outbox_decision_idx"
+      ],
+      "reads": [
+        "n|tbl|public.decision_push_outbox",
+        "n|sch|public",
+        "n|col|public.decision_push_outbox.decision_ref",
+        "n|col|public.decision_push_outbox.decision_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_push_outbox"
+      ],
+      "writes": [
+        "s|fk|public.decision_push_outbox.decision_push_outbox_device_id_push_subscriptions_id_fkey",
+        "n|fk|public.decision_push_outbox.decision_push_outbox_device_id_push_subscriptions_id_fkey",
+        "e|fk|public.decision_push_outbox.decision_push_outbox_device_id_push_subscriptions_id_fkey",
+        "n|con|public.decision_push_outbox.decision_push_outbox_device_id_push_subscriptions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decision_push_outbox",
+        "n|sch|public",
+        "n|tbl|public.push_subscriptions",
+        "n|sch|public",
+        "n|col|public.decision_push_outbox.device_id",
+        "n|col|public.push_subscriptions.id",
+        "e|uniqueness|public.push_subscriptions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_push_outbox"
+      ],
+      "writes": [
+        "s|fk|public.decision_push_outbox.decision_push_outbox_workspace_id_organizations_id_fkey",
+        "n|fk|public.decision_push_outbox.decision_push_outbox_workspace_id_organizations_id_fkey",
+        "e|fk|public.decision_push_outbox.decision_push_outbox_workspace_id_organizations_id_fkey",
+        "n|con|public.decision_push_outbox.decision_push_outbox_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decision_push_outbox",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.decision_push_outbox.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "decision_push_outbox",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "device_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "recipient_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "decision_ref",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "decision_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "due_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "sent_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "push_subscriptions",
+        "name": "decisions",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "decision_push_outbox_due_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "due_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"sent_at\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "decision_push_outbox_decision_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "decision_ref",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "decision_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "decision_push_outbox_device_id_push_subscriptions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "device_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "push_subscriptions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "decision_push_outbox_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_push_outbox",
+        "name": "decision_push_outbox_pkey",
+        "columns": [
+          "device_id",
+          "decision_ref",
+          "decision_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}
