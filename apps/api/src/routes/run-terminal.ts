@@ -23,7 +23,7 @@ const parseRunTerminalRouteContext = createAuthenticatedRouteContextParser<RunTe
 
 const attemptRunnerId = (attempt: StepAttempt) => attempt.execution.runner?.id ?? attempt.lease?.ownerId
 
-const resolveTargetRunner = (
+export const resolveTargetRunner = (
   runId: string,
   attempts: readonly StepAttempt[],
   requestedRunnerId: string | undefined

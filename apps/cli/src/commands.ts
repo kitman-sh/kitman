@@ -428,6 +428,13 @@ import { visionCommand } from './vision-commands'
 import { pmCommand } from './pm-commands'
 import { attachConversation, endConversation } from './converse-attach'
 import { openRunTerminalCommand } from './run-terminal'
+import {
+  closeRunPortCommand,
+  listRunPortsCommand,
+  openPortsFile,
+  openRunPortCommand,
+  reconcileOpenPorts
+} from './run-ports'
 import type * as TuiModule from './tui/index'
 
 export type CommandFlags = {
@@ -4325,6 +4332,10 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const environments = runnerEngine === undefined ? undefined : yield* runnerEnvironments(input.runnerId)
 
+    // Restore any loopback ports opened before the Runner restarted, and prune ones whose Environment ended.
+    if (runnerEngine !== undefined && environments !== undefined)
+      yield* reconcileOpenPorts(runnerEngine, openPortsFile(environments.files.directory), input.runnerId)
+
     /** The VM each start tries: `owed` while Egress was down for it. */
     const vmTestAfter = (problem: RunnerProblemReport | undefined): 'passed' | 'owed' | 'none' => {
       if (problem === undefined) return 'passed'
@@ -5339,7 +5350,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               aloneHere()
                 ? Effect.andThen(
                     checkEnvironments.sweep(rpc.workUnitHolds, rpc.settledRuns),
-                    programEnvironments?.removeLeftBundles ?? Effect.void
+                    Effect.andThen(
+                      programEnvironments?.removeLeftBundles ?? Effect.void,
+                      runnerEngine === undefined || environments === undefined
+                        ? Effect.void
+                        : reconcileOpenPorts(runnerEngine, openPortsFile(environments.files.directory), input.runnerId)
+                    )
                   )
                 : Effect.void
             ).pipe(
@@ -8841,6 +8857,66 @@ function runCommand(args: readonly string[]): CliEffect {
       })
 
       return
+    }
+
+    if (command.action === 'ports') {
+      const [runId, subcommand, portArg] = command.args
+
+      if (runId === undefined || runId.length === 0)
+        return yield* new CliError({
+          message: 'Usage: kitman run ports <run> [open <port>|close <port>] [--runner <runner>] [--json]'
+        })
+
+      const runnerFlag = command.flags.runnerId === undefined ? undefined : { runnerId: command.flags.runnerId }
+
+      if (subcommand === undefined) {
+        const listed = yield* listRunPortsCommand({ client, runId, ...runnerFlag })
+
+        return yield* print(listed, value =>
+          value.ports.length === 0
+            ? [`No listening TCP ports in Environment ${value.environmentId}`]
+            : value.ports.map(entry => {
+                const open = entry.url === undefined ? '' : ` -> ${entry.url}`
+
+                const note =
+                  entry.address === 'unknown'
+                    ? ' (not listening)'
+                    : entry.loopbackOnly
+                      ? ` (${entry.address}, loopback only)`
+                      : ` (${entry.address})`
+
+                return `${entry.port}${note}${open}`
+              })
+        )
+      }
+
+      if (subcommand === 'open') {
+        const opened = yield* openRunPortCommand({ client, runId, portArg, ...runnerFlag })
+
+        return yield* print(opened, value => [
+          value.url,
+          ...(value.alreadyOpen ? [`Port ${value.guest} was already open on ${value.url}`] : []),
+          ...(value.loopbackOnly
+            ? [
+                `Warning: port ${value.guest} listens only on loopback inside the Environment; bind the server to 0.0.0.0 or :: to reach it.`
+              ]
+            : !value.listening
+              ? [`Note: nothing is listening on port ${value.guest} yet; connections will be refused until it listens.`]
+              : [])
+        ])
+      }
+
+      if (subcommand === 'close') {
+        const closed = yield* closeRunPortCommand({ client, runId, portArg, ...runnerFlag })
+
+        return yield* print(closed, value => [
+          value.closed ? `Closed port ${value.guest}` : `Port ${value.guest} was not open`
+        ])
+      }
+
+      return yield* new CliError({
+        message: 'Usage: kitman run ports <run> [open <port>|close <port>] [--runner <runner>] [--json]'
+      })
     }
 
     if (command.action === 'attach') {

@@ -7990,6 +7990,81 @@ false
 ],
 "additionalProperties": false
 },
+"authorizeRunPorts.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"runId",
+"input"
+],
+"properties": {
+"runId": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"action": {
+"type": "string",
+"enum": [
+"list",
+"open",
+"close"
+]
+},
+"port": {
+"type": "integer",
+"minimum": 1,
+"maximum": 65535
+},
+"runnerId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"action"
+],
+"additionalProperties": false
+}
+}
+},
+"authorizeRunPorts.output": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"runnerId": {
+"type": "string",
+"minLength": 1
+},
+"stepAttemptId": {
+"type": "string",
+"minLength": 1
+},
+"action": {
+"type": "string",
+"enum": [
+"list",
+"open",
+"close"
+]
+},
+"port": {
+"type": "integer",
+"minimum": 1,
+"maximum": 65535
+}
+},
+"required": [
+"runId",
+"runnerId",
+"action"
+],
+"additionalProperties": false
+},
 "batchTeamTasks.input": {
 "type": "object",
 "additionalProperties": false,

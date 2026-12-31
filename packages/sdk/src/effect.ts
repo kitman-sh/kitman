@@ -245,6 +245,8 @@ import type {
   RunRecoverInput,
   RunConversation,
   RunConversationClaimInput,
+  RunPortsInput,
+  RunPortsResult,
   RunTerminalOpenInput,
   RunTerminalOpenResult,
   RunConversationCompleteInput,
@@ -3557,6 +3559,15 @@ export class KitmanEffectClient {
   /** The Run's open converse Step, for the person who started the Run: what a session is launched from. */
   openRunConversation(runId: string): Effect.Effect<RunConversation, KitmanClientError> {
     return this.request('openRunConversation', `/runs/${segment(runId)}/conversation`, { headers: this.headers() })
+  }
+
+  /** Authorizes and audits listing, opening, or closing a forwarded port in a Run's Environment. */
+  authorizeRunPorts(runId: string, input: RunPortsInput): Effect.Effect<RunPortsResult, KitmanClientError> {
+    return this.request('authorizeRunPorts', `/runs/${segment(runId)}/ports`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
   }
 
   /** Authorizes, audits, and records in the Transcript opening a shell or attaching in a Run's Environment. */

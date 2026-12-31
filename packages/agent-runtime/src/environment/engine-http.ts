@@ -27,6 +27,7 @@ import {
   EnvironmentKind,
   EnvironmentLost,
   type EnvironmentNetwork,
+  type EnvironmentPort,
   noNetwork,
   type EnvironmentSpec,
   type EnvironmentState,
@@ -75,11 +76,18 @@ const Mount = Schema.Struct({
   readonly: Schema.optionalKey(Schema.Boolean)
 })
 
+const Port = Schema.Struct({
+  host: Schema.Int,
+  guest: Schema.Int,
+  protocol: Schema.optionalKey(Schema.String)
+})
+
 const Machine = Schema.Struct({
   name: Schema.String,
   state: Schema.String,
   labels: Schema.Record(Schema.String, Schema.String),
   mounts: Schema.optionalKey(Schema.Array(Mount)),
+  ports: Schema.optionalKey(Schema.Array(Port)),
   mediationMachineId: Schema.optionalKey(Schema.NullOr(VmId)),
   workloadError: Schema.optionalKey(Schema.NullOr(Schema.String)),
   pid: Schema.optionalKey(Schema.NullOr(Schema.Int)),
@@ -210,7 +218,14 @@ const environmentState = (state: string): EnvironmentState => {
 const isKind = Schema.is(EnvironmentKind)
 
 /** The Environment a machine is, or undefined for one Kitman did not make. */
-const environmentOf = ({ name, state, labels, memoryMb, mounts = [] }: Machine): Environment | undefined => {
+const environmentOf = ({
+  name,
+  state,
+  labels,
+  memoryMb,
+  mounts = [],
+  ports = []
+}: Machine): Environment | undefined => {
   const runnerId = labels[label.runner]
   const kind = labels[label.kind]
   const runId = labels[label.run]
@@ -223,12 +238,17 @@ const environmentOf = ({ name, state, labels, memoryMb, mounts = [] }: Machine):
     readonly === false ? { source, target, writable: true as const } : { source, target }
   )
 
+  const mappedPorts: readonly EnvironmentPort[] = ports
+    .filter(({ protocol }) => protocol === undefined || protocol === 'tcp')
+    .map(({ host, guest }) => ({ host, guest }))
+
   const own = {
     id: name,
     runnerId,
     state: environmentState(state),
     ...(memoryMb === undefined || memoryMb === null ? undefined : { memoryMib: memoryMb }),
-    ...(mappedMounts.length === 0 ? undefined : { mounts: mappedMounts })
+    ...(mappedMounts.length === 0 ? undefined : { mounts: mappedMounts }),
+    ...(mappedPorts.length === 0 ? undefined : { ports: mappedPorts })
   }
 
   if (kind === 'spare') return { ...own, work: { kind } }
@@ -875,6 +895,16 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
           ...(secrets === undefined ? undefined : { secrets }),
           work
         }))
+      ),
+    setPorts: (environment, ports) =>
+      Effect.asVoid(
+        ask(environment, 'set the ports of an Environment', {
+          method: 'PUT',
+          path: `${machinePath(environment)}/ports`,
+          body: jsonBody({
+            ports: ports.map(({ host, guest }) => ({ host, guest, protocol: 'tcp' }))
+          })
+        })
       ),
     setSecrets: (environment, secrets) =>
       holdingPolicyOf(
