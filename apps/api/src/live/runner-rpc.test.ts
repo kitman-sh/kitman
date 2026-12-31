@@ -1126,6 +1126,25 @@ describe('Runner RPC group', () => {
             answer: { status: 'none' },
             result: { status: 'none' }
           },
+          similar: {
+            request: { scope: 'workspace', to: { kind: 'task', id: 'task-1' }, kinds: ['task'] },
+            reaches: [
+              'similar',
+              { step: 's', input: { scope: 'workspace', to: { kind: 'task', id: 'task-1' }, kinds: ['task'] } }
+            ],
+            answer: {
+              items: [],
+              mode: 'lexical_only',
+              lexicalReason: 'no_embedder',
+              pageInfo: { limit: 24, hasNextPage: false }
+            },
+            result: {
+              items: [],
+              mode: 'lexical_only',
+              lexicalReason: 'no_embedder',
+              pageInfo: { limit: 24, hasNextPage: false }
+            }
+          },
           proposal: {
             request: { proposalId: 'proposal-1', revision: 2 },
             reaches: ['missionProposal', { proposalId: 'proposal-1', revision: 2 }],

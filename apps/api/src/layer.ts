@@ -485,6 +485,7 @@ const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
       ConfirmedFeedbackFilerAppLive,
       ApiEmbeddingSourceRegistryLive,
       QueryEmbeddingWaitersAppLive,
+      SimilarServiceAppLive,
       DeployFileReaderLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
     )
   )

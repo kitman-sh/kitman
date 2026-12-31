@@ -41,6 +41,7 @@ import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
 import { conversationsStore, type ConversationsStore } from './program-run/conversations'
 import { embeddingWorkUnitsStore, type EmbeddingWorkUnitsStoreValue } from './embedding-work-units'
+import { similarStore, type SimilarStore } from './program-run/similar'
 import { storeContext } from './program-run/shared'
 
 export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
@@ -114,6 +115,8 @@ export {
 
 export type { RunArtifact } from './program-run/artifacts'
 
+export { journaledSimilarRefs, readJournaledSimilarRefs, similarJournalName } from './program-run/similar'
+
 export type {
   ChangeRequestRepository,
   HostEffectTarget,
@@ -162,7 +165,8 @@ export type ProgramRunStoreValue = AdmissionStore &
   PmStore &
   StartedRunsStore &
   ConversationsStore &
-  EmbeddingWorkUnitsStoreValue
+  EmbeddingWorkUnitsStoreValue &
+  SimilarStore
 
 export class ProgramRunStore extends Context.Service<ProgramRunStore, ProgramRunStoreValue>()('ProgramRunStore') {}
 
@@ -209,7 +213,8 @@ export const ProgramRunStoreLive = Layer.effect(
       ...pmStore(context),
       ...startedRunsStore(context),
       ...conversationsStore(context),
-      ...embeddingWorkUnitsStore(context.db, context.embeddingSourceRegistry, context.queryEmbeddingWaiters)
+      ...embeddingWorkUnitsStore(context.db, context.embeddingSourceRegistry, context.queryEmbeddingWaiters),
+      ...similarStore(context)
     })
   )
 )

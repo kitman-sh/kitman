@@ -76,6 +76,7 @@ import { SecretStore } from '../secret.store'
 import { ConfirmedFeedbackFiler } from '../confirmed-feedback-filer'
 import { DeployFileReader } from '../deploy-file-reader'
 import { EmbeddingSourceRegistry, emptyEmbeddingSourceRegistry, QueryEmbeddingWaiters } from '../embedding-work-units'
+import { SimilarService } from '../similar'
 import { MissionGate, Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 
 /** A journal write's authority: the orchestration Work Unit and the lease it holds. */
@@ -102,6 +103,7 @@ export const storeContext = Effect.gen(function* () {
   )
 
   const queryEmbeddingWaiters = Option.getOrUndefined(yield* Effect.serviceOption(QueryEmbeddingWaiters))
+  const similarService = Option.getOrUndefined(yield* Effect.serviceOption(SimilarService))
 
   /** Strips the Run's Secret values from what is about to be stored. */
   const redactorFor = (runId: string) =>
@@ -132,7 +134,8 @@ export const storeContext = Effect.gen(function* () {
     feedbackFiler,
     deployFiles,
     embeddingSourceRegistry,
-    queryEmbeddingWaiters
+    queryEmbeddingWaiters,
+    similarService
   }
 })
 

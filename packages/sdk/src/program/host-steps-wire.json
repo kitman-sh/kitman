@@ -8486,5 +8486,343 @@
       },
       "definitions": {}
     }
+  },
+  "similar": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["workspace"]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "teamId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["teamId"],
+                "additionalProperties": true
+              }
+            ]
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["task", "memory", "decision", "run_output", "review_finding"]
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  }
+                },
+                "required": ["kind", "id"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20241
+                  }
+                },
+                "required": ["text"],
+                "additionalProperties": true
+              }
+            ]
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["task", "memory", "decision", "run_output", "review_finding"]
+            },
+            "minItems": 1,
+            "maxItems": 5,
+            "uniqueItems": true
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "required": ["scope", "to", "kinds"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": ["task", "memory", "decision", "run_output", "review_finding"]
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 240
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 500
+                    },
+                    "owner": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": ["workspace"]
+                            }
+                          },
+                          "required": ["kind"],
+                          "additionalProperties": true
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": ["team"]
+                            },
+                            "teamId": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": ["kind", "teamId"],
+                          "additionalProperties": true
+                        }
+                      ]
+                    },
+                    "link": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "matchedBy": {
+                      "type": "string",
+                      "enum": ["lexical", "vector", "both"]
+                    },
+                    "rank": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": ["kind", "id", "title", "owner", "link", "matchedBy", "rank"],
+                  "additionalProperties": true
+                },
+                "maxItems": 50
+              },
+              "mode": {
+                "type": "string",
+                "enum": ["hybrid"]
+              },
+              "pageInfo": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50
+                      },
+                      "hasNextPage": {
+                        "type": "boolean",
+                        "enum": [false]
+                      }
+                    },
+                    "required": ["limit", "hasNextPage"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50
+                      },
+                      "hasNextPage": {
+                        "type": "boolean",
+                        "enum": [true]
+                      },
+                      "nextCursor": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096
+                      }
+                    },
+                    "required": ["limit", "hasNextPage", "nextCursor"],
+                    "additionalProperties": true
+                  }
+                ]
+              }
+            },
+            "required": ["items", "mode", "pageInfo"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": ["task", "memory", "decision", "run_output", "review_finding"]
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 240
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 500
+                    },
+                    "owner": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": ["workspace"]
+                            }
+                          },
+                          "required": ["kind"],
+                          "additionalProperties": true
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": ["team"]
+                            },
+                            "teamId": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": ["kind", "teamId"],
+                          "additionalProperties": true
+                        }
+                      ]
+                    },
+                    "link": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "matchedBy": {
+                      "type": "string",
+                      "enum": ["lexical", "vector", "both"]
+                    },
+                    "rank": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": ["kind", "id", "title", "owner", "link", "matchedBy", "rank"],
+                  "additionalProperties": true
+                },
+                "maxItems": 50
+              },
+              "mode": {
+                "type": "string",
+                "enum": ["lexical_only"]
+              },
+              "lexicalReason": {
+                "type": "string",
+                "enum": ["no_embedder", "no_vectors", "opted_out", "no_runner", "timed_out"]
+              },
+              "pageInfo": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50
+                      },
+                      "hasNextPage": {
+                        "type": "boolean",
+                        "enum": [false]
+                      }
+                    },
+                    "required": ["limit", "hasNextPage"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50
+                      },
+                      "hasNextPage": {
+                        "type": "boolean",
+                        "enum": [true]
+                      },
+                      "nextCursor": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096
+                      }
+                    },
+                    "required": ["limit", "hasNextPage", "nextCursor"],
+                    "additionalProperties": true
+                  }
+                ]
+              }
+            },
+            "required": ["items", "mode", "lexicalReason", "pageInfo"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    }
   }
 }
