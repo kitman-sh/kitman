@@ -1305,6 +1305,7 @@ export const agentStepsStore = ({
 
         const stepAttemptId = createId()
         const attemptNumber = (earlier?.attempt ?? 0) + 1
+
         const facts = yield* stepFacts(tx, {
           id: stepAttemptId,
           runId: run.id,
@@ -2730,8 +2731,10 @@ const startNextAttempt = (
       .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open'), stepWaitsOnQuestion))
 
     const retryAttempt = attempt.attempt + 1
+
     const baseRetryLaunch =
       finished && launchJson !== null ? { ...launchJson, finishedWork: true as const } : launchJson
+
     const retryLaunchJson =
       baseRetryLaunch === null || baseRetryLaunch.facts === undefined
         ? baseRetryLaunch

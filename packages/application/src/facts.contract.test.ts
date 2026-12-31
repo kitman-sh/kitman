@@ -49,7 +49,9 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
       )
 
       expect(attempt).toBeDefined()
-      const facts = yield* run(withDb(db => stepFacts(db, attempt!)))
+
+      if (attempt === undefined) return yield* Effect.die('Expected attempt row')
+      const facts = yield* run(withDb(db => stepFacts(db, attempt)))
 
       expect(facts['run.loop']).toEqual({ status: 'known', value: loopSlug })
       expect(facts['run.depth']).toEqual({ status: 'known', value: 0 })
@@ -64,7 +66,7 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
       expect(facts['task.mission']).toEqual({ status: 'unknown' })
       expect(facts['repo.binding']).toEqual({ status: 'unknown' })
       expect(facts['repo.path']).toEqual({ status: 'unknown' })
-      expect(attempt!.launchJson?.facts).toEqual(facts)
+      expect(attempt.launchJson?.facts).toEqual(facts)
     })
   )
 
@@ -75,6 +77,7 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
         // Step launched with loopRound 2
         const round2Admitted = yield* run(admit())
         const round2Lease = leaseOf(yield* run(claimRun(round2Admitted.id)))
+
         const round2Step = yield* run(
           withStore(store =>
             store.startAgentStep(round2Lease, {
@@ -93,13 +96,16 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
           withDb(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, round2Step.stepAttemptId)))
         )
 
-        const round2Facts = yield* run(withDb(db => stepFacts(db, round2Attempt!)))
+        if (round2Attempt === undefined) return yield* Effect.die('Expected round2 attempt row')
+
+        const round2Facts = yield* run(withDb(db => stepFacts(db, round2Attempt)))
         expect(round2Facts['step.round']).toEqual({ status: 'known', value: 2 })
         expect(round2Facts['step.attempt']).toEqual({ status: 'known', value: 1 })
 
         // Step launched with loopRound 1, then retried after expired lease
         const round1Admitted = yield* run(admit())
         const round1Lease = leaseOf(yield* run(claimRun(round1Admitted.id)))
+
         const round1Step = yield* run(
           withStore(store =>
             store.startAgentStep(round1Lease, {
@@ -115,12 +121,15 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
         )
 
         yield* run(withStore(store => store.suspend(round1Lease)))
+
         const claimedFirst = yield* run(
           claimStepOf(round1Admitted.id, { now: toDate(wallClockMillis() - 10 * 60_000) })
         )
+
         expect(claimedFirst.attempt.id).toBe(round1Step.stepAttemptId)
 
         yield* reofferEveryExpiredLease
+
         const retried = yield* run(claimStepOf(round1Admitted.id, { replica: replicaB }))
         expect(retried.attempt.retryOfAttemptId).toBe(round1Step.stepAttemptId)
 
@@ -137,18 +146,21 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
         expect(attempts).toHaveLength(2)
         const [attempt1, attempt2] = attempts
 
-        expect(attempt1!.launchJson?.facts?.['step.attempt']).toEqual({ status: 'known', value: 1 })
-        expect(attempt1!.launchJson?.facts?.['step.round']).toEqual({ status: 'known', value: 1 })
-        expect(attempt2!.launchJson?.facts?.['step.attempt']).toEqual({ status: 'known', value: 2 })
-        expect(attempt2!.launchJson?.facts?.['step.round']).toEqual({ status: 'known', value: 1 })
+        if (attempt1 === undefined || attempt2 === undefined) return yield* Effect.die('Expected two attempt rows')
 
-        const retryFacts = yield* run(withDb(db => stepFacts(db, attempt2!)))
+        expect(attempt1.launchJson?.facts?.['step.attempt']).toEqual({ status: 'known', value: 1 })
+        expect(attempt1.launchJson?.facts?.['step.round']).toEqual({ status: 'known', value: 1 })
+        expect(attempt2.launchJson?.facts?.['step.attempt']).toEqual({ status: 'known', value: 2 })
+        expect(attempt2.launchJson?.facts?.['step.round']).toEqual({ status: 'known', value: 1 })
+
+        const retryFacts = yield* run(withDb(db => stepFacts(db, attempt2)))
         expect(retryFacts['step.attempt']).toEqual({ status: 'known', value: 2 })
         expect(retryFacts['step.round']).toEqual({ status: 'known', value: 1 })
 
         // Step launched without a round
         const plainAdmitted = yield* run(admit())
         const plainLease = leaseOf(yield* run(claimRun(plainAdmitted.id)))
+
         const plainStep = yield* run(
           withStore(store =>
             store.startAgentStep(plainLease, {
@@ -166,7 +178,9 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
           withDb(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, plainStep.stepAttemptId)))
         )
 
-        const plainFacts = yield* run(withDb(db => stepFacts(db, plainAttempt!)))
+        if (plainAttempt === undefined) return yield* Effect.die('Expected plain attempt row')
+
+        const plainFacts = yield* run(withDb(db => stepFacts(db, plainAttempt)))
         expect(plainFacts['step.round']).toEqual({ status: 'unknown' })
       })
   )
@@ -244,6 +258,7 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
       )
 
       const childLease = leaseOf(yield* run(claimRun(childAdmitted.id)))
+
       const launched = yield* run(
         withStore(store =>
           store.startAgentStep(childLease, {
@@ -262,7 +277,9 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
         withDb(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, launched.stepAttemptId)))
       )
 
-      const facts1 = attempt1!.launchJson?.facts
+      if (attempt1 === undefined) return yield* Effect.die('Expected attempt1 row')
+
+      const facts1 = attempt1.launchJson?.facts
       expect(facts1).toMatchObject({
         'run.loop': { status: 'known', value: loopSlug },
         'run.purpose': { status: 'known', value: 'pm:retry' },
@@ -298,6 +315,7 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
   it.live('merges extension namespace providers (work.*, tag.*, budget.*) without overwriting platform Facts', () =>
     Effect.gen(function* () {
       const admitted = yield* run(admit())
+
       const registry = createFactRegistry([
         {
           namespace: 'work',
@@ -331,7 +349,7 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
       expect(facts['run.loop']).toEqual({ status: 'known', value: loopSlug })
 
       const schema = makeFactPredicateSchema(registry.catalogue)
-      const predicate = Schema.decodeUnknownSync(schema)({ fact: 'work.branch', is: 'feature/facts' })
+      const predicate = yield* Schema.decodeEffect(schema)({ fact: 'work.branch', is: 'feature/facts' })
       expect(evaluate(predicate, facts)).toEqual({ result: true, facts: ['work.branch'] })
     })
   )
@@ -340,12 +358,14 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
     Effect.gen(function* () {
       const admitted = yield* run(admit())
       let providerCalls = 0
+
       const registry = createFactRegistry([
         {
           namespace: 'work',
           definitions: { 'work.branch': { type: 'string' } },
           compute: () => {
             providerCalls += 1
+
             return Effect.succeed({ 'work.branch': knownStringFact('should-not-run') })
           }
         }
@@ -403,10 +423,12 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
           })
         )
       )
+
       expect(selfFacts['run.depth']).toEqual({ status: 'unknown' })
 
       const runA = yield* run(admit())
       const runB = yield* run(admit())
+
       yield* run(
         withDb(db =>
           Effect.gen(function* () {
@@ -426,6 +448,7 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
           })
         )
       )
+
       expect(cycleFacts['run.depth']).toEqual({ status: 'unknown' })
     })
   )

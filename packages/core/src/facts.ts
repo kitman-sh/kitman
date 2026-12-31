@@ -1,4 +1,7 @@
+import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import * as SchemaIssue from 'effect/SchemaIssue'
+import * as RuntimeType from './runtime-type'
 import { TaskPriorities } from './task'
 
 /**
@@ -50,11 +53,12 @@ export const PlatformFactCatalogue = {
 
 export type PlatformFactName = keyof typeof PlatformFactCatalogue
 
+// SAFETY: Object.keys returns the exact keys of PlatformFactCatalogue.
 export const PlatformFactNames = Object.keys(PlatformFactCatalogue) as readonly PlatformFactName[]
 
 /** Combines the built-in platform Fact catalogue with registered extension namespace definitions. */
 export const createFactCatalogue = (extensions: Readonly<Record<string, FactDefinition>> = {}): FactCatalogue => {
-  const combined: Record<string, FactDefinition> = { ...PlatformFactCatalogue }
+  const combined = new Map<string, FactDefinition>(Object.entries(PlatformFactCatalogue))
 
   for (const [name, definition] of Object.entries(extensions)) {
     if (Object.hasOwn(PlatformFactCatalogue, name))
@@ -64,7 +68,7 @@ export const createFactCatalogue = (extensions: Readonly<Record<string, FactDefi
 
     if (
       prefix === undefined ||
-      !(ExtensibleFactNamespaces as readonly string[]).includes(prefix) ||
+      !RuntimeType.isOneOf(ExtensibleFactNamespaces, prefix) ||
       !name.includes('.') ||
       name.endsWith('.')
     )
@@ -72,10 +76,10 @@ export const createFactCatalogue = (extensions: Readonly<Record<string, FactDefi
         `Extension Fact "${name}" must belong to one of the extensible namespaces: ${ExtensibleFactNamespaces.join(', ')}`
       )
 
-    combined[name] = definition
+    combined.set(name, definition)
   }
 
-  return combined
+  return Object.fromEntries(combined)
 }
 
 /** Tagged value representing a single Fact inside a snapshot: either a typed known value or `unknown`. */
@@ -85,7 +89,7 @@ export const UnknownFactValue = Schema.Struct({
 
 export const KnownFactValue = Schema.Struct({
   status: Schema.Literal('known'),
-  value: Schema.Union([Schema.String, Schema.Number, Schema.Array(Schema.String)])
+  value: Schema.Union([Schema.String, Schema.Finite, Schema.Array(Schema.String)])
 })
 
 export const FactValue = Schema.Union([UnknownFactValue, KnownFactValue])
@@ -96,27 +100,25 @@ export const FactSnapshot = Schema.Record(Schema.String, FactValue)
 
 export type FactSnapshot = (typeof FactSnapshot)['Type']
 
-export const unknownFact: { readonly status: 'unknown' } = { status: 'unknown' }
+export const unknownFact = { status: 'unknown' } as const
 
-export const knownStringFact = (value: string): { readonly status: 'known'; readonly value: string } => ({
-  status: 'known',
+export const knownStringFact = (value: string) => ({
+  status: 'known' as const,
   value
 })
 
-export const knownIntFact = (value: number): { readonly status: 'known'; readonly value: number } => ({
-  status: 'known',
+export const knownIntFact = (value: number) => ({
+  status: 'known' as const,
   value
 })
 
-export const knownNumberFact = (value: number): { readonly status: 'known'; readonly value: number } => ({
-  status: 'known',
+export const knownNumberFact = (value: number) => ({
+  status: 'known' as const,
   value
 })
 
-export const knownSetFact = (
-  values: readonly string[]
-): { readonly status: 'known'; readonly value: readonly string[] } => ({
-  status: 'known',
+export const knownSetFact = (values: readonly string[]) => ({
+  status: 'known' as const,
   value: [...new Set(values)].sort((left, right) => left.localeCompare(right))
 })
 
@@ -167,12 +169,14 @@ export const operatorsForFactType = (type: FactType): readonly FactOperator[] =>
   }
 }
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
+const isPlainObject = (value: unknown): value is RuntimeType.JsonObject =>
+  RuntimeType.isObject(value) && value !== null && !Array.isArray(value)
 
-const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+const isFiniteNumber = (value: RuntimeType.JsonValue | undefined): value is number =>
+  RuntimeType.isNumber(value) && Number.isFinite(value)
 
-const isIntegerNumber = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value)
+const isIntegerNumber = (value: RuntimeType.JsonValue | undefined): value is number =>
+  RuntimeType.isNumber(value) && Number.isInteger(value)
 
 const isNumericFactType = (type: FactType): boolean => type === 'int' || type === 'number'
 
@@ -180,7 +184,7 @@ const validateLeafValue = (
   factName: string,
   definition: FactDefinition,
   operator: FactOperator,
-  value: unknown
+  value: RuntimeType.JsonValue | undefined
 ): string | undefined => {
   switch (operator) {
     case 'unknown':
@@ -191,12 +195,10 @@ const validateLeafValue = (
         const ok = definition.type === 'int' ? isIntegerNumber(value) : isFiniteNumber(value)
         const expected = definition.type === 'int' ? 'an integer' : 'a finite number'
 
-        return ok
-          ? undefined
-          : `Operator "is" on Fact "${factName}" of type "${definition.type}" requires ${expected}`
+        return ok ? undefined : `Operator "is" on Fact "${factName}" of type "${definition.type}" requires ${expected}`
       }
 
-      if (typeof value !== 'string')
+      if (!RuntimeType.isString(value))
         return `Operator "is" on Fact "${factName}" of type "${definition.type}" requires a string`
 
       if (definition.type === 'enum' && !definition.values.includes(value))
@@ -213,10 +215,9 @@ const validateLeafValue = (
           const ok = definition.type === 'int' ? isIntegerNumber(item) : isFiniteNumber(item)
           const expected = definition.type === 'int' ? 'an array of integers' : 'an array of finite numbers'
 
-          if (!ok)
-            return `Operator "in" on Fact "${factName}" of type "${definition.type}" requires ${expected}`
+          if (!ok) return `Operator "in" on Fact "${factName}" of type "${definition.type}" requires ${expected}`
         } else {
-          if (typeof item !== 'string')
+          if (!RuntimeType.isString(item))
             return `Operator "in" on Fact "${factName}" of type "${definition.type}" requires an array of strings`
 
           if (definition.type === 'enum' && !definition.values.includes(item))
@@ -228,15 +229,15 @@ const validateLeafValue = (
     }
 
     case 'has':
-      return typeof value === 'string' ? undefined : `Operator "has" on Fact "${factName}" requires a string`
+      return RuntimeType.isString(value) ? undefined : `Operator "has" on Fact "${factName}" requires a string`
 
     case 'hasAny':
-      return Array.isArray(value) && value.every(item => typeof item === 'string')
+      return Array.isArray(value) && value.every(item => RuntimeType.isString(item))
         ? undefined
         : `Operator "hasAny" on Fact "${factName}" requires an array of strings`
 
     case 'matchesAny':
-      return Array.isArray(value) && value.every(item => typeof item === 'string' && item.length > 0)
+      return Array.isArray(value) && value.every(item => RuntimeType.isString(item) && item.length > 0)
         ? undefined
         : `Operator "matchesAny" on Fact "${factName}" requires an array of non-empty glob strings`
 
@@ -249,14 +250,14 @@ const validateLeafValue = (
 }
 
 /**
- * Validates an unknown value as a closed `FactPredicate` against `catalogue`.
+ * Validates a JSON value as a closed `FactPredicate` against `catalogue`.
  * Returns `undefined` when valid, or a descriptive error message naming the offending Fact and operator.
  */
 export const validateFactPredicate = (
-  value: unknown,
+  value: RuntimeType.JsonValue | undefined,
   catalogue: FactCatalogue = PlatformFactCatalogue
 ): string | undefined => {
-  if (!isPlainObject(value)) return 'FactPredicate must be an object'
+  if (!RuntimeType.isJsonObject(value)) return 'FactPredicate must be an object'
 
   const keys = Object.keys(value)
 
@@ -268,8 +269,8 @@ export const validateFactPredicate = (
 
     if (!Array.isArray(items)) return 'Combinator "all" must be an array of predicates'
 
-    for (let index = 0; index < items.length; index++) {
-      const error = validateFactPredicate(items[index], catalogue)
+    for (const [index, item] of items.entries()) {
+      const error = validateFactPredicate(item, catalogue)
 
       if (error !== undefined) return `In "all"[${index}]: ${error}`
     }
@@ -283,8 +284,8 @@ export const validateFactPredicate = (
 
     if (!Array.isArray(items)) return 'Combinator "any" must be an array of predicates'
 
-    for (let index = 0; index < items.length; index++) {
-      const error = validateFactPredicate(items[index], catalogue)
+    for (const [index, item] of items.entries()) {
+      const error = validateFactPredicate(item, catalogue)
 
       if (error !== undefined) return `In "any"[${index}]: ${error}`
     }
@@ -303,7 +304,7 @@ export const validateFactPredicate = (
 
   const factName = value['fact']
 
-  if (typeof factName !== 'string' || factName.length === 0) return 'Predicate "fact" must be a non-empty string'
+  if (!RuntimeType.isString(factName) || factName.length === 0) return 'Predicate "fact" must be a non-empty string'
 
   if (!Object.hasOwn(catalogue, factName)) return `Unknown Fact "${factName}"`
 
@@ -320,16 +321,14 @@ export const validateFactPredicate = (
 
   if (operator === undefined) return `Predicate for Fact "${factName}" must specify an operator`
 
-  if (!(FactOperators as readonly string[]).includes(operator))
-    return `Unknown operator "${operator}" for Fact "${factName}"`
+  if (!RuntimeType.isOneOf(FactOperators, operator)) return `Unknown operator "${operator}" for Fact "${factName}"`
 
-  const typedOperator = operator as FactOperator
   const allowed = operatorsForFactType(definition.type)
 
-  if (!allowed.includes(typedOperator))
-    return `Operator "${typedOperator}" is not supported for Fact "${factName}" of type "${definition.type}"`
+  if (!allowed.includes(operator))
+    return `Operator "${operator}" is not supported for Fact "${factName}" of type "${definition.type}"`
 
-  return validateLeafValue(factName, definition, typedOperator, value[typedOperator])
+  return validateLeafValue(factName, definition, operator, value[operator])
 }
 
 /**
@@ -339,11 +338,18 @@ export const validateFactPredicate = (
 export const makeFactPredicateSchema = (
   catalogue: FactCatalogue = PlatformFactCatalogue
 ): Schema.Codec<FactPredicate> =>
-  Schema.Unknown.check(
-    Schema.makeFilter(value => validateFactPredicate(value, catalogue), {
-      expected: 'FactPredicate'
-    })
-  ) as unknown as Schema.Codec<FactPredicate>
+  Schema.declareConstructor<FactPredicate>()(
+    [],
+    () => (value, _self, options) => {
+      const error = isPlainObject(value) ? validateFactPredicate(value, catalogue) : 'FactPredicate must be an object'
+
+      if (error !== undefined) return Effect.fail(new SchemaIssue.InvalidValue({ message: error }, value, options))
+
+      // SAFETY: validateFactPredicate verified the runtime structure matches FactPredicate for catalogue.
+      return Effect.succeed(value as FactPredicate)
+    },
+    { expected: 'FactPredicate' }
+  )
 
 /** Effect Schema for `FactPredicate` validated against the closed platform Fact catalogue. */
 export const FactPredicate: Schema.Codec<FactPredicate> = makeFactPredicateSchema(PlatformFactCatalogue)
@@ -468,7 +474,7 @@ const evaluateNode = (predicate: FactPredicate, snapshot: FactSnapshot, read: Se
   }
 
   if ('in' in predicate) {
-    return (typeof value === 'string' || typeof value === 'number') && predicate.in.includes(value)
+    return (RuntimeType.isString(value) || RuntimeType.isNumber(value)) && predicate.in.includes(value)
   }
 
   if ('has' in predicate) {
@@ -480,23 +486,23 @@ const evaluateNode = (predicate: FactPredicate, snapshot: FactSnapshot, read: Se
   }
 
   if ('matchesAny' in predicate) {
-    return typeof value === 'string' && predicate.matchesAny.some(glob => matchesGlob(value, glob))
+    return RuntimeType.isString(value) && predicate.matchesAny.some(glob => matchesGlob(value, glob))
   }
 
   if ('lt' in predicate) {
-    return typeof value === 'number' && value < predicate.lt
+    return RuntimeType.isNumber(value) && value < predicate.lt
   }
 
   if ('lte' in predicate) {
-    return typeof value === 'number' && value <= predicate.lte
+    return RuntimeType.isNumber(value) && value <= predicate.lte
   }
 
   if ('gt' in predicate) {
-    return typeof value === 'number' && value > predicate.gt
+    return RuntimeType.isNumber(value) && value > predicate.gt
   }
 
   if ('gte' in predicate) {
-    return typeof value === 'number' && value >= predicate.gte
+    return RuntimeType.isNumber(value) && value >= predicate.gte
   }
 
   return false

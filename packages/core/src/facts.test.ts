@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import * as Schema from 'effect/Schema'
+import type { JsonValue } from './runtime-type'
 import {
   createFactCatalogue,
   evaluate,
@@ -18,7 +19,7 @@ import {
 
 const decodePredicate = Schema.decodeUnknownSync(FactPredicate)
 
-const decodeFailureMessage = (schema: Schema.Codec<FactPredicate>, input: unknown): string => {
+const decodeFailureMessage = (schema: Schema.Codec<FactPredicate>, input: JsonValue): string => {
   try {
     Schema.decodeUnknownSync(schema)(input)
   } catch (error) {
@@ -78,14 +79,15 @@ describe('Fact catalogue & registry', () => {
 
     const extendedSchema = makeFactPredicateSchema(catalogue)
 
-    expect(
-      Schema.decodeUnknownSync(extendedSchema)({ fact: 'work.paths.planned', matchesAny: ['packages/**'] })
-    ).toEqual({ fact: 'work.paths.planned', matchesAny: ['packages/**'] })
-    expect(Schema.decodeUnknownSync(extendedSchema)({ fact: 'tag.area', has: 'backend' })).toEqual({
+    expect(Schema.decodeSync(extendedSchema)({ fact: 'work.paths.planned', matchesAny: ['packages/**'] })).toEqual({
+      fact: 'work.paths.planned',
+      matchesAny: ['packages/**']
+    })
+    expect(Schema.decodeSync(extendedSchema)({ fact: 'tag.area', has: 'backend' })).toEqual({
       fact: 'tag.area',
       has: 'backend'
     })
-    expect(Schema.decodeUnknownSync(extendedSchema)({ fact: 'budget.remaining', gte: 10.5 })).toEqual({
+    expect(Schema.decodeSync(extendedSchema)({ fact: 'budget.remaining', gte: 10.5 })).toEqual({
       fact: 'budget.remaining',
       gte: 10.5
     })

@@ -10,8 +10,10 @@ import {
   type FactCatalogue,
   type FactDefinition,
   type FactSnapshot,
+  type FactValue,
   type TaskPriority
 } from '@kitman/core'
+import { isOneOf } from '@kitman/core/runtime-type'
 import { labels, repoBindings, runs, taskLabels, tasks, taskTypes, type ProgramStepLaunch } from '@kitman/db'
 import { priorityFromValue } from '@kitman/tasks/domain'
 import { asc, eq, sql } from 'drizzle-orm'
@@ -81,9 +83,9 @@ export const createFactRegistry = (providers: readonly FactNamespaceProvider[] =
   const extensions: Record<string, FactDefinition> = {}
 
   for (const provider of providers) {
-    if (!(ExtensibleFactNamespaces as readonly string[]).includes(provider.namespace))
+    if (!isOneOf(ExtensibleFactNamespaces, provider.namespace))
       throw new Error(
-        `Invalid Fact namespace "${provider.namespace}"; expected one of: ${ExtensibleFactNamespaces.join(', ')}`
+        `Invalid Fact namespace "${String(provider.namespace)}"; expected one of: ${ExtensibleFactNamespaces.join(', ')}`
       )
 
     if (seen.has(provider.namespace))
@@ -258,7 +260,7 @@ export const stepFacts = (
             .where(eq(repoBindings.id, run.repoBindingId))
             .limit(1)
 
-    const snapshot: Record<string, FactSnapshot[string]> = {
+    const baseSnapshot = {
       'run.loop': knownStringFact(run.loopId),
       'run.purpose': run.purpose === null ? unknownFact : knownStringFact(run.purpose),
       'run.depth': depth === undefined ? unknownFact : knownIntFact(depth),
@@ -273,46 +275,48 @@ export const stepFacts = (
       'task.mission': taskRow?.missionId == null ? unknownFact : knownStringFact(taskRow.missionId),
       'repo.binding': repoRow === undefined ? unknownFact : knownStringFact(repoRow.id),
       'repo.path': repoRow === undefined ? unknownFact : knownStringFact(`${repoRow.owner}/${repoRow.name}`)
-    }
+    } satisfies FactSnapshot
 
     const providers = options.registry?.providers ?? []
 
-    if (providers.length > 0) {
-      const context: StepFactContext = {
-        run,
-        step: {
-          id: step.id,
-          stepKey: step.stepKey,
-          attempt: step.attempt,
-          agentId: agentId ?? '',
-          role: role ?? '',
-          loopRound
-        },
-        task:
-          taskRow === undefined
-            ? undefined
-            : {
-                id: taskRow.id,
-                typeName: taskRow.typeName ?? '',
-                labels: taskLabelNames.map(row => row.name),
-                teamId: taskRow.teamId,
-                priority: priorityFromValue(taskRow.priority),
-                missionId: taskRow.missionId
-              },
-        repo: repoRow
-      }
+    if (providers.length === 0) return baseSnapshot
 
-      for (const provider of providers) {
-        const prefix = `${provider.namespace}.`
-        const computed = yield* provider.compute(tx, context)
+    const extensions: Record<string, FactValue> = {}
 
-        for (const [name, value] of Object.entries(computed)) {
-          if (name.startsWith(prefix)) {
-            snapshot[name] = value
-          }
+    const context: StepFactContext = {
+      run,
+      step: {
+        id: step.id,
+        stepKey: step.stepKey,
+        attempt: step.attempt,
+        agentId: agentId ?? '',
+        role: role ?? '',
+        loopRound
+      },
+      task:
+        taskRow === undefined
+          ? undefined
+          : {
+              id: taskRow.id,
+              typeName: taskRow.typeName ?? '',
+              labels: taskLabelNames.map(row => row.name),
+              teamId: taskRow.teamId,
+              priority: priorityFromValue(taskRow.priority),
+              missionId: taskRow.missionId
+            },
+      repo: repoRow
+    }
+
+    for (const provider of providers) {
+      const prefix = `${provider.namespace}.`
+      const computed = yield* provider.compute(tx, context)
+
+      for (const [name, value] of Object.entries(computed)) {
+        if (name.startsWith(prefix)) {
+          extensions[name] = value
         }
       }
     }
 
-    return snapshot
+    return { ...extensions, ...baseSnapshot }
   })
