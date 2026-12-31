@@ -349,8 +349,55 @@ const FollowingServiceAppLive = FollowingServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, LiveEventServiceAppLive))
 )
 
+const QueryEmbeddingWaitersAppLive = QueryEmbeddingWaitersLive
+
+const EmbeddingStoreAppLive = EmbeddingStoreLive.pipe(Layer.provide(ApplicationDbLive))
+
+const QueryEmbeddingAppLive = QueryEmbeddingLive.pipe(
+  Layer.provide(Layer.mergeAll(ApplicationDbLive, QueryEmbeddingWaitersAppLive))
+)
+
+const SimilarServiceAppLive = Layer.effect(
+  SimilarService,
+  Effect.gen(function* () {
+    const config = yield* AppConfig
+    const db = yield* KitmanDb
+    const registry = yield* SimilarKindRegistry
+    const embeddingStore = yield* EmbeddingStore
+    const queryEmbedding = yield* QueryEmbedding
+    const cursorSecret = hmacSha256(Redacted.value(config.betterAuthSecret), 'kitman:similar-cursor:v1', 'base64url')
+
+    return makeSimilarService({
+      db,
+      registry,
+      embeddingStore,
+      queryEmbedding,
+      cursorSecret
+    })
+  })
+).pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      AppConfigLive,
+      ApplicationDbLive,
+      ApiSimilarKindRegistryLive,
+      EmbeddingStoreAppLive,
+      QueryEmbeddingAppLive
+    )
+  )
+)
+
 const ContextPackServiceAppLive = ContextPackServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(InfraLive, AuditServiceAppLive, WorkspaceAccessAppLive, LiveEventServiceAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      InfraLive,
+      AuditServiceAppLive,
+      WorkspaceAccessAppLive,
+      LiveEventServiceAppLive,
+      SimilarServiceAppLive,
+      ApiSimilarKindRegistryLive
+    )
+  )
 )
 
 const SessionServiceAppLive = SessionServiceLive.pipe(
@@ -467,44 +514,6 @@ const ConfirmedFeedbackFilerAppLive = Layer.effect(
     return (yield* KitmanFeedbackService).confirmedFiler
   })
 ).pipe(Layer.provide(KitmanFeedbackServiceAppLive))
-
-const QueryEmbeddingWaitersAppLive = QueryEmbeddingWaitersLive
-
-const EmbeddingStoreAppLive = EmbeddingStoreLive.pipe(Layer.provide(ApplicationDbLive))
-
-const QueryEmbeddingAppLive = QueryEmbeddingLive.pipe(
-  Layer.provide(Layer.mergeAll(ApplicationDbLive, QueryEmbeddingWaitersAppLive))
-)
-
-const SimilarServiceAppLive = Layer.effect(
-  SimilarService,
-  Effect.gen(function* () {
-    const config = yield* AppConfig
-    const db = yield* KitmanDb
-    const registry = yield* SimilarKindRegistry
-    const embeddingStore = yield* EmbeddingStore
-    const queryEmbedding = yield* QueryEmbedding
-    const cursorSecret = hmacSha256(Redacted.value(config.betterAuthSecret), 'kitman:similar-cursor:v1', 'base64url')
-
-    return makeSimilarService({
-      db,
-      registry,
-      embeddingStore,
-      queryEmbedding,
-      cursorSecret
-    })
-  })
-).pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      AppConfigLive,
-      ApplicationDbLive,
-      ApiSimilarKindRegistryLive,
-      EmbeddingStoreAppLive,
-      QueryEmbeddingAppLive
-    )
-  )
-)
 
 const RelationSuggestionsServiceAppLive = Layer.effect(
   RelationSuggestionsService,
