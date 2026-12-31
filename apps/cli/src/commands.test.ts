@@ -1,5 +1,6 @@
 import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import type { JsonValue } from '@kitman/core/runtime-type'
 import { describe, expect, it, test } from '@effect/vitest'
 import {
   defaultRunnerSettings,
@@ -5165,6 +5166,190 @@ describe('CLI commands', () => {
           expect(textOut).toContain('when {"fact":"tag.area","in":["backend","systems","devops"]}')
         })
       )
+  )
+
+  it.live('agent resolve supports --team, --loop, --role, --task, repeatable --fact, and --json', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const bodies: JsonValue[] = []
+
+        const mockResponse = {
+          owner: { workspaceId: 'ws-2', teamId: 'team-1' },
+          agent: {
+            id: 'writer',
+            loop: 'build',
+            role: 'implementer',
+            layer: 'workspace',
+            kit: 'se',
+            harness: 'claude',
+            model: 'opus',
+            effort: 'high',
+            fieldLayers: {},
+            sources: {
+              harness: {
+                kind: 'profile',
+                name: 'opus',
+                profileId: 'prof-1',
+                revision: 2,
+                owner: { workspaceId: 'ws-2' },
+                ruleId: 'rule-1',
+                ruleRevision: 1,
+                ruleOwner: { workspaceId: 'ws-2' }
+              }
+            }
+          },
+          task: { id: 'task-1', key: 'CORE-42' },
+          candidates: [
+            {
+              harness: 'claude',
+              model: 'opus',
+              effort: 'high',
+              source: { kind: 'profile', profileId: 'prof-1', revision: 2 }
+            }
+          ],
+          rules: [
+            {
+              ruleId: 'rule-1',
+              revision: 1,
+              owner: { workspaceId: 'ws-2' },
+              match: { facts: { fact: 'tag.area', is: 'frontend' } },
+              matched: true,
+              conditional: true,
+              fields: ['candidates']
+            }
+          ],
+          classifiers: [
+            {
+              name: 'area',
+              classifierId: 'clf-1',
+              revision: 1,
+              cardinality: 'one',
+              stage: 'given',
+              tags: ['frontend'],
+              reasons: []
+            }
+          ],
+          facts: [
+            { name: 'run.depth', value: { status: 'known', value: 2 }, origin: 'given' },
+            { name: 'tag.area', value: { status: 'known', value: 'frontend' }, origin: 'given' },
+            { name: 'task.labels', value: { status: 'known', value: ['bug', 'ui'] }, origin: 'given' },
+            { name: 'work.paths.planned', value: { status: 'redacted', count: 2 }, origin: 'task' }
+          ]
+        }
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          if (url.pathname === '/v1/workspaces/ws-2/teams' && method === 'GET')
+            return Response.json({
+              items: [{ id: 'team-1', name: 'Core', key: 'CORE', workspaceId: 'ws-2', visibility: 'open' }]
+            })
+
+          if (url.pathname === '/v1/workspaces/ws-2/agents/resolve' && method === 'POST') {
+            if (RuntimeType.isString(init?.body)) {
+              const decoded = Option.getOrUndefined(Schema.decodeOption(Schema.fromJsonString(Schema.Json))(init.body))
+
+              if (decoded !== undefined) bodies.push(decoded)
+            }
+
+            return Response.json(mockResponse)
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          [
+            'agent',
+            'resolve',
+            'writer',
+            '--team',
+            'CORE',
+            '--loop',
+            'build',
+            '--role',
+            'implementer',
+            '--task',
+            'CORE-42',
+            '--fact',
+            'run.depth=2',
+            '--fact',
+            'tag.area=frontend',
+            '--fact',
+            'tag.risk=auth',
+            '--fact',
+            'tag.risk=billing',
+            '--fact',
+            'task.labels=bug,ui',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+
+        expect(bodies[0]).toEqual({
+          teamId: 'team-1',
+          agent: 'writer',
+          loop: 'build',
+          role: 'implementer',
+          taskId: 'CORE-42',
+          facts: {
+            'run.depth': 2,
+            'tag.area': 'frontend',
+            'tag.risk': ['auth', 'billing'],
+            'task.labels': ['bug', 'ui']
+          }
+        })
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('Resolved Agent writer')
+        expect(textOut).toContain('task CORE-42')
+        expect(textOut).toContain('claude · opus · high effort')
+        expect(textOut).toContain('[matched] rule-1')
+        expect(textOut).toContain('area (rev 1, one): frontend via given')
+        expect(textOut).toContain('work.paths.planned = 2 (paths hidden)  [task]')
+
+        // --json outputs the raw response payload
+        yield* run(
+          [
+            'agent',
+            'resolve',
+            'writer',
+            '--fact',
+            'tag.area=["frontend"]',
+            '--json',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+
+        expect(bodies[1]).toEqual({
+          agent: 'writer',
+          facts: {
+            'tag.area': ['frontend']
+          }
+        })
+
+        // Validation errors before calling API
+        const badOption = yield* Effect.flip(run(['agent', 'resolve', 'writer', '--limit', '5'], fetch))
+
+        expect(badOption.message).toContain('kitman agent resolve does not take --limit')
+
+        const badFact = yield* Effect.flip(run(['agent', 'resolve', 'writer', '--fact', 'no-equals'], fetch))
+
+        expect(badFact.message).toContain('expected <name>=<value>')
+
+        const badInt = yield* Effect.flip(run(['agent', 'resolve', 'writer', '--fact', 'run.depth=1.5'], fetch))
+
+        expect(badInt.message).toContain('run.depth')
+      })
+    )
   )
 
   it.live('classifier delete reports rules that now read the Workspace Classifier', () =>

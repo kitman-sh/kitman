@@ -309,6 +309,8 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
+  AgentResolveRequest,
+  AgentResolveResponse,
   ResolvedProgramAgent,
   SecretDeployTarget,
   SecretList,
@@ -4076,6 +4078,18 @@ export class KitmanEffectClient {
         headers: this.headers()
       }
     )
+  }
+
+  /** Dry-run resolves an Agent for an Owner, optional Loop/role, optional Task, and optional Facts without writing anything. */
+  resolveAgent(
+    workspaceId: string,
+    input: AgentResolveRequest
+  ): Effect.Effect<AgentResolveResponse, KitmanClientError> {
+    return this.request('resolveAgent', `/workspaces/${segment(workspaceId)}/agents/resolve`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
   }
 
   /** Per-Agent performance report over `[since, until]` grouped by `by`. */

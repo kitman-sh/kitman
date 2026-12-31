@@ -227,6 +227,45 @@ const resolveRunDepth = (tx: Reader, runId: string): Effect.Effect<number | unde
     return Number.isSafeInteger(depth) && depth >= 0 ? depth : 0
   })
 
+export const readTaskFactInputs = (
+  tx: Reader,
+  taskRow: {
+    readonly id: string
+    readonly teamId: string
+    readonly priority: number
+    readonly missionId: string | null
+    readonly plannedPathsJson: readonly string[]
+    readonly typeName: string | null
+    readonly repoBindingId: string | null
+  }
+) =>
+  Effect.gen(function* () {
+    const taskLabelNames = yield* tx
+      .select({ name: labels.name })
+      .from(taskLabels)
+      .innerJoin(labels, eq(labels.id, taskLabels.labelId))
+      .where(eq(taskLabels.taskId, taskRow.id))
+      .orderBy(asc(labels.name))
+
+    const [repoRow] =
+      taskRow.repoBindingId === null
+        ? []
+        : yield* tx
+            .select({
+              id: repoBindings.id,
+              owner: repoBindings.owner,
+              name: repoBindings.name
+            })
+            .from(repoBindings)
+            .where(eq(repoBindings.id, taskRow.repoBindingId))
+            .limit(1)
+
+    return {
+      labels: taskLabelNames.map(row => row.name),
+      repo: repoRow
+    }
+  })
+
 /**
  * Computes the typed platform Fact snapshot (`run.*`, `step.*`, `task.*`, `repo.*`) for a Step,
  * plus any Facts from registered extension namespaces (`work.*`, `tag.*`, `budget.*`).
