@@ -4040,3 +4040,15 @@ export const embeddingUsage = pgTable(
     check('embedding_usage_purpose_check', sql`${table.purpose} IN ('index', 'query')`)
   ]
 )
+
+/** Last time each Workspace had an embedding Work Unit claimed, for fair turn-taking. */
+export const embeddingTurns = pgTable(
+  'embedding_turns',
+  {
+    workspaceId: text('workspace_id')
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    lastClaimedAt: timestamp('last_claimed_at').notNull()
+  },
+  table => [index('embedding_turns_last_claimed_at_idx').on(table.lastClaimedAt)]
+)

@@ -973,6 +973,8 @@ export const acceptingReplicasOf = (
                 .where(
                   and(
                     sql`${workUnits.status} = 'active'`,
+                    sql`${workUnits.kind} <> 'embedding'`,
+                    isNotNull(workUnits.runId),
                     isNotNull(workUnits.leaseId),
                     inArray(
                       workUnits.leaseRunnerReplicaId,
@@ -989,11 +991,13 @@ export const acceptingReplicasOf = (
           const held = leases.filter(lease => lease.replicaId === replica.id)
 
           const heldIn = (pool: ResourcePool) =>
-            held.flatMap(lease => (resourcePool(lease.resourceClass) === pool ? [lease.runId] : []))
+            held.flatMap(lease =>
+              lease.runId !== null && resourcePool(lease.resourceClass) === pool ? [lease.runId] : []
+            )
 
           // A report outlives a Step that has ended since, whose checks ended with it.
           const heldByStepChecks = (replica.telemetry.stepChecks ?? []).flatMap(stepId =>
-            held.flatMap(lease => (lease.id === stepId ? [lease.runId] : []))
+            held.flatMap(lease => (lease.runId !== null && lease.id === stepId ? [lease.runId] : []))
           )
 
           const configured = replica.capacity?.computeConcurrency
@@ -1086,6 +1090,7 @@ export const runsHeldBy = (
             and(
               inArray(runnerReplicas.runnerId, [...runnerIds]),
               sql`${workUnits.status} = 'active'`,
+              sql`${workUnits.kind} <> 'embedding'`,
               isNotNull(workUnits.leaseId),
               gt(workUnits.leaseExpiresAt, now)
             )

@@ -8,6 +8,7 @@ import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
 import { formatHalfvec, quoteSqlLiteral, validateEmbedderDimensions, validateEmbedderId } from './embedder-index'
 import { ApplicationError } from './errors'
+import type { Transaction } from './program-journal'
 
 declare const embeddingCursorBrand: unique symbol
 
@@ -152,81 +153,86 @@ interface NearestRow {
   readonly distance: string
 }
 
+/** Replaces all stored slices for `(embedder, source)` inside an existing transaction. */
+export const replaceSlicesIn = (
+  tx: Transaction,
+  source: EmbeddingSourceInput,
+  embedder: EmbeddingEmbedderRef,
+  slices: readonly EmbeddingSliceInput[]
+) =>
+  Effect.gen(function* () {
+    const validEmbedderId = yield* validateEmbedderId(embedder.embedderId)
+    const validDimensions = yield* validateEmbedderDimensions(embedder.dimensions)
+
+    for (const slice of slices) yield* formatHalfvec(slice.embedding, validDimensions)
+
+    yield* tx
+      .delete(contextEmbeddings)
+      .where(
+        and(
+          eq(contextEmbeddings.embedderId, validEmbedderId),
+          eq(contextEmbeddings.workspaceId, source.workspaceId),
+          eq(contextEmbeddings.sourceType, source.sourceType),
+          eq(contextEmbeddings.sourceId, source.sourceId)
+        )
+      )
+
+    if (slices.length === 0) return
+
+    yield* tx.insert(contextEmbeddings).values(
+      slices.map(slice => ({
+        id: createId(),
+        workspaceId: source.workspaceId,
+        ownerTeamId: source.ownerTeamId,
+        embedderId: validEmbedderId,
+        sourceType: source.sourceType,
+        sourceId: source.sourceId,
+        parentType: source.parentType,
+        parentId: source.parentId,
+        sliceKind: slice.sliceKind,
+        sliceId: slice.sliceId,
+        contentHash: slice.contentHash,
+        slicerVersion: embedder.slicerVersion,
+        embedding: slice.embedding
+      }))
+    )
+  })
+
+/** Deletes stored slices (and tracking rows) for a source inside an existing transaction. */
+export const deleteSourceIn = (tx: Transaction, source: EmbeddingSourceRef, embedderId?: string) =>
+  Effect.gen(function* () {
+    yield* tx
+      .delete(contextEmbeddings)
+      .where(
+        and(
+          eq(contextEmbeddings.workspaceId, source.workspaceId),
+          eq(contextEmbeddings.sourceType, source.sourceType),
+          eq(contextEmbeddings.sourceId, source.sourceId),
+          embedderId === undefined ? undefined : eq(contextEmbeddings.embedderId, embedderId)
+        )
+      )
+
+    yield* tx
+      .delete(embeddingSources)
+      .where(
+        and(
+          eq(embeddingSources.workspaceId, source.workspaceId),
+          eq(embeddingSources.sourceType, source.sourceType),
+          eq(embeddingSources.sourceId, source.sourceId),
+          embedderId === undefined ? undefined : eq(embeddingSources.embedderId, embedderId)
+        )
+      )
+  })
+
 export const EmbeddingStoreLive = Layer.effect(
   EmbeddingStore,
   Effect.gen(function* () {
     const db = yield* KitmanDb
 
     return EmbeddingStore.of({
-      replaceSlices: (source, embedder, slices) =>
-        Effect.gen(function* () {
-          const validEmbedderId = yield* validateEmbedderId(embedder.embedderId)
-          const validDimensions = yield* validateEmbedderDimensions(embedder.dimensions)
+      replaceSlices: (source, embedder, slices) => db.transaction(tx => replaceSlicesIn(tx, source, embedder, slices)),
 
-          for (const slice of slices) yield* formatHalfvec(slice.embedding, validDimensions)
-
-          yield* db.transaction(tx =>
-            Effect.gen(function* () {
-              yield* tx
-                .delete(contextEmbeddings)
-                .where(
-                  and(
-                    eq(contextEmbeddings.embedderId, validEmbedderId),
-                    eq(contextEmbeddings.workspaceId, source.workspaceId),
-                    eq(contextEmbeddings.sourceType, source.sourceType),
-                    eq(contextEmbeddings.sourceId, source.sourceId)
-                  )
-                )
-
-              if (slices.length === 0) return
-
-              yield* tx.insert(contextEmbeddings).values(
-                slices.map(slice => ({
-                  id: createId(),
-                  workspaceId: source.workspaceId,
-                  ownerTeamId: source.ownerTeamId,
-                  embedderId: validEmbedderId,
-                  sourceType: source.sourceType,
-                  sourceId: source.sourceId,
-                  parentType: source.parentType,
-                  parentId: source.parentId,
-                  sliceKind: slice.sliceKind,
-                  sliceId: slice.sliceId,
-                  contentHash: slice.contentHash,
-                  slicerVersion: embedder.slicerVersion,
-                  embedding: slice.embedding
-                }))
-              )
-            })
-          )
-        }),
-
-      deleteSource: (source, embedderId) =>
-        db.transaction(tx =>
-          Effect.gen(function* () {
-            yield* tx
-              .delete(contextEmbeddings)
-              .where(
-                and(
-                  eq(contextEmbeddings.workspaceId, source.workspaceId),
-                  eq(contextEmbeddings.sourceType, source.sourceType),
-                  eq(contextEmbeddings.sourceId, source.sourceId),
-                  embedderId === undefined ? undefined : eq(contextEmbeddings.embedderId, embedderId)
-                )
-              )
-
-            yield* tx
-              .delete(embeddingSources)
-              .where(
-                and(
-                  eq(embeddingSources.workspaceId, source.workspaceId),
-                  eq(embeddingSources.sourceType, source.sourceType),
-                  eq(embeddingSources.sourceId, source.sourceId),
-                  embedderId === undefined ? undefined : eq(embeddingSources.embedderId, embedderId)
-                )
-              )
-          })
-        ),
+      deleteSource: (source, embedderId) => db.transaction(tx => deleteSourceIn(tx, source, embedderId)),
 
       retarget: (source, ownerTeamId) => db.transaction(tx => retargetEmbeddingSourceIn(tx, source, ownerTeamId)),
 

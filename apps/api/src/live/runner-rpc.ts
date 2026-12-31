@@ -668,6 +668,22 @@ export const runnerRpcLayer = Effect.gen(function* () {
         if (runner.held.get(input.workUnitId)?.lease.leaseId === input.lease.leaseId)
           runner.held.delete(input.workUnitId)
       }),
+    ClaimEmbedding: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+
+        if (runner.claimRefusal !== undefined) return yield* runner.claimRefusal
+        const claim = yield* required(runners.claimEmbedding)
+
+        return yield* call(claim(runner.actor, runner.runnerId, input))
+      }),
+    CompleteEmbedding: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const complete = yield* required(runners.completeEmbedding)
+
+        return yield* call(complete(runner.actor, runner.runnerId, input))
+      }),
     Signals: (replica, { client }) =>
       Stream.unwrap(Effect.map(caller(client.id), runner => signals(client.id, runner, replica))),
     NetworkHosts: ({ lease }, { client }) =>

@@ -40,6 +40,7 @@ import { releaseBacklogStore, type ReleaseBacklogStore } from './program-run/rel
 import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
 import { conversationsStore, type ConversationsStore } from './program-run/conversations'
+import { embeddingWorkUnitsStore, type EmbeddingWorkUnitsStoreValue } from './embedding-work-units'
 import { storeContext } from './program-run/shared'
 
 export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
@@ -160,7 +161,8 @@ export type ProgramRunStoreValue = AdmissionStore &
   ReleaseBacklogStore &
   PmStore &
   StartedRunsStore &
-  ConversationsStore
+  ConversationsStore &
+  EmbeddingWorkUnitsStoreValue
 
 export class ProgramRunStore extends Context.Service<ProgramRunStore, ProgramRunStoreValue>()('ProgramRunStore') {}
 
@@ -206,7 +208,8 @@ export const ProgramRunStoreLive = Layer.effect(
       ...releaseBacklogStore(context),
       ...pmStore(context),
       ...startedRunsStore(context),
-      ...conversationsStore(context)
+      ...conversationsStore(context),
+      ...embeddingWorkUnitsStore(context.db, context.embeddingSourceRegistry)
     })
   )
 )
