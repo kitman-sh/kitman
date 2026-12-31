@@ -1,3 +1,4 @@
+import { decisionPushMessage } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
 import { describe, expect, it } from '@effect/vitest'
 import * as Deferred from 'effect/Deferred'
@@ -250,4 +251,22 @@ describe('webPushSender', () => {
       expect(yield* Fiber.join(fiber)).toBe('failed')
     })
   )
+})
+
+describe('decisionPushMessage', () => {
+  it('truncates long titles and builds an /inbox/<decision> link', () => {
+    const built = decisionPushMessage({
+      ref: 'proposal',
+      id: 'prop-1',
+      title: 'A'.repeat(200),
+      heldCount: 1
+    })
+
+    expect(built.title.length).toBeLessThanOrEqual(120)
+    expect(built.title.endsWith('…')).toBe(true)
+    expect(built.body).toBe('Holds 1 Task')
+    expect(built.tag).toBe('decision:proposal:prop-1')
+    expect(built.url).toBe('/inbox/prop-1')
+    expect(pushMessageBytes(built)).toBeLessThanOrEqual(maxPushMessageBytes)
+  })
 })

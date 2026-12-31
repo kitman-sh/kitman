@@ -1566,6 +1566,7 @@ export const pushSubscriptions = pgTable(
     auth: text('auth').notNull(),
     label: text('label').notNull(),
     enabled: boolean('enabled').default(true).notNull(),
+    decisions: boolean('decisions').default(true).notNull(),
     events: text('events').$type<PushEvent>().array().notNull(),
     lastPushedAt: timestamp('last_pushed_at'),
     ...timestamps
@@ -1573,6 +1574,32 @@ export const pushSubscriptions = pgTable(
   table => [
     uniqueIndex('push_subscriptions_endpoint_uidx').on(table.endpoint),
     index('push_subscriptions_user_idx').on(table.userId)
+  ]
+)
+
+/** A decision queued to push to one device; deduped per (device, decision). */
+export const decisionPushOutbox = pgTable(
+  'decision_push_outbox',
+  {
+    deviceId: text('device_id')
+      .notNull()
+      .references(() => pushSubscriptions.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    recipientUserId: text('recipient_user_id').notNull(),
+    decisionRef: text('decision_ref').$type<DecisionRef['ref']>().notNull(),
+    decisionId: text('decision_id').notNull(),
+    dueAt: timestamp('due_at').defaultNow().notNull(),
+    sentAt: timestamp('sent_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.deviceId, table.decisionRef, table.decisionId] }),
+    index('decision_push_outbox_due_idx')
+      .on(table.dueAt)
+      .where(sql`${table.sentAt} IS NULL`),
+    index('decision_push_outbox_decision_idx').on(table.decisionRef, table.decisionId)
   ]
 )
 

@@ -14,6 +14,7 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { moveTargetDateOption } from '@kitman/core/target-date-answer'
 import { currentDate, toDate, wallClockMillis } from '@kitman/core/time'
 import {
+  decisionPushOutbox,
   missionDeliveryGrants,
   missions,
   members,
@@ -879,13 +880,30 @@ contract('ProgramRunStore journal against Postgres', () => {
                   )
                 )
 
+              const queuedDecisions = (decisionId: string) =>
+                run(
+                  withDb(db =>
+                    db
+                      .select({ ref: decisionPushOutbox.decisionRef, id: decisionPushOutbox.decisionId })
+                      .from(decisionPushOutbox)
+                      .where(
+                        and(
+                          eq(decisionPushOutbox.decisionId, decisionId),
+                          eq(decisionPushOutbox.recipientUserId, 'user-1')
+                        )
+                      )
+                  )
+                )
+
               expect((yield* run(questionRow(asked.questionId)))?.responderPolicyJson.eligibleMemberIds).toEqual([
                 'user-1'
               ])
-              expect(yield* queued(child.id)).toEqual([{ kind: 'question_waiting' }])
+              expect(yield* queuedDecisions(asked.questionId)).toEqual([{ ref: 'question', id: asked.questionId }])
+              // Non-decision Notification pushes are no longer queued in push_outbox.
+              expect(yield* queued(child.id)).toEqual([])
               expect(yield* queued(started.id)).toEqual([])
               expect(yield* queued(pm.id)).toEqual([])
-              expect(yield* queued(other.id)).toEqual([{ kind: 'run_failed' }])
+              expect(yield* queued(other.id)).toEqual([])
 
               // The Inbox still has them; only the push is withheld.
               expect((yield* noticesOf(started.id)).map(([, kind]) => kind)).toContain('run_failed')

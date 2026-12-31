@@ -56672,6 +56672,77 @@ false
 ],
 "additionalProperties": false
 },
+"getPushSettings.input": {
+"type": "object",
+"additionalProperties": false,
+"properties": {}
+},
+"getPushSettings.output": {
+"type": "object",
+"properties": {
+"publicKey": {
+"type": "string"
+},
+"devices": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"label": {
+"type": "string"
+},
+"enabled": {
+"type": "boolean"
+},
+"decisions": {
+"type": "boolean"
+},
+"events": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"question_asked",
+"run_failed",
+"run_done"
+]
+},
+"maxItems": 3
+},
+"endpointHash": {
+"type": "string"
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"lastPushedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"label",
+"enabled",
+"decisions",
+"events",
+"endpointHash",
+"createdAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"devices"
+],
+"additionalProperties": false
+},
 "getRelease.input": {
 "type": "object",
 "additionalProperties": false,
@@ -132263,6 +132334,117 @@ true
 ],
 "additionalProperties": false
 },
+"registerPushDevice.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"input"
+],
+"properties": {
+"input": {
+"type": "object",
+"properties": {
+"endpoint": {
+"type": "string",
+"maxLength": 2048
+},
+"keys": {
+"type": "object",
+"properties": {
+"p256dh": {
+"type": "string",
+"pattern": "^B[A-Za-z0-9_-]{86}=?$"
+},
+"auth": {
+"type": "string",
+"pattern": "^[A-Za-z0-9_-]{22}(?:==)?$"
+}
+},
+"required": [
+"p256dh",
+"auth"
+],
+"additionalProperties": false
+},
+"label": {
+"type": "string",
+"maxLength": 200
+},
+"decisions": {
+"type": "boolean"
+},
+"events": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"question_asked",
+"run_failed",
+"run_done"
+]
+},
+"maxItems": 3
+}
+},
+"required": [
+"endpoint",
+"keys"
+],
+"additionalProperties": false
+}
+}
+},
+"registerPushDevice.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"label": {
+"type": "string"
+},
+"enabled": {
+"type": "boolean"
+},
+"decisions": {
+"type": "boolean"
+},
+"events": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"question_asked",
+"run_failed",
+"run_done"
+]
+},
+"maxItems": 3
+},
+"endpointHash": {
+"type": "string"
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"lastPushedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"label",
+"enabled",
+"decisions",
+"events",
+"endpointHash",
+"createdAt"
+],
+"additionalProperties": false
+},
 "registerRunner.input": {
 "type": "object",
 "additionalProperties": false,
@@ -136983,6 +137165,31 @@ true
 "properties": {
 "removed": {
 "type": "string"
+}
+},
+"required": [
+"removed"
+],
+"additionalProperties": false
+},
+"removePushDevice.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"deviceId"
+],
+"properties": {
+"deviceId": {
+"type": "string",
+"minLength": 1
+}
+}
+},
+"removePushDevice.output": {
+"type": "object",
+"properties": {
+"removed": {
+"type": "boolean"
 }
 },
 "required": [
@@ -240771,6 +240978,95 @@ true
 },
 "required": [
 "undoWindow"
+],
+"additionalProperties": false
+},
+"updatePushDevice.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"deviceId",
+"input"
+],
+"properties": {
+"deviceId": {
+"type": "string",
+"minLength": 1
+},
+"input": {
+"type": "object",
+"properties": {
+"enabled": {
+"type": "boolean"
+},
+"decisions": {
+"type": "boolean"
+},
+"events": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"question_asked",
+"run_failed",
+"run_done"
+]
+},
+"maxItems": 3
+}
+},
+"additionalProperties": false
+}
+}
+},
+"updatePushDevice.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"label": {
+"type": "string"
+},
+"enabled": {
+"type": "boolean"
+},
+"decisions": {
+"type": "boolean"
+},
+"events": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"question_asked",
+"run_failed",
+"run_done"
+]
+},
+"maxItems": 3
+},
+"endpointHash": {
+"type": "string"
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"lastPushedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"label",
+"enabled",
+"decisions",
+"events",
+"endpointHash",
+"createdAt"
 ],
 "additionalProperties": false
 },

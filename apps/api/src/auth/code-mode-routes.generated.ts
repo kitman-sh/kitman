@@ -3,6 +3,7 @@
 export const generatedCodeModeRoutes: {
   readonly [route: string]: { readonly operation: string; readonly readOnly: boolean }
 } = {
+  "DELETE /v1/me/push/devices/{}": {"operation":"me.push.removeDevice","readOnly":false},
   "DELETE /v1/runners/{}": {"operation":"runners.remove","readOnly":false},
   "DELETE /v1/runners/{}/harness-holds/{}": {"operation":"runners.clearHarnessHold","readOnly":false},
   "DELETE /v1/runners/{}/logins/{}": {"operation":"runners.removeLogin","readOnly":false},
@@ -53,6 +54,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/lifecycle-capabilities": {"operation":"lifecycle.capabilities","readOnly":true},
   "GET /v1/me": {"operation":"auth.whoami","readOnly":true},
   "GET /v1/me/preferences": {"operation":"me.getPreferences","readOnly":true},
+  "GET /v1/me/push": {"operation":"me.push.get","readOnly":true},
   "GET /v1/memories/{}": {"operation":"memories.get","readOnly":true},
   "GET /v1/proposals/{}": {"operation":"proposals.get","readOnly":true},
   "GET /v1/proposals/{}/decision": {"operation":"proposals.decision","readOnly":true},
@@ -213,6 +215,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/workspaces/{}/visions/{}/pm": {"operation":"visions.pm.show","readOnly":true},
   "PATCH /v1/change-requests/{}": {"operation":"changeRequests.update","readOnly":false},
   "PATCH /v1/me/preferences": {"operation":"me.updatePreferences","readOnly":false},
+  "PATCH /v1/me/push/devices/{}": {"operation":"me.push.updateDevice","readOnly":false},
   "PATCH /v1/memories/{}": {"operation":"memories.edit","readOnly":false},
   "PATCH /v1/runners/{}": {"operation":"runners.update","readOnly":false},
   "PATCH /v1/runners/{}/scope": {"operation":"runners.rescope","readOnly":false},
@@ -384,6 +387,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/workspaces/{}/visions/{}/members": {"operation":"visions.addMember","readOnly":false},
   "POST /v1/workspaces/{}/visions/{}/pm": {"operation":"visions.pm.start","readOnly":false},
   "POST /v1/workspaces/{}/visions/{}/pm/shape": {"operation":"visions.pm.shape","readOnly":false},
+  "PUT /v1/me/push/devices": {"operation":"me.push.registerDevice","readOnly":false},
   "PUT /v1/runners/{}/default-harness": {"operation":"runners.setDefaultHarness","readOnly":false},
   "PUT /v1/runners/{}/logins/{}": {"operation":"runners.setLogin","readOnly":false},
   "PUT /v1/schedules/{}/enabled": {"operation":"schedules.setEnabled","readOnly":false},
