@@ -541,7 +541,7 @@ realEngineTests(it => {
 
         const lost = yield* first.run(codexWork, {
           checkpoints,
-          calls: [codexShell('echo saved >added.txt && echo "checkpoint marker 42"'), codexShell('true')],
+          calls: [codexShell('echo saved >added.txt && printf "checkpoint %s 42\\n" marker'), codexShell('true')],
           before: (call, environment) =>
             call === 1
               ? sessionSays('checkpoint marker 42').pipe(
