@@ -277,3 +277,5 @@ export * from './runner-models'
 export * from './model-profile'
 
 export * from './agent-rule'
+
+export * from './facts'
