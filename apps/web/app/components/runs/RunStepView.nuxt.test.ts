@@ -647,6 +647,117 @@ test('Why this model renders unseen section kinds generically with their title a
   expect(panel.text()).not.toContain('Should be omitted')
 })
 
+test('Why this model renders Conditional rules, Classifiers, and Facts generically from choices.explain', async () => {
+  const runId = 'run-why-rules-facts'
+
+  const explainResponse: ChoiceExplainResponse = {
+    attemptId: 'attempt-1',
+    runId,
+    stepKey: 'review',
+    agentId: 'code-reviewer',
+    record: null,
+    explanation: {
+      sections: [
+        {
+          kind: 'launched',
+          title: 'Launched',
+          items: [{ label: 'claude · opus' }]
+        },
+        {
+          kind: 'conditional_rules',
+          title: 'Conditional rules',
+          items: [
+            {
+              label: 'Rule rule-fe (rev 3)',
+              detail: 'Workspace · matched · when tag.area in frontend, design · read tag.area · set candidates'
+            },
+            {
+              label: 'Rule rule-be (rev 2)',
+              detail: 'Team team-1 · did not match · when tag.area in backend, systems · read tag.area'
+            }
+          ]
+        },
+        {
+          kind: 'classifiers',
+          title: 'Classifiers',
+          items: [
+            {
+              label: 'area (clf-area, rev 4)',
+              detail:
+                'frontend via static (human conflicting labels: area:backend, area:frontend; static entry #1 matched from work.paths.planned)'
+            },
+            {
+              label: 'risk (clf-risk, rev 1)',
+              detail: 'unknown (human conflicting labels: risk:high, risk:low; static: no match)'
+            }
+          ]
+        },
+        {
+          kind: 'facts',
+          title: 'Facts',
+          items: [
+            { label: 'step.round', detail: 'unknown' },
+            { label: 'tag.area', detail: 'frontend' },
+            { label: 'work.paths.planned', detail: '1 (paths hidden)' }
+          ]
+        }
+      ]
+    }
+  }
+
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString(), 'http://kitman.test')
+
+    if (url.pathname === '/v1/choices/attempt-1/explain') return Response.json(explainResponse)
+
+    return url.pathname.endsWith('/overview') ? Response.json(agentRun(runId)) : Response.json({ items: [], files: [] })
+  })
+
+  const wrapper = await mountSuspended(RunStepView, {
+    props: { runId, nodeId: 'agent_work/review', now: new Date(at), retryable: false, pending: false }
+  })
+
+  await settle()
+  await openWhyThisModel(wrapper)
+
+  const panel = wrapper.get('#step-why-this-model')
+  const renderedSections = panel.findAll('[data-choice-section]')
+
+  expect(renderedSections.map(section => section.attributes('data-choice-section'))).toEqual([
+    'launched',
+    'conditional_rules',
+    'classifiers',
+    'facts'
+  ])
+  expect(renderedSections.map(section => section.get('h4').text())).toEqual([
+    'Launched',
+    'Conditional rules',
+    'Classifiers',
+    'Facts'
+  ])
+
+  const conditionalRules = renderedSections[1]?.text() ?? ''
+  expect(conditionalRules).toContain('Rule rule-fe (rev 3)')
+  expect(conditionalRules).toContain('when tag.area in frontend, design')
+  expect(conditionalRules).toContain('read tag.area')
+  expect(conditionalRules).toContain('did not match')
+
+  const classifiers = renderedSections[2]?.text() ?? ''
+  expect(classifiers).toContain('area (clf-area, rev 4)')
+  expect(classifiers).toContain('frontend via static')
+  expect(classifiers).toContain('human conflicting labels: area:backend, area:frontend')
+  expect(classifiers).toContain('risk (clf-risk, rev 1)')
+  expect(classifiers).toContain('unknown (human conflicting labels: risk:high, risk:low; static: no match)')
+
+  const facts = renderedSections[3]?.text() ?? ''
+  expect(facts).toContain('step.round')
+  expect(facts).toContain('unknown')
+  expect(facts).toContain('tag.area')
+  expect(facts).toContain('frontend')
+  expect(facts).toContain('work.paths.planned')
+  expect(facts).toContain('1 (paths hidden)')
+})
+
 test('Why this model shows the older-attempt note and no empty sections when only no_record is returned', async () => {
   const runId = 'run-why-legacy'
 

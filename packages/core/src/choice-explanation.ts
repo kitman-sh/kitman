@@ -1,6 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { ChoiceRecord, type ChoiceRecordClassifierReason, type ChoiceSource } from './choice-record'
-import { isWorkPathFact, type FactSnapshot } from './facts'
+import { factPredicateNames, factPredicateWords, isWorkPathFact, type FactPredicate, type FactSnapshot } from './facts'
 import type { StepRoutingSource } from './model-routing'
 import { skippedReasonWords } from './step-fallback'
 
@@ -103,10 +103,21 @@ export const choiceSourceWords = (source: ChoiceSource): string => {
   }
 }
 
+/** Key used in `ExplainChoiceRecordInput.rulePredicates` for a specific rule revision. */
+export const choiceExplanationRuleKey = (ruleId: string, revision: number): string => `${ruleId}@${revision}`
+
+/** Key used in `ExplainChoiceRecordInput.classifierNames` for a specific Classifier revision. */
+export const choiceExplanationClassifierKey = (classifierId: string, revision: number): string =>
+  `${classifierId}@${revision}`
+
 export interface ExplainChoiceRecordInput {
   readonly record: ChoiceRecord | null
   readonly reportedModel?: string | undefined
   readonly facts?: FactSnapshot | undefined
+  /** Immutable rule predicates keyed by `choiceExplanationRuleKey(ruleId, revision)`. */
+  readonly rulePredicates?: Readonly<Record<string, FactPredicate>> | undefined
+  /** Immutable Classifier names keyed by `choiceExplanationClassifierKey(classifierId, revision)`. */
+  readonly classifierNames?: Readonly<Record<string, string>> | undefined
   /** Whether the viewer holds ForgeContentAccess to read repository file paths in path Facts. Fail-closed when omitted. */
   readonly canReadPaths?: boolean | undefined
 }
@@ -235,15 +246,37 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
   const conditionalRules = allRules.filter(rule => rule.matched !== undefined)
   const appliedProfiles = record.profiles ?? []
 
+  const rulePredicates = input.rulePredicates
+  const classifierNames = input.classifierNames
+
+  const predicateFor = (ruleId: string, revision: number): FactPredicate | undefined => {
+    if (rulePredicates === undefined) return undefined
+    const key = choiceExplanationRuleKey(ruleId, revision)
+
+    return Object.hasOwn(rulePredicates, key) ? rulePredicates[key] : undefined
+  }
+
+  const classifierNameFor = (classifierId: string, revision: number): string | undefined => {
+    if (classifierNames === undefined) return undefined
+    const key = choiceExplanationClassifierKey(classifierId, revision)
+
+    return Object.hasOwn(classifierNames, key) ? classifierNames[key] : undefined
+  }
+
   if (appliedRules.length > 0 || appliedProfiles.length > 0)
     sections.push({
       kind: 'rules_and_profiles',
       title: 'Rules and Profiles',
       items: [
-        ...appliedRules.map(rule => ({
-          label: `Rule ${rule.ruleId} (rev ${rule.revision})`,
-          detail: `${rule.owner.teamId === undefined ? 'Workspace' : `Team ${rule.owner.teamId}`} · ${rule.fields.length === 0 ? 'no fields applied' : `set ${rule.fields.join(', ')}`}${rule.candidatesDropped === true ? ' (candidates dropped: provider terms not accepted)' : ''}${rule.skippedSkills === undefined || rule.skippedSkills.length === 0 ? '' : ` (skipped missing skills: ${rule.skippedSkills.join(', ')})`}`
-        })),
+        ...appliedRules.map(rule => {
+          const predicate = predicateFor(rule.ruleId, rule.revision)
+          const predicateText = predicate === undefined ? '' : ` · when ${factPredicateWords(predicate)}`
+
+          return {
+            label: `Rule ${rule.ruleId} (rev ${rule.revision})`,
+            detail: `${rule.owner.teamId === undefined ? 'Workspace' : `Team ${rule.owner.teamId}`} · ${rule.fields.length === 0 ? 'no fields applied' : `set ${rule.fields.join(', ')}`}${predicateText}${rule.candidatesDropped === true ? ' (candidates dropped: provider terms not accepted)' : ''}${rule.skippedSkills === undefined || rule.skippedSkills.length === 0 ? '' : ` (skipped missing skills: ${rule.skippedSkills.join(', ')})`}`
+          }
+        }),
         ...appliedProfiles.map(profile => ({
           label: `Profile ${profile.name} (${profile.profileId}, rev ${profile.revision})`,
           detail: profile.owner.teamId === undefined ? 'Workspace' : `Team ${profile.owner.teamId}`
@@ -255,10 +288,17 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
     sections.push({
       kind: 'conditional_rules',
       title: 'Conditional rules',
-      items: conditionalRules.map(rule => ({
-        label: `Rule ${rule.ruleId} (rev ${rule.revision})`,
-        detail: `${rule.owner.teamId === undefined ? 'Workspace' : `Team ${rule.owner.teamId}`} · ${rule.matched === true ? 'matched' : 'did not match'}${rule.matched === true && rule.fields.length > 0 ? ` · set ${rule.fields.join(', ')}` : ''}${rule.candidatesDropped === true ? ' (candidates dropped: provider terms not accepted)' : ''}${rule.skippedSkills === undefined || rule.skippedSkills.length === 0 ? '' : ` (skipped missing skills: ${rule.skippedSkills.join(', ')})`}`
-      }))
+      items: conditionalRules.map(rule => {
+        const predicate = predicateFor(rule.ruleId, rule.revision)
+        const predicateText = predicate === undefined ? '' : ` · when ${factPredicateWords(predicate)}`
+        const readNames = predicate === undefined ? [] : factPredicateNames(predicate)
+        const readText = readNames.length === 0 ? '' : ` · read ${readNames.join(', ')}`
+
+        return {
+          label: `Rule ${rule.ruleId} (rev ${rule.revision})`,
+          detail: `${rule.owner.teamId === undefined ? 'Workspace' : `Team ${rule.owner.teamId}`} · ${rule.matched === true ? 'matched' : 'did not match'}${predicateText}${readText}${rule.matched === true && rule.fields.length > 0 ? ` · set ${rule.fields.join(', ')}` : ''}${rule.candidatesDropped === true ? ' (candidates dropped: provider terms not accepted)' : ''}${rule.skippedSkills === undefined || rule.skippedSkills.length === 0 ? '' : ` (skipped missing skills: ${rule.skippedSkills.join(', ')})`}`
+        }
+      })
     })
 
   const classifiers = record.classifiers ?? []
@@ -268,6 +308,13 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
       kind: 'classifiers',
       title: 'Classifiers',
       items: classifiers.map(classifier => {
+        const name = classifierNameFor(classifier.classifierId, classifier.revision)
+
+        const label =
+          name === undefined
+            ? `${classifier.classifierId} (rev ${classifier.revision})`
+            : `${name} (${classifier.classifierId}, rev ${classifier.revision})`
+
         const tagText =
           classifier.tags === 'unknown'
             ? 'unknown'
@@ -281,7 +328,7 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
           classifier.reasons.length === 0 ? '' : ` (${classifier.reasons.map(classifierReasonWords).join('; ')})`
 
         return {
-          label: `${classifier.classifierId} (rev ${classifier.revision})`,
+          label,
           detail: `${tagText}${stageText}${reasonText}`
         }
       })

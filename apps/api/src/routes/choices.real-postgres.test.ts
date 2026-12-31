@@ -5,6 +5,10 @@ import { createId, ChoiceExplainResponse, type ChoiceRecord } from '@kitman/core
 import * as Schema from 'effect/Schema'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
+  agentRuleRevisions,
+  agentRules,
+  classifierRevisions,
+  classifiers,
   members,
   missionMembers,
   missions,
@@ -688,6 +692,299 @@ contract('choices.explain against Postgres', () => {
         for (const path of [...plannedPaths, ...changedPaths]) {
           expect(redacted.rawText).not.toContain(path)
         }
+      }),
+    60_000
+  )
+
+  it.live(
+    'resolves conditional rule predicates and classifier names from immutable revisions and preserves conflicting-labels reason',
+    () =>
+      Effect.gen(function* () {
+        const workspaceId = `${id}-meta-ws`
+        const teamId = `${id}-meta-team`
+        const runId = `${id}-meta-run`
+        const attemptId = `${id}-meta-attempt`
+        const ruleFeId = `${id}-rule-fe`
+        const ruleBeId = `${id}-rule-be`
+        const clfAreaId = `${id}-clf-area`
+        const now = toDate(wallClockMillis())
+        const viewer = yield* signUp('meta-viewer')
+
+        const plannedPaths = ['apps/web/app/secret.vue']
+
+        const metaRecord: ChoiceRecord = {
+          version: 1,
+          agent: recordedChoice.agent,
+          candidates: recordedChoice.candidates,
+          rules: [
+            {
+              ruleId: ruleFeId,
+              revision: 1,
+              owner: { workspaceId },
+              fields: ['candidates'],
+              matched: true
+            },
+            {
+              ruleId: ruleBeId,
+              revision: 1,
+              owner: { workspaceId, teamId },
+              fields: [],
+              matched: false
+            }
+          ],
+          facts: {
+            'step.round': { status: 'unknown' },
+            'tag.area': { status: 'known', value: 'frontend' },
+            'work.paths.planned': { status: 'known', value: plannedPaths }
+          },
+          classifiers: [
+            {
+              classifierId: clfAreaId,
+              revision: 1,
+              stage: 'static',
+              tags: ['frontend'],
+              reasons: [
+                { stage: 'human', code: 'conflicting_labels', labels: ['area:backend', 'area:frontend'] },
+                {
+                  stage: 'static',
+                  code: 'entry_matched',
+                  entryIndex: 0,
+                  tags: ['frontend'],
+                  facts: ['work.paths.planned']
+                }
+              ]
+            }
+          ]
+        }
+
+        yield* inApp(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db.insert(organizations).values({
+              id: workspaceId,
+              name: 'Meta Workspace',
+              slug: `${id}-meta-ws`,
+              createdAt: now
+            })
+
+            yield* db.insert(members).values({
+              id: `${id}-m-meta-viewer`,
+              organizationId: workspaceId,
+              userId: viewer.userId,
+              role: 'member',
+              createdAt: now
+            })
+
+            yield* db.insert(teams).values({
+              id: teamId,
+              organizationId: workspaceId,
+              name: 'Meta Team',
+              visibility: 'workspace',
+              createdAt: now,
+              updatedAt: now
+            })
+
+            yield* db.insert(agentRules).values([
+              {
+                id: ruleFeId,
+                workspaceId,
+                teamId: null,
+                matchJson: { facts: { fact: 'tag.area', is: 'docs' } },
+                setJson: { effort: 'low' },
+                position: 0,
+                revision: 2,
+                createdBy: viewer.userId,
+                createdAt: now
+              },
+              {
+                id: ruleBeId,
+                workspaceId,
+                teamId,
+                matchJson: { facts: { fact: 'tag.area', in: ['backend', 'systems'] } },
+                setJson: { effort: 'high' },
+                position: 0,
+                revision: 1,
+                createdBy: viewer.userId,
+                createdAt: now
+              }
+            ])
+
+            yield* db.insert(agentRuleRevisions).values([
+              {
+                id: `${id}-rev-fe-1`,
+                ruleId: ruleFeId,
+                workspaceId,
+                teamId: null,
+                revision: 1,
+                action: 'created',
+                matchJson: { facts: { fact: 'tag.area', in: ['frontend', 'design'] } },
+                setJson: { effort: 'high' },
+                position: 0,
+                createdBy: viewer.userId,
+                createdAt: now
+              },
+              {
+                id: `${id}-rev-fe-2`,
+                ruleId: ruleFeId,
+                workspaceId,
+                teamId: null,
+                revision: 2,
+                action: 'updated',
+                matchJson: { facts: { fact: 'tag.area', is: 'docs' } },
+                setJson: { effort: 'low' },
+                position: 0,
+                createdBy: viewer.userId,
+                createdAt: now
+              },
+              {
+                id: `${id}-rev-be-1`,
+                ruleId: ruleBeId,
+                workspaceId,
+                teamId,
+                revision: 1,
+                action: 'created',
+                matchJson: { facts: { fact: 'tag.area', in: ['backend', 'systems'] } },
+                setJson: { effort: 'high' },
+                position: 0,
+                createdBy: viewer.userId,
+                createdAt: now
+              }
+            ])
+
+            yield* db.insert(classifiers).values({
+              id: clfAreaId,
+              workspaceId,
+              teamId: null,
+              name: 'area-renamed',
+              description: 'Area classifier',
+              cardinality: 'one',
+              tagsJson: [{ name: 'frontend', description: 'UI' }],
+              stagesJson: [{ kind: 'human' }],
+              revision: 2,
+              createdBy: viewer.userId,
+              createdAt: now
+            })
+
+            yield* db.insert(classifierRevisions).values([
+              {
+                id: `${id}-clf-rev-1`,
+                classifierId: clfAreaId,
+                workspaceId,
+                teamId: null,
+                name: 'area',
+                revision: 1,
+                action: 'created',
+                description: 'Area classifier',
+                cardinality: 'one',
+                tagsJson: [{ name: 'frontend', description: 'UI' }],
+                stagesJson: [{ kind: 'human' }],
+                createdBy: viewer.userId,
+                createdAt: now
+              },
+              {
+                id: `${id}-clf-rev-2`,
+                classifierId: clfAreaId,
+                workspaceId,
+                teamId: null,
+                name: 'area-renamed',
+                revision: 2,
+                action: 'updated',
+                description: 'Area classifier',
+                cardinality: 'one',
+                tagsJson: [{ name: 'frontend', description: 'UI' }],
+                stagesJson: [{ kind: 'human' }],
+                createdBy: viewer.userId,
+                createdAt: now
+              }
+            ])
+
+            yield* db.insert(runs).values({
+              id: runId,
+              workspaceId,
+              teamId,
+              loopId: 'review',
+              // SAFETY: minimal manual trigger and empty state satisfy read-path metadata tests.
+              triggerJson: {
+                event: 'manual.requested',
+                eventId: `${id}-meta-evt`,
+                occurredAt: now.toISOString(),
+                metadata: {}
+              } as never,
+              // SAFETY: minimal empty state satisfies read-path metadata tests.
+              stateJson: { stepStates: [], resultMetadata: {} } as never,
+              resourceVersion: 1,
+              claimable: false
+            })
+
+            yield* db.insert(stepAttempts).values({
+              id: attemptId,
+              workspaceId,
+              teamId,
+              runId,
+              stepKey: 'review',
+              sequence: 1,
+              required: true,
+              attempt: 1,
+              status: 'completed' as const,
+              // SAFETY: minimal manifest satisfies step_attempts NOT NULL jsonb object check.
+              inputManifestJson: { contractVersion: 'step-attempt-input.v1', items: [] } as never,
+              // SAFETY: minimal execution environment satisfies step_attempts NOT NULL jsonb object check.
+              executionJson: { agent: { id: 'code-reviewer' }, metadata: { role: 'reviewer' } } as never,
+              launchJson: {
+                role: 'reviewer',
+                agentId: 'code-reviewer',
+                harness: 'claude',
+                model: 'opus',
+                prompt: 'Review',
+                outputSchema: { type: 'object' }
+              },
+              choiceRecordJson: metaRecord
+            })
+          })
+        )
+
+        const explained = yield* explainWith(appWithoutContentAccess, attemptId, viewer.cookie)
+        expect(explained.status).toBe(200)
+
+        expect(explained.body?.explanation.sections.find(section => section.kind === 'conditional_rules')).toEqual({
+          kind: 'conditional_rules',
+          title: 'Conditional rules',
+          items: [
+            {
+              label: `Rule ${ruleFeId} (rev 1)`,
+              detail: 'Workspace · matched · when tag.area in frontend, design · read tag.area · set candidates'
+            },
+            {
+              label: `Rule ${ruleBeId} (rev 1)`,
+              detail: `Team ${teamId} · did not match · when tag.area in backend, systems · read tag.area`
+            }
+          ]
+        })
+
+        expect(explained.body?.explanation.sections.find(section => section.kind === 'classifiers')).toEqual({
+          kind: 'classifiers',
+          title: 'Classifiers',
+          items: [
+            {
+              label: `area (${clfAreaId}, rev 1)`,
+              detail:
+                'frontend via static (human conflicting labels: area:backend, area:frontend; static entry #1 matched from work.paths.planned)'
+            }
+          ]
+        })
+
+        expect(explained.body?.explanation.sections.find(section => section.kind === 'facts')).toEqual({
+          kind: 'facts',
+          title: 'Facts',
+          items: [
+            { label: 'step.round', detail: 'unknown' },
+            { label: 'tag.area', detail: 'frontend' },
+            { label: 'work.paths.planned', detail: '1 (paths hidden)' }
+          ]
+        })
+
+        expect(explained.rawText).not.toContain('apps/web/app/secret.vue')
       }),
     60_000
   )

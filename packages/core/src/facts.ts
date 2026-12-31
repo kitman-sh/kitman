@@ -577,3 +577,85 @@ export const evaluate = (predicate: FactPredicate, snapshot: FactSnapshot): Fact
     facts: [...read].sort((left, right) => left.localeCompare(right))
   }
 }
+
+const joinPredicateValues = (values: readonly (string | number)[]): string =>
+  values.length === 0 ? '(none)' : values.map(String).join(', ')
+
+const isPredicateCombinator = (predicate: FactPredicate): boolean =>
+  'all' in predicate || 'any' in predicate || 'not' in predicate
+
+/** Formats a closed `FactPredicate` in plain words (e.g. `"tag.area in frontend, design"`). */
+export const factPredicateWords = (predicate: FactPredicate): string => {
+  if ('all' in predicate) {
+    if (predicate.all.length === 0) return 'always'
+
+    return predicate.all
+      .map(child => ('any' in child ? `(${factPredicateWords(child)})` : factPredicateWords(child)))
+      .join(' and ')
+  }
+
+  if ('any' in predicate) {
+    if (predicate.any.length === 0) return 'never'
+
+    return predicate.any
+      .map(child => ('all' in child ? `(${factPredicateWords(child)})` : factPredicateWords(child)))
+      .join(' or ')
+  }
+
+  if ('not' in predicate) {
+    const inner = factPredicateWords(predicate.not)
+
+    return isPredicateCombinator(predicate.not) ? `not (${inner})` : `not ${inner}`
+  }
+
+  if ('is' in predicate) return `${predicate.fact} is ${predicate.is}`
+
+  if ('in' in predicate) return `${predicate.fact} in ${joinPredicateValues(predicate.in)}`
+
+  if ('has' in predicate) return `${predicate.fact} has ${predicate.has}`
+
+  if ('hasAny' in predicate) return `${predicate.fact} has any of ${joinPredicateValues(predicate.hasAny)}`
+
+  if ('matchesAny' in predicate) return `${predicate.fact} matches any of ${joinPredicateValues(predicate.matchesAny)}`
+
+  if ('lt' in predicate) return `${predicate.fact} < ${predicate.lt}`
+
+  if ('lte' in predicate) return `${predicate.fact} <= ${predicate.lte}`
+
+  if ('gt' in predicate) return `${predicate.fact} > ${predicate.gt}`
+
+  if ('gte' in predicate) return `${predicate.fact} >= ${predicate.gte}`
+
+  return `${predicate.fact} is unknown`
+}
+
+/** Returns the deduplicated, sorted Fact names referenced by a `FactPredicate`. */
+export const factPredicateNames = (predicate: FactPredicate): readonly string[] => {
+  const names = new Set<string>()
+
+  const visit = (node: FactPredicate): void => {
+    if ('all' in node) {
+      for (const child of node.all) visit(child)
+
+      return
+    }
+
+    if ('any' in node) {
+      for (const child of node.any) visit(child)
+
+      return
+    }
+
+    if ('not' in node) {
+      visit(node.not)
+
+      return
+    }
+
+    names.add(node.fact)
+  }
+
+  visit(predicate)
+
+  return [...names].sort((left, right) => left.localeCompare(right))
+}

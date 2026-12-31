@@ -5,6 +5,8 @@ import {
   createFactCatalogue,
   evaluate,
   FactPredicate,
+  factPredicateNames,
+  factPredicateWords,
   knownIntFact,
   knownNumberFact,
   knownPathSetFact,
@@ -612,5 +614,82 @@ describe('WorkFactCatalogue & path_set matchesAny (KIT-819)', () => {
       fact: 'work.paths.planned',
       unknown: true
     })
+  })
+})
+
+describe('factPredicateWords and factPredicateNames', () => {
+  it('formats every leaf operator and combinator in plain words', () => {
+    expect(factPredicateWords({ fact: 'tag.area', in: ['frontend', 'design'] })).toBe('tag.area in frontend, design')
+    expect(factPredicateWords({ fact: 'tag.area', is: 'frontend' })).toBe('tag.area is frontend')
+    expect(factPredicateWords({ fact: 'work.diff.lines', is: 12 })).toBe('work.diff.lines is 12')
+    expect(factPredicateWords({ fact: 'task.labels', has: 'ui' })).toBe('task.labels has ui')
+    expect(factPredicateWords({ fact: 'task.labels', hasAny: ['ui', 'ux'] })).toBe('task.labels has any of ui, ux')
+    expect(factPredicateWords({ fact: 'work.paths.planned', matchesAny: ['apps/web/**', 'packages/ui/**'] })).toBe(
+      'work.paths.planned matches any of apps/web/**, packages/ui/**'
+    )
+    expect(factPredicateWords({ fact: 'work.diff.lines', lt: 100 })).toBe('work.diff.lines < 100')
+    expect(factPredicateWords({ fact: 'work.diff.lines', lte: 100 })).toBe('work.diff.lines <= 100')
+    expect(factPredicateWords({ fact: 'work.diff.files', gt: 3 })).toBe('work.diff.files > 3')
+    expect(factPredicateWords({ fact: 'work.diff.files', gte: 3 })).toBe('work.diff.files >= 3')
+    expect(factPredicateWords({ fact: 'step.round', unknown: true })).toBe('step.round is unknown')
+    expect(factPredicateWords({ fact: 'tag.area', in: [] })).toBe('tag.area in (none)')
+    expect(factPredicateWords({ all: [] })).toBe('always')
+    expect(factPredicateWords({ any: [] })).toBe('never')
+
+    expect(
+      factPredicateWords({
+        all: [
+          {
+            any: [
+              { fact: 'tag.area', is: 'frontend' },
+              { fact: 'tag.area', is: 'design' }
+            ]
+          },
+          { not: { fact: 'work.diff.lines', lt: 10 } }
+        ]
+      })
+    ).toBe('(tag.area is frontend or tag.area is design) and not work.diff.lines < 10')
+
+    expect(
+      factPredicateWords({
+        any: [
+          {
+            all: [
+              { fact: 'task.type', is: 'bug' },
+              { fact: 'work.diff.files', gt: 2 }
+            ]
+          },
+          { fact: 'step.round', unknown: true }
+        ]
+      })
+    ).toBe('(task.type is bug and work.diff.files > 2) or step.round is unknown')
+
+    expect(
+      factPredicateWords({
+        not: {
+          all: [
+            { fact: 'tag.area', is: 'docs' },
+            { fact: 'work.diff.lines', lte: 5 }
+          ]
+        }
+      })
+    ).toBe('not (tag.area is docs and work.diff.lines <= 5)')
+  })
+
+  it('collects deduplicated sorted Fact names across nested predicates', () => {
+    expect(
+      factPredicateNames({
+        all: [
+          {
+            any: [
+              { fact: 'tag.area', in: ['frontend', 'design'] },
+              { fact: 'work.diff.lines', gt: 50 }
+            ]
+          },
+          { not: { fact: 'tag.area', is: 'docs' } },
+          { fact: 'step.round', unknown: true }
+        ]
+      })
+    ).toEqual(['step.round', 'tag.area', 'work.diff.lines'])
   })
 })

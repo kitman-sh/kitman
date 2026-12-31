@@ -1,12 +1,23 @@
-import { ChoiceRecord, explainChoiceRecord, FactSnapshot, type ChoiceExplainResponse } from '@kitman/core'
-import { runs, stepAttempts, tasks } from '@kitman/db'
+import {
+  choiceExplanationClassifierKey,
+  choiceExplanationRuleKey,
+  ChoiceRecord,
+  explainChoiceRecord,
+  FactSnapshot,
+  type ChoiceExplainResponse,
+  type FactPredicate
+} from '@kitman/core'
+import { agentRuleRevisions, classifierRevisions, runs, stepAttempts, tasks } from '@kitman/db'
 import { readableRun, type TeamReaderValue } from '@kitman/db/team-reader'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import type { KitmanDb } from './db'
 
 const decodeChoiceRecord = Schema.decodeUnknownEffect(ChoiceRecord)
+
+const decodeChoiceRecordOption = Schema.decodeUnknownOption(ChoiceRecord)
 
 const decodeFactSnapshot = Schema.decodeUnknownEffect(FactSnapshot)
 
@@ -21,6 +32,11 @@ export interface ChoiceExplanationRawRow {
   readonly factsJson?: unknown
   readonly agentId: string | null
   readonly ranModel: string | null
+}
+
+export interface ChoiceExplanationMetadata {
+  readonly rulePredicates?: Readonly<Record<string, FactPredicate>> | undefined
+  readonly classifierNames?: Readonly<Record<string, string>> | undefined
 }
 
 /**
@@ -59,7 +75,124 @@ export const readChoiceExplanationRow = (
     .limit(1)
     .pipe(Effect.map(([row]) => row))
 
-export interface BuildChoiceExplanationOptions {
+/**
+ * Loads immutable Agent Rule predicates (for conditional rules) and Classifier names
+ * referenced by an authorized Choice Record's revisions. Returns `{}` when the record
+ * is absent, malformed (leaving validation to `buildChoiceExplanation`), or references
+ * no conditional rules or Classifiers.
+ */
+export const readChoiceExplanationMetadata = (
+  db: KitmanDb['Service'],
+  row: Pick<ChoiceExplanationRawRow, 'workspaceId' | 'teamId' | 'choiceRecordJson'>
+): Effect.Effect<ChoiceExplanationMetadata, Error> =>
+  Effect.gen(function* () {
+    const decoded = decodeChoiceRecordOption(row.choiceRecordJson)
+
+    if (Option.isNone(decoded)) return {}
+
+    const record = decoded.value
+
+    const uniqueRulePairs = [
+      ...new Map(
+        (record.rules ?? [])
+          .filter(rule => rule.matched !== undefined)
+          .map(rule => [
+            choiceExplanationRuleKey(rule.ruleId, rule.revision),
+            { ruleId: rule.ruleId, revision: rule.revision }
+          ])
+      ).values()
+    ]
+
+    const uniqueClassifierPairs = [
+      ...new Map(
+        (record.classifiers ?? []).map(classifier => [
+          choiceExplanationClassifierKey(classifier.classifierId, classifier.revision),
+          { classifierId: classifier.classifierId, revision: classifier.revision }
+        ])
+      ).values()
+    ]
+
+    const rulePredicates =
+      uniqueRulePairs.length === 0
+        ? undefined
+        : yield* db
+            .select({
+              ruleId: agentRuleRevisions.ruleId,
+              revision: agentRuleRevisions.revision,
+              matchJson: agentRuleRevisions.matchJson
+            })
+            .from(agentRuleRevisions)
+            .where(
+              and(
+                eq(agentRuleRevisions.workspaceId, row.workspaceId),
+                row.teamId === null
+                  ? isNull(agentRuleRevisions.teamId)
+                  : or(isNull(agentRuleRevisions.teamId), eq(agentRuleRevisions.teamId, row.teamId)),
+                or(
+                  ...uniqueRulePairs.map(pair =>
+                    and(eq(agentRuleRevisions.ruleId, pair.ruleId), eq(agentRuleRevisions.revision, pair.revision))
+                  )
+                )
+              )
+            )
+            .pipe(
+              Effect.map(rows => {
+                const map: Record<string, FactPredicate> = {}
+
+                for (const entry of rows) {
+                  if (entry.matchJson.facts !== undefined)
+                    map[choiceExplanationRuleKey(entry.ruleId, entry.revision)] = entry.matchJson.facts
+                }
+
+                return Object.keys(map).length === 0 ? undefined : map
+              })
+            )
+
+    const classifierNames =
+      uniqueClassifierPairs.length === 0
+        ? undefined
+        : yield* db
+            .select({
+              classifierId: classifierRevisions.classifierId,
+              revision: classifierRevisions.revision,
+              name: classifierRevisions.name
+            })
+            .from(classifierRevisions)
+            .where(
+              and(
+                eq(classifierRevisions.workspaceId, row.workspaceId),
+                row.teamId === null
+                  ? isNull(classifierRevisions.teamId)
+                  : or(isNull(classifierRevisions.teamId), eq(classifierRevisions.teamId, row.teamId)),
+                or(
+                  ...uniqueClassifierPairs.map(pair =>
+                    and(
+                      eq(classifierRevisions.classifierId, pair.classifierId),
+                      eq(classifierRevisions.revision, pair.revision)
+                    )
+                  )
+                )
+              )
+            )
+            .pipe(
+              Effect.map(rows => {
+                const map: Record<string, string> = {}
+
+                for (const entry of rows) {
+                  map[choiceExplanationClassifierKey(entry.classifierId, entry.revision)] = entry.name
+                }
+
+                return Object.keys(map).length === 0 ? undefined : map
+              })
+            )
+
+    return {
+      ...(rulePredicates === undefined ? undefined : { rulePredicates }),
+      ...(classifierNames === undefined ? undefined : { classifierNames })
+    }
+  })
+
+export interface BuildChoiceExplanationOptions extends ChoiceExplanationMetadata {
   /** Whether the viewer holds ForgeContentAccess to read repository file paths in path Facts. Fail-closed when omitted. */
   readonly forgeContentReadable?: boolean | undefined
 }
@@ -88,6 +221,8 @@ export const buildChoiceExplanation = (
         record,
         reportedModel,
         facts,
+        rulePredicates: options.rulePredicates,
+        classifierNames: options.classifierNames,
         canReadPaths: options.forgeContentReadable === true
       })
     }
