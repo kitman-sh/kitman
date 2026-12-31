@@ -1,9 +1,14 @@
 import {
+  createId,
   SimilarDefaultLimit,
   SimilarLegDepth,
   SimilarMaxLimit,
   SimilarRrfK,
+  type SimilarClickInput,
+  type SimilarClickRecord,
+  type SimilarClickResult,
   type SimilarFilter,
+  type SimilarImpressionRef,
   type SimilarInput,
   type SimilarItem,
   type SimilarKind,
@@ -17,7 +22,8 @@ import {
 import { digestSha256, hmacSha256, timingSafeEqualText } from '@kitman/core/crypto'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { contextEmbeddings, embedders, runArtifacts, runs, teams } from '@kitman/db'
+import { toDate, wallClockMillis } from '@kitman/core/time'
+import { contextEmbeddings, embedders, runArtifacts, runs, similarClicks, similarImpressions, teams } from '@kitman/db'
 import {
   isTeamEmbeddingOptedOutIn,
   REVIEW_FINDING_ARTIFACT_KIND,
@@ -169,11 +175,29 @@ export interface SimilarServiceInput extends SimilarInput {
   readonly actor: QueryEmbeddingActor
 }
 
+export interface SimilarClickServiceInput extends SimilarClickInput {
+  readonly workspaceId: string
+  readonly actor: QueryEmbeddingActor
+}
+
 export interface SimilarServiceValue {
   readonly find: (input: SimilarServiceInput) => Effect.Effect<SimilarResult, Error>
+  readonly recordClick: (input: SimilarClickServiceInput) => Effect.Effect<SimilarClickResult, Error>
 }
 
 export class SimilarService extends Context.Service<SimilarService, SimilarServiceValue>()('SimilarService') {}
+
+const toClickRecord = (row: typeof similarClicks.$inferSelect): SimilarClickRecord => ({
+  id: row.id,
+  workspaceId: row.workspaceId,
+  impressionId: row.impressionId,
+  actorType: row.actorType,
+  actorId: row.actorId,
+  refKind: row.refKind,
+  refId: row.refId,
+  rank: row.rank,
+  createdAt: row.createdAt.toISOString()
+})
 
 const SimilarCursorPayloadSchema = Schema.Struct({
   v: Schema.Literal(SimilarCursorVersion),
@@ -860,16 +884,120 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
               }
             : { limit, hasNextPage: false as const }
 
+        const resolvedLexicalReason = mode === 'hybrid' ? undefined : (lexicalReason ?? 'no_embedder')
+
+        let impressionId: string | undefined
+
+        if (input.callSite !== undefined) {
+          impressionId = createId()
+          const unitKind = input.unit !== undefined ? input.unit.kind : 'kind' in input.to ? input.to.kind : null
+          const unitId = input.unit !== undefined ? input.unit.id : 'kind' in input.to ? input.to.id : null
+
+          const returnedRefsJson: readonly SimilarImpressionRef[] = items.map(item => ({
+            kind: item.kind,
+            id: item.id,
+            rank: item.rank
+          }))
+
+          yield* options.db.insert(similarImpressions).values({
+            id: impressionId,
+            workspaceId: input.workspaceId,
+            actorType: input.actor.actorType,
+            actorId: input.actor.actorId,
+            callSite: input.callSite,
+            unitKind,
+            unitId,
+            arm: input.arm ?? null,
+            mode,
+            lexicalReason: resolvedLexicalReason ?? null,
+            returnedRefsJson,
+            createdAt: toDate(wallClockMillis())
+          })
+        }
+
         if (mode === 'hybrid') {
-          return { items, mode: 'hybrid', pageInfo }
+          return {
+            items,
+            mode: 'hybrid',
+            pageInfo,
+            ...(impressionId === undefined ? undefined : { impressionId })
+          }
         }
 
         return {
           items,
           mode: 'lexical_only',
-          lexicalReason: lexicalReason ?? 'no_embedder',
-          pageInfo
+          lexicalReason: resolvedLexicalReason ?? 'no_embedder',
+          pageInfo,
+          ...(impressionId === undefined ? undefined : { impressionId })
         }
+      }),
+
+    recordClick: input =>
+      Effect.gen(function* () {
+        const [impression] = yield* options.db
+          .select({
+            id: similarImpressions.id,
+            actorType: similarImpressions.actorType,
+            actorId: similarImpressions.actorId
+          })
+          .from(similarImpressions)
+          .where(
+            and(eq(similarImpressions.id, input.impressionId), eq(similarImpressions.workspaceId, input.workspaceId))
+          )
+          .limit(1)
+
+        if (impression === undefined) {
+          return yield* new ApplicationNotFoundError('Impression not found')
+        }
+
+        if (impression.actorType !== input.actor.actorType || impression.actorId !== input.actor.actorId) {
+          return yield* new ApplicationError(
+            'forbidden',
+            'Only the actor who received this impression may record a click on it.'
+          )
+        }
+
+        const [inserted] = yield* options.db
+          .insert(similarClicks)
+          .values({
+            id: createId(),
+            workspaceId: input.workspaceId,
+            impressionId: input.impressionId,
+            actorType: input.actor.actorType,
+            actorId: input.actor.actorId,
+            refKind: input.ref.kind,
+            refId: input.ref.id,
+            rank: input.rank,
+            createdAt: toDate(wallClockMillis())
+          })
+          .onConflictDoNothing({
+            target: [similarClicks.impressionId, similarClicks.refKind, similarClicks.refId]
+          })
+          .returning()
+
+        if (inserted !== undefined) {
+          return { click: toClickRecord(inserted), recorded: true }
+        }
+
+        const [existing] = yield* options.db
+          .select()
+          .from(similarClicks)
+          .where(
+            and(
+              eq(similarClicks.workspaceId, input.workspaceId),
+              eq(similarClicks.impressionId, input.impressionId),
+              eq(similarClicks.refKind, input.ref.kind),
+              eq(similarClicks.refId, input.ref.id)
+            )
+          )
+          .limit(1)
+
+        if (existing === undefined) {
+          return yield* new ApplicationNotFoundError('Click could not be recorded')
+        }
+
+        return { click: toClickRecord(existing), recorded: false }
       })
   })
 }

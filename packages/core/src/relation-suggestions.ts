@@ -1,4 +1,5 @@
 import * as Schema from 'effect/Schema'
+import { Id } from './common'
 import { PersonsDecision } from './persons-decision'
 import { SimilarLexicalReason, SimilarMatchedBy, SimilarMode } from './similar'
 
@@ -68,7 +69,8 @@ export type RelationSuggestionItem = (typeof RelationSuggestionItem)['Type']
 export const RelationSuggestionList = Schema.Struct({
   items: Schema.Array(RelationSuggestionItem),
   mode: Schema.optionalKey(SimilarMode),
-  lexicalReason: Schema.optionalKey(SimilarLexicalReason)
+  lexicalReason: Schema.optionalKey(SimilarLexicalReason),
+  impressionId: Schema.optionalKey(Id)
 })
 
 export type RelationSuggestionList = (typeof RelationSuggestionList)['Type']
@@ -86,6 +88,7 @@ export const RelationSuggestionRecord = Schema.Struct({
   state: RelationSuggestionState,
   decidedBy: Schema.NullOr(Schema.String),
   decidedAt: Schema.NullOr(Schema.String),
+  impressionId: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String
 })
@@ -94,12 +97,14 @@ export type RelationSuggestionRecord = (typeof RelationSuggestionRecord)['Type']
 
 export const RelationSuggestionAcceptInput = Schema.Struct({
   kind: RelationSuggestionAcceptKind,
+  impressionId: Schema.optionalKey(Id),
   ...PersonsDecision.fields
 })
 
 export type RelationSuggestionAcceptInput = (typeof RelationSuggestionAcceptInput)['Type']
 
 export const RelationSuggestionDismissInput = Schema.Struct({
+  impressionId: Schema.optionalKey(Id),
   ...PersonsDecision.fields
 })
 

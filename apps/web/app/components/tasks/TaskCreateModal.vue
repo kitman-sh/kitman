@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { missionCopy } from '~~/shared/types/mission-copy'
-import { AsyncResult, Atom, useAtomValue } from '@effect/atom-vue'
-import type { SimilarResult } from '@kitman/core'
+import { AsyncResult, Atom, useAtomSet, useAtomValue } from '@effect/atom-vue'
+import type { SimilarItem, SimilarResult } from '@kitman/core'
 import type { KitmanClientError, TeamTask } from '@kitman-sh/sdk/effect'
 import { innerFamily } from '~/utils/inner-family'
 import { buildCreateTaskSimilarText } from '~/utils/relation-suggestions'
 import { isSafeInternalLink, RelatedWorkLexicalNotice } from '~/utils/similar'
+import { recordSimilarClickAtom } from '~/utils/similar-atoms'
 import { kitmanRuntime, readValue, readView, withApi } from '~/utils/kitman-atoms'
 import { labelsAtom } from '~/utils/labels'
 import { firstTeam } from '~/utils/new-run'
@@ -121,7 +122,8 @@ const createSimilarAtom = Atom.family((workspaceId: string) =>
           scope: { teamId },
           to: { text },
           kinds: ['task'],
-          limit: 5
+          limit: 5,
+          callSite: 'create_dialog'
         })
       )
     )
@@ -149,6 +151,25 @@ const similarItems = computed(() =>
     ? similarView.value.value.items.filter(item => item.kind === 'task' && isSafeInternalLink(item.link))
     : []
 )
+
+const recordClick = useAtomSet(() => recordSimilarClickAtom, { mode: 'promiseExit' })
+
+const onOpenSimilarItem = (item: SimilarItem) => {
+  if (similarView.value?.state !== 'ready') return
+
+  const impressionId = similarView.value.value.impressionId
+
+  if (impressionId === undefined) return
+
+  void recordClick({
+    workspaceId: props.workspaceId,
+    click: {
+      impressionId,
+      ref: { kind: item.kind, id: item.id },
+      rank: item.rank
+    }
+  })
+}
 
 const handOff = field('handOff')
 
@@ -448,6 +469,7 @@ const retry = async () => {
                 target="_blank"
                 rel="noopener"
                 class="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 hover:bg-elevated"
+                @click="onOpenSimilarItem(item)"
               >
                 <UIcon name="i-lucide-circle-dot" class="size-4 shrink-0 text-muted" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate">{{ item.title }}</span>

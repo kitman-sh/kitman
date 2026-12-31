@@ -8591,6 +8591,32 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 4096
+          },
+          "callSite": {
+            "type": "string",
+            "enum": ["search", "related", "create_dialog", "task_suggestions", "classifier", "dedupe"]
+          },
+          "unit": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              }
+            },
+            "required": ["kind", "id"],
+            "additionalProperties": true
+          },
+          "arm": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
           }
         },
         "required": ["scope", "to", "kinds"],
@@ -8718,6 +8744,10 @@
                     "additionalProperties": true
                   }
                 ]
+              },
+              "impressionId": {
+                "type": "string",
+                "minLength": 1
               }
             },
             "required": ["items", "mode", "pageInfo"],
@@ -8843,6 +8873,10 @@
                     "additionalProperties": true
                   }
                 ]
+              },
+              "impressionId": {
+                "type": "string",
+                "minLength": 1
               }
             },
             "required": ["items", "mode", "lexicalReason", "pageInfo"],

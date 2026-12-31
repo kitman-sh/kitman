@@ -337,6 +337,15 @@ const operationSpecs: readonly OperationSpec[] = [
       'Find related work using fixed-depth RRF (k = 60) over full-text and vector rankings under caller authorization. Never returns similarity scores or distances.'
   },
   {
+    name: 'recordSimilarClick',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['similar', 'recordClick'],
+    tags: ['search'],
+    idempotent: true,
+    summary:
+      "Record a click on a result returned by a `similar()` impression. Only the impression's own actor may record a click; repeated clicks on the same ref of one impression are stored once."
+  },
+  {
     name: 'getWorkspaceEmbedderUsage',
     parameters: ['workspaceId', ['options', false]],
     namespacePath: ['workspaces', 'embedder', 'usage'],

@@ -58,6 +58,7 @@ import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import type { RanOutOfMemory } from '@kitman/core/runner-size'
 import { organizations, teams } from './better-auth'
 import { changeRequests, missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
+import { similarImpressions } from './similar'
 import { events } from './trigger-dispatch'
 
 const immutableTimestamps = { createdAt: timestamp('created_at').defaultNow().notNull() }
@@ -1196,6 +1197,7 @@ export const relationSuggestions = pgTable(
     state: text('state').$type<RelationSuggestionState>().notNull().default('open'),
     decidedBy: text('decided_by'),
     decidedAt: timestamp('decided_at', { withTimezone: true }),
+    impressionId: text('impression_id').references(() => similarImpressions.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
   },
@@ -1204,6 +1206,7 @@ export const relationSuggestions = pgTable(
     index('relation_suggestions_task_state_idx').on(table.taskId, table.state),
     index('relation_suggestions_candidate_idx').on(table.candidateTaskId),
     index('relation_suggestions_workspace_idx').on(table.workspaceId),
+    index('relation_suggestions_impression_idx').on(table.impressionId),
     check('relation_suggestions_not_self_check', sql`${table.taskId} <> ${table.candidateTaskId}`),
     check('relation_suggestions_source_check', sql`${table.source} IN ('similar', 'run')`),
     check(

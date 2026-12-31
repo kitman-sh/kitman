@@ -410,6 +410,8 @@ import type {
   WorkspaceEmbedderRetryResult,
   WorkspaceEmbedderSet,
   WorkspaceEmbedderStatus,
+  SimilarClickInput,
+  SimilarClickResult,
   SimilarInput,
   SimilarResult,
   RelationSuggestionAcceptInput,
@@ -1144,6 +1146,17 @@ export class KitmanEffectClient {
 
   findSimilar(workspaceId: string, input: SimilarInput): Effect.Effect<SimilarResult, KitmanClientError> {
     return this.request('findSimilar', `/workspaces/${segment(workspaceId)}/similar`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  recordSimilarClick(
+    workspaceId: string,
+    input: SimilarClickInput
+  ): Effect.Effect<SimilarClickResult, KitmanClientError> {
+    return this.request('recordSimilarClick', `/workspaces/${segment(workspaceId)}/similar/clicks`, {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)

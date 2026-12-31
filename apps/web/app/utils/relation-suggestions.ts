@@ -51,9 +51,13 @@ export const acceptTaskSuggestionAtom = kitmanRuntime.fn(
     readonly taskId: string
     readonly candidateTaskId: string
     readonly kind: 'duplicate' | 'related'
+    readonly impressionId?: string | undefined
   }) =>
     withApi(api =>
-      api.acceptTaskRelationSuggestion(input.workspaceId, input.taskId, input.candidateTaskId, { kind: input.kind })
+      api.acceptTaskRelationSuggestion(input.workspaceId, input.taskId, input.candidateTaskId, {
+        kind: input.kind,
+        ...(input.impressionId === undefined ? undefined : { impressionId: input.impressionId })
+      })
     ).pipe(
       Reactivity.mutation([
         suggestionKeys.forTask(input.taskId),
@@ -66,8 +70,18 @@ export const acceptTaskSuggestionAtom = kitmanRuntime.fn(
 )
 
 export const dismissTaskSuggestionAtom = kitmanRuntime.fn(
-  (input: { readonly workspaceId: string; readonly taskId: string; readonly candidateTaskId: string }) =>
-    withApi(api => api.dismissTaskRelationSuggestion(input.workspaceId, input.taskId, input.candidateTaskId)).pipe(
-      Reactivity.mutation([suggestionKeys.forTask(input.taskId)])
-    )
+  (input: {
+    readonly workspaceId: string
+    readonly taskId: string
+    readonly candidateTaskId: string
+    readonly impressionId?: string | undefined
+  }) =>
+    withApi(api =>
+      api.dismissTaskRelationSuggestion(
+        input.workspaceId,
+        input.taskId,
+        input.candidateTaskId,
+        input.impressionId === undefined ? undefined : { impressionId: input.impressionId }
+      )
+    ).pipe(Reactivity.mutation([suggestionKeys.forTask(input.taskId)]))
 )

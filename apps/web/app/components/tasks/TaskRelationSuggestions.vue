@@ -12,6 +12,7 @@ import {
   verdictLabels
 } from '~/utils/relation-suggestions'
 import { isSafeInternalLink, RelatedWorkLexicalNotice } from '~/utils/similar'
+import { recordSimilarClickAtom } from '~/utils/similar-atoms'
 
 const props = defineProps<{ readonly workspaceId: string; readonly task: TeamTask }>()
 
@@ -28,6 +29,27 @@ const items = computed(() =>
 const accept = useAtomSet(() => acceptTaskSuggestionAtom, { mode: 'promiseExit' })
 
 const dismiss = useAtomSet(() => dismissTaskSuggestionAtom, { mode: 'promiseExit' })
+
+const recordClick = useAtomSet(() => recordSimilarClickAtom, { mode: 'promiseExit' })
+
+const currentImpressionId = computed(() =>
+  view.value.state === 'ready' ? view.value.value.impressionId : undefined
+)
+
+const onOpenCandidate = (item: RelationSuggestionItem) => {
+  const impressionId = currentImpressionId.value
+
+  if (impressionId === undefined || item.rank === undefined) return
+
+  void recordClick({
+    workspaceId: props.workspaceId,
+    click: {
+      impressionId,
+      ref: { kind: 'task', id: item.candidateTaskId },
+      rank: item.rank
+    }
+  })
+}
 
 type PendingAction = {
   readonly candidateTaskId: string
@@ -53,7 +75,8 @@ const decideAccept = async (item: RelationSuggestionItem, kind: 'duplicate' | 'r
       workspaceId: props.workspaceId,
       taskId: props.task.id,
       candidateTaskId: item.candidateTaskId,
-      kind
+      kind,
+      impressionId: currentImpressionId.value
     })
 
     reportFailure('The suggestion could not be accepted')(exit)
@@ -81,7 +104,8 @@ const decideDismiss = async (item: RelationSuggestionItem) => {
     const exit = await dismiss({
       workspaceId: props.workspaceId,
       taskId: props.task.id,
-      candidateTaskId: item.candidateTaskId
+      candidateTaskId: item.candidateTaskId,
+      impressionId: currentImpressionId.value
     })
 
     reportFailure('The suggestion could not be dismissed')(exit)
@@ -120,6 +144,7 @@ const decideDismiss = async (item: RelationSuggestionItem) => {
           <NuxtLink
             :to="item.candidate.link"
             class="flex min-w-0 flex-1 items-center gap-2 rounded-md hover:underline"
+            @click="onOpenCandidate(item)"
           >
             <span class="shrink-0 font-mono text-xs text-muted">{{ item.candidate.key }}</span>
             <span class="min-w-0 truncate font-medium">{{ item.candidate.title }}</span>

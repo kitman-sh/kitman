@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { ApplicationError, ApplicationNotFoundError, SimilarService } from '@kitman/application'
-import { SimilarResult } from '@kitman/core'
+import { SimilarClickResult, SimilarResult } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { KitmanClient, publicOperationDescriptors } from '@kitman-sh/sdk'
@@ -16,13 +16,19 @@ import { SimilarRoutes } from './similar'
 
 const decodeResult = Schema.decodeUnknownEffect(SimilarResult)
 
+const decodeClickResult = Schema.decodeUnknownEffect(SimilarClickResult)
+
 const humanActor: ActorContext = {
   actorType: 'human',
   actorId: 'user-1',
   userId: 'user-1'
 }
 
-const makeApp = (find: SimilarService['Service']['find'], actor: ActorContext = humanActor) =>
+const makeApp = (
+  find: SimilarService['Service']['find'],
+  actor: ActorContext = humanActor,
+  recordClick: SimilarService['Service']['recordClick'] = () => Effect.die('recordClick not stubbed')
+) =>
   new Elysia()
     .onError(({ error, set }) => {
       if (error instanceof HttpError) {
@@ -38,7 +44,7 @@ const makeApp = (find: SimilarService['Service']['find'], actor: ActorContext = 
       run: <A, E>(effect: Effect.Effect<A, E, SimilarService | WorkspaceAccessService>) =>
         Effect.runPromise(
           effect.pipe(
-            Effect.provideService(SimilarService, { find }),
+            Effect.provideService(SimilarService, { find, recordClick }),
             Effect.provideService(WorkspaceAccessService, {
               requireWorkspaceMember: () => Effect.succeed({ workspaceRole: 'member' })
             })
@@ -215,5 +221,101 @@ describe('SimilarRoutes and SDK / Code Mode contract (AC #9)', () => {
         expect(captured[0]?.url).toBe('https://api.kitman.test/v1/workspaces/ws-1/similar')
         expect(captured[0]?.method).toBe('POST')
       })
+  )
+
+  it.effect('serves POST /workspaces/:workspaceId/similar/clicks and enforces 403/404 mapping and SDK parity', () =>
+    Effect.gen(function* () {
+      const descriptor = publicOperationDescriptors.find(item => item.name === 'recordSimilarClick')
+
+      expect(descriptor).toBeDefined()
+      expect(descriptor?.namespacePath).toEqual(['similar', 'recordClick'])
+      expect(descriptor?.readOnly).toBeFalsy()
+      expect(descriptor?.idempotent).toBe(true)
+      expect(generatedCodeModeRoutes['POST /v1/workspaces/{}/similar/clicks']).toEqual({
+        operation: 'similar.recordClick',
+        readOnly: false
+      })
+
+      let seenClick: unknown
+
+      const app = makeApp(
+        () => Effect.die('find unused'),
+        humanActor,
+        input => {
+          seenClick = input
+
+          return Effect.succeed<SimilarClickResult>({
+            click: {
+              id: 'click-1',
+              workspaceId: input.workspaceId,
+              impressionId: input.impressionId,
+              actorType: input.actor.actorType,
+              actorId: input.actor.actorId,
+              refKind: input.ref.kind,
+              refId: input.ref.id,
+              rank: input.rank,
+              createdAt: '2026-12-31T22:00:00.000Z'
+            },
+            recorded: true
+          })
+        }
+      )
+
+      const response = yield* Effect.promise(() =>
+        app.handle(
+          new Request('http://localhost/workspaces/ws-1/similar/clicks', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: encodeJsonStringSync({
+              impressionId: 'imp-1',
+              ref: { kind: 'task', id: 'task-2' },
+              rank: 1
+            })
+          })
+        )
+      )
+
+      expect(response.status).toBe(200)
+      expect(seenClick).toEqual({
+        workspaceId: 'ws-1',
+        actor: { actorType: 'human', actorId: 'user-1' },
+        impressionId: 'imp-1',
+        ref: { kind: 'task', id: 'task-2' },
+        rank: 1
+      })
+
+      const body = yield* decodeClickResult(yield* Effect.promise(() => response.json()))
+
+      expect(body.recorded).toBe(true)
+      expect(body.click.impressionId).toBe('imp-1')
+
+      for (const [err, expectedStatus, expectedCode] of [
+        [new ApplicationError('forbidden', 'Wrong actor'), 403, 'forbidden'],
+        [new ApplicationNotFoundError('Impression not found'), 404, 'not_found']
+      ] as const) {
+        const errApp = makeApp(
+          () => Effect.die('unused'),
+          humanActor,
+          () => Effect.fail(err)
+        )
+
+        const errRes = yield* Effect.promise(() =>
+          errApp.handle(
+            new Request('http://localhost/workspaces/ws-1/similar/clicks', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: encodeJsonStringSync({
+                impressionId: 'imp-1',
+                ref: { kind: 'task', id: 'task-2' },
+                rank: 1
+              })
+            })
+          )
+        )
+
+        expect(errRes.status).toBe(expectedStatus)
+        expect(yield* Effect.promise(() => errRes.json())).toMatchObject({ error: expectedCode })
+      }
+    })
   )
 })

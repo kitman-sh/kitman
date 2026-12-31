@@ -1241,7 +1241,8 @@ describe('ContextPackServiceLive', () => {
                 similarCalls.push({ input, reader })
 
                 return similarResult
-              })
+              }),
+            recordClick: () => Effect.die('unused in context-pack test')
           },
           similarRegistry: makeSimilarKindRegistry([
             makeHandler('memory'),
@@ -1350,7 +1351,8 @@ describe('ContextPackServiceLive', () => {
               seenScope = input.scope
 
               return Effect.fail(new TestFailure({ message: 'embedder offline' }))
-            }
+            },
+            recordClick: () => Effect.die('unused in context-pack test')
           }
         })
       )

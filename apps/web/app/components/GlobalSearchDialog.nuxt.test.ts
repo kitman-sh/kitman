@@ -172,7 +172,8 @@ describe('GlobalSearchDialog Related work', () => {
       scope: { teamId: 'team-1' },
       to: { text: 'webhook' },
       kinds: ['task', 'memory', 'decision'],
-      limit: 24
+      limit: 24,
+      callSite: 'search'
     })
 
     const tasksGroup = groupOf(wrapper, 'Tasks')

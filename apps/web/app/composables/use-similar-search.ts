@@ -1,4 +1,4 @@
-import type { SimilarInput, SimilarResult } from '@kitman/core'
+import type { SimilarClickInput, SimilarClickResult, SimilarInput, SimilarItem, SimilarResult } from '@kitman/core'
 import { onScopeDispose, type Ref } from 'vue'
 import { browserFetchJson } from '../utils/browser-request'
 import { hasSearchWords, mergeSimilarPages, normalizeSimilarQuery, similarPaletteKinds } from '../utils/similar'
@@ -39,6 +39,7 @@ export function similarSearchRequest(input: {
     to: { text: normalizeSimilarQuery(input.query) },
     kinds: [...similarPaletteKinds],
     limit: SimilarSearchPageSize,
+    callSite: 'search',
     ...(input.cursor === undefined ? undefined : { cursor: input.cursor })
   }
 }
@@ -141,6 +142,49 @@ export function useSimilarSearchQuery(
   const mode = computed(() => data.value?.mode)
   const hasNextPage = computed(() => data.value?.pageInfo.hasNextPage ?? false)
 
+  const impressionByRef = computed<ReadonlyMap<string, string>>(() => {
+    const map = new Map<string, string>()
+
+    for (const page of pages.value) {
+      if (page.impressionId === undefined) continue
+
+      for (const item of page.items) {
+        const key = `${item.kind}:${item.id}`
+
+        if (!map.has(key)) map.set(key, page.impressionId)
+      }
+    }
+
+    return map
+  })
+
+  function recordClick(item: SimilarItem) {
+    const requestedWorkspaceId = workspaceId.value
+    const impressionId = impressionByRef.value.get(`${item.kind}:${item.id}`)
+
+    if (requestedWorkspaceId.length === 0 || impressionId === undefined) return
+
+    const payload: SimilarClickInput = {
+      impressionId,
+      ref: { kind: item.kind, id: item.id },
+      rank: item.rank
+    }
+
+    void browserFetchJson<SimilarClickResult>(
+      'recordSimilarClick',
+      kitmanApiUrl(
+        config.public.kitmanApiBaseUrl,
+        `/v1/workspaces/${encodeURIComponent(requestedWorkspaceId)}/similar/clicks`
+      ),
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload)
+      }
+    ).catch(() => undefined)
+  }
+
   async function fetchNextPage() {
     const latest = pages.value.at(-1)
     const cursor = latest?.pageInfo.hasNextPage ? latest.pageInfo.nextCursor : undefined
@@ -193,7 +237,8 @@ export function useSimilarSearchQuery(
     ),
     isFetchingNextPage,
     loadMoreError,
-    fetchNextPage
+    fetchNextPage,
+    recordClick
   }
 }
 

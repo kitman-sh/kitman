@@ -134,7 +134,8 @@ export const RelationSuggestionRoutes = new Elysia({ tags: ['Tasks'] })
             taskRef: params.taskId,
             candidateRef: params.candidateTaskId,
             kind: body.kind,
-            actor: suggestionActorOf(actor)
+            actor: suggestionActorOf(actor),
+            ...(body.impressionId === undefined ? undefined : { impressionId: body.impressionId })
           })) as never
         }).pipe(Effect.provideService(TeamReader, teamReaderOf(actor)), Effect.mapError(mapSuggestionError))
       )
@@ -168,7 +169,8 @@ export const RelationSuggestionRoutes = new Elysia({ tags: ['Tasks'] })
             workspaceId: params.workspaceId,
             taskRef: params.taskId,
             candidateRef: params.candidateTaskId,
-            actor: suggestionActorOf(actor)
+            actor: suggestionActorOf(actor),
+            ...(body?.impressionId === undefined ? undefined : { impressionId: body.impressionId })
           })) as never
         }).pipe(Effect.provideService(TeamReader, teamReaderOf(actor)), Effect.mapError(mapSuggestionError))
       )

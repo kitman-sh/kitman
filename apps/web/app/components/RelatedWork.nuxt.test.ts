@@ -167,7 +167,8 @@ describe('Related section on Task, Memory, and Decision pages', () => {
       {
         scope: 'workspace',
         to: { kind: 'task', id: 'task-1' },
-        kinds: ['task', 'memory', 'decision']
+        kinds: ['task', 'memory', 'decision'],
+        callSite: 'related'
       }
     ])
 
@@ -205,7 +206,8 @@ describe('Related section on Task, Memory, and Decision pages', () => {
       {
         scope: 'workspace',
         to: { kind: 'memory', id: 'mem-1' },
-        kinds: ['task', 'memory', 'decision']
+        kinds: ['task', 'memory', 'decision'],
+        callSite: 'related'
       }
     ])
 
@@ -234,7 +236,8 @@ describe('Related section on Task, Memory, and Decision pages', () => {
       {
         scope: 'workspace',
         to: { kind: 'decision', id: 'dec-1' },
-        kinds: ['task', 'memory', 'decision']
+        kinds: ['task', 'memory', 'decision'],
+        callSite: 'related'
       }
     ])
 

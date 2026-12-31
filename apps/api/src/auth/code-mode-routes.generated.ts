@@ -370,6 +370,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/workspaces/{}/saved-views": {"operation":"savedViews.create","readOnly":false},
   "POST /v1/workspaces/{}/setup/onboarding-seen": {"operation":"workspaces.onboardingSeen","readOnly":false},
   "POST /v1/workspaces/{}/similar": {"operation":"similar.find","readOnly":true},
+  "POST /v1/workspaces/{}/similar/clicks": {"operation":"similar.recordClick","readOnly":false},
   "POST /v1/workspaces/{}/task-templates": {"operation":"taskTemplates.create","readOnly":false},
   "POST /v1/workspaces/{}/task-types": {"operation":"taskTypes.create","readOnly":false},
   "POST /v1/workspaces/{}/task-types/{}/default": {"operation":"taskTypes.setDefault","readOnly":false},

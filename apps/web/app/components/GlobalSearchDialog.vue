@@ -105,7 +105,7 @@ const searchRows = computed<readonly SearchRow[]>(() => {
 })
 
 /** Related work from similar(), excluding Tasks already shown in navigation results. */
-const relatedRows = computed<readonly SearchRow[]>(() => {
+const relatedItems = computed(() => {
   if (!hasRelatedWords.value) return []
 
   const items = similarSearch.data.value?.items ?? []
@@ -120,12 +120,18 @@ const relatedRows = computed<readonly SearchRow[]>(() => {
     [...commands.value, ...searchRows.value].flatMap(row => (row.run.kind === 'go' ? [row.run.to] : []))
   )
 
-  return dedupeRelatedItems(items, navTaskIds, navTos).flatMap(item => {
+  return dedupeRelatedItems(items, navTaskIds, navTos)
+})
+
+const relatedItemByRowId = computed(() => new Map(relatedItems.value.map(item => [`similar:${item.kind}:${item.id}`, item])))
+
+const relatedRows = computed<readonly SearchRow[]>(() =>
+  relatedItems.value.flatMap(item => {
     const row = similarResultRow(item, props.teams)
 
     return row === undefined ? [] : [row]
   })
-})
+)
 
 const rows = computed(() =>
   [...commands.value, ...searchRows.value, ...relatedRows.value].map((row, index) => ({
@@ -293,6 +299,10 @@ const copyLink = async (key: string) => {
 
 function run(row: Command | undefined) {
   if (row === undefined) return
+
+  const clickedRelated = relatedItemByRowId.value.get(row.id)
+
+  if (clickedRelated !== undefined) similarSearch.recordClick(clickedRelated)
 
   const { run: does } = row
 

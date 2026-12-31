@@ -1,0 +1,1162 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "382414da-9892-41c0-938d-fe3d7c58afc3",
+  "prevIds": [
+    "b9e27ba8-1426-4c16-a5d7-fede6af2a3cc"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "similar_clicks"
+      ],
+      "writes": [
+        "s|tbl|public.similar_clicks",
+        "n|tbl|public.similar_clicks",
+        "e|tbl|public.similar_clicks",
+        "n|rel|public.similar_clicks",
+        "n|type|public.similar_clicks",
+        "n|rel|public.similar_clicks_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "similar_impressions"
+      ],
+      "writes": [
+        "s|tbl|public.similar_impressions",
+        "n|tbl|public.similar_impressions",
+        "e|tbl|public.similar_impressions",
+        "n|rel|public.similar_impressions",
+        "n|type|public.similar_impressions",
+        "n|rel|public.similar_impressions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "relation_suggestions",
+        "impression_id"
+      ],
+      "writes": [
+        "s|col|public.relation_suggestions.impression_id",
+        "n|col|public.relation_suggestions.impression_id",
+        "e|col|public.relation_suggestions.impression_id"
+      ],
+      "reads": [
+        "n|tbl|public.relation_suggestions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relation_suggestions",
+        "relation_suggestions_impression_idx"
+      ],
+      "writes": [
+        "s|idx|public.relation_suggestions_impression_idx",
+        "n|idx|public.relation_suggestions_impression_idx",
+        "e|idx|public.relation_suggestions_impression_idx",
+        "n|rel|public.relation_suggestions_impression_idx"
+      ],
+      "reads": [
+        "n|tbl|public.relation_suggestions",
+        "n|sch|public",
+        "n|col|public.relation_suggestions.impression_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "similar_clicks",
+        "similar_clicks_impression_ref_uidx"
+      ],
+      "writes": [
+        "s|idx|public.similar_clicks_impression_ref_uidx",
+        "n|idx|public.similar_clicks_impression_ref_uidx",
+        "e|idx|public.similar_clicks_impression_ref_uidx",
+        "n|rel|public.similar_clicks_impression_ref_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.similar_clicks",
+        "n|sch|public",
+        "n|col|public.similar_clicks.impression_id",
+        "n|col|public.similar_clicks.ref_kind",
+        "n|col|public.similar_clicks.ref_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "similar_clicks",
+        "similar_clicks_workspace_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.similar_clicks_workspace_created_idx",
+        "n|idx|public.similar_clicks_workspace_created_idx",
+        "e|idx|public.similar_clicks_workspace_created_idx",
+        "n|rel|public.similar_clicks_workspace_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.similar_clicks",
+        "n|sch|public",
+        "n|col|public.similar_clicks.workspace_id",
+        "n|col|public.similar_clicks.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "similar_impressions",
+        "similar_impressions_id_workspace_uidx"
+      ],
+      "writes": [
+        "s|idx|public.similar_impressions_id_workspace_uidx",
+        "n|idx|public.similar_impressions_id_workspace_uidx",
+        "e|idx|public.similar_impressions_id_workspace_uidx",
+        "n|rel|public.similar_impressions_id_workspace_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.similar_impressions",
+        "n|sch|public",
+        "n|col|public.similar_impressions.id",
+        "n|col|public.similar_impressions.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "similar_impressions",
+        "similar_impressions_workspace_site_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.similar_impressions_workspace_site_created_idx",
+        "n|idx|public.similar_impressions_workspace_site_created_idx",
+        "e|idx|public.similar_impressions_workspace_site_created_idx",
+        "n|rel|public.similar_impressions_workspace_site_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.similar_impressions",
+        "n|sch|public",
+        "n|col|public.similar_impressions.workspace_id",
+        "n|col|public.similar_impressions.call_site",
+        "n|col|public.similar_impressions.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "similar_impressions",
+        "similar_impressions_workspace_actor_idx"
+      ],
+      "writes": [
+        "s|idx|public.similar_impressions_workspace_actor_idx",
+        "n|idx|public.similar_impressions_workspace_actor_idx",
+        "e|idx|public.similar_impressions_workspace_actor_idx",
+        "n|rel|public.similar_impressions_workspace_actor_idx"
+      ],
+      "reads": [
+        "n|tbl|public.similar_impressions",
+        "n|sch|public",
+        "n|col|public.similar_impressions.workspace_id",
+        "n|col|public.similar_impressions.actor_type",
+        "n|col|public.similar_impressions.actor_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "similar_impressions",
+        "similar_impressions_workspace_unit_idx"
+      ],
+      "writes": [
+        "s|idx|public.similar_impressions_workspace_unit_idx",
+        "n|idx|public.similar_impressions_workspace_unit_idx",
+        "e|idx|public.similar_impressions_workspace_unit_idx",
+        "n|rel|public.similar_impressions_workspace_unit_idx"
+      ],
+      "reads": [
+        "n|tbl|public.similar_impressions",
+        "n|sch|public",
+        "n|col|public.similar_impressions.workspace_id",
+        "n|col|public.similar_impressions.unit_kind",
+        "n|col|public.similar_impressions.unit_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "relation_suggestions"
+      ],
+      "writes": [
+        "s|fk|public.relation_suggestions.relation_suggestions_impression_id_similar_impressions_id_fkey",
+        "n|fk|public.relation_suggestions.relation_suggestions_impression_id_similar_impressions_id_fkey",
+        "e|fk|public.relation_suggestions.relation_suggestions_impression_id_similar_impressions_id_fkey",
+        "n|con|public.relation_suggestions.relation_suggestions_impression_id_similar_impressions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.relation_suggestions",
+        "n|sch|public",
+        "n|tbl|public.similar_impressions",
+        "n|sch|public",
+        "n|col|public.relation_suggestions.impression_id",
+        "n|col|public.similar_impressions.id",
+        "e|uniqueness|public.similar_impressions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "similar_clicks"
+      ],
+      "writes": [
+        "s|fk|public.similar_clicks.similar_clicks_workspace_id_organizations_id_fkey",
+        "n|fk|public.similar_clicks.similar_clicks_workspace_id_organizations_id_fkey",
+        "e|fk|public.similar_clicks.similar_clicks_workspace_id_organizations_id_fkey",
+        "n|con|public.similar_clicks.similar_clicks_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.similar_clicks",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.similar_clicks.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "similar_clicks"
+      ],
+      "writes": [
+        "s|fk|public.similar_clicks.similar_clicks_impression_id_similar_impressions_id_fkey",
+        "n|fk|public.similar_clicks.similar_clicks_impression_id_similar_impressions_id_fkey",
+        "e|fk|public.similar_clicks.similar_clicks_impression_id_similar_impressions_id_fkey",
+        "n|con|public.similar_clicks.similar_clicks_impression_id_similar_impressions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.similar_clicks",
+        "n|sch|public",
+        "n|tbl|public.similar_impressions",
+        "n|sch|public",
+        "n|col|public.similar_clicks.impression_id",
+        "n|col|public.similar_impressions.id",
+        "e|uniqueness|public.similar_impressions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "similar_clicks"
+      ],
+      "writes": [
+        "s|fk|public.similar_clicks.similar_clicks_impression_workspace_fkey",
+        "n|fk|public.similar_clicks.similar_clicks_impression_workspace_fkey",
+        "e|fk|public.similar_clicks.similar_clicks_impression_workspace_fkey",
+        "n|con|public.similar_clicks.similar_clicks_impression_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.similar_clicks",
+        "n|sch|public",
+        "n|tbl|public.similar_impressions",
+        "n|sch|public",
+        "n|col|public.similar_clicks.impression_id",
+        "n|col|public.similar_clicks.workspace_id",
+        "n|col|public.similar_impressions.id",
+        "n|col|public.similar_impressions.workspace_id",
+        "e|uniqueness|public.similar_impressions.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "similar_impressions"
+      ],
+      "writes": [
+        "s|fk|public.similar_impressions.similar_impressions_workspace_id_organizations_id_fkey",
+        "n|fk|public.similar_impressions.similar_impressions_workspace_id_organizations_id_fkey",
+        "e|fk|public.similar_impressions.similar_impressions_workspace_id_organizations_id_fkey",
+        "n|con|public.similar_impressions.similar_impressions_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.similar_impressions",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.similar_impressions.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "similar_clicks",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "similar_impressions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "impression_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "impression_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "ref_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "ref_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "rank",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "call_site",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "unit_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "unit_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "arm",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "mode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "lexical_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "returned_refs_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_impression_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "impression_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "similar_clicks_impression_ref_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "impression_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "ref_kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "ref_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "similar_clicks_workspace_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_id_workspace_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_workspace_site_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "call_site",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_workspace_actor_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "actor_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "actor_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_workspace_unit_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "unit_kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "unit_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_impression_id_similar_impressions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "impression_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "similar_impressions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "similar_clicks_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "similar_clicks_impression_id_similar_impressions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "impression_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "similar_impressions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "similar_clicks_impression_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "impression_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "similar_impressions",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "similar_clicks_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "similar_clicks_actor_type_check",
+        "value": "\"actor_type\" IN ('human', 'delegated_agent', 'agent')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "similar_clicks_ref_kind_check",
+        "value": "\"ref_kind\" IN ('task', 'memory', 'decision', 'run_output', 'review_finding', 'kitman_feedback')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_clicks",
+        "name": "similar_clicks_rank_check",
+        "value": "\"rank\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_actor_type_check",
+        "value": "\"actor_type\" IN ('human', 'delegated_agent', 'agent')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_call_site_check",
+        "value": "\"call_site\" IN ('search', 'related', 'create_dialog', 'task_suggestions', 'classifier', 'dedupe')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_mode_check",
+        "value": "\"mode\" IN ('hybrid', 'lexical_only')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_lexical_reason_check",
+        "value": "\"lexical_reason\" IS NULL OR \"lexical_reason\" IN ('no_embedder', 'no_vectors', 'opted_out', 'no_runner', 'timed_out')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_returned_refs_array_check",
+        "value": "jsonb_typeof(\"returned_refs_json\") = 'array'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_unit_pair_check",
+        "value": "(\"unit_kind\" IS NULL) = (\"unit_id\" IS NULL)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}
