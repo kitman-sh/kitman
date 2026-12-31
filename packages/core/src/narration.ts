@@ -309,6 +309,12 @@ const eventSentences: Record<ReadableEventTypeName, EventEntry> = {
     one: (data, name) => `a person replied to a proposal of ${name('run', data.runId)}`,
     many: 'proposals got replies',
     read: 'reply to a proposal'
+  },
+  'decision.recorded': {
+    one: (data, name) =>
+      `a person's Decision ${RuntimeType.isString(data.decisionId) ? data.decisionId : ''} was recorded on ${data.scopeType === 'vision' ? name('vision', data.visionId) : name('mission', data.missionId)}`,
+    many: 'Decisions were recorded',
+    read: 'recorded Decision'
   }
 }
 
@@ -949,6 +955,54 @@ const pmSentences: PmSentences = {
   refused: {
     one: ({ visionId }, name) => `could not file its proposals for ${name('vision', visionId)}`,
     many: count => `could not file its proposals ${count} times`
+  },
+  write_back_applied: {
+    one: (fact, name) => {
+      const target =
+        fact.taskId !== undefined
+          ? name('task', fact.taskId)
+          : fact.memoryId !== undefined
+            ? `Taste Memory ${fact.memoryId}`
+            : fact.visionId !== undefined
+              ? name('vision', fact.visionId)
+              : fact.missionId !== undefined
+                ? name('mission', fact.missionId)
+                : 'the record'
+
+      switch (fact.writeBackKind) {
+        case 'mission':
+          return `wrote Decision ${fact.decisionId} back to ${target}${fact.fields === undefined || fact.fields.length === 0 ? '' : ` (${fact.fields.join(', ')})`}`
+        case 'vision':
+          return `wrote Decision ${fact.decisionId} back to ${target}`
+        case 'task_replanned':
+          return `replanned ${target} from Decision ${fact.decisionId}`
+        case 'task_filed':
+          return `filed ${target} in Backlog from Decision ${fact.decisionId}`
+        case 'taste_memory_proposed':
+          return `proposed ${target} from Decision ${fact.decisionId}`
+      }
+    },
+    many: count => `wrote back ${count} Decision changes`
+  },
+  write_back_refused: {
+    one: ({ decisionId, writeBackKind, taskId, missionId, visionId }, name) => {
+      const target =
+        taskId !== undefined
+          ? name('task', taskId)
+          : visionId !== undefined
+            ? name('vision', visionId)
+            : missionId !== undefined
+              ? name('mission', missionId)
+              : writeBackKind
+
+      return `could not write back ${writeBackKind} (${target}) from Decision ${decisionId}`
+    },
+    many: count => `could not write back ${count} Decision changes`,
+    why
+  },
+  write_back_skipped: {
+    one: ({ decisionId }) => `wrote nothing back for Decision ${decisionId}`,
+    many: count => `wrote nothing back for ${count} Decisions`
   }
 }
 

@@ -1604,6 +1604,66 @@ describe('Runner RPC group', () => {
             reaches: ['recordRunAskerWriting', { ref: 'question', id: 'q-1' }, 'started'],
             answer: undefined,
             result: {}
+          },
+          decisionWriteBackGrounds: {
+            request: { decisionId: 'dec-1' },
+            reaches: ['decisionWriteBackGrounds', { decisionId: 'dec-1' }],
+            answer: {
+              decision: {
+                id: 'dec-1',
+                scopeType: 'mission',
+                scopeId: 'mission-1',
+                title: 'Use tabs',
+                decision: 'Tabs',
+                rationale: 'Answered by a person.',
+                noPm: false
+              },
+              tasteMemories: []
+            },
+            result: {
+              decision: {
+                id: 'dec-1',
+                scopeType: 'mission',
+                scopeId: 'mission-1',
+                title: 'Use tabs',
+                decision: 'Tabs',
+                rationale: 'Answered by a person.',
+                noPm: false
+              },
+              tasteMemories: []
+            }
+          },
+          applyDecisionWriteBacks: {
+            request: {
+              decisionId: 'dec-1',
+              items: [{ kind: 'taste_memory_proposed', content: 'Prefer tabs.' }],
+              reason: 'Matches choice.'
+            },
+            reaches: [
+              'applyDecisionWriteBacks',
+              {
+                step: 's',
+                decisionId: 'dec-1',
+                items: [{ kind: 'taste_memory_proposed', content: 'Prefer tabs.' }],
+                reason: 'Matches choice.'
+              }
+            ],
+            answer: [
+              {
+                kind: 'taste_memory_proposed',
+                status: 'applied',
+                ids: ['mem-1'],
+                at: '2026-12-31T00:00:00.000Z'
+              }
+            ],
+            result: [
+              {
+                kind: 'taste_memory_proposed',
+                status: 'applied',
+                ids: ['mem-1'],
+                at: '2026-12-31T00:00:00.000Z'
+              }
+            ]
           }
         } satisfies { readonly [Id in KitmanHostStep['id']]: Case }
 
@@ -1625,6 +1685,7 @@ describe('Runner RPC group', () => {
           propose: answering('propose', 3),
           readProject: answering('readProject', 3),
           proposeLesson: answering('proposeLesson', 3),
+          applyDecisionWriteBacks: answering('applyDecisionWriteBacks', 3),
           draftUpdate: answering('draftUpdate', 3),
           recordMeasure: answering('recordMeasure', 3),
           moveTargetDate: answering('moveTargetDate', 3),

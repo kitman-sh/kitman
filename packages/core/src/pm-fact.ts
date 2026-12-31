@@ -1,4 +1,5 @@
 import * as Schema from 'effect/Schema'
+import { WriteBackKind } from './decision'
 import { RunnerHostCause } from './runner-host-cause'
 
 /** How a Run the PM acts on ended. */
@@ -495,6 +496,32 @@ export const PmFact = Schema.Union([
     visionId: Schema.String,
     proposalId: Schema.optionalKey(Schema.String),
     cause: PmCause
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('write_back_applied'),
+    decisionId: Schema.String,
+    writeBackKind: WriteBackKind,
+    missionId: Schema.optionalKey(Schema.String),
+    visionId: Schema.optionalKey(Schema.String),
+    taskId: Schema.optionalKey(Schema.String),
+    memoryId: Schema.optionalKey(Schema.String),
+    fields: Schema.optionalKey(Schema.Array(Schema.String))
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('write_back_refused'),
+    decisionId: Schema.String,
+    writeBackKind: WriteBackKind,
+    missionId: Schema.optionalKey(Schema.String),
+    visionId: Schema.optionalKey(Schema.String),
+    taskId: Schema.optionalKey(Schema.String),
+    cause: PmCause
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('write_back_skipped'),
+    decisionId: Schema.String,
+    missionId: Schema.optionalKey(Schema.String),
+    visionId: Schema.optionalKey(Schema.String),
+    detail: Schema.String
   })
 ])
 

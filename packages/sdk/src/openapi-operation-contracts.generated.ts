@@ -9077,7 +9077,8 @@ true
 "agent",
 "session",
 "context_pack",
-"run"
+"run",
+"decision"
 ]
 },
 "sourceId": {
@@ -25639,7 +25640,8 @@ false
 "agent",
 "session",
 "context_pack",
-"run"
+"run",
+"decision"
 ]
 },
 "sourceId": {
@@ -25720,7 +25722,8 @@ false
 "agent",
 "session",
 "context_pack",
-"run"
+"run",
+"decision"
 ]
 },
 "sourceId": {
@@ -39473,7 +39476,8 @@ true
 "agent",
 "session",
 "context_pack",
-"run"
+"run",
+"decision"
 ]
 },
 "sourceId": {
@@ -40307,7 +40311,8 @@ true
 "agent",
 "session",
 "context_pack",
-"run"
+"run",
+"decision"
 ]
 },
 "sourceId": {
@@ -43735,8 +43740,62 @@ true
 "writeBacks": {
 "type": "array",
 "items": {
-"type": "object"
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"mission",
+"vision",
+"task_replanned",
+"task_filed",
+"taste_memory_proposed"
+]
+},
+"status": {
+"type": "string",
+"enum": [
+"applied",
+"refused"
+]
+},
+"ids": {
+"type": "array",
+"items": {
+"type": "string"
 }
+},
+"fields": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"code": {
+"type": "string"
+},
+"reason": {
+"type": "string"
+},
+"at": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"status",
+"ids",
+"at"
+],
+"additionalProperties": false
+}
+},
+"noPm": {
+"type": "boolean",
+"enum": [
+true
+]
 },
 "approvedByActorType": {
 "type": "string",
@@ -51036,7 +51095,8 @@ true
 "agent",
 "session",
 "context_pack",
-"run"
+"run",
+"decision"
 ]
 },
 "sourceId": {
@@ -76107,8 +76167,62 @@ true
 "writeBacks": {
 "type": "array",
 "items": {
-"type": "object"
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"mission",
+"vision",
+"task_replanned",
+"task_filed",
+"taste_memory_proposed"
+]
+},
+"status": {
+"type": "string",
+"enum": [
+"applied",
+"refused"
+]
+},
+"ids": {
+"type": "array",
+"items": {
+"type": "string"
 }
+},
+"fields": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"code": {
+"type": "string"
+},
+"reason": {
+"type": "string"
+},
+"at": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"kind",
+"status",
+"ids",
+"at"
+],
+"additionalProperties": false
+}
+},
+"noPm": {
+"type": "boolean",
+"enum": [
+true
+]
 },
 "approvedByActorType": {
 "type": "string",
@@ -82094,7 +82208,8 @@ true
 "agent",
 "session",
 "context_pack",
-"run"
+"run",
+"decision"
 ]
 },
 "sourceId": {
@@ -82236,7 +82351,8 @@ true
 "run.settled",
 "question.settled",
 "question.replied",
-"proposal.replied"
+"proposal.replied",
+"decision.recorded"
 ]
 },
 "occurredAt": {
@@ -121448,7 +121564,8 @@ true
 "agent",
 "session",
 "context_pack",
-"run"
+"run",
+"decision"
 ]
 },
 "sourceId": {
@@ -121529,7 +121646,8 @@ true
 "agent",
 "session",
 "context_pack",
-"run"
+"run",
+"decision"
 ]
 },
 "sourceId": {
@@ -132320,7 +132438,8 @@ true
 "agent",
 "session",
 "context_pack",
-"run"
+"run",
+"decision"
 ]
 },
 "sourceId": {
@@ -178904,6 +179023,495 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"write_back_applied"
+]
+},
+"decisionId": {
+"type": "string"
+},
+"writeBackKind": {
+"type": "string",
+"enum": [
+"mission",
+"vision",
+"task_replanned",
+"task_filed",
+"taste_memory_proposed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"visionId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"memoryId": {
+"type": "string"
+},
+"fields": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"decisionId",
+"writeBackKind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"write_back_refused"
+]
+},
+"decisionId": {
+"type": "string"
+},
+"writeBackKind": {
+"type": "string",
+"enum": [
+"mission",
+"vision",
+"task_replanned",
+"task_filed",
+"taste_memory_proposed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"visionId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"decisionId",
+"writeBackKind",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"write_back_skipped"
+]
+},
+"decisionId": {
+"type": "string"
+},
+"missionId": {
+"type": "string"
+},
+"visionId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"decisionId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "legacy"
 ]
 },
@@ -197270,7 +197878,8 @@ true
 "agent",
 "session",
 "context_pack",
-"run"
+"run",
+"decision"
 ]
 },
 "sourceId": {
@@ -224654,6 +225263,495 @@ true
 "kind",
 "visionId",
 "cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"write_back_applied"
+]
+},
+"decisionId": {
+"type": "string"
+},
+"writeBackKind": {
+"type": "string",
+"enum": [
+"mission",
+"vision",
+"task_replanned",
+"task_filed",
+"taste_memory_proposed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"visionId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"memoryId": {
+"type": "string"
+},
+"fields": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"decisionId",
+"writeBackKind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"write_back_refused"
+]
+},
+"decisionId": {
+"type": "string"
+},
+"writeBackKind": {
+"type": "string",
+"enum": [
+"mission",
+"vision",
+"task_replanned",
+"task_filed",
+"taste_memory_proposed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"visionId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"decisionId",
+"writeBackKind",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"write_back_skipped"
+]
+},
+"decisionId": {
+"type": "string"
+},
+"missionId": {
+"type": "string"
+},
+"visionId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"decisionId",
+"detail"
 ],
 "additionalProperties": true
 },

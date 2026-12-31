@@ -9,6 +9,7 @@ import { RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { kitSecretNames, SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { LessonProposed } from '@kitman-sh/sdk/program'
+import type { RecordedWriteBack, WriteBackItem } from '@kitman/core/decision'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
   claimCapabilities,
@@ -925,6 +926,17 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     lesson: LessonRequest
   ) => Effect.Effect<LessonProposed, Error>
+  readonly applyDecisionWriteBacks?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    request: {
+      readonly step: string
+      readonly decisionId: string
+      readonly items: readonly WriteBackItem[]
+      readonly reason?: string
+    }
+  ) => Effect.Effect<readonly RecordedWriteBack[], Error>
   /** A Project's activity since its latest Update, read as the person the program's Run acts for. */
   readonly readProject?: (
     caller: ProgramCaller,
@@ -6658,6 +6670,13 @@ export const RunnerServiceLive = Layer.effect(
           const programs = yield* authorizeProgramLease(caller, runnerId, lease)
 
           return yield* programs.proposeLesson(lease, lesson, proposing.proposeLesson)
+        }),
+      applyDecisionWriteBacks: (caller, runnerId, lease, request) =>
+        Effect.gen(function* () {
+          if (proposing === undefined) return yield* new BadRequestError('Decision write-backs are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.applyDecisionWriteBacks(lease, request, proposing.proposeTasteMemory)
         }),
       readProject: (caller, runnerId, lease, projectId) =>
         Effect.gen(function* () {

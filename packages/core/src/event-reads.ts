@@ -44,6 +44,9 @@ export const questionRepliedEvent = 'question.replied'
 /** A person replied in the conversation of a PM's Proposal, correlated by the Run that authored it and its Vision; only Kitman records it. */
 export const proposalRepliedEvent = 'proposal.replied'
 
+/** A person's Decision settled while an owning PM was running to write it back; only Kitman records it. */
+export const decisionRecordedEvent = 'decision.recorded'
+
 const runInMission: readonly EventSubject[] = [
   { kind: 'run', key: 'runId' },
   { kind: 'mission', key: 'missionId', optional: true },
@@ -110,7 +113,13 @@ const readableEventTypes = {
   [runSettledEvent]: { subjects: [{ kind: 'run', key: 'runId' }] },
   [questionSettledEvent]: { subjects: ofQuestion },
   [questionRepliedEvent]: { subjects: ofQuestion },
-  [proposalRepliedEvent]: { subjects: ofProposal }
+  [proposalRepliedEvent]: { subjects: ofProposal },
+  [decisionRecordedEvent]: {
+    subjects: [
+      { kind: 'mission', key: 'missionId', optional: true },
+      { kind: 'vision', key: 'visionId', optional: true }
+    ]
+  }
 } satisfies Record<string, ReadableEventType>
 
 export type ReadableEventTypeName = keyof typeof readableEventTypes

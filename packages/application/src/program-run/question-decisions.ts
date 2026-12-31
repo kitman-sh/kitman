@@ -1,18 +1,22 @@
 import {
   answerLabel,
   createId,
+  decisionRecordedEvent,
   recordsDecision,
   type DecisionChoice,
   type DecisionChosenBy,
   type DecisionKind
 } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
-import { decisions, runs, type questions } from '@kitman/db'
+import { decisions, runs, visions, type questions } from '@kitman/db'
 import { eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { storeEventIn } from '../event.service'
+import { intakeIn } from '../program-events'
 import type { Transaction } from '../program-journal'
-import { runSubjectsIn } from '../run-events'
+import { runEvent, runSubjectsIn } from '../run-events'
 import { questionFromRow } from '../run.service'
+import { drivingPmIn, runningRun } from './driving-pm'
 
 type QuestionRow = typeof questions.$inferSelect
 
@@ -106,9 +110,36 @@ const chooserOf = (input: SettleDecisionInput): Chooser | undefined => {
 const kindOf = (question: QuestionRow, answered: QuestionRow): DecisionKind | undefined =>
   answered.pmAnswerJson?.kind ?? question.decisionKind ?? question.pmKind ?? undefined
 
+const hasOwningPmIn = (tx: Transaction, scopeType: 'mission' | 'vision', scopeId: string) =>
+  Effect.gen(function* () {
+    if (scopeType === 'mission') {
+      const driving = yield* drivingPmIn(tx, scopeId, { lock: false })
+
+      if (driving === undefined) return false
+
+      const [child] = yield* tx.select().from(runs).where(eq(runs.id, driving.childRunId)).limit(1)
+
+      return runningRun(child)
+    }
+
+    const [vision] = yield* tx
+      .select({ pmRunId: visions.pmRunId })
+      .from(visions)
+      .where(eq(visions.id, scopeId))
+      .limit(1)
+
+    if (vision?.pmRunId == null) return false
+
+    const [pm] = yield* tx.select().from(runs).where(eq(runs.id, vision.pmRunId)).limit(1)
+
+    return runningRun(pm)
+  })
+
 /**
  * Records a settled Question of a Mission Run as an active Decision on its Mission in the settling transaction.
  * Skips Questions with `recordsDecision(question) === false` (e.g., overturns) and Runs with no Mission.
+ * When chosen by a person and an owning PM is running, records `decision.recorded` so that PM writes it back;
+ * otherwise marks the Decision `noPm: true`.
  */
 export const recordDecisionForQuestionIn = (tx: Transaction, input: SettleDecisionInput) =>
   Effect.gen(function* () {
@@ -133,14 +164,17 @@ export const recordDecisionForQuestionIn = (tx: Transaction, input: SettleDecisi
 
     const scopeType = onVision ? 'vision' : 'mission'
     const scopeId = onVision ? (subjects.visionId ?? subjects.missionId) : subjects.missionId
+    const isPerson = 'person' in chooser.chosenBy
+    const hasOwningPm = isPerson ? yield* hasOwningPmIn(tx, scopeType, scopeId) : false
 
+    const decisionId = createId()
     const choice = choiceOf(input.question, input.value, input.drafted)
     const kind = kindOf(input.question, input.answered)
     const precedent = input.answered.pmAnswerJson?.precedent ?? null
     const sourceTaskId = input.question.taskId ?? asker.taskId ?? null
 
     yield* tx.insert(decisions).values({
-      id: createId(),
+      id: decisionId,
       workspaceId: input.question.workspaceId,
       scopeType,
       scopeId,
@@ -159,9 +193,36 @@ export const recordDecisionForQuestionIn = (tx: Transaction, input: SettleDecisi
       kind: kind ?? null,
       precedentJson: precedent,
       writeBacksJson: [],
+      noPm: isPerson && !hasOwningPm,
       approvedByActorType: chooser.approvedByActorType,
       approvedByActorId: chooser.approvedByActorId,
       createdAt: input.now,
       updatedAt: input.now
     })
+
+    if (isPerson && hasOwningPm) {
+      const eventSubjects =
+        scopeType === 'vision'
+          ? { visionId: scopeId }
+          : {
+              missionId: scopeId,
+              ...(subjects.visionId === undefined ? undefined : { visionId: subjects.visionId })
+            }
+
+      const event = runEvent(asker, {
+        eventType: decisionRecordedEvent,
+        at: input.now,
+        occurrence: decisionId,
+        subjects: eventSubjects,
+        data: {
+          decisionId,
+          scopeType,
+          scopeId,
+          questionId: input.question.id,
+          ...eventSubjects
+        }
+      })
+
+      yield* intakeIn(tx, yield* storeEventIn(tx, event))
+    }
   })

@@ -195,6 +195,7 @@ const decisionRow = (overrides: Partial<typeof decisions.$inferSelect> = {}): ty
   kind: null,
   precedentJson: null,
   writeBacksJson: [],
+  noPm: false,
   approvedByActorType: 'human',
   approvedByActorId: 'user-1',
   createdAt: toDate(0),

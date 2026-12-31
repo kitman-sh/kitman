@@ -43,7 +43,8 @@ export const MemorySourceType = Schema.Union([
   Schema.Literal('agent'),
   Schema.Literal('session'),
   Schema.Literal('context_pack'),
-  Schema.Literal('run')
+  Schema.Literal('run'),
+  Schema.Literal('decision')
 ])
 
 export const MaxMemoryContentLength = 10_000

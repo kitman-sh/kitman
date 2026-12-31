@@ -62,6 +62,7 @@ import type {
   DecisionKind,
   DecisionScopeType,
   DecisionStatus,
+  MissionScope,
   Precedent,
   WriteBack,
   DeployFiles,
@@ -816,6 +817,8 @@ export const missions = pgTable(
     plannedVersion: text('planned_version'),
     visionId: text('vision_id').references((): AnyPgColumn => visions.id, { onDelete: 'set null' }),
     promise: text('promise'),
+    /** Explicit Mission scope written back from a person's Decision; when null, readers fall back to the accepted proposal revision. */
+    scopeJson: jsonb('scope_json').$type<MissionScope>(),
     gateTaskId: text('gate_task_id').references((): AnyPgColumn => tasks.id, { onDelete: 'set null' }),
     /** The gate Task last recorded ready, so mission.gate_ready is recorded once per transition; null while not ready. */
     gateReadyTaskId: text('gate_ready_task_id'),
@@ -2485,6 +2488,7 @@ export const decisions = pgTable(
     kind: text('kind').$type<DecisionKind>(),
     precedentJson: jsonb('precedent_json').$type<Precedent>(),
     writeBacksJson: jsonb('write_backs_json').$type<readonly WriteBack[]>().default([]).notNull(),
+    noPm: boolean('no_pm').default(false).notNull(),
     approvedByActorType: text('approved_by_actor_type').notNull(),
     approvedByActorId: text('approved_by_actor_id').notNull(),
     ...timestamps

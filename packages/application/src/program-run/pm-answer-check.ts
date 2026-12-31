@@ -205,6 +205,7 @@ export const missionPrecedentPartsIn = (tx: Transaction, workspaceId: string, mi
         id: missions.id,
         description: missions.description,
         promise: missions.promise,
+        scopeJson: missions.scopeJson,
         visionId: missions.visionId,
         targetBranch: missions.targetBranch,
         proposed: proposalRevisions.payloadJson
@@ -222,7 +223,7 @@ export const missionPrecedentPartsIn = (tx: Transaction, workspaceId: string, mi
 
     if (row === undefined) return undefined
 
-    const scope = row.proposed?.mission?.scope
+    const scope = row.scopeJson ?? row.proposed?.mission?.scope
     const hasScope = scope !== undefined && (scope.in.length > 0 || scope.out.length > 0)
 
     return {
