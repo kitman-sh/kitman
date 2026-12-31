@@ -79,7 +79,8 @@ export const docsGroups: readonly DocsGroup[] = [
       { path: 'release-flows', text: 'Release flows' },
       { path: 'loop-operations', text: 'Loops' },
       { path: 'kits', text: 'Kits' },
-      { path: 'runner-operations', text: 'Runners' }
+      { path: 'runner-operations', text: 'Runners' },
+      { path: 'finding-related-work', text: 'Finding related work' }
     ]
   }
 ]

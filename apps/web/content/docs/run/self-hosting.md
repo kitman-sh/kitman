@@ -82,6 +82,8 @@ They go in `.env`. Run `docker compose up -d` after a change.
 
 [`.env.example`](https://github.com/kitman-sh/kitman/blob/master/.env.example) lists the rest, with what each does.
 
+Every install starts with **Settings → Finding related work** set to `none`. Kitman holds no embeddings keys and makes no outbound embeddings calls; see [Finding related work](/docs/finding-related-work) to configure Runner-local embedders.
+
 ## Back up
 
 Kitman made its own secrets the first time it started. Without them, the tokens and Secrets in a backup can't be read. So keep all three, somewhere safe:

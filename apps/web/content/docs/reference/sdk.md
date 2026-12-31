@@ -15,18 +15,21 @@ bun add @kitman-sh/sdk
 
 Import them from `@kitman-sh/sdk/loop`.
 
-| Step          | What it does                                         |
-| ------------- | ---------------------------------------------------- |
-| `agent(role)` | An agent works, and answers in the shape you ask for |
-| `ask`         | Asks a person, with options, a pick and why          |
-| `verify`      | Runs the repository's checks                         |
-| `command`     | Runs one of the repository's own commands            |
-| `waitFor`     | Waits for an Event, such as an approval              |
-| `first`       | Goes on with whichever comes first                   |
-| `claim`       | Takes turns, such as one deploy at a time            |
-| `step`        | Makes a Step of your own, from others                |
+| Step               | What it does                                           |
+| ------------------ | ------------------------------------------------------ |
+| `agent(role)`      | An agent works, and answers in the shape you ask for   |
+| `ask`              | Asks a person, with options, a pick and why            |
+| `verify`           | Runs the repository's checks                           |
+| `command`          | Runs one of the repository's own commands              |
+| `waitFor`          | Waits for an Event, such as an approval                |
+| `first`            | Goes on with whichever comes first                     |
+| `claim`            | Takes turns, such as one deploy at a time              |
+| `similar`          | Finds ranked related references under the Run's actor  |
+| `findingFates`     | Resolves fates for `review_finding` refs from `similar` |
+| `suggestRelations` | Records duplicate or related suggestions from `similar` |
+| `step`             | Makes a Step of your own, from others                  |
 
-Everything an agent writes is on the Run's branch. A Step that gave its answer never runs again: a stopped Run goes on after it.
+Everything an agent writes is on the Run's branch. A Step that gave its answer never runs again: a stopped Run goes on after it. See [Finding related work in Loop programs](/docs/finding-related-work#in-loop-programs) for `similar`, `findingFates`, and `suggestRelations`.
 
 ## Definitions
 

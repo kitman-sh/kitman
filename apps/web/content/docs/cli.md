@@ -199,7 +199,7 @@ kitman similar decision:dec-1 --kinds task,decision --limit 10
 kitman similar --text "runner sandbox timeout" --team platform
 ```
 
-The command calls the Kitman API and accepts these kinds: `task`, `memory`, `decision`, `run_output`, and `review_finding`. A Task key resolves through your active Workspace's Task lookup before the search runs.
+The command calls the Kitman API and accepts these kinds: `task`, `memory`, `decision`, `run_output`, `review_finding`, and `kitman_feedback`. A Task key resolves through your active Workspace's Task lookup before the search runs.
 
 - Pass `--kinds` with a comma-separated list to restrict the returned kinds.
 - Pass `--team` to scope the search to one Team instead of the whole Workspace.
@@ -207,6 +207,22 @@ The command calls the Kitman API and accepts these kinds: `task`, `memory`, `dec
 - Pass `--json` to print the API response directly.
 
 Each result prints its rank, kind, Task key or id, title, Owner, and link. When the API falls back to text matching only, the output starts with a `found by words only` header and the fallback reason.
+
+Manage Workspace and Team embedders, inspect Runner embedder reports, and list duplicate suggestions:
+
+```sh
+kitman embedder show
+kitman embedder set none
+kitman embedder status
+kitman embedder usage --since 2026-12-01
+kitman embedder failed
+kitman embedder retry task:01a24bdb-0dcb-7686-9a3a-1326da9e0995
+kitman team embedder platform off
+kitman runner embedders my-runner
+kitman task suggestions KIT-42 --limit 5
+```
+
+See [Finding related work](/docs/finding-related-work) for Runner configuration, privacy routes, blue/green switching, and offline behavior.
 
 ## Search the docs
 
