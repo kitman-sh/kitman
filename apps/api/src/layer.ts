@@ -5,6 +5,7 @@ import * as HttpClient from 'effect/http/HttpClient'
 import * as Layer from 'effect/Layer'
 import {
   CitedProposalAccessLive,
+  EmbeddingSourceRegistryLive,
   FeedbackForwarderFromConfig,
   EventServiceLive,
   ProgramEventsLive,
@@ -40,7 +41,8 @@ import {
   ReleaseTriggersLive,
   BranchSyncsLive,
   ReleaseRecordsLive,
-  DeliveryTargetsLive
+  DeliveryTargetsLive,
+  taskEmbeddingSource
 } from '@kitman/application'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { AgentBindingsLive } from './auth/agent-actor'
@@ -405,6 +407,7 @@ const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
       TasksAppLive,
       ObjectStorageAppLive,
       ConfirmedFeedbackFilerAppLive,
+      EmbeddingSourceRegistryLive([taskEmbeddingSource]),
       DeployFileReaderLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
     )
   )

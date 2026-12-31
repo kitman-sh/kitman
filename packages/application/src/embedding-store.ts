@@ -198,20 +198,12 @@ export const replaceSlicesIn = (
     )
   })
 
-/** Deletes stored slices (and tracking rows) for a source inside an existing transaction. */
+/**
+ * Deletes tracking rows and stored slices for a source inside an existing transaction.
+ * Deletes `embedding_sources` first to maintain the `embedding_sources` -> `context_embeddings` lock order.
+ */
 export const deleteSourceIn = (tx: Transaction, source: EmbeddingSourceRef, embedderId?: string) =>
   Effect.gen(function* () {
-    yield* tx
-      .delete(contextEmbeddings)
-      .where(
-        and(
-          eq(contextEmbeddings.workspaceId, source.workspaceId),
-          eq(contextEmbeddings.sourceType, source.sourceType),
-          eq(contextEmbeddings.sourceId, source.sourceId),
-          embedderId === undefined ? undefined : eq(contextEmbeddings.embedderId, embedderId)
-        )
-      )
-
     yield* tx
       .delete(embeddingSources)
       .where(
@@ -220,6 +212,17 @@ export const deleteSourceIn = (tx: Transaction, source: EmbeddingSourceRef, embe
           eq(embeddingSources.sourceType, source.sourceType),
           eq(embeddingSources.sourceId, source.sourceId),
           embedderId === undefined ? undefined : eq(embeddingSources.embedderId, embedderId)
+        )
+      )
+
+    yield* tx
+      .delete(contextEmbeddings)
+      .where(
+        and(
+          eq(contextEmbeddings.workspaceId, source.workspaceId),
+          eq(contextEmbeddings.sourceType, source.sourceType),
+          eq(contextEmbeddings.sourceId, source.sourceId),
+          embedderId === undefined ? undefined : eq(contextEmbeddings.embedderId, embedderId)
         )
       )
   })
