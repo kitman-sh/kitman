@@ -755,7 +755,9 @@ export const openStepEnvironment = (
     const parkedIn = session?.parkedIn
     const isWorking = parkedIn?.isWorking === true
     let isRunEnvironment = false
-    let keepAfterFinish = true
+    // A Codex subscription VM mounts the shared writable auth.json directory, so it must stop on finish rather than
+    // stay idle (otherwise otherVmHoldsCodexLogin would block subsequent Codex Steps until sweep removes it).
+    let keepAfterFinish = subscription?.harness !== 'codex'
 
     const readRunNote = (environment: string) =>
       engine.readFile(environment, runNoteFile, runNoteMax).pipe(
@@ -773,6 +775,8 @@ export const openStepEnvironment = (
       )
 
     const reusedForRun = Effect.gen(function* () {
+      if (subscription?.harness === 'codex') return undefined
+
       const taken = yield* environments.takeForRun({
         runId: step.runId,
         workUnitId: step.attemptId,

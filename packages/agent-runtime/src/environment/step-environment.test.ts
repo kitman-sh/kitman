@@ -622,6 +622,108 @@ describe('an Environment for a Step', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect(
+    'stops a finished Codex subscription Step instead of idling its Run Environment or reusing an idle one',
+    () =>
+      Effect.gen(function* () {
+        const memory = makeInMemoryEngine()
+        const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+        const baseEnvironments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+        let idleCalls = 0
+        let takeCalls = 0
+
+        const environments: typeof baseEnvironments = {
+          ...baseEnvironments,
+          idleForRun: (environment, info) => {
+            idleCalls += 1
+
+            return baseEnvironments.idleForRun(environment, info)
+          },
+          takeForRun: spec => {
+            takeCalls += 1
+
+            return baseEnvironments.takeForRun(spec)
+          }
+        }
+
+        const fs = yield* FileSystem.FileSystem
+        const programs = yield* temporaryDirectory
+        const loginDir = yield* temporaryDirectory
+        const worktree = yield* temporaryDirectory
+        yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+        yield* fs.writeFileString(
+          `${loginDir}/auth.json`,
+          encodeJsonStringSync({
+            auth_mode: 'chatgpt',
+            tokens: { access_token: 'fake-access-token', refresh_token: 'fake-refresh-token' }
+          })
+        )
+
+        const codexHarnesses: StepEnvironments['harnesses'] = () =>
+          Effect.succeed({
+            mounts: [{ source: '/harnesses', target: '/opt/kitman' }],
+            env: {},
+            harnesses: { codex: { version: '0.180.0', program: '/opt/kitman/codex/codex' } },
+            kitman: '/opt/kitman/kitman/kitman'
+          })
+
+        const secrets = yield* SubscriptionRef.make<EnvironmentSecrets>({})
+        const envLayer = ConfigProvider.fromEnv({ env: { PATH: programs } })
+        const waited: string[] = []
+
+        const runCodex = (attemptId: string, runId: string) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const env = yield* openStepEnvironment(
+                {
+                  engine,
+                  files: engineFiles('/nowhere', 'runner-1'),
+                  environments,
+                  certificate: Effect.succeed('certificate of runner-1'),
+                  harnesses: codexHarnesses,
+                  budget: () => Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
+                  image: kitmanTestImage,
+                  codexLogin: { directory: loginDir, file: 'auth.json' },
+                  onCodexLoginWait: id => Effect.sync(() => void waited.push(id))
+                },
+                {
+                  runnerId: 'runner-1',
+                  attemptId,
+                  runId,
+                  repoBindingId: 'repo-1',
+                  worktree,
+                  configDir: '/nowhere/config',
+                  policy: { network: { hosts: [] }, privateHosts: [], blockedHosts: [], writablePaths: [] },
+                  secrets,
+                  launch: {
+                    wayIn: 'subscription',
+                    brief: { stepAttemptId: attemptId, harness: 'codex', prompt: 'Do it.', outputSchema: {} },
+                    stepCredential: `ksa1.${attemptId}`,
+                    apiUrl: 'https://kitman.test',
+                    kitmanMcp: { command: 'kitman', args: ['mcp', 'run'] },
+                    preflight: () => Effect.void
+                  }
+                }
+              ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, envLayer))
+
+              yield* env.finish
+            })
+          )
+
+        yield* runCodex('attempt-codex-sub-1', 'run-codex-sub')
+        expect(idleCalls).toBe(0)
+        expect(takeCalls).toBe(0)
+        expect(yield* engine.list({ runnerId: 'runner-1', runId: 'run-codex-sub' })).toEqual([])
+
+        // A second Codex subscription Step on the same Run starts immediately without blocking on an idle VM.
+        yield* runCodex('attempt-codex-sub-2', 'run-codex-sub')
+        expect(idleCalls).toBe(0)
+        expect(takeCalls).toBe(0)
+        expect(waited).toEqual([])
+        expect(yield* engine.list({ runnerId: 'runner-1', runId: 'run-codex-sub' })).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('binds a normal login once, skips truncation when already mounted, and rejects or replaces symlinks', () =>
     Effect.gen(function* () {
       const memory = makeInMemoryEngine()
