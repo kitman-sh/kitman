@@ -57,6 +57,7 @@ import {
   type InboxListOptions,
   type LoopScopeOptions,
   type ProgramAgentListOptions,
+  type ResolvedAgentOptions,
   type AgentReportOptions,
   type ReleaseListOptions,
   type DeployListOptions,
@@ -365,6 +366,7 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
+  ResolvedProgramAgent,
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
@@ -518,6 +520,7 @@ export type {
   InboxListOptions,
   LoopScopeOptions,
   ProgramAgentListOptions,
+  ResolvedAgentOptions,
   AgentReportOptions,
   ReleaseListOptions,
   DeployListOptions,
@@ -2186,6 +2189,10 @@ export class KitmanClient {
 
   listProgramAgents(workspaceId: string, options: ProgramAgentListOptions = {}): Promise<ProgramAgentList> {
     return this.run(this.effectClient.listProgramAgents(workspaceId, options))
+  }
+
+  resolvedAgent(workspaceId: string, options: ResolvedAgentOptions): Promise<ResolvedProgramAgent> {
+    return this.run(this.effectClient.resolvedAgent(workspaceId, options))
   }
 
   reportAgents(workspaceId: string, options: AgentReportOptions): Promise<AgentReport> {

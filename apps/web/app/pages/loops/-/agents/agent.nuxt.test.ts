@@ -1,4 +1,4 @@
-import type { AgentReport, ProgramAgentList, ProgramLoopList } from '@kitman/core'
+import type { AgentReport, ProgramLoopList, ResolvedProgramAgent } from '@kitman/core'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -24,13 +24,20 @@ const loop = (id: string, title: string, agents: Record<string, string>): Progra
   agents
 })
 
-const serve = (agents: ProgramAgentList, loops: ProgramLoopList, report?: AgentReport) =>
-  vi.stubGlobal('fetch', async (url: string) => {
-    const target = String(url)
+const serve = (agents: ResolvedProgramAgent[], loops: ProgramLoopList, report?: AgentReport) =>
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
 
-    if (target.includes('/agents/report')) return Response.json(report ?? emptyReport)
+    if (url.pathname.includes('/agents/report')) return Response.json(report ?? emptyReport)
 
-    return Response.json(target.includes('/program-loops') ? loops : agents)
+    if (url.pathname.includes('/agents/resolved')) {
+      const requested = url.searchParams.get('agent')
+      const found = agents.find(item => item.id === requested)
+
+      return found ? Response.json(found) : Response.json({ error: { message: 'Not found' } }, { status: 404 })
+    }
+
+    return Response.json(url.pathname.includes('/program-loops') ? loops : { items: agents })
   })
 
 const emptyReport: AgentReport = {
@@ -40,7 +47,7 @@ const emptyReport: AgentReport = {
   steps: []
 }
 
-const reviewer = { id: 'reviewer', layer: 'team', kit: 'software' } as const
+const reviewer: ResolvedProgramAgent = { id: 'reviewer', layer: 'team', kit: 'software', sources: {} }
 
 const mountAgent = async (agentId: string, query = 'team=KIT') => {
   const wrapper = await mountSuspended(AgentPage, { route: `/loops/-/agents/${agentId}${query ? `?${query}` : ''}` })
@@ -53,7 +60,7 @@ describe('an Agent page', () => {
   test('renders the Instructions as markdown instead of raw text', async () => {
     const instructions = '## Review\n\nRead the **whole** diff with `git diff`.\n\n- Check the tests\n- Check the names'
 
-    serve({ items: [{ ...reviewer, instructions }] }, { items: [] })
+    serve([{ ...reviewer, instructions }], { items: [] })
 
     const wrapper = await mountAgent('reviewer')
 
@@ -69,7 +76,7 @@ describe('an Agent page', () => {
   })
 
   test('leads back to Loops and Agents with a breadcrumb', async () => {
-    serve({ items: [reviewer] }, { items: [] })
+    serve([reviewer], { items: [] })
 
     const wrapper = await mountAgent('reviewer')
 
@@ -83,10 +90,9 @@ describe('an Agent page', () => {
   })
 
   test('links Extends to the Agent it extends', async () => {
-    serve(
-      { items: [reviewer, { id: 'strict-reviewer', layer: 'team', kit: 'software', extends: 'reviewer' }] },
-      { items: [] }
-    )
+    serve([reviewer, { id: 'strict-reviewer', layer: 'team', kit: 'software', extends: 'reviewer', sources: {} }], {
+      items: []
+    })
 
     const wrapper = await mountAgent('strict-reviewer')
 
@@ -96,16 +102,13 @@ describe('an Agent page', () => {
   })
 
   test('lists the Loops whose roles use the Agent, linking each', async () => {
-    serve(
-      { items: [reviewer] },
-      {
-        items: [
-          loop('build', 'Build', { implementer: 'coder', reviewer: 'reviewer' }),
-          loop('review', 'Review', { critic: 'reviewer' }),
-          loop('tidy', 'Tidy', { tidier: 'coder' })
-        ]
-      }
-    )
+    serve([reviewer], {
+      items: [
+        loop('build', 'Build', { implementer: 'coder', reviewer: 'reviewer' }),
+        loop('review', 'Review', { critic: 'reviewer' }),
+        loop('tidy', 'Tidy', { tidier: 'coder' })
+      ]
+    })
 
     const wrapper = await mountAgent('reviewer')
 
@@ -119,7 +122,7 @@ describe('an Agent page', () => {
   })
 
   test('says when no Loop uses the Agent', async () => {
-    serve({ items: [reviewer] }, { items: [loop('tidy', 'Tidy', { tidier: 'coder' })] })
+    serve([reviewer], { items: [loop('tidy', 'Tidy', { tidier: 'coder' })] })
 
     const wrapper = await mountAgent('reviewer')
 
@@ -128,25 +131,37 @@ describe('an Agent page', () => {
     )
   })
 
-  test('shows effort, fallbacks, and fieldLayers on the overview tab', async () => {
+  test('shows effort, fallbacks, and sources (layer, rule, profile) from agents.resolved on the overview tab', async () => {
     serve(
-      {
-        items: [
-          {
-            ...reviewer,
-            harness: 'claude',
-            model: 'claude-sonnet-4',
-            effort: 'high',
-            fallbacks: [{ harness: 'codex', model: 'gpt-5', effort: 'medium' }, { harness: 'pi' }],
-            fieldLayers: {
-              harness: 'workspace',
-              model: 'team',
-              effort: 'team',
-              fallbacks: 'workspace'
-            }
+      [
+        {
+          ...reviewer,
+          harness: 'claude',
+          model: 'claude-opus-4-6',
+          effort: 'high',
+          fallbacks: [{ harness: 'codex', model: 'gpt-5', effort: 'medium' }, { harness: 'pi' }],
+          skills: ['code-review'],
+          rules: [
+            { ruleId: 'rule-rev', revision: 2, owner: { workspaceId: 'ws-1' }, fields: ['candidates', 'skills'] }
+          ],
+          sources: {
+            harness: {
+              kind: 'profile',
+              name: 'opus',
+              profileId: 'prof-1',
+              revision: 3,
+              owner: { workspaceId: 'ws-1' },
+              ruleId: 'rule-rev',
+              ruleRevision: 2,
+              ruleOwner: { workspaceId: 'ws-1' }
+            },
+            model: { kind: 'layer', layer: 'team' },
+            effort: { kind: 'agent_rule', ruleId: 'rule-eff', revision: 1, owner: { workspaceId: 'ws-1' } },
+            fallbacks: { kind: 'layer', layer: 'workspace' },
+            skills: { kind: 'agent_rule', ruleId: 'rule-rev', revision: 2, owner: { workspaceId: 'ws-1' } }
           }
-        ]
-      },
+        }
+      ],
       { items: [] }
     )
 
@@ -159,16 +174,23 @@ describe('an Agent page', () => {
     expect(facts).toContain('codex · gpt-5 · medium, pi')
     expect(facts).toContain('workspace')
     expect(facts).toContain('team')
+    expect(facts).toContain('profile opus@r3 (rule rule-rev)')
+    expect(facts).toContain('rule rule-eff@r1')
+    expect(facts).toContain('code-review')
+    expect(facts).toContain('Applied rules')
+    expect(facts).toContain('rule-rev@r2')
   })
 
   test('does not fetch the report while the period picker is empty, and rejects until < since', async () => {
     const requested: string[] = []
 
-    vi.stubGlobal('fetch', async (url: string) => {
-      const target = String(url)
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const target = input instanceof Request ? input.url : String(input)
       requested.push(target)
 
       if (target.includes('/agents/report')) return Response.json(emptyReport)
+
+      if (target.includes('/agents/resolved')) return Response.json(reviewer)
 
       return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
     })
@@ -249,14 +271,16 @@ describe('an Agent page', () => {
       ]
     }
 
-    vi.stubGlobal('fetch', async (url: string) => {
-      const target = String(url)
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const target = input instanceof Request ? input.url : String(input)
 
       if (target.includes('/agents/report')) {
         reportCalls.push(new URL(target))
 
         return Response.json(report)
       }
+
+      if (target.includes('/agents/resolved')) return Response.json(reviewer)
 
       return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
     })
@@ -316,7 +340,7 @@ describe('an Agent page', () => {
   })
 
   test('preserves ?team= when switching between Overview and Report tabs', async () => {
-    serve({ items: [reviewer] }, { items: [] })
+    serve([reviewer], { items: [] })
 
     const wrapper = await mountAgent('reviewer', 'team=KIT')
     const router = useRouter()
@@ -386,11 +410,14 @@ describe('an Agent page', () => {
       steps: []
     }
 
-    vi.stubGlobal('fetch', async (url: string) => {
-      const target = String(url)
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const target = input instanceof Request ? input.url : String(input)
 
-      if (!target.includes('/agents/report'))
+      if (!target.includes('/agents/report')) {
+        if (target.includes('/agents/resolved')) return Response.json(reviewer)
+
         return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
+      }
 
       const sinceParam = new URL(target).searchParams.get('since') ?? ''
 
@@ -425,11 +452,14 @@ describe('an Agent page', () => {
   test('retries the report after a failed request', async () => {
     let reportAttempts = 0
 
-    vi.stubGlobal('fetch', async (url: string) => {
-      const target = String(url)
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const target = input instanceof Request ? input.url : String(input)
 
-      if (!target.includes('/agents/report'))
+      if (!target.includes('/agents/report')) {
+        if (target.includes('/agents/resolved')) return Response.json(reviewer)
+
         return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
+      }
 
       reportAttempts += 1
 

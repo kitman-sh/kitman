@@ -181,19 +181,23 @@ describe('agent-rule core helpers', () => {
     expect(resolved.candidates).toEqual([
       {
         choice: { harness: 'claude', model: 'opus-team', effort: 'xhigh' },
-        source: { kind: 'profile', profileId: 'prof-opus-team', revision: 4 }
+        source: { kind: 'profile', profileId: 'prof-opus-team', revision: 4 },
+        effortSource: 'effort_rule'
       },
       {
         choice: { harness: 'codex', model: 'gpt-6.2-sol', effort: 'low' },
-        source: { kind: 'profile', profileId: 'prof-sol-ws', revision: 2 }
+        source: { kind: 'profile', profileId: 'prof-sol-ws', revision: 2 },
+        effortSource: 'candidate'
       },
       {
         choice: { harness: 'pi', model: 'm-1', effort: 'xhigh' },
-        source: { kind: 'agent_rule', ruleId: 'ws-2', revision: 3 }
+        source: { kind: 'agent_rule', ruleId: 'ws-2', revision: 3 },
+        effortSource: 'effort_rule'
       },
       {
         choice: { harness: 'codex', model: 'm-2', effort: 'medium' },
-        source: { kind: 'agent_rule', ruleId: 'ws-2', revision: 3 }
+        source: { kind: 'agent_rule', ruleId: 'ws-2', revision: 3 },
+        effortSource: 'candidate'
       }
     ])
     expect(resolved.missingProfiles).toEqual([])
@@ -226,7 +230,8 @@ describe('agent-rule core helpers', () => {
     expect(resolved.candidates).toEqual([
       {
         choice: { harness: 'claude', model: 'sonnet', effort: 'high' },
-        source: { kind: 'agent_rule', ruleId: 'r-1', revision: 1 }
+        source: { kind: 'agent_rule', ruleId: 'r-1', revision: 1 },
+        effortSource: 'base'
       }
     ])
   })
@@ -743,5 +748,65 @@ describe('agent-rule core helpers', () => {
         skippedSkills: ['still-missing']
       }
     ])
+  })
+
+  it('tracks effortSource for candidate, effort rule, and base effort', () => {
+    const wsOwner = { workspaceId: 'ws-1' }
+
+    const resolved = resolveAgentRules({
+      target: { agent: { id: 'reviewer', extendsChain: ['reviewer'] } },
+      workspaceRules: [
+        {
+          id: 'r-cand',
+          owner: wsOwner,
+          match: { agent: 'reviewer' },
+          set: { candidates: ['no-effort', 'with-effort'] },
+          position: 0,
+          revision: 1,
+          flags: [],
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T00:00:00.000Z'
+        },
+        {
+          id: 'r-effort',
+          owner: wsOwner,
+          match: { agent: 'reviewer' },
+          set: { effort: 'xhigh' },
+          position: 1,
+          revision: 1,
+          flags: [],
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T00:00:00.000Z'
+        }
+      ],
+      teamRules: [],
+      profiles: [
+        {
+          id: 'p-1',
+          owner: wsOwner,
+          name: 'no-effort',
+          harness: 'claude',
+          model: 'sonnet',
+          revision: 1,
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T00:00:00.000Z'
+        },
+        {
+          id: 'p-2',
+          owner: wsOwner,
+          name: 'with-effort',
+          harness: 'claude',
+          model: 'opus',
+          effort: 'high',
+          revision: 1,
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T00:00:00.000Z'
+        }
+      ],
+      baseEffort: 'low'
+    })
+
+    expect(resolved.candidates?.[0]?.effortSource).toBe('effort_rule')
+    expect(resolved.candidates?.[1]?.effortSource).toBe('candidate')
   })
 })

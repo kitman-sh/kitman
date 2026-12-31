@@ -115559,6 +115559,1861 @@ null
 ],
 "additionalProperties": false
 },
+"resolvedAgent.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"options"
+],
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"agent"
+],
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"agent": {
+"type": "string",
+"minLength": 1
+},
+"loop": {
+"type": "string",
+"minLength": 1
+}
+}
+}
+}
+},
+"resolvedAgent.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"role": {
+"type": "string"
+},
+"loop": {
+"type": "string"
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"kit": {
+"type": "string"
+},
+"extends": {
+"type": "string"
+},
+"instructions": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+},
+"fallbacks": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+},
+"tools": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"web",
+"subagents",
+"artifacts",
+"browser"
+]
+}
+},
+"skills": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"network": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"hosts": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+}
+},
+"required": [
+"hosts"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
+"open"
+]
+}
+]
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"docker"
+]
+},
+"webSearch": {
+"type": "string",
+"enum": [
+"blocked"
+]
+},
+"fieldLayers": {
+"type": "object",
+"properties": {
+"instructions": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"harness": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"model": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"effort": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"fallbacks": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"tools": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"skills": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"network": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+},
+"webSearch": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"additionalProperties": false
+},
+"rules": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"fields": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"candidates",
+"effort",
+"skills",
+"instructions"
+]
+}
+}
+},
+"required": [
+"ruleId",
+"revision",
+"owner",
+"fields"
+],
+"additionalProperties": false
+}
+},
+"profiles": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"name",
+"profileId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+}
+},
+"scopedRules": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"loop": {
+"type": "string"
+},
+"role": {
+"type": "string"
+},
+"fields": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"candidates",
+"effort",
+"skills",
+"instructions"
+]
+}
+}
+},
+"required": [
+"ruleId",
+"revision",
+"owner",
+"fields"
+],
+"additionalProperties": false
+}
+},
+"sources": {
+"type": "object",
+"properties": {
+"instructions": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"layer"
+]
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"required": [
+"kind",
+"layer"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string"
+},
+"ruleRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ruleOwner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"name",
+"profileId",
+"revision",
+"owner",
+"ruleId",
+"ruleRevision",
+"ruleOwner"
+],
+"additionalProperties": false
+}
+]
+},
+"harness": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"layer"
+]
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"required": [
+"kind",
+"layer"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string"
+},
+"ruleRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ruleOwner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"name",
+"profileId",
+"revision",
+"owner",
+"ruleId",
+"ruleRevision",
+"ruleOwner"
+],
+"additionalProperties": false
+}
+]
+},
+"model": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"layer"
+]
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"required": [
+"kind",
+"layer"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string"
+},
+"ruleRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ruleOwner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"name",
+"profileId",
+"revision",
+"owner",
+"ruleId",
+"ruleRevision",
+"ruleOwner"
+],
+"additionalProperties": false
+}
+]
+},
+"effort": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"layer"
+]
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"required": [
+"kind",
+"layer"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string"
+},
+"ruleRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ruleOwner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"name",
+"profileId",
+"revision",
+"owner",
+"ruleId",
+"ruleRevision",
+"ruleOwner"
+],
+"additionalProperties": false
+}
+]
+},
+"fallbacks": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"layer"
+]
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"required": [
+"kind",
+"layer"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string"
+},
+"ruleRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ruleOwner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"name",
+"profileId",
+"revision",
+"owner",
+"ruleId",
+"ruleRevision",
+"ruleOwner"
+],
+"additionalProperties": false
+}
+]
+},
+"tools": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"layer"
+]
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"required": [
+"kind",
+"layer"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string"
+},
+"ruleRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ruleOwner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"name",
+"profileId",
+"revision",
+"owner",
+"ruleId",
+"ruleRevision",
+"ruleOwner"
+],
+"additionalProperties": false
+}
+]
+},
+"skills": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"layer"
+]
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"required": [
+"kind",
+"layer"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string"
+},
+"ruleRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ruleOwner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"name",
+"profileId",
+"revision",
+"owner",
+"ruleId",
+"ruleRevision",
+"ruleOwner"
+],
+"additionalProperties": false
+}
+]
+},
+"network": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"layer"
+]
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"required": [
+"kind",
+"layer"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string"
+},
+"ruleRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ruleOwner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"name",
+"profileId",
+"revision",
+"owner",
+"ruleId",
+"ruleRevision",
+"ruleOwner"
+],
+"additionalProperties": false
+}
+]
+},
+"sandbox": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"layer"
+]
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"required": [
+"kind",
+"layer"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string"
+},
+"ruleRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ruleOwner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"name",
+"profileId",
+"revision",
+"owner",
+"ruleId",
+"ruleRevision",
+"ruleOwner"
+],
+"additionalProperties": false
+}
+]
+},
+"webSearch": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"layer"
+]
+},
+"layer": {
+"type": "string",
+"enum": [
+"team",
+"workspace"
+]
+}
+},
+"required": [
+"kind",
+"layer"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string"
+},
+"ruleRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ruleOwner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"kind",
+"name",
+"profileId",
+"revision",
+"owner",
+"ruleId",
+"ruleRevision",
+"ruleOwner"
+],
+"additionalProperties": false
+}
+]
+}
+},
+"additionalProperties": false
+}
+},
+"required": [
+"id",
+"layer",
+"kit",
+"sources"
+],
+"additionalProperties": false
+},
 "restoreAgentRule.input": {
 "type": "object",
 "additionalProperties": false,
