@@ -15,7 +15,7 @@ import {
   workFollows
 } from '@kitman/db'
 import { cursorInstantOf, isCursorInstant } from '@kitman/db/cursor-instant'
-import { retargetEmbeddingSourceIn } from '@kitman/db/embeddings'
+import { enqueueEmbeddingSourceIn, retargetEmbeddingSourceIn } from '@kitman/db/embeddings'
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, lte, ne, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -946,12 +946,39 @@ export const TaskEventSinkLive = Layer.effect(
               entity: { type: 'task', id: event.task.id }
             })
 
-            if (event._tag === 'TaskMovedTeam' && event.fromTeamId !== event.task.teamId)
+            if (event._tag === 'TaskMovedTeam' && event.fromTeamId !== event.task.teamId) {
               yield* retargetEmbeddingSourceIn(
                 db,
                 { workspaceId: event.task.workspaceId, sourceType: 'task', sourceId: event.task.id },
                 event.task.teamId
               )
+              yield* enqueueEmbeddingSourceIn(db, {
+                workspaceId: event.task.workspaceId,
+                sourceType: 'task',
+                sourceId: event.task.id,
+                parentType: 'task',
+                parentId: event.task.id,
+                ownerTeamId: event.task.teamId,
+                now: event.at
+              })
+            } else if (
+              event._tag === 'TaskCreated' ||
+              (event._tag === 'TaskEdited' &&
+                (event.title !== undefined ||
+                  event.description !== undefined ||
+                  event.acceptanceCriteria !== undefined ||
+                  event.promise !== undefined))
+            ) {
+              yield* enqueueEmbeddingSourceIn(db, {
+                workspaceId: event.task.workspaceId,
+                sourceType: 'task',
+                sourceId: event.task.id,
+                parentType: 'task',
+                parentId: event.task.id,
+                ownerTeamId: event.task.teamId,
+                now: event.at
+              })
+            }
 
             return { id, event }
           })

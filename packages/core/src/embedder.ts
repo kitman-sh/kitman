@@ -108,6 +108,7 @@ export type EmbeddingSliceMeta = (typeof EmbeddingSliceMeta)['Type']
 export const EmbeddingIndexPayloadSource = Schema.Struct({
   ...EmbeddingSourceItem.fields,
   slicerVersion: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
+  contentHash: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   slices: Schema.optionalKey(Schema.Array(EmbeddingSliceMeta))
 })
 

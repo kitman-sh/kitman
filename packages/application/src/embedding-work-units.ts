@@ -52,12 +52,23 @@ export type EmbeddingSourceReadResult =
       readonly slices: readonly EmbeddingSliceText[]
       readonly parent: EmbeddingSourceParent
       readonly slicerVersion?: string | undefined
+      readonly contentHash?: string | undefined
     }
   | { readonly status: 'missing' }
+
+export interface EmbeddingSourceEnumeratePage {
+  readonly ids: readonly string[]
+  readonly nextAfter?: string | undefined
+}
 
 export interface EmbeddingSourceKindHandler {
   readonly kind: string
   readonly read: (tx: Transaction, sourceId: string) => Effect.Effect<EmbeddingSourceReadResult, Error>
+  readonly enumerate?: (
+    tx: Transaction,
+    workspaceId: string,
+    after?: string
+  ) => Effect.Effect<EmbeddingSourceEnumeratePage, Error>
 }
 
 export interface EmbeddingSourceRegistryValue {
@@ -309,6 +320,7 @@ interface AcceptedSource {
   readonly source: typeof embeddingSources.$inferSelect
   readonly slices: readonly EmbeddingSliceText[]
   readonly slicerVersion: string
+  readonly contentHash?: string | undefined
 }
 
 const authorizedWorkspacesOf = (
@@ -453,6 +465,25 @@ const claimWorkspaceIndexIn = (
             continue
           }
 
+          if (
+            readResult.contentHash !== undefined &&
+            candidate.source.contentHash !== null &&
+            candidate.source.contentHash === readResult.contentHash
+          ) {
+            yield* tx
+              .update(embeddingSources)
+              .set({ status: 'active', error: null, leaseWorkUnitId: null })
+              .where(
+                and(
+                  eq(embeddingSources.embedderId, candidate.source.embedderId),
+                  eq(embeddingSources.sourceType, candidate.source.sourceType),
+                  eq(embeddingSources.sourceId, candidate.source.sourceId),
+                  eq(embeddingSources.generation, candidate.source.generation)
+                )
+              )
+            continue
+          }
+
           const sliceCount = readResult.slices.length
 
           if (sliceCount === 0) continue
@@ -464,7 +495,8 @@ const claimWorkspaceIndexIn = (
           accepted.push({
             source: candidate.source,
             slices: readResult.slices,
-            slicerVersion: readResult.slicerVersion ?? defaultSlicerVersion
+            slicerVersion: readResult.slicerVersion ?? defaultSlicerVersion,
+            contentHash: readResult.contentHash
           })
           usedSlices += sliceCount
 
@@ -492,6 +524,7 @@ const claimWorkspaceIndexIn = (
           sourceId: item.source.sourceId,
           generation: item.source.generation.toString(),
           slicerVersion: item.slicerVersion,
+          ...(item.contentHash === undefined ? undefined : { contentHash: item.contentHash }),
           slices: item.slices.map<EmbeddingSliceMeta>(slice => ({
             sliceKind: slice.sliceKind,
             sliceId: slice.sliceId,
@@ -670,7 +703,8 @@ const releaseSourcesOfUnitIn = (tx: Transaction, unitId: string) =>
 /** Settles an embedding Work Unit in one fenced transaction. Replay or late completion is a no-op. */
 export const completeEmbeddingIn = (
   tx: Transaction,
-  input: EmbeddingCompleteRequest
+  input: EmbeddingCompleteRequest,
+  registry?: EmbeddingSourceRegistryValue
 ): Effect.Effect<EmbeddingCompleteResult, Error> =>
   Effect.gen(function* () {
     const [unit] = yield* tx
@@ -855,6 +889,25 @@ export const completeEmbeddingIn = (
         continue
       }
 
+      const handler = registry?.get(claimedSource.sourceType)
+
+      if (handler !== undefined) {
+        const currentSource = yield* handler.read(tx, claimedSource.sourceId)
+
+        if (currentSource.status === 'missing' || !currentSource.eligible) {
+          yield* deleteSourceIn(
+            tx,
+            {
+              workspaceId: unit.workspaceId,
+              sourceType: claimedSource.sourceType,
+              sourceId: claimedSource.sourceId
+            },
+            embedder.id
+          )
+          continue
+        }
+      }
+
       const refusalReason = refusedBySource.get(key)
 
       if (refusalReason !== undefined) {
@@ -943,7 +996,13 @@ export const completeEmbeddingIn = (
 
       yield* tx
         .update(embeddingSources)
-        .set({ status: 'active', error: null, embeddedAt: now, leaseWorkUnitId: null })
+        .set({
+          status: 'active',
+          error: null,
+          embeddedAt: now,
+          leaseWorkUnitId: null,
+          ...(claimedSource.contentHash === undefined ? undefined : { contentHash: claimedSource.contentHash })
+        })
         .where(
           and(
             eq(embeddingSources.embedderId, embedder.id),
@@ -1062,7 +1121,7 @@ export const embeddingWorkUnitsStore = (
   registry: EmbeddingSourceRegistryValue = makeEmbeddingSourceRegistry([])
 ): EmbeddingWorkUnitsStoreValue => ({
   claimEmbedding: input => db.transaction(tx => claimEmbeddingIn(tx, input, registry)),
-  completeEmbedding: input => db.transaction(tx => completeEmbeddingIn(tx, input)),
+  completeEmbedding: input => db.transaction(tx => completeEmbeddingIn(tx, input, registry)),
   cancelEmbedding: (unitId, candidateNow) =>
     Effect.flatMap(candidateNow === undefined ? currentDate : Effect.succeed(candidateNow), now =>
       db.transaction(tx => cancelEmbeddingIn(tx, unitId, now))
