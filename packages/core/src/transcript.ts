@@ -87,7 +87,7 @@ export const loginRemoved = '[login removed]'
 
 /** What the owner of a login that was found does about it. */
 export const revokeLoginAdvice =
-  'Revoke that login where you signed in, such as in your Claude account, then add a new one with `kitman runner login add`.'
+  'Revoke that login where you signed in, such as in your Claude or ChatGPT account, then add a new one with `kitman runner login add`.'
 
 export const loginRemovedLine = `The Runner’s subscription login was in what this Run left. Kitman kept its text out. ${revokeLoginAdvice}`
 

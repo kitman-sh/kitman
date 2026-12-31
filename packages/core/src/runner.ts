@@ -1255,7 +1255,7 @@ export const RunnerHarnessHoldClearResult = Schema.Struct({
 })
 
 /** The makers whose subscription login a personal Runner takes, by the Harness that signs in with it. */
-export const RunnerLoginHarnesses = ['claude'] as const
+export const RunnerLoginHarnesses = ['claude', 'codex'] as const
 
 /** `setup_token` is made for scripts by `claude setup-token`; `normal` is one a person signs in with. */
 export const RunnerLoginKinds = ['setup_token', 'normal'] as const
@@ -1282,7 +1282,7 @@ export const RunnerLoginRemoveResult = Schema.Struct({
 
 /** Why shared Runner `name` takes no subscription login, and what it takes instead. */
 export const sharedRunnerLoginRefusal = (name: string) =>
-  `${name} is a shared Runner, and only a personal Runner takes a subscription login. Shared Runners use API keys: set ANTHROPIC_API_KEY for it instead.`
+  `${name} is a shared Runner, and only a personal Runner takes a subscription login. Shared Runners use API keys: set ANTHROPIC_API_KEY or OPENAI_API_KEY for it instead.`
 
 /** Another Workspace a personal Runner serves, for the Teams its owner can read there, while the owner is a member. */
 export const RunnerWorkspaceAttachment = Schema.Struct({

@@ -175,7 +175,8 @@ describe('harness adapters', () => {
           'model_providers.kitman.wire_api="responses"',
           '-c',
           'model_providers.kitman.supports_websockets=false'
-        ]
+        ],
+        vmSubscriptionArgs: ['-c', 'cli_auth_credentials_store="file"']
       }
     })
     expect(sandboxedLaunch(launch, 'vm').args).toEqual(
@@ -187,6 +188,10 @@ describe('harness adapters', () => {
         'model_providers.kitman.supports_websockets=false'
       ])
     )
+    const subscriptionArgs = sandboxedLaunch(launch, 'vm', { wayIn: 'subscription' }).args
+    expect(subscriptionArgs).toContain('cli_auth_credentials_store="file"')
+    expect(subscriptionArgs).not.toContain('model_provider="kitman"')
+    expect(subscriptionArgs).not.toContain('model_providers.kitman.env_key="OPENAI_API_KEY"')
     expect(sandboxedLaunch(launch, 'docker')).toBe(launch)
   })
 

@@ -72369,7 +72369,8 @@ true
 "harness": {
 "type": "string",
 "enum": [
-"claude"
+"claude",
+"codex"
 ]
 },
 "kind": {
@@ -122490,7 +122491,8 @@ null
 "harness": {
 "type": "string",
 "enum": [
-"claude"
+"claude",
+"codex"
 ]
 },
 "kind": {

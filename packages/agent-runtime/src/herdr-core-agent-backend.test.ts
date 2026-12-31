@@ -2053,6 +2053,42 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live.each([
+    'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.',
+    'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.',
+    'Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.'
+  ])('fails as a lost login when Codex shows its documented refresh token refusal: %s', message =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true, screen: `${message}\n` })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'error')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({
+        status: 'failed',
+        reason: 'harness_login_lost',
+        summary: expect.stringContaining('Your access token could not be refreshed')
+      })
+    })
+  )
+
+  it.live.each([
+    'Error reading docs/research/environments/codex-login.md: refresh_token_reused\n',
+    'const code = "refresh_token_invalidated"\n',
+    'case "refresh_token_expired":\n'
+  ])('does not treat bare refresh_token error codes in terminal output as a lost login: %s', screen =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true, screen })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'blocked' })
+    })
+  )
+
   // KIT-547: under load another Claude Code session's save dropped the workspace's trust from `.claude.json`.
   it.live('fails an agent blocked at the folder trust prompt as a setup prompt, so its Step starts again', () =>
     Effect.gen(function* () {

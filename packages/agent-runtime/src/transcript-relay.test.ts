@@ -31,6 +31,7 @@ import {
   claudeOutOfQuota,
   claudeProviderRefusal,
   claudeStatusLineUsage,
+  codexLoginLost,
   codexProviderRefusal,
   codexUsageReading,
   opencodeProviderRefusal,
@@ -3551,6 +3552,24 @@ describe('Codex refused by its provider', () => {
       )?.kind
     ).toBe('login_refused')
     expect(codexProviderRefusal(ended('Sign in again', 'unauthorized'))?.kind).toBe('login_refused')
+  })
+
+  it('reads a reused, revoked or expired ChatGPT refresh token as login loss and refusal', () => {
+    const cases = [
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.',
+      'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.',
+      'Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.',
+      'token refresh failed: refresh_token_reused',
+      'token refresh failed: refresh_token_invalidated',
+      'token refresh failed: refresh_token_expired'
+    ]
+
+    for (const message of cases) {
+      expect(codexLoginLost(ended(message, 'invalid_grant'))).toBe(message)
+      expect(codexProviderRefusal(ended(message, 'invalid_grant'))).toEqual({ summary: message, kind: 'login_refused' })
+    }
+
+    expect(codexLoginLost(ended('context window exceeded', 'context_window_exceeded'))).toBeUndefined()
   })
 
   it('reads the rate limit Codex stopped retrying', () => {

@@ -286,6 +286,31 @@ const codexQuotaErrors: ReadonlySet<unknown> = new Set([
   'organization_spend_limit_exceeded'
 ])
 
+const codexRefreshTokenLost =
+  /refresh_token_(?:reused|invalidated|expired)|refresh token (?:was already used|was revoked|has expired)|access token could not be refreshed because your refresh token/i
+
+/** Codex's error line when its ChatGPT refresh token was reused, revoked or expired. */
+export const codexLoginLost = (line: JsonValue | undefined): string | undefined => {
+  const event = RuntimeType.isJsonObject(line) && line.type === 'event_msg' ? line.payload : undefined
+
+  const error = !RuntimeType.isJsonObject(event)
+    ? undefined
+    : event.type === 'task_complete'
+      ? event.error
+      : event.type === 'error'
+        ? event
+        : undefined
+
+  if (!RuntimeType.isJsonObject(error)) return undefined
+  const message = RuntimeType.isString(error.message) ? error.message : ''
+  const info = error.codex_error_info
+  const infoText = RuntimeType.isString(info) ? info : info === undefined ? '' : encodeUnknownJsonStringSync(info)
+
+  if (!codexRefreshTokenLost.test(message) && !codexRefreshTokenLost.test(infoText)) return undefined
+
+  return bounded(message || infoText || 'ChatGPT refresh token was refused')
+}
+
 /** Codex's error line when its turn ended on the provider, after Codex's own retries. */
 export const codexProviderRefusal = (line: JsonValue | undefined): ProviderRefusal | undefined => {
   const event = RuntimeType.isJsonObject(line) && line.type === 'event_msg' ? line.payload : undefined
@@ -307,7 +332,8 @@ export const codexProviderRefusal = (line: JsonValue | undefined): ProviderRefus
 
   if (codexQuotaErrors.has(tag)) return { summary, kind: 'out_of_quota' }
 
-  if (tag === 'unauthorized' || status === 401) return { summary, kind: 'login_refused' }
+  if (tag === 'unauthorized' || status === 401 || codexRefreshTokenLost.test(summary))
+    return { summary, kind: 'login_refused' }
 
   return tag === 'rate_limit_exceeded' || status === 429 ? { summary, kind: 'rate_limited' } : undefined
 }
@@ -1422,6 +1448,7 @@ export const transcriptRelay = (input: {
             if (input.harness === 'claude') loginLost = claudeLoginLost(value) ?? loginLost
 
             if (input.harness === 'codex') {
+              loginLost = codexLoginLost(value) ?? loginLost
               const limits = codexRateLimits(value)
 
               if (limits !== undefined) {

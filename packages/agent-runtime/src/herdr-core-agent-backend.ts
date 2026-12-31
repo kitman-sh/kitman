@@ -489,8 +489,9 @@ const aborted = (signal: AbortSignal | undefined) =>
 
 const canceled = { status: 'canceled', reason: 'canceled' } as const
 
-/** Claude Code's error when the API refuses its login, shown just above its prompt and wrapped to the terminal. */
-const loginRefusedError = /(OAuth token revoked|OAuth access token is invalid|Login expired)\W{0,12}Please run \/login/
+/** Claude Code's or Codex's error when the API refuses its login or refresh token, shown in its terminal. */
+const loginRefusedError =
+  /(OAuth token revoked|OAuth access token is invalid|Login expired)\W{0,12}Please run \/login|Your access token could not be refreshed because your refresh token (?:was already used|was revoked|has expired)\.?/i
 
 const setupPromptPoll = '1 second'
 
@@ -1113,7 +1114,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     const launch =
       request.sandbox.backend === 'host'
         ? prepared.success.launch
-        : sandboxedLaunch(prepared.success.launch, request.sandbox.backend)
+        : sandboxedLaunch(prepared.success.launch, request.sandbox.backend, {
+            ...(request.launch.wayIn === undefined ? undefined : { wayIn: request.launch.wayIn })
+          })
 
     const policy = stepSandboxPolicy({
       policy: request.sandbox.policy,
@@ -1717,6 +1720,13 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
             if (last.status === 'error') {
               yield* Effect.logWarning('agent_errored', { attempt: attempt.id, address, screen: shown })
+
+              if (loginRefused(shown))
+                return failed(
+                  'harness_login_lost',
+                  `The Harness's login was refused before it submitted its Output. Its screen ended: ${shown.slice(-blockedScreenChars)}`
+                )
+
               const said = screenEnd(shown, secrets)
 
               return failed(

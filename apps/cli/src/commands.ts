@@ -4344,6 +4344,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const holdsCodexKey = (yield* optionalEnv(codexKeyVariable)) !== undefined
     const loginDataDir = yield* herdrRunnerRootDir
     const claudeLoginFile = runnerLoginFile({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'claude' })
+    const codexLoginFile = runnerLoginFile({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'codex' })
 
     const holdsClaudeLogin =
       personal &&
@@ -4352,13 +4353,20 @@ function startCanonicalHerdrRunnerCommand(input: {
         Effect.orElseSucceed(() => false)
       ))
 
+    const holdsCodexLogin =
+      personal &&
+      (yield* hasRunnerLogin({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'codex' }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.orElseSucceed(() => false)
+      ))
+
     /** What agents need of this Runner to run in VMs, beside what its checks need too. */
     const agentsLackForVm = [
-      ...(holdsClaudeKey || holdsClaudeLogin || holdsCodexKey
+      ...(holdsClaudeKey || holdsClaudeLogin || holdsCodexKey || holdsCodexLogin
         ? []
         : [
             personal
-              ? `the Runner has no ${claudeKeyVariable}, no ${codexKeyVariable} and no Claude login (\`kitman runner login add claude ${input.runnerId}\`)`
+              ? `the Runner has no ${claudeKeyVariable}, no ${codexKeyVariable} and no Claude or Codex login (\`kitman runner login add claude ${input.runnerId}\` or \`kitman runner login add codex ${input.runnerId}\`)`
               : `the Runner's environment has no ${claudeKeyVariable} or ${codexKeyVariable}`
           ]),
       ...(new URL(input.apiUrl).protocol === 'https:' ? [] : ['its Kitman is not served over HTTPS'])
@@ -5161,7 +5169,10 @@ function startCanonicalHerdrRunnerCommand(input: {
             snapshots: owner =>
               environmentSnapshots === undefined ? undefined : stepOfferedSnapshots(environmentSnapshots, owner),
             ...(personal
-              ? { login: { directory: path.dirname(claudeLoginFile), file: path.basename(claudeLoginFile) } }
+              ? {
+                  login: { directory: path.dirname(claudeLoginFile), file: path.basename(claudeLoginFile) },
+                  codexLogin: { directory: path.dirname(codexLoginFile), file: path.basename(codexLoginFile) }
+                }
               : undefined)
           }
 
