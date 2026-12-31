@@ -417,6 +417,8 @@ const examples: readonly string[] = [
   `kitman inbox read task:KIT-42 run:${run}`,
   'kitman inbox snooze task:KIT-42 --until 2026-11-18T09:00',
   'kitman inbox unsubscribe KIT-42',
+  'kitman preferences',
+  'kitman preferences set --undo-window 10',
   'kitman cr show 128',
   'kitman cr approve 128 --summary "Looks good"',
   'kitman cr request-changes 128 --summary "The migration drops a column still read by the API"',
