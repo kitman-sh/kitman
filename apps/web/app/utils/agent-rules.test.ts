@@ -52,6 +52,12 @@ describe('agent-rules utilities', () => {
     draft.instructions = [{ ...emptyInstructionPatchDraft(), section: '## House rules', text: 'Be thorough.' }]
 
     expect(validateAgentRuleDraft(draft)).toEqual({})
+
+    draft.instructions = [{ ...emptyInstructionPatchDraft(), section: `## ${'a'.repeat(197)}`, text: 'Exact limit.' }]
+    expect(validateAgentRuleDraft(draft)).toEqual({})
+
+    draft.instructions = [{ ...emptyInstructionPatchDraft(), section: `## ${'a'.repeat(198)}`, text: 'Too long.' }]
+    expect(validateAgentRuleDraft(draft).instructions).toContain('200')
   })
 
   test('builds create and update payloads, clearing omitted fields with null on update', () => {

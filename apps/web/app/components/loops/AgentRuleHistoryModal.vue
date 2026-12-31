@@ -92,7 +92,11 @@ const onRestore = async (item: AgentRuleRevision) => {
     )
 
     if (!isSameTarget()) {
-      await queryClient.invalidateQueries({ queryKey: ['kitman', 'agent-rules', targetWorkspaceId] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'agent-rules', targetWorkspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'program-agents', targetWorkspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'agent-resolved', targetWorkspaceId] })
+      ])
 
       return
     }

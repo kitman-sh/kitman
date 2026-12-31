@@ -66,6 +66,12 @@ const fallbacksSource = computed(() => formatFieldSource(agent.value?.sources.fa
 
 const skillsSource = computed(() => formatFieldSource(agent.value?.sources.skills))
 
+const networkSource = computed(() => formatFieldSource(agent.value?.sources.network))
+
+const sandboxSource = computed(() => formatFieldSource(agent.value?.sources.sandbox))
+
+const webSearchSource = computed(() => formatFieldSource(agent.value?.sources.webSearch))
+
 const instructionsSource = computed(() => formatFieldSource(agent.value?.sources.instructions))
 
 const rulesTabLink = computed(() => linkKeepingRouteTeam(`${agentsPath}?tab=rules`, route.query))
@@ -147,10 +153,10 @@ definePageMeta({ layout: 'dashboard' })
                       {{ formatAgentFallbacks(agent.fallbacks) }}
                       <UBadge v-if="fallbacksSource" :color="fallbacksSource.color" variant="subtle" size="xs" class="ml-1.5" :title="fallbacksSource.title">{{ fallbacksSource.label }}</UBadge>
                     </dd>
-                    <template v-if="agent.skills && agent.skills.length > 0">
+                    <template v-if="(agent.skills && agent.skills.length > 0) || skillsSource">
                       <dt>Skills</dt>
                       <dd>
-                        {{ agent.skills.join(', ') }}
+                        {{ agent.skills && agent.skills.length > 0 ? agent.skills.join(', ') : 'None' }}
                         <UBadge v-if="skillsSource" :color="skillsSource.color" variant="subtle" size="xs" class="ml-1.5" :title="skillsSource.title">{{ skillsSource.label }}</UBadge>
                       </dd>
                     </template>
@@ -162,9 +168,25 @@ definePageMeta({ layout: 'dashboard' })
                         </NuxtLink>
                       </dd>
                     </template>
-                    <dt>Network</dt><dd>{{ network }}</dd>
-                    <template v-if="agent.sandbox"><dt>Sandbox</dt><dd>{{ agent.sandbox }}</dd></template>
-                    <template v-if="agent.webSearch"><dt>Web search</dt><dd>Blocked</dd></template>
+                    <dt>Network</dt>
+                    <dd>
+                      {{ network }}
+                      <UBadge v-if="networkSource" :color="networkSource.color" variant="subtle" size="xs" class="ml-1.5" :title="networkSource.title">{{ networkSource.label }}</UBadge>
+                    </dd>
+                    <template v-if="agent.sandbox">
+                      <dt>Sandbox</dt>
+                      <dd>
+                        {{ agent.sandbox }}
+                        <UBadge v-if="sandboxSource" :color="sandboxSource.color" variant="subtle" size="xs" class="ml-1.5" :title="sandboxSource.title">{{ sandboxSource.label }}</UBadge>
+                      </dd>
+                    </template>
+                    <template v-if="agent.webSearch">
+                      <dt>Web search</dt>
+                      <dd>
+                        Blocked
+                        <UBadge v-if="webSearchSource" :color="webSearchSource.color" variant="subtle" size="xs" class="ml-1.5" :title="webSearchSource.title">{{ webSearchSource.label }}</UBadge>
+                      </dd>
+                    </template>
                   </dl>
                 </section>
                 <section class="kitman-record-section" aria-labelledby="agent-loops">

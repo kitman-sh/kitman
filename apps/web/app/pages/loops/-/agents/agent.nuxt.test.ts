@@ -181,6 +181,56 @@ describe('an Agent page', () => {
     expect(facts).toContain('rule-rev@r2')
   })
 
+  test('shows network/sandbox/webSearch source badges and keeps Skills visible when a rule removes all skills', async () => {
+    serve(
+      [
+        {
+          ...reviewer,
+          skills: [],
+          network: 'open',
+          sandbox: 'docker',
+          webSearch: 'blocked',
+          sources: {
+            skills: { kind: 'agent_rule', ruleId: 'rule-strip', revision: 3, owner: { workspaceId: 'ws-1' } },
+            network: { kind: 'layer', layer: 'team' },
+            sandbox: { kind: 'layer', layer: 'workspace' },
+            webSearch: { kind: 'layer', layer: 'team' }
+          }
+        }
+      ],
+      { items: [] }
+    )
+
+    const wrapper = await mountAgent('reviewer')
+    const facts = wrapper.get('dl.kitman-loop-facts').text()
+
+    expect(facts).toContain('Skills')
+    expect(facts).toContain('None')
+    expect(facts).toContain('rule rule-strip@r3')
+    expect(facts).toContain('Network')
+    expect(facts).toContain('Open')
+    expect(facts).toContain('team')
+    expect(facts).toContain('Sandbox')
+    expect(facts).toContain('docker')
+    expect(facts).toContain('workspace')
+    expect(facts).toContain('Web search')
+    expect(facts).toContain('Blocked')
+    expect(
+      wrapper
+        .get('dl.kitman-loop-facts')
+        .findAll('dt')
+        .map(el => el.text())
+    ).toContain('Web search')
+
+    const webSearchDd = wrapper
+      .get('dl.kitman-loop-facts')
+      .findAll('dt')
+      .find(el => el.text() === 'Web search')?.element.nextElementSibling?.textContent
+
+    expect(webSearchDd).toContain('Blocked')
+    expect(webSearchDd).toContain('team')
+  })
+
   test('does not fetch the report while the period picker is empty, and rejects until < since', async () => {
     const requested: string[] = []
 

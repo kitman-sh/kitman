@@ -39,6 +39,10 @@ const emit = defineEmits<{
 
 const apiBaseUrl = useKitmanApiBaseUrl()
 
+const queryClient = useQueryClient()
+
+let activeSubmitId = 0
+
 const draft = reactive<AgentRuleDraft>(emptyAgentRuleDraft())
 
 const fieldErrors = ref<AgentRuleFieldErrors>({})
@@ -72,11 +76,19 @@ const resetFromProps = () => {
   draft.instructions = next.instructions
   fieldErrors.value = {}
   submitError.value = ''
+  saving.value = false
 }
 
-watch(open, isOpen => {
-  if (isOpen) resetFromProps()
-})
+watch(
+  () => [open.value, props.workspaceId, props.teamId, props.rule?.id] as const,
+  ([isOpen]) => {
+    activeSubmitId += 1
+    saving.value = false
+
+    if (isOpen) resetFromProps()
+  },
+  { immediate: true }
+)
 
 const profileOptionsFor = (currentName: string): readonly { readonly label: string; readonly value: string }[] => {
   const options = props.profileNames.map(name => ({ label: name, value: name }))
@@ -134,6 +146,8 @@ const removeInstructionPatch = (index: number) => {
 }
 
 const onSubmit = async () => {
+  if (saving.value) return
+
   fieldErrors.value = validateAgentRuleDraft(draft)
   submitError.value = ''
 
@@ -143,6 +157,15 @@ const onSubmit = async () => {
   const targetWorkspaceId = props.workspaceId
   const targetTeamId = props.teamId
   const existingRule = props.rule
+  const targetRuleId = existingRule?.id
+  const submitId = ++activeSubmitId
+
+  const isSameTarget = () =>
+    submitId === activeSubmitId &&
+    open.value &&
+    props.workspaceId === targetWorkspaceId &&
+    props.teamId === targetTeamId &&
+    props.rule?.id === targetRuleId
 
   try {
     const client = createKitmanClient(apiBaseUrl)
@@ -157,12 +180,22 @@ const onSubmit = async () => {
           client.createAgentRule(targetWorkspaceId, toAgentRuleCreatePayload(draft, targetTeamId || undefined))
         )
 
+    if (!isSameTarget()) {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'agent-rules', targetWorkspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'program-agents', targetWorkspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'agent-resolved', targetWorkspaceId] })
+      ])
+
+      return
+    }
+
     emit('saved', saved, existingRule ? 'edit' : 'create')
     open.value = false
   } catch (error) {
-    submitError.value = agentRuleErrorMessage(error, 'Could not save Agent Rule.')
+    if (isSameTarget()) submitError.value = agentRuleErrorMessage(error, 'Could not save Agent Rule.')
   } finally {
-    saving.value = false
+    if (isSameTarget()) saving.value = false
   }
 }
 </script>

@@ -221,6 +221,11 @@ export const validateAgentRuleDraft = (draft: AgentRuleDraft): AgentRuleFieldErr
       break
     }
 
+    if (section.length > 200) {
+      errors.instructions = 'Each instruction section must be 200 characters or fewer.'
+      break
+    }
+
     if (patch.text.length > 20_000) {
       errors.instructions = 'Each instruction patch must be 20,000 characters or fewer.'
       break

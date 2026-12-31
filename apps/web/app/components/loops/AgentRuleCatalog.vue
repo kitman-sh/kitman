@@ -105,14 +105,6 @@ const savingOrder = ref(false)
 
 const reorderError = ref('')
 
-watch(
-  serverRules,
-  rules => {
-    draftOrder.value = rules.map(rule => rule.id)
-  },
-  { immediate: true }
-)
-
 const displayedRules = computed(() => {
   const byId = new Map(serverRules.value.map(rule => [rule.id, rule]))
 
@@ -128,6 +120,25 @@ const displayedRules = computed(() => {
 })
 
 const orderDirty = computed(() => canEdit.value && ruleOrderChanged(draftOrder.value, serverRules.value))
+
+let lastOrderScopeKey = `${props.workspaceId}:${props.teamId}`
+
+watch(
+  [() => `${props.workspaceId}:${props.teamId}`, serverRules] as const,
+  ([scopeKey, rules]) => {
+    if (scopeKey !== lastOrderScopeKey) {
+      lastOrderScopeKey = scopeKey
+      draftOrder.value = rules.map(rule => rule.id)
+
+      return
+    }
+
+    if (orderDirty.value) return
+
+    draftOrder.value = rules.map(rule => rule.id)
+  },
+  { immediate: true }
+)
 
 const scopeDescription = computed(() =>
   props.teamId
@@ -221,7 +232,7 @@ const restoreHistoryFocus = () => {
 }
 
 const onDragStart = (index: number, event: DragEvent) => {
-  if (!canEdit.value || serverRules.value.length < 2) return
+  if (!canEdit.value || savingOrder.value || serverRules.value.length < 2) return
 
   draggedIndex.value = index
   dragOverIndex.value = index
@@ -233,7 +244,7 @@ const onDragStart = (index: number, event: DragEvent) => {
 }
 
 const onDragOver = (index: number) => {
-  if (draggedIndex.value === undefined) return
+  if (savingOrder.value || draggedIndex.value === undefined) return
 
   dragOverIndex.value = index
 }
@@ -244,7 +255,7 @@ const onDrop = (targetIndex: number) => {
   draggedIndex.value = undefined
   dragOverIndex.value = undefined
 
-  if (fromIndex === undefined || fromIndex === targetIndex) return
+  if (!canEdit.value || savingOrder.value || fromIndex === undefined || fromIndex === targetIndex) return
 
   draftOrder.value = moveRuleId(
     displayedRules.value.map(rule => rule.id),
@@ -259,7 +270,7 @@ const onDragEnd = () => {
 }
 
 const moveRule = (index: number, delta: -1 | 1) => {
-  if (!canEdit.value) return
+  if (!canEdit.value || savingOrder.value) return
 
   draftOrder.value = moveRuleId(
     displayedRules.value.map(rule => rule.id),
@@ -475,7 +486,8 @@ const openDeletedHistory = () => {
       <div>
         <UIcon name="i-lucide-list-filter" />
         <strong>No Agent Rules yet</strong>
-        <p>Create an unconditional rule to change candidates, effort, skills, or instructions for matching Agents.</p>
+        <p v-if="canEdit">Create an unconditional rule to change candidates, effort, skills, or instructions for matching Agents.</p>
+        <p v-else>No unconditional rules apply at this scope.</p>
       </div>
     </div>
 
@@ -490,7 +502,7 @@ const openDeletedHistory = () => {
         class="kitman-resource-row"
         :class="{ 'ring-2 ring-primary/40': dragOverIndex === index && draggedIndex !== undefined && draggedIndex !== index }"
         :data-rule-id="rule.id"
-        :draggable="canEdit && displayedRules.length > 1"
+        :draggable="canEdit && !savingOrder && displayedRules.length > 1"
         @dragstart="onDragStart(index, $event)"
         @dragover.prevent="onDragOver(index)"
         @drop.prevent="onDrop(index)"
@@ -500,9 +512,10 @@ const openDeletedHistory = () => {
           <div class="flex flex-wrap items-center gap-2">
             <span
               v-if="canEdit && displayedRules.length > 1"
-              class="inline-flex cursor-grab items-center text-muted"
+              class="inline-flex items-center text-muted"
+              :class="savingOrder ? 'cursor-not-allowed opacity-40' : 'cursor-grab'"
               data-drag-handle
-              title="Drag to reorder"
+              :title="savingOrder ? 'Wait until the order finishes saving' : 'Drag to reorder'"
               aria-hidden="true"
             >
               <UIcon name="i-lucide-grip-vertical" class="size-4" />
@@ -557,8 +570,8 @@ const openDeletedHistory = () => {
               color="neutral"
               variant="ghost"
               :aria-label="`Move rule ${rule.id} up`"
-              :disabled="index === 0"
-              :title="index === 0 ? 'Already first' : `Move rule ${rule.id} up`"
+              :disabled="savingOrder || index === 0"
+              :title="savingOrder ? 'Wait until the order finishes saving' : index === 0 ? 'Already first' : `Move rule ${rule.id} up`"
               @click="moveRule(index, -1)"
             />
             <UButton
@@ -567,8 +580,8 @@ const openDeletedHistory = () => {
               color="neutral"
               variant="ghost"
               :aria-label="`Move rule ${rule.id} down`"
-              :disabled="index === displayedRules.length - 1"
-              :title="index === displayedRules.length - 1 ? 'Already last' : `Move rule ${rule.id} down`"
+              :disabled="savingOrder || index === displayedRules.length - 1"
+              :title="savingOrder ? 'Wait until the order finishes saving' : index === displayedRules.length - 1 ? 'Already last' : `Move rule ${rule.id} down`"
               @click="moveRule(index, 1)"
             />
           </template>

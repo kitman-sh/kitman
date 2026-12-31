@@ -3,6 +3,7 @@ import {
   AgentRuleCreate,
   AgentRuleReorder,
   AgentRuleRestore,
+  AgentRuleUpdate,
   type AgentRule,
   type AgentRuleHistory,
   type AgentRuleRevision,
@@ -118,6 +119,8 @@ type RecordedRequest = {
 }
 
 const decodeCreate = Schema.decodeUnknownSync(AgentRuleCreate)
+
+const decodeUpdate = Schema.decodeUnknownSync(AgentRuleUpdate)
 
 const decodeReorder = Schema.decodeUnknownSync(AgentRuleReorder)
 
@@ -299,6 +302,53 @@ const buildBackend = (initialRules: AgentRule[], profiles: ModelProfile[] = [opu
       ])
 
       return Response.json(created)
+    }
+
+    const patchMatch = /^\/v1\/workspaces\/ws-1\/agent-rules\/([^/]+)$/.exec(url.pathname)
+
+    if (patchMatch && method === 'PATCH') {
+      const ruleId = decodeURIComponent(patchMatch[1] ?? '')
+      const payload = decodeUpdate(body)
+      const current = rules.find(rule => rule.id === ruleId)
+
+      if (!current) return Response.json({ error: { message: 'Rule missing' } }, { status: 404 })
+
+      const patchSet = payload.set
+
+      const nextSet: AgentRule['set'] =
+        patchSet === undefined
+          ? current.set
+          : {
+              ...(patchSet.candidates === null || patchSet.candidates === undefined
+                ? undefined
+                : {
+                    candidates: patchSet.candidates.map(candidate =>
+                      RuntimeType.isString(candidate)
+                        ? candidate
+                        : {
+                            harness: 'claude' as const,
+                            ...(candidate.model === undefined ? undefined : { model: candidate.model }),
+                            ...(candidate.effort === undefined ? undefined : { effort: candidate.effort })
+                          }
+                    )
+                  }),
+              ...(patchSet.effort === null || patchSet.effort === undefined ? undefined : { effort: patchSet.effort }),
+              ...(patchSet.skills === null || patchSet.skills === undefined ? undefined : { skills: patchSet.skills }),
+              ...(patchSet.instructions === null || patchSet.instructions === undefined
+                ? undefined
+                : { instructions: patchSet.instructions })
+            }
+
+      const updated: AgentRule = {
+        ...current,
+        match: payload.match ?? current.match,
+        set: nextSet,
+        revision: current.revision + 1
+      }
+
+      rules = rules.map(rule => (rule.id === ruleId ? updated : rule))
+
+      return Response.json(updated)
     }
 
     if (url.pathname === '/v1/workspaces/ws-1/agent-rules/reorder' && method === 'POST') {
@@ -551,13 +601,50 @@ describe('Agent Rules tab on the Agents pages', () => {
       id: 'rule-flagged',
       match: { agent: 'retired-agent' },
       set: { skills: { add: ['removed-skill'] } },
+      position: 0,
       flags: [
         { kind: 'agent_missing', name: 'retired-agent', since: '2026-12-31T08:00:00.000Z' },
         { kind: 'skill_missing', name: 'removed-skill', since: '2026-12-31T08:00:00.000Z' }
       ]
     })
 
-    buildBackend([flagged])
+    const second = makeRule({
+      id: 'rule-second',
+      match: { agent: 'coder' },
+      set: { effort: 'high' },
+      position: 1,
+      revision: 2
+    })
+
+    const { histories } = buildBackend([flagged, second])
+
+    histories.set('rule-second', [
+      {
+        id: 'rev-second-1',
+        ruleId: 'rule-second',
+        owner: { workspaceId: 'ws-1' },
+        revision: 1,
+        action: 'created',
+        match: { agent: 'coder' },
+        set: { effort: 'low' },
+        position: 1,
+        createdBy: 'ada',
+        createdAt: '2026-12-30T10:00:00.000Z'
+      },
+      {
+        id: 'rev-second-2',
+        ruleId: 'rule-second',
+        owner: { workspaceId: 'ws-1' },
+        revision: 2,
+        action: 'updated',
+        match: { agent: 'coder' },
+        set: { effort: 'high' },
+        position: 1,
+        createdBy: 'grace',
+        createdAt: '2026-12-31T10:00:00.000Z'
+      }
+    ])
+
     const registry = makeRegistry()
 
     const wrapper = await mountSuspended(AgentsPage, {
@@ -574,14 +661,247 @@ describe('Agent Rules tab on the Agents pages', () => {
     expect(text).toContain('skill_missing: removed-skill')
     expect(text).toContain('Skill "removed-skill" is not provided by any Kit in this scope.')
 
-    // Reader without permission sees no edit controls anywhere on the page.
+    // Reader without permission sees no edit or reorder controls anywhere on the page.
     const buttonLabels = wrapper.findAll('button').map(button => button.text().trim())
     expect(buttonLabels).not.toContain('New rule')
     expect(buttonLabels).not.toContain('Edit')
     expect(buttonLabels).not.toContain('Delete')
     expect(buttonLabels).not.toContain('Save order')
+    expect(wrapper.find('button[aria-label="Move rule rule-flagged down"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="Move rule rule-second up"]').exists()).toBe(false)
     expect(wrapper.find('[data-drag-handle]').exists()).toBe(false)
     expect(wrapper.get('article[data-rule-id="rule-flagged"]').attributes('draggable')).toBe('false')
+    expect(wrapper.get('article[data-rule-id="rule-second"]').attributes('draggable')).toBe('false')
+
+    // History modal hides Restore for read-only users even when older revisions exist.
+    const secondRow = wrapper.get('article[data-rule-id="rule-second"]')
+    const historyBtn = secondRow.findAll('button').find(button => button.text().includes('History'))
+    expect(historyBtn).toBeDefined()
+    await historyBtn?.trigger('click')
+    await settle()
+
+    expect(document.body.textContent ?? '').toContain('by ada')
+    expect(findBodyButton('Restore r1')).toBeUndefined()
+  })
+
+  test('read-only empty state does not instruct creating a rule', async () => {
+    authRole.value = 'member'
+    buildBackend([])
+    const registry = makeRegistry()
+
+    const wrapper = await mountSuspended(AgentsPage, {
+      route: '/loops/-/agents?tab=rules',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: registry } }
+    })
+
+    await settle()
+
+    expect(wrapper.text()).toContain('No Agent Rules yet')
+    expect(wrapper.text()).not.toContain('Create an unconditional rule')
+    expect(wrapper.text()).toContain('No unconditional rules apply at this scope.')
+  })
+
+  test('edits and updates an existing rule via PATCH', async () => {
+    const existing = makeRule({ id: 'rule-edit', match: { agent: 'reviewer' }, set: { candidates: ['opus'] } })
+    const { requests } = buildBackend([existing])
+    const registry = makeRegistry()
+
+    const wrapper = await mountSuspended(AgentsPage, {
+      route: '/loops/-/agents?tab=rules',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: registry } }
+    })
+
+    await settle()
+
+    const row = wrapper.get('article[data-rule-id="rule-edit"]')
+    const editBtn = row.findAll('button').find(button => button.text().trim() === 'Edit')
+    expect(editBtn).toBeDefined()
+    await editBtn?.trigger('click')
+    await settle()
+
+    const body = new DOMWrapper(document.body)
+    await body.get('select[aria-label="Effort"]').setValue('low')
+
+    const saveBtn = findBodyButton('Save rule')
+    expect(saveBtn).toBeDefined()
+    saveBtn?.click()
+    await settle()
+
+    const patchReq = requests.find(
+      req => req.method === 'PATCH' && req.url.pathname === '/v1/workspaces/ws-1/agent-rules/rule-edit'
+    )
+
+    expect(patchReq?.body).toEqual({
+      match: { agent: 'reviewer' },
+      set: {
+        candidates: ['opus'],
+        effort: 'low',
+        skills: null,
+        instructions: null
+      }
+    })
+    expect(wrapper.text()).toContain('Updated rule rule-edit (r2).')
+  })
+
+  test('preserves unsaved rule order across background refetches and disables move controls while saving order', async () => {
+    const r1 = makeRule({ id: 'rule-a', match: { agent: 'reviewer' }, position: 0, revision: 1 })
+    const r2 = makeRule({ id: 'rule-b', match: { agent: 'coder' }, position: 1, revision: 1 })
+    let rules = [r1, r2]
+    let resolveReorder: ((response: Response) => void) | undefined
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl = input instanceof Request ? input.url : String(input)
+      const url = new URL(rawUrl, 'http://api.test')
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+
+      if (url.pathname === '/v1/workspaces/ws-1/agent-rules' && method === 'GET')
+        return Response.json({ workspaceId: 'ws-1', items: rules })
+
+      if (url.pathname === '/v1/workspaces/ws-1/agent-rules/reorder' && method === 'POST') {
+        return new Promise<Response>(resolve => {
+          resolveReorder = resolve
+        })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/model-profiles')
+        return Response.json({ workspaceId: 'ws-1', items: [opusProfile] })
+
+      if (url.pathname === '/v1/workspaces/ws-1/program-agents') return Response.json(programAgents)
+
+      if (url.pathname === '/v1/workspaces/ws-1/program-loops') return Response.json(programLoops)
+
+      return Response.json({ error: { message: `Unhandled ${method} ${url.pathname}` } }, { status: 404 })
+    })
+
+    const registry = makeRegistry()
+
+    const wrapper = await mountSuspended(AgentsPage, {
+      route: '/loops/-/agents?tab=rules',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: registry } }
+    })
+
+    await settle()
+
+    // Reorder locally so rule-b is first.
+    await wrapper.get('button[aria-label="Move rule rule-a down"]').trigger('click')
+    await settle()
+
+    expect(wrapper.findAll('article[data-rule-id]').map(row => row.attributes('data-rule-id'))).toEqual([
+      'rule-b',
+      'rule-a'
+    ])
+
+    // Background refetch returns a fresh array still in server order ([rule-a, rule-b]).
+    rules = [{ ...r1, revision: 2 }, { ...r2 }]
+    await useNuxtApp().vueApp.runWithContext(() =>
+      useQueryClient().invalidateQueries({ queryKey: ['kitman', 'agent-rules', 'ws-1'] })
+    )
+    await settle()
+
+    // Unsaved draft order must be preserved.
+    expect(wrapper.findAll('article[data-rule-id]').map(row => row.attributes('data-rule-id'))).toEqual([
+      'rule-b',
+      'rule-a'
+    ])
+
+    // Start saving order: move buttons and drag must be disabled while in flight.
+    const saveOrderBtn = wrapper.findAll('button').find(button => button.text().includes('Save order'))
+    await saveOrderBtn?.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('button[aria-label="Move rule rule-b down"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[aria-label="Move rule rule-a up"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('article[data-rule-id="rule-b"]').attributes('draggable')).toBe('false')
+
+    rules = [
+      { ...r2, position: 0, revision: 2 },
+      { ...r1, position: 1, revision: 3 }
+    ]
+    resolveReorder?.(Response.json({ workspaceId: 'ws-1', items: rules }))
+    await settle()
+
+    expect(wrapper.text()).toContain('Saved rule order.')
+  })
+
+  test('ignores stale editor save when modal is closed and reopened for another rule', async () => {
+    const r1 = makeRule({ id: 'rule-a', match: { agent: 'reviewer' }, set: { candidates: ['opus'] }, position: 0 })
+    const r2 = makeRule({ id: 'rule-b', match: { agent: 'coder' }, set: { effort: 'high' }, position: 1 })
+    let resolvePatchA: ((response: Response) => void) | undefined
+    let listFetches = 0
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl = input instanceof Request ? input.url : String(input)
+      const url = new URL(rawUrl, 'http://api.test')
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+
+      if (url.pathname === '/v1/workspaces/ws-1/agent-rules' && method === 'GET') {
+        listFetches += 1
+
+        return Response.json({ workspaceId: 'ws-1', items: [r1, r2] })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/agent-rules/rule-a' && method === 'PATCH') {
+        return new Promise<Response>(resolve => {
+          resolvePatchA = resolve
+        })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/model-profiles')
+        return Response.json({ workspaceId: 'ws-1', items: [opusProfile] })
+
+      if (url.pathname === '/v1/workspaces/ws-1/program-agents') return Response.json(programAgents)
+
+      if (url.pathname === '/v1/workspaces/ws-1/program-loops') return Response.json(programLoops)
+
+      return Response.json({ error: { message: `Unhandled ${method} ${url.pathname}` } }, { status: 404 })
+    })
+
+    const registry = makeRegistry()
+
+    const wrapper = await mountSuspended(AgentsPage, {
+      route: '/loops/-/agents?tab=rules',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: registry } }
+    })
+
+    await settle()
+
+    // Open rule-a and start saving.
+    const rowA = wrapper.get('article[data-rule-id="rule-a"]')
+    await rowA
+      .findAll('button')
+      .find(button => button.text().trim() === 'Edit')
+      ?.trigger('click')
+    await settle()
+
+    findBodyButton('Save rule')?.click()
+    await flushPromises()
+
+    // Switch to closing modal and reopening rule-b while rule-a's PATCH is still pending.
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await settle()
+
+    const rowB = wrapper.get('article[data-rule-id="rule-b"]')
+    await rowB
+      .findAll('button')
+      .find(button => button.text().trim() === 'Edit')
+      ?.trigger('click')
+    await settle()
+
+    const fetchesBeforeResolve = listFetches
+    resolvePatchA?.(Response.json({ ...r1, revision: 2 }))
+    await settle()
+
+    // Modal for rule-b stays open and Save rule is NOT in saving/disabled state,
+    // while the submitted target's cache was invalidated in the background.
+    expect(document.body.textContent ?? '').toContain('Edit Agent Rule')
+    const body = new DOMWrapper(document.body)
+    expect(body.get<HTMLInputElement>('input[aria-label="Agents"]').element.value).toBe('coder')
+    expect(findBodyButton('Save rule')?.disabled).toBe(false)
+    expect(listFetches).toBeGreaterThan(fetchesBeforeResolve)
   })
 
   test('confirms before deleting a rule via CommonConfirmAction', async () => {
