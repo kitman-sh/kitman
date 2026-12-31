@@ -345,7 +345,12 @@ const auditWriteBack = (
     createdAt: input.now
   })
 
-const appendWriteBacksIn = (tx: Transaction, decisionId: string, entries: readonly RecordedWriteBack[], now: Date) =>
+export const appendWriteBacksIn = (
+  tx: Transaction,
+  decisionId: string,
+  entries: readonly RecordedWriteBack[],
+  now: Date
+) =>
   entries.length === 0
     ? Effect.void
     : Effect.gen(function* () {

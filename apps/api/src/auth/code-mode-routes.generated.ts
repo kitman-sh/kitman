@@ -241,6 +241,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/change-requests/{}/reviews": {"operation":"changeRequests.recordReview","readOnly":false},
   "POST /v1/change-requests/{}/reviews/{}/deliveries": {"operation":"changeRequests.redeliverReview","readOnly":false},
   "POST /v1/context-packs/{}/retrieval-refs/resolve": {"operation":"contextPacks.getRetrievalRef","readOnly":true},
+  "POST /v1/decisions/{}/overturn": {"operation":"decisions.overturn","readOnly":false},
   "POST /v1/forge-connections/github": {"operation":"forgeConnections.completeGithub","readOnly":false},
   "POST /v1/forge-connections/gitlab": {"operation":"forgeConnections.completeGitlab","readOnly":false},
   "POST /v1/memories/{}/approve": {"operation":"memories.approve","readOnly":false},

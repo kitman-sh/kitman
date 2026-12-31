@@ -35,6 +35,7 @@ export const closeQuestionsIn = (
     readonly heldVerificationId: string | null
     readonly networkHost: string | null
     readonly pmMissionId: string | null
+    readonly overturnsJson: (typeof questions.$inferSelect)['overturnsJson']
   }[],
   Error,
   Notifications
@@ -87,7 +88,8 @@ export const closeQuestionsIn = (
         approvesDeployId: questions.approvesDeployId,
         heldVerificationId: questions.heldVerificationId,
         networkHost: questions.networkHost,
-        pmMissionId: questions.pmMissionId
+        pmMissionId: questions.pmMissionId,
+        overturnsJson: questions.overturnsJson
       })
 
     if (closed.length > 0) yield* recordRunDisplays(tx, [run.id], now)
@@ -109,7 +111,8 @@ export const closeQuestionsIn = (
         question.approvesChangeRequestId === null &&
         question.approvesDeployId === null &&
         question.heldVerificationId === null &&
-        question.networkHost === null
+        question.networkHost === null &&
+        question.overturnsJson === null
       ) {
         yield* settleDeferred(
           tx,

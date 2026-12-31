@@ -79,6 +79,7 @@ import type { Transaction } from '../program-journal'
 import { ObjectStorage } from '../object-storage'
 import { SecretStore } from '../secret.store'
 import { ConfirmedFeedbackFiler } from '../confirmed-feedback-filer'
+import { TasteMemoryProposer } from '../taste-memory-proposer'
 import { DeployFileReader } from '../deploy-file-reader'
 import { MissionGate, Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 
@@ -98,6 +99,7 @@ export const storeContext = Effect.gen(function* () {
   const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
   const objects = Option.getOrUndefined(yield* Effect.serviceOption(ObjectStorage))
   const feedbackFiler = Option.getOrUndefined(yield* Effect.serviceOption(ConfirmedFeedbackFiler))
+  const tasteMemoryProposer = Option.getOrUndefined(yield* Effect.serviceOption(TasteMemoryProposer))
   const deployFiles = Option.getOrUndefined(yield* Effect.serviceOption(DeployFileReader))
 
   /** Strips the Run's Secret values from what is about to be stored. */
@@ -127,6 +129,7 @@ export const storeContext = Effect.gen(function* () {
     storedFailureSummary,
     objects,
     feedbackFiler,
+    tasteMemoryProposer,
     deployFiles
   }
 })

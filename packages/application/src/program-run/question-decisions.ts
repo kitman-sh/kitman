@@ -22,7 +22,7 @@ type QuestionRow = typeof questions.$inferSelect
 
 const clip = (text: string, max: number) => (text.length <= max ? text : text.slice(0, max))
 
-const choiceOf = (
+export const choiceOf = (
   question: QuestionRow,
   value: string,
   drafted: { readonly label: string } | undefined
@@ -110,7 +110,7 @@ const chooserOf = (input: SettleDecisionInput): Chooser | undefined => {
 const kindOf = (question: QuestionRow, answered: QuestionRow): DecisionKind | undefined =>
   answered.pmAnswerJson?.kind ?? question.decisionKind ?? question.pmKind ?? undefined
 
-const hasOwningPmIn = (tx: Transaction, scopeType: 'mission' | 'vision', scopeId: string) =>
+export const hasOwningPmIn = (tx: Transaction, scopeType: 'mission' | 'vision', scopeId: string) =>
   Effect.gen(function* () {
     if (scopeType === 'mission') {
       const driving = yield* drivingPmIn(tx, scopeId, { lock: false })
@@ -143,7 +143,7 @@ const hasOwningPmIn = (tx: Transaction, scopeType: 'mission' | 'vision', scopeId
  */
 export const recordDecisionForQuestionIn = (tx: Transaction, input: SettleDecisionInput) =>
   Effect.gen(function* () {
-    if (!recordsDecision(input.question)) return
+    if (!recordsDecision({ id: input.question.id, overturns: input.question.overturnsJson })) return
 
     const [asker] = yield* tx.select().from(runs).where(eq(runs.id, input.question.runId)).limit(1)
 

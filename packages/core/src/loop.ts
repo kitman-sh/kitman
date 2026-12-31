@@ -30,7 +30,7 @@ import { EnvironmentFailure, SkippedRerun } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
 import { DecisionBody, DraftedAnswer, DraftedOption, PmQuestionKinds } from './decision-question'
-import { PmAnswerKind, PmLevel, Precedent } from './decision'
+import { PmAnswerKind, PmLevel, Precedent, QuestionOverturns } from './decision'
 import { RunProjectedStatus, RunsAhead, UnseenWork } from './projected-status'
 import { RunDisplayStates, type RunDisplayState } from './run-display-state'
 import { DeployFilesQuestion } from './deploy-review'
@@ -1513,6 +1513,8 @@ export const Question = Schema.Struct({
   pmPassed: Schema.optionalKey(PmTurnPassed),
   /** The ChangeRequest answering `Approve` approves, or `Request changes` requests changes on, as the person who answers. */
   changeRequestId: Schema.optionalKey(Id),
+  /** Set on an overturn Question: the PM Decision it reopens, and the PM's chosen option id (when offered). */
+  overturns: Schema.optionalKey(QuestionOverturns),
   /**
    * Set for a Question asked in the decision schema, which then has none of `options`, `optionDescriptions`,
    * `freeText`, `recommended`, `default` and `defaultAt`; it is answered with an option id or an `answerSchema` answer.

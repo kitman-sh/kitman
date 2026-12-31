@@ -139,6 +139,12 @@ export const RecordedWriteBack = Schema.Struct({
 
 export const WriteBack = RecordedWriteBack
 
+/** Marks an overturn Question: the PM Decision it reopens, and the PM's chosen option id (when offered). */
+export const QuestionOverturns = Schema.Struct({
+  decisionId: Id,
+  optionId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)))
+})
+
 /** Whether settling this Question records a Decision automatically; `overturn` extends this to skip overturning Questions. */
 export const recordsDecision = (question: { readonly id?: string; readonly overturns?: unknown }): boolean =>
   question.overturns == null
@@ -222,6 +228,8 @@ export type WriteBackItem = (typeof WriteBackItem)['Type']
 export type RecordedWriteBack = (typeof RecordedWriteBack)['Type']
 
 export type WriteBack = (typeof WriteBack)['Type']
+
+export type QuestionOverturns = (typeof QuestionOverturns)['Type']
 
 export type DecisionContent = (typeof DecisionContent)['Type']
 

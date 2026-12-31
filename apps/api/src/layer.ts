@@ -19,6 +19,7 @@ import {
   RunStoreLive,
   ProgramRunStoreLive,
   ConfirmedFeedbackFiler,
+  TasteMemoryProposer,
   RunLauncherLive,
   RunOperationsLive,
   SecretKeyringLive,
@@ -88,7 +89,7 @@ import { RunChangeSignalLive } from './services/run-change-signal'
 import { HostedMcpApprovalServiceLive } from './services/hosted-mcp-approval.service'
 import { GlobalSearchServiceLive } from './services/global-search.service'
 import { LiveEventServiceLive } from './services/live-event.service'
-import { MemoryServiceLive } from './services/memory.service'
+import { MemoryService, MemoryServiceLive } from './services/memory.service'
 import { NeverBlockedHostsLive } from './services/never-blocked-hosts'
 import { SessionServiceLive } from './services/session.service'
 import { TaskServiceLive } from './services/task.service'
@@ -394,6 +395,35 @@ const ConfirmedFeedbackFilerAppLive = Layer.effect(
   })
 ).pipe(Layer.provide(KitmanFeedbackServiceAppLive))
 
+const TasteMemoryProposerAppLive = Layer.effect(
+  TasteMemoryProposer,
+  Effect.gen(function* () {
+    const memories = yield* MemoryService
+
+    return TasteMemoryProposer.of({
+      propose: ({ runId, workspaceId, actsFor, subject, decisionId, content }) =>
+        memories
+          .propose(
+            {
+              actorType: 'delegated_agent',
+              actorId: `run:${runId}`,
+              delegatedByUserId: actsFor,
+              toolName: 'loop'
+            },
+            workspaceId,
+            { ...subject, kind: 'taste', content, sourceType: 'decision', sourceId: decisionId }
+          )
+          .pipe(
+            Effect.map(memory =>
+              memory.status === 'already_proposed'
+                ? { status: memory.status }
+                : { status: 'proposed' as const, memoryId: memory.id }
+            )
+          )
+    })
+  })
+).pipe(Layer.provide(MemoryServiceAppLive))
+
 const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -402,6 +432,7 @@ const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
       TasksAppLive,
       ObjectStorageAppLive,
       ConfirmedFeedbackFilerAppLive,
+      TasteMemoryProposerAppLive,
       DeployFileReaderLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
     )
   )

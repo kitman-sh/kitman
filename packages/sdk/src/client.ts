@@ -1805,6 +1805,10 @@ export class KitmanClient {
     return this.run(this.effectClient.getDecision(decisionId))
   }
 
+  overturnDecision(decisionId: string): Promise<Question> {
+    return this.run(this.effectClient.overturnDecision(decisionId))
+  }
+
   getRun(runId: string): Promise<ProjectedRun> {
     return this.run(this.effectClient.getRun(runId))
   }

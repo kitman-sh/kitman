@@ -3604,6 +3604,14 @@ export class KitmanEffectClient {
     return this.request('getDecision', `/decisions/${segment(decisionId)}`, { headers: this.headers() })
   }
 
+  /** Reopens an active PM-chosen Decision as a human-only overturn Question in the owning PM Run. */
+  overturnDecision(decisionId: string): Effect.Effect<Question, KitmanClientError> {
+    return this.request('overturnDecision', `/decisions/${segment(decisionId)}/overturn`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
   getRun(runId: string): Effect.Effect<ProjectedRun, KitmanClientError> {
     return this.request('getRun', `/runs/${segment(runId)}`, { headers: this.headers() })
   }
