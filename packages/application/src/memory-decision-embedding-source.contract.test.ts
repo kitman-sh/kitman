@@ -1083,7 +1083,7 @@ contract('Memory and Decision embedding sources, privacy, parent transfers, and 
           ])
 
           // Also confirm runEmbedderLifecyclePass marks both kinds completed on the active embedder.
-          yield* runEmbedderLifecyclePass({ now: fx.now })
+          yield* runEmbedderLifecyclePass({ workspaceId: fx.workspaceId, now: fx.now })
 
           const completed = yield* db
             .select({ kind: embedderKindEnumerations.kind })
