@@ -396,6 +396,7 @@ const examples: readonly string[] = [
   `kitman run wait ${run} --until finished`,
   `kitman run answer ${run} "Yes, ship it" --question approve`,
   `kitman run steer ${run} "Use the existing retry helper"`,
+  `kitman run terminal ${run}`,
   `kitman run attach ${run} --take-over`,
   `kitman run follow ${run}`,
   `kitman transcript ${run} --step implement --attempt 2`,
