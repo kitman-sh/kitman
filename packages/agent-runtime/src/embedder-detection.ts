@@ -42,10 +42,19 @@ export type EmbedderConfigParseResult = {
   readonly errors: readonly string[]
 }
 
+export type EmbedderDetectionEntry = {
+  readonly entry: EmbedderConfigEntry
+  readonly report: RunnerEmbedderReport
+}
+
 export type EmbedderDetectionResult = {
   readonly configured: boolean
   readonly reports: readonly RunnerEmbedderReport[]
   readonly errors: readonly string[]
+}
+
+export type EmbedderDetectionWithEntriesResult = EmbedderDetectionResult & {
+  readonly entries: readonly EmbedderDetectionEntry[]
 }
 
 type ProbeEmbedderOptions = {
@@ -324,16 +333,16 @@ export const probeEmbedder = (
     } satisfies RunnerEmbedderReport
   })
 
-/** Loads `KITMAN_RUNNER_EMBEDDERS_FILE` (or `options.file`), validates entries individually, and probes each valid entry. */
-export const detectEmbedders = (
+/** Loads `KITMAN_RUNNER_EMBEDDERS_FILE` (or `options.file`), validates entries individually, and probes each valid entry, returning both entries and reports. */
+export const detectEmbeddersWithEntries = (
   options: ProbeEmbedderOptions & { readonly file?: string } = {}
-): Effect.Effect<EmbedderDetectionResult, never, FileSystem.FileSystem> =>
+): Effect.Effect<EmbedderDetectionWithEntriesResult, never, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const readEnv = options.readEnv ?? optionalEnv
     const file = options.file ?? (yield* readEnv(RunnerEmbeddersFileEnv))
 
     if (file === undefined || file.trim().length === 0)
-      return { configured: false, reports: [], errors: [] } satisfies EmbedderDetectionResult
+      return { configured: false, entries: [], reports: [], errors: [] } satisfies EmbedderDetectionWithEntriesResult
 
     const fs = yield* FileSystem.FileSystem
 
@@ -342,21 +351,41 @@ export const detectEmbedders = (
       Effect.orElseSucceed(() => ({ ok: false as const, error: 'Could not read embedders file' }))
     )
 
-    if (!text.ok) return { configured: true, reports: [], errors: [text.error] } satisfies EmbedderDetectionResult
+    if (!text.ok)
+      return {
+        configured: true,
+        entries: [],
+        reports: [],
+        errors: [text.error]
+      } satisfies EmbedderDetectionWithEntriesResult
 
     const parsed = Option.getOrUndefined(decodeJsonStringOption(text.value))
 
     if (parsed === undefined)
       return {
         configured: true,
+        entries: [],
         reports: [],
         errors: ['Embedders file does not contain valid JSON']
-      } satisfies EmbedderDetectionResult
+      } satisfies EmbedderDetectionWithEntriesResult
 
     const { entries, errors } = parseEmbeddersConfig(parsed)
-    const reports: RunnerEmbedderReport[] = []
+    const detected: EmbedderDetectionEntry[] = []
 
-    for (const entry of entries) reports.push(yield* probeEmbedder(entry, options))
+    for (const entry of entries) detected.push({ entry, report: yield* probeEmbedder(entry, options) })
 
-    return { configured: true, reports, errors } satisfies EmbedderDetectionResult
+    return {
+      configured: true,
+      entries: detected,
+      reports: detected.map(item => item.report),
+      errors
+    } satisfies EmbedderDetectionWithEntriesResult
   })
+
+/** Loads `KITMAN_RUNNER_EMBEDDERS_FILE` (or `options.file`), validates entries individually, and probes each valid entry. */
+export const detectEmbedders = (
+  options: ProbeEmbedderOptions & { readonly file?: string } = {}
+): Effect.Effect<EmbedderDetectionResult, never, FileSystem.FileSystem> =>
+  detectEmbeddersWithEntries(options).pipe(
+    Effect.map(({ configured, reports, errors }) => ({ configured, reports, errors }))
+  )

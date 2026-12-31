@@ -88,6 +88,7 @@ export const kitmanErrorClasses = [
   'EgressPolicyRefused',
   'EgressUnavailable',
   'EgressUpstreamUnreachable',
+  'EmbeddingRequestTimeout',
   'EngineConnectionFailed',
   'EngineInstallError',
   'EngineRefused',
