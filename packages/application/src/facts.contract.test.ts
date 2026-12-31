@@ -335,4 +335,98 @@ contract('stepFacts against Postgres (KIT-816 AC3)', () => {
       expect(evaluate(predicate, facts)).toEqual({ result: true, facts: ['work.branch'] })
     })
   )
+
+  it.live('refreshes step.* fields on existingFacts reuse while skipping registry providers', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      let providerCalls = 0
+      const registry = createFactRegistry([
+        {
+          namespace: 'work',
+          definitions: { 'work.branch': { type: 'string' } },
+          compute: () => {
+            providerCalls += 1
+            return Effect.succeed({ 'work.branch': knownStringFact('should-not-run') })
+          }
+        }
+      ])
+
+      const frozen = yield* run(
+        withDb(db =>
+          stepFacts(db, {
+            runId: admitted.id,
+            attempt: 1,
+            agentId: 'agent-old',
+            role: 'implementer'
+          })
+        )
+      )
+
+      const refreshed = yield* run(
+        withDb(db =>
+          stepFacts(
+            db,
+            {
+              runId: admitted.id,
+              attempt: 2,
+              agentId: 'agent-new',
+              role: 'reviewer',
+              loopRound: 3,
+              existingFacts: { ...frozen, 'task.priority': knownStringFact('urgent') }
+            },
+            { registry }
+          )
+        )
+      )
+
+      expect(providerCalls).toBe(0)
+      expect(refreshed['task.priority']).toEqual({ status: 'known', value: 'urgent' })
+      expect(refreshed['step.attempt']).toEqual({ status: 'known', value: 2 })
+      expect(refreshed['step.agent']).toEqual({ status: 'known', value: 'agent-new' })
+      expect(refreshed['step.role']).toEqual({ status: 'known', value: 'reviewer' })
+      expect(refreshed['step.round']).toEqual({ status: 'known', value: 3 })
+    })
+  )
+
+  it.live('returns run.depth as unknown when parent_run_id forms a cycle', () =>
+    Effect.gen(function* () {
+      const selfRun = yield* run(admit())
+      yield* run(withDb(db => db.update(runs).set({ parentRunId: selfRun.id }).where(eq(runs.id, selfRun.id))))
+
+      const selfFacts = yield* run(
+        withDb(db =>
+          stepFacts(db, {
+            runId: selfRun.id,
+            attempt: 1,
+            agentId: 'agent-implementer',
+            role: 'implementer'
+          })
+        )
+      )
+      expect(selfFacts['run.depth']).toEqual({ status: 'unknown' })
+
+      const runA = yield* run(admit())
+      const runB = yield* run(admit())
+      yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            yield* db.update(runs).set({ parentRunId: runB.id }).where(eq(runs.id, runA.id))
+            yield* db.update(runs).set({ parentRunId: runA.id }).where(eq(runs.id, runB.id))
+          })
+        )
+      )
+
+      const cycleFacts = yield* run(
+        withDb(db =>
+          stepFacts(db, {
+            runId: runA.id,
+            attempt: 1,
+            agentId: 'agent-implementer',
+            role: 'implementer'
+          })
+        )
+      )
+      expect(cycleFacts['run.depth']).toEqual({ status: 'unknown' })
+    })
+  )
 })

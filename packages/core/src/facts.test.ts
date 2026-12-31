@@ -5,6 +5,7 @@ import {
   evaluate,
   FactPredicate,
   knownIntFact,
+  knownNumberFact,
   knownSetFact,
   knownStringFact,
   makeFactPredicateSchema,
@@ -172,6 +173,73 @@ describe('FactPredicate evaluation (AC1)', () => {
     expect(evaluate({ fact: 'run.depth', gte: 2 }, snapshot)).toEqual({ result: false, facts: ['run.depth'] })
     expect(evaluate({ fact: 'step.round', unknown: true }, snapshot)).toEqual({ result: false, facts: ['step.round'] })
 
+    // number (fractional values, e.g. extension budget.remaining)
+    const numberSnapshot: FactSnapshot = { 'budget.remaining': knownNumberFact(12.5) }
+    expect(evaluate({ fact: 'budget.remaining', is: 12.5 }, numberSnapshot)).toEqual({
+      result: true,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', is: 12 }, numberSnapshot)).toEqual({
+      result: false,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', in: [10.25, 12.5] }, numberSnapshot)).toEqual({
+      result: true,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', in: [10.25, 15.75] }, numberSnapshot)).toEqual({
+      result: false,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', lt: 12.6 }, numberSnapshot)).toEqual({
+      result: true,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', lt: 12.5 }, numberSnapshot)).toEqual({
+      result: false,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', lte: 12.5 }, numberSnapshot)).toEqual({
+      result: true,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', lte: 12.4 }, numberSnapshot)).toEqual({
+      result: false,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', gt: 12.4 }, numberSnapshot)).toEqual({
+      result: true,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', gt: 12.5 }, numberSnapshot)).toEqual({
+      result: false,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', gte: 12.5 }, numberSnapshot)).toEqual({
+      result: true,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', gte: 12.6 }, numberSnapshot)).toEqual({
+      result: false,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', unknown: true }, numberSnapshot)).toEqual({
+      result: false,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', unknown: true }, { 'budget.remaining': unknownFact })).toEqual({
+      result: true,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', gte: 0 }, { 'budget.remaining': unknownFact })).toEqual({
+      result: false,
+      facts: ['budget.remaining']
+    })
+    expect(evaluate({ fact: 'budget.remaining', gte: 0 }, {})).toEqual({
+      result: false,
+      facts: ['budget.remaining']
+    })
+
     // string_set
     expect(evaluate({ fact: 'task.labels', has: 'backend' }, snapshot)).toEqual({
       result: true,
@@ -214,13 +282,51 @@ describe('FactPredicate evaluation (AC1)', () => {
     expect(evaluate({ fact: 'repo.path', unknown: true }, snapshot)).toEqual({ result: false, facts: ['repo.path'] })
   })
 
-  it('matches globs without regex semantics', () => {
+  it('matches globs without regex semantics and respects **/ segment boundaries', () => {
     expect(matchesGlob('kitman-sh/kitman', 'kitman-sh/*')).toBe(true)
     expect(matchesGlob('kitman-sh/a/b', 'kitman-sh/*')).toBe(false)
+
+    // Trailing `/**`
     expect(matchesGlob('kitman-sh/a/b', 'kitman-sh/**')).toBe(true)
-    expect(matchesGlob('packages/core/src/facts.ts', 'packages/**/src/*.ts')).toBe(true)
+    expect(matchesGlob('a/b', 'a/**')).toBe(true)
+    expect(matchesGlob('a/b/c', 'a/**')).toBe(true)
+    expect(matchesGlob('a/', 'a/**')).toBe(true)
+    expect(matchesGlob('a', 'a/**')).toBe(false)
+    expect(matchesGlob('ab', 'a/**')).toBe(false)
+
+    // Leading and middle `**/` positive cases
     expect(matchesGlob('facts.ts', '**/*.ts')).toBe(true)
     expect(matchesGlob('a/b/facts.ts', '**/*.ts')).toBe(true)
+    expect(matchesGlob('bar.ts', '**/bar.ts')).toBe(true)
+    expect(matchesGlob('x/bar.ts', '**/bar.ts')).toBe(true)
+    expect(matchesGlob('x/y/bar.ts', '**/bar.ts')).toBe(true)
+    expect(matchesGlob('/bar.ts', '**/bar.ts')).toBe(true)
+    expect(matchesGlob('packages/core/src/facts.ts', 'packages/**/src/*.ts')).toBe(true)
+    expect(matchesGlob('packages/src/facts.ts', 'packages/**/src/*.ts')).toBe(true)
+    expect(matchesGlob('packages/a/b/src/facts.ts', 'packages/**/src/*.ts')).toBe(true)
+    expect(matchesGlob('a/b', 'a/**/b')).toBe(true)
+    expect(matchesGlob('a/x/b', 'a/**/b')).toBe(true)
+    expect(matchesGlob('a/x/y/b', 'a/**/b')).toBe(true)
+    expect(matchesGlob('a/', 'a/**/')).toBe(true)
+    expect(matchesGlob('a/x/', 'a/**/')).toBe(true)
+    expect(matchesGlob('a/x/y/', 'a/**/')).toBe(true)
+
+    // `**/` must not match partial segment suffixes
+    expect(matchesGlob('xbar.ts', '**/bar.ts')).toBe(false)
+    expect(matchesGlob('a/xbar.ts', '**/bar.ts')).toBe(false)
+    expect(matchesGlob('packages/xsrc/a.ts', 'packages/**/src/*.ts')).toBe(false)
+    expect(matchesGlob('a/xb', 'a/**/b')).toBe(false)
+    expect(matchesGlob('a/x', 'a/**/')).toBe(false)
+    expect(matchesGlob('a', 'a/**/')).toBe(false)
+    expect(matchesGlob('a/b/c', 'a/**/b')).toBe(false)
+
+    // Non-boundary `foo**/bar` behaves as `**` followed by `/`
+    expect(matchesGlob('foo/bar', 'foo**/bar')).toBe(true)
+    expect(matchesGlob('foox/bar', 'foo**/bar')).toBe(true)
+    expect(matchesGlob('foo/x/bar', 'foo**/bar')).toBe(true)
+    expect(matchesGlob('foobar', 'foo**/bar')).toBe(false)
+
+    // Regex metacharacters match literally
     expect(matchesGlob('a.ts', 'a.ts')).toBe(true)
     expect(matchesGlob('aXts', 'a.ts')).toBe(false)
     expect(matchesGlob('foo+bar(1).ts', 'foo+bar(1).ts')).toBe(true)
@@ -388,5 +494,17 @@ describe('FactPredicate schema validation (AC2)', () => {
     const regexMessage = decodeFailureMessage(FactPredicate, { fact: 'repo.path', regex: '.*' })
     expect(regexMessage).toContain('repo.path')
     expect(regexMessage).toContain('regex')
+
+    const intIsMessage = decodeFailureMessage(FactPredicate, { fact: 'step.attempt', is: 1.5 })
+    expect(intIsMessage).toContain('step.attempt')
+    expect(intIsMessage).toContain('integer')
+
+    const intInMessage = decodeFailureMessage(FactPredicate, { fact: 'step.round', in: [1, 2.5] })
+    expect(intInMessage).toContain('step.round')
+    expect(intInMessage).toContain('integer')
+
+    expect(decodePredicate({ fact: 'step.attempt', is: 2 })).toEqual({ fact: 'step.attempt', is: 2 })
+    expect(decodePredicate({ fact: 'step.attempt', in: [1, 2] })).toEqual({ fact: 'step.attempt', in: [1, 2] })
+    expect(decodePredicate({ fact: 'step.attempt', lt: 2.5 })).toEqual({ fact: 'step.attempt', lt: 2.5 })
   })
 })

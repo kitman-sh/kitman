@@ -172,10 +172,9 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
 
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
-const isNumericFactType = (type: FactType): boolean => type === 'int' || type === 'number'
+const isIntegerNumber = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value)
 
-const isStringLikeFactType = (type: FactType): boolean =>
-  type === 'string' || type === 'id' || type === 'enum' || type === 'path'
+const isNumericFactType = (type: FactType): boolean => type === 'int' || type === 'number'
 
 const validateLeafValue = (
   factName: string,
@@ -188,10 +187,14 @@ const validateLeafValue = (
       return value === true ? undefined : `Operator "unknown" on Fact "${factName}" requires literal true`
 
     case 'is': {
-      if (isNumericFactType(definition.type))
-        return isFiniteNumber(value)
+      if (isNumericFactType(definition.type)) {
+        const ok = definition.type === 'int' ? isIntegerNumber(value) : isFiniteNumber(value)
+        const expected = definition.type === 'int' ? 'an integer' : 'a finite number'
+
+        return ok
           ? undefined
-          : `Operator "is" on Fact "${factName}" of type "${definition.type}" requires a finite number`
+          : `Operator "is" on Fact "${factName}" of type "${definition.type}" requires ${expected}`
+      }
 
       if (typeof value !== 'string')
         return `Operator "is" on Fact "${factName}" of type "${definition.type}" requires a string`
@@ -207,8 +210,11 @@ const validateLeafValue = (
 
       for (const item of value) {
         if (isNumericFactType(definition.type)) {
-          if (!isFiniteNumber(item))
-            return `Operator "in" on Fact "${factName}" of type "${definition.type}" requires an array of finite numbers`
+          const ok = definition.type === 'int' ? isIntegerNumber(item) : isFiniteNumber(item)
+          const expected = definition.type === 'int' ? 'an array of integers' : 'an array of finite numbers'
+
+          if (!ok)
+            return `Operator "in" on Fact "${factName}" of type "${definition.type}" requires ${expected}`
         } else {
           if (typeof item !== 'string')
             return `Operator "in" on Fact "${factName}" of type "${definition.type}" requires an array of strings`
@@ -342,11 +348,14 @@ export const makeFactPredicateSchema = (
 /** Effect Schema for `FactPredicate` validated against the closed platform Fact catalogue. */
 export const FactPredicate: Schema.Codec<FactPredicate> = makeFactPredicateSchema(PlatformFactCatalogue)
 
+const isDoubleStarSlash = (pattern: string, j: number): boolean =>
+  (j === 0 || pattern[j - 1] === '/') && pattern[j] === '*' && pattern[j + 1] === '*' && pattern[j + 2] === '/'
+
 /**
  * Matches `path` against a glob pattern without ever compiling a regular expression.
  *
  * Supported wildcards:
- * - double-star followed by slash matches zero or more directory segments.
+ * - double-star followed by slash (at start of pattern or after `/`) matches zero or more full directory segments.
  * - double-star matches zero or more characters including `/`.
  * - `*` matches zero or more characters excluding `/`.
  * - `?` matches exactly one character excluding `/`.
@@ -358,12 +367,15 @@ export const matchesGlob = (path: string, pattern: string): boolean => {
   const n = path.length
   const m = pattern.length
 
-  // dp[j] represents whether path[i..n] matches pattern[j..m]
+  // nextRow[j] = path[i..n] matches pattern[j..m] starting cleanly at pattern[j].
+  // nextWild[j] = path[i..n] matches pattern[j..m] while already inside a segment consumed by `**/`
+  // (must consume a `/` before leaving `**/` to pattern[j + 3..m]).
   let nextRow = new Uint8Array(m + 1)
+  let nextWild = new Uint8Array(m + 1)
   nextRow[m] = 1
 
   for (let j = m - 1; j >= 0; j--) {
-    if (pattern[j] === '*' && pattern[j + 1] === '*' && pattern[j + 2] === '/') {
+    if (isDoubleStarSlash(pattern, j)) {
       nextRow[j] = nextRow[j + 3] ?? 0
     } else if (pattern[j] === '*' && pattern[j + 1] === '*') {
       nextRow[j] = nextRow[j + 2] ?? 0
@@ -374,16 +386,19 @@ export const matchesGlob = (path: string, pattern: string): boolean => {
 
   for (let i = n - 1; i >= 0; i--) {
     const ch = path[i]
+    const atBoundary = i === 0 || path[i - 1] === '/'
     const row = new Uint8Array(m + 1)
+    const wild = new Uint8Array(m + 1)
 
     for (let j = m - 1; j >= 0; j--) {
-      if (pattern[j] === '*' && pattern[j + 1] === '*' && pattern[j + 2] === '/') {
-        // Match zero directory segments, OR consume one char and stay on `**/`, OR on `/` finish `**/`
-        const skip = row[j + 3] ?? 0
-        const consume = nextRow[j] ?? 0
-        const finishSlash = ch === '/' ? (nextRow[j + 3] ?? 0) : 0
+      if (isDoubleStarSlash(pattern, j)) {
+        // While consuming a segment under `**/`, only exit to j + 3 (or repeat `**/`) right after consuming `/`.
+        wild[j] = ch === '/' ? ((nextRow[j + 3] ?? 0) || (nextRow[j] ?? 0) ? 1 : 0) : (nextWild[j] ?? 0)
+        // Skip `**/` (zero segments) only at a segment boundary; otherwise consume a full segment via `wild[j]`.
+        const skip = atBoundary ? (row[j + 3] ?? 0) : 0
+        const consume = wild[j] ?? 0
 
-        row[j] = skip || consume || finishSlash ? 1 : 0
+        row[j] = skip || consume ? 1 : 0
       } else if (pattern[j] === '*' && pattern[j + 1] === '*') {
         // Match empty OR consume any char including '/'
         row[j] = (row[j + 2] ?? 0) || (nextRow[j] ?? 0) ? 1 : 0
@@ -398,6 +413,7 @@ export const matchesGlob = (path: string, pattern: string): boolean => {
     }
 
     nextRow = row
+    nextWild = wild
   }
 
   return nextRow[0] === 1
@@ -504,5 +520,3 @@ export const evaluate = (predicate: FactPredicate, snapshot: FactSnapshot): Fact
     facts: [...read].sort((left, right) => left.localeCompare(right))
   }
 }
-
-export { isStringLikeFactType }

@@ -128,23 +128,35 @@ export type StepFactsTarget =
       readonly existingFacts?: FactSnapshot | undefined
     }
 
-const resolveRunDepth = (tx: Reader, runId: string): Effect.Effect<number, Error> =>
+/**
+ * Computes the ancestor depth of `runId`, stopping cleanly on cyclic `parent_run_id` chains.
+ * Returns `undefined` when a cycle is detected so callers record `run.depth` as `unknown`.
+ */
+const resolveRunDepth = (tx: Reader, runId: string): Effect.Effect<number | undefined, Error> =>
   Effect.gen(function* () {
-    const result = yield* tx.execute<{ readonly depth: number | string | null }>(sql`
-      WITH RECURSIVE ancestors(id, parent_run_id, depth) AS (
-        SELECT ${runs.id}, ${runs.parentRunId}, 0
+    const result = yield* tx.execute<{ readonly depth: number | string | null; readonly cycled: boolean | null }>(sql`
+      WITH RECURSIVE ancestors(id, parent_run_id, depth, visited, cycled) AS (
+        SELECT ${runs.id}, ${runs.parentRunId}, 0, ARRAY[${runs.id}], COALESCE(${runs.parentRunId} = ${runs.id}, false)
         FROM ${runs}
         WHERE ${runs.id} = ${runId}
         UNION ALL
-        SELECT r.id, r.parent_run_id, a.depth + 1
+        SELECT
+          r.id,
+          r.parent_run_id,
+          a.depth + 1,
+          a.visited || r.id,
+          COALESCE(r.parent_run_id = ANY(a.visited || r.id), false)
         FROM ${runs} r
         JOIN ancestors a ON r.id = a.parent_run_id
-        WHERE a.depth < 64
+        WHERE NOT a.cycled AND NOT (r.id = ANY(a.visited))
       )
-      SELECT max(depth)::int AS depth FROM ancestors
+      SELECT max(depth)::int AS depth, COALESCE(bool_or(cycled), false) AS cycled FROM ancestors
     `)
 
-    const raw = result.rows[0]?.depth
+    const row = result.rows[0]
+
+    if (row?.cycled === true) return undefined
+    const raw = row?.depth
 
     if (raw === undefined || raw === null) return 0
     const depth = Number(raw)
@@ -156,8 +168,12 @@ const resolveRunDepth = (tx: Reader, runId: string): Effect.Effect<number, Error
  * Computes the typed platform Fact snapshot (`run.*`, `step.*`, `task.*`, `repo.*`) for a Step,
  * plus any Facts from registered extension namespaces (`work.*`, `tag.*`, `budget.*`).
  *
- * When the Step already carries a frozen snapshot on its launch (`launchJson.facts` or `existingFacts`),
- * the frozen values are reused verbatim and only `step.attempt` is updated to the attempt's 1-based ordinal.
+ * When the Step already carries a frozen snapshot:
+ * - On a `launchJson` target, the frozen values are reused verbatim and only `step.attempt` is updated.
+ * - When `existingFacts` is supplied alongside explicit step fields (e.g. a send-back round), frozen
+ *   `run.*`, `task.*`, `repo.*`, and extension Facts are preserved while `step.attempt`, `step.agent`,
+ *   `step.role`, and `step.round` are refreshed to match the target.
+ * - In both cases, `options.registry` providers are skipped because extension Facts are frozen at Step start.
  */
 export const stepFacts = (
   tx: Reader,
@@ -168,7 +184,16 @@ export const stepFacts = (
     const existing = 'launchJson' in step ? step.launchJson?.facts : step.existingFacts
 
     if (existing !== undefined) {
-      return withStepAttemptFact(existing, step.attempt)
+      const refreshed = withStepAttemptFact(existing, step.attempt)
+
+      if ('launchJson' in step) return refreshed
+
+      return {
+        ...refreshed,
+        'step.agent': knownStringFact(step.agentId),
+        'step.role': knownStringFact(step.role),
+        'step.round': step.loopRound === undefined ? unknownFact : knownIntFact(step.loopRound)
+      }
     }
 
     const agentId = 'launchJson' in step ? step.launchJson?.agentId : step.agentId
@@ -236,7 +261,7 @@ export const stepFacts = (
     const snapshot: Record<string, FactSnapshot[string]> = {
       'run.loop': knownStringFact(run.loopId),
       'run.purpose': run.purpose === null ? unknownFact : knownStringFact(run.purpose),
-      'run.depth': knownIntFact(depth),
+      'run.depth': depth === undefined ? unknownFact : knownIntFact(depth),
       'step.agent': agentId === undefined ? unknownFact : knownStringFact(agentId),
       'step.role': role === undefined ? unknownFact : knownStringFact(role),
       'step.attempt': knownIntFact(step.attempt),
