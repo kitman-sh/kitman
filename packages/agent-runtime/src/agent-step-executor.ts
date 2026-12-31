@@ -3372,10 +3372,10 @@ const stepAttempt =
         lastUsageReading = reading
 
         if (input.reportUsage === undefined || reading.readAt === reportedUsageReadAt) return
-        reportedUsageReadAt = reading.readAt
-        yield* input
-          .reportUsage(work, reading)
-          .pipe(Effect.catch(error => Effect.logDebug('runner_usage_report_failed', error.message)))
+        yield* input.reportUsage(work, reading).pipe(
+          Effect.tap(() => Effect.sync(() => (reportedUsageReadAt = reading.readAt))),
+          Effect.catch(error => Effect.logDebug('runner_usage_report_failed', error.message))
+        )
       })
 
       const withUsage = (outcome: WorkUnitOutcome): WorkUnitOutcome =>

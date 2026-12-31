@@ -252,7 +252,7 @@ const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 export const usesClaudeSubscription = (agent: Pick<AgentStepLaunch, 'wayIn' | 'secrets'>): boolean =>
   agent.wayIn === 'subscription' || (agent.secrets !== undefined && claudeSubscriptionVariable in agent.secrets)
 
-const withClaudeStatusLine = (launch: HarnessLaunch, configDir: string): HarnessLaunch => {
+export const withClaudeStatusLine = (launch: HarnessLaunch, configDir: string): HarnessLaunch => {
   const scriptPath = `${configDir}/${claudeStatusLineScriptName}`
   const statusLine = { type: 'command', command: `sh ${shellQuote(scriptPath)}` }
   const args = [...launch.args]
@@ -261,9 +261,11 @@ const withClaudeStatusLine = (launch: HarnessLaunch, configDir: string): Harness
   if (settingsIndex >= 0 && settingsIndex + 1 < args.length) {
     const existing = Option.getOrUndefined(decodeJsonStringOption(args[settingsIndex + 1] ?? ''))
 
-    const entries = RuntimeType.isJsonObject(existing) ? Object.entries(existing) : []
+    if (!RuntimeType.isJsonObject(existing)) return launch
 
-    args[settingsIndex + 1] = encodeUnknownJsonStringSync(Object.fromEntries([...entries, ['statusLine', statusLine]]))
+    args[settingsIndex + 1] = encodeUnknownJsonStringSync(
+      Object.fromEntries([...Object.entries(existing), ['statusLine', statusLine]])
+    )
   } else {
     args.push('--settings', encodeUnknownJsonStringSync({ statusLine }))
   }

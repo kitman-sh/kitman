@@ -28,6 +28,9 @@ const read = 'tail -c "+$2" -- "$1" | head -c "$3" | base64 -w0'
 /** A session file as Claude Code names them, which stays under the directory it is in. */
 const sessionFile = /^(\d+) ((?:[\w-][\w.-]*\/){1,4}[\w-][\w.-]*\.jsonl)$/u
 
+const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
+  left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index])
+
 const parts = (size: number, from: number) => ({ from: size < from ? 0 : from, isRewritten: size < from })
 
 type SessionPlaces = {
@@ -107,8 +110,14 @@ const sessionCopier = (options: SessionPlaces) =>
 
             if (trimmed.length === 0) return
             const bytes = Uint8Array.fromBase64(trimmed)
+
+            const existing = yield* fs
+              .readFile(hostFile)
+              .pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.undefined))
+
+            if (existing !== undefined && sameBytes(existing, bytes)) return
             yield* fs.makeDirectory(path.dirname(hostFile), { recursive: true })
-            yield* fs.writeFile(hostFile, bytes)
+            yield* fs.writeFile(hostFile, bytes, { mode: 0o600 })
           }).pipe(Effect.ignore)
 
     const update = Effect.gen(function* () {

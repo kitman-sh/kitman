@@ -46,7 +46,8 @@ import {
   claudeRateLimitsFileName,
   claudeStatusLineScript,
   claudeStatusLineScriptName,
-  usesClaudeSubscription
+  usesClaudeSubscription,
+  withClaudeStatusLine
 } from './agent-step-attempt'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 
@@ -3801,6 +3802,32 @@ describe('Harness usage readings', () => {
     expect(usesClaudeSubscription({ wayIn: 'api_key' })).toBe(false)
     expect(usesClaudeSubscription({ secrets: { ANTHROPIC_API_KEY: 'ref' } })).toBe(false)
     expect(usesClaudeSubscription({})).toBe(false)
+  })
+
+  it('merges statusLine into JSON object --settings and preserves non-JSON-object --settings', () => {
+    const baseLaunch = {
+      command: 'claude',
+      binary: 'claude',
+      env: {},
+      files: []
+    }
+
+    const objectLaunch = { ...baseLaunch, args: ['--settings', '{"model":"sonnet"}'] }
+
+    const updated = withClaudeStatusLine(objectLaunch, '/tmp/cfg')
+    expect(JSON.parse(updated.args[1] ?? '{}')).toEqual({
+      model: 'sonnet',
+      statusLine: { type: 'command', command: "sh '/tmp/cfg/.kitman-statusline.sh'" }
+    })
+    expect(updated.files).toHaveLength(1)
+
+    const filePathLaunch = { ...baseLaunch, args: ['--settings', '/etc/claude/settings.json'] }
+
+    expect(withClaudeStatusLine(filePathLaunch, '/tmp/cfg')).toBe(filePathLaunch)
+
+    const arrayLaunch = { ...baseLaunch, args: ['--settings', '[1,2]'] }
+
+    expect(withClaudeStatusLine(arrayLaunch, '/tmp/cfg')).toBe(arrayLaunch)
   })
 })
 

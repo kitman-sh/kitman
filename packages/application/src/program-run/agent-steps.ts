@@ -2571,7 +2571,7 @@ const harnessLiveOn = (tx: Transaction, runnerId: string, harness: string, model
     .limit(1)
     .pipe(Effect.map(rows => rows.length > 0))
 
-const holdHarness = (
+export const holdHarness = (
   tx: Transaction,
   at: { readonly runnerId: string; readonly launch: ProgramStepLaunch | null },
   hold: HarnessHold,
@@ -2612,6 +2612,8 @@ const holdHarness = (
           reason: sql`CASE WHEN ${end} > ${runnerHarnessHolds.until} THEN excluded.reason ELSE ${runnerHarnessHolds.reason} END`,
           until: sql`greatest(${end}, ${runnerHarnessHolds.until})`,
           quotaResetsAt: sql`greatest(excluded.quota_resets_at, ${runnerHarnessHolds.quotaResetsAt})`,
+          // PK is (runner_id, harness, model), so concurrent active holds for different way_ins
+          // conservatively widen way_in to NULL (holding both) with the latest end time.
           wayIn: sql`CASE
             WHEN ${lte(runnerHarnessHolds.until, now)} THEN excluded.way_in
             WHEN ${runnerHarnessHolds.wayIn} IS DISTINCT FROM excluded.way_in THEN NULL

@@ -373,7 +373,9 @@ type ModelRoutingDeps = WorkspaceLookupDeps & {
   readonly fleet: (workspaceId: string) => Effect.Effect<readonly WorkspaceModelRoutingFleetRunner[], Error>
 }
 
-const effectiveFleetHolds = (runners: readonly WorkspaceModelRoutingFleetRunner[]): readonly RunnerHarnessHold[] => {
+export const effectiveFleetHolds = (
+  runners: readonly WorkspaceModelRoutingFleetRunner[]
+): readonly RunnerHarnessHold[] => {
   const seen = new Set<string>()
   const fleetHolds: RunnerHarnessHold[] = []
 
@@ -392,7 +394,8 @@ const effectiveFleetHolds = (runners: readonly WorkspaceModelRoutingFleetRunner[
           candidate.holds.some(
             candidateHold =>
               candidateHold.harness === hold.harness &&
-              (candidateHold.model === hold.model || candidateHold.model === '')
+              (candidateHold.model === hold.model || candidateHold.model === '') &&
+              (candidateHold.wayIn === undefined || candidateHold.wayIn === hold.wayIn)
           )
         )
       ) {

@@ -12,4 +12,5 @@ CREATE TABLE "runner_harness_usage" (
 );
 --> statement-breakpoint
 ALTER TABLE "runner_harness_holds" ADD COLUMN "way_in" text;--> statement-breakpoint
-ALTER TABLE "runner_harness_usage" ADD CONSTRAINT "runner_harness_usage_runner_workspace_fkey" FOREIGN KEY ("runner_id","workspace_id") REFERENCES "runners"("id","workspace_id") ON DELETE CASCADE;
+ALTER TABLE "runner_harness_usage" ADD CONSTRAINT "runner_harness_usage_runner_workspace_fkey" FOREIGN KEY ("runner_id","workspace_id") REFERENCES "runners"("id","workspace_id") ON DELETE CASCADE;--> statement-breakpoint
+CREATE TRIGGER "runner_harness_usage_workspace_fence" BEFORE INSERT ON "runner_harness_usage" FOR EACH ROW EXECUTE FUNCTION kitman_fence_erased_workspace();

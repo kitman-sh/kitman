@@ -5,6 +5,7 @@ import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import { kitVersions, runnerHarnessHolds, runnerHarnessUsage, runnerLogins, runs } from '@kitman/db'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { holdHarness } from './program-run/agent-steps'
 import { liveHarnessUsage, runnerHarnessUsageLeft } from './program-run/quota-wait'
 import { contract, createProgramRunHarness, withDb, withStore } from './program-run.store.test-support'
 
@@ -158,7 +159,7 @@ contract('Harness usage readings and way-in holds against Postgres', () => {
       })
   )
 
-  it.effect('finds a Harness at 95% without usage left, and with usage left again after its reset', () =>
+  it.effect('finds a Harness at 94.9% with usage left, at 95% without, and with usage left again after its reset', () =>
     Effect.gen(function* () {
       yield* run(cleanRunnerUsageAndHolds)
       const nowMs = wallClockMillis()
@@ -172,11 +173,39 @@ contract('Harness usage readings and way-in holds against Postgres', () => {
             harness: 'claude',
             model: '',
             wayIn: 'subscription',
-            windowsJson: [{ usedPercent: 95, windowMinutes: 300, resetsAt: toIso(resetAtMs) }],
+            windowsJson: [{ usedPercent: 94.9, windowMinutes: 300, resetsAt: toIso(resetAtMs) }],
             readAt: toDate(nowMs),
             createdAt: toDate(nowMs),
             updatedAt: toDate(nowMs)
           })
+        )
+      )
+
+      const justBelow = yield* run(
+        withDb(db =>
+          runnerHarnessUsageLeft(db, {
+            runnerId,
+            harness: 'claude',
+            wayIn: 'subscription',
+            now: toDate(nowMs + 1_000)
+          })
+        )
+      )
+
+      expect(justBelow).toBe(true)
+
+      yield* run(
+        withDb(db =>
+          db
+            .update(runnerHarnessUsage)
+            .set({ windowsJson: [{ usedPercent: 95, windowMinutes: 300, resetsAt: toIso(resetAtMs) }] })
+            .where(
+              and(
+                eq(runnerHarnessUsage.runnerId, runnerId),
+                eq(runnerHarnessUsage.harness, 'claude'),
+                eq(runnerHarnessUsage.wayIn, 'subscription')
+              )
+            )
         )
       )
 
@@ -204,6 +233,88 @@ contract('Harness usage readings and way-in holds against Postgres', () => {
 
       expect(beforeReset).toBe(false)
       expect(afterReset).toBe(true)
+    })
+  )
+
+  it.effect('widens concurrent active holds across different wayIns to NULL with the latest end time', () =>
+    Effect.gen(function* () {
+      yield* run(cleanRunnerUsageAndHolds)
+      const now = toDate(wallClockMillis())
+      const shortEnd = toDate(now.getTime() + 60_000)
+      const longEnd = toDate(now.getTime() + 3_600_000)
+
+      const launchFor = (wayIn: 'api_key' | 'subscription') => ({
+        role: 'implementer',
+        agentId: 'agent-1',
+        prompt: 'Do build',
+        outputSchema: { type: 'object' },
+        harness: 'claude',
+        model: '',
+        wayIn
+      })
+
+      yield* run(
+        withDb(db =>
+          db.transaction(tx =>
+            holdHarness(
+              tx,
+              { runnerId, launch: launchFor('api_key') },
+              { reason: 'rate_limited', until: shortEnd.toISOString() },
+              now
+            )
+          )
+        )
+      )
+
+      const [first] = yield* run(
+        withDb(db =>
+          db
+            .select()
+            .from(runnerHarnessHolds)
+            .where(and(eq(runnerHarnessHolds.runnerId, runnerId), eq(runnerHarnessHolds.harness, 'claude')))
+        )
+      )
+
+      expect(first?.wayIn).toBe('api_key')
+      expect(first?.until.toISOString()).toBe(shortEnd.toISOString())
+
+      const widened = yield* run(
+        withDb(db =>
+          db.transaction(tx =>
+            holdHarness(
+              tx,
+              { runnerId, launch: launchFor('subscription') },
+              { reason: 'out_of_quota', until: longEnd.toISOString() },
+              now
+            )
+          )
+        )
+      )
+
+      expect(widened?.wayIn).toBeNull()
+      expect(widened?.reason).toBe('out_of_quota')
+      expect(widened?.until.toISOString()).toBe(longEnd.toISOString())
+      expect(widened?.quotaResetsAt?.toISOString()).toBe(longEnd.toISOString())
+
+      // Once the widened hold expires, a new hold narrows back to the new wayIn.
+      const afterExpiry = toDate(longEnd.getTime() + 1_000)
+      const nextEnd = toDate(afterExpiry.getTime() + 60_000)
+
+      const replaced = yield* run(
+        withDb(db =>
+          db.transaction(tx =>
+            holdHarness(
+              tx,
+              { runnerId, launch: launchFor('api_key') },
+              { reason: 'rate_limited', until: nextEnd.toISOString() },
+              afterExpiry
+            )
+          )
+        )
+      )
+
+      expect(replaced?.wayIn).toBe('api_key')
+      expect(replaced?.until.toISOString()).toBe(nextEnd.toISOString())
     })
   )
 
