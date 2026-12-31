@@ -22,6 +22,7 @@ import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
+import type * as Schema from 'effect/Schema'
 import { TestClock } from 'effect/testing'
 import conductor, { ciFixed, stopLeftToPerson } from './conductor'
 import { timedOutAt } from './overload.test-support'
@@ -157,6 +158,10 @@ const conductorOn = (
   script: Omit<Parameters<typeof testLoop>[1], 'input' | 'activities'> & {
     readonly input?: {
       readonly changeRequestId?: string
+      readonly changeRequestNumber?: string
+      readonly builtHead?: string
+      readonly look?: readonly Schema.Json[]
+      readonly findings?: readonly Schema.Json[]
       readonly taskId?: string
       readonly merge?: boolean
       readonly hold?: boolean

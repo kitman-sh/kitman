@@ -692,7 +692,7 @@ describe('a Question that tags or deploys', () => {
   )
 
   it('waits on take-away and on ship when nobody answers', async () => {
-    const waits = (effect: Effect.Effect<unknown, unknown>) =>
+    const waits = <A, E>(effect: Effect.Effect<A, E>) =>
       Effect.runPromise(
         Effect.gen(function* () {
           const running = yield* Effect.forkChild(effect)
