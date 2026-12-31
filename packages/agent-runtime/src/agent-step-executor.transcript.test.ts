@@ -714,11 +714,20 @@ describe.concurrent('agent Step Transcript', () => {
     }
   ]
 
+  const usageReading = {
+    readAt: expect.any(String),
+    windows: [
+      { usedPercent: 100, windowMinutes: 300, resetsAt: '2026-11-03T21:35:55.000Z' },
+      { usedPercent: 42, windowMinutes: 10_080, resetsAt: '2026-11-08T01:06:40.000Z' }
+    ]
+  }
+
   const outOfQuota = {
     status: 'failed',
     failureSummary: 'You’ve hit your usage limit.',
     harnessHold: { reason: 'out_of_quota', until: '2026-11-03T21:35:55.000Z' },
-    tokens: 'none'
+    tokens: 'none',
+    usageReading
   }
 
   it.live('holds a Harness out of quota whose attempt ended as output missing, blocked or stalled', () =>
@@ -763,7 +772,7 @@ describe.concurrent('agent Step Transcript', () => {
           endsAfter: '1 millis',
           outputSubmitted: true
         })
-      ).toEqual({ status: 'completed', tokens: 'none' })
+      ).toEqual({ status: 'completed', tokens: 'none', usageReading })
 
       expect(
         yield* attemptThatSaid({
@@ -772,7 +781,7 @@ describe.concurrent('agent Step Transcript', () => {
           ended: { status: 'canceled', summary: 'Canceled by a person.' },
           endsAfter: '1 millis'
         })
-      ).toEqual({ status: 'canceled', failureSummary: 'Canceled by a person.', tokens: 'none' })
+      ).toEqual({ status: 'canceled', failureSummary: 'Canceled by a person.', tokens: 'none', usageReading })
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 })
