@@ -1,14 +1,26 @@
 import { describe, expect, it } from '@effect/vitest'
 import type { HeldBackWork, VerificationWorkUnit, WorkUnitClaimResult } from '@kitman/core'
 import type { WorkToExpect } from '@kitman/core/runner-size'
+import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
-import * as Fiber from 'effect/Fiber'
-import * as Scope from 'effect/Scope'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
+import * as Layer from 'effect/Layer'
+import * as Scope from 'effect/Scope'
 import * as TestClock from 'effect/testing/TestClock'
-import { EngineUnavailable, type Environment, type EnvironmentWork } from './environment/engine'
-import { makeEnvironmentRoom } from './environment-room'
+import { makeCheckEnvironments } from './check-environments'
+import {
+  Engine,
+  EngineRefused,
+  EngineUnavailable,
+  EnvironmentImage,
+  type Environment,
+  type EnvironmentWork,
+  GiB
+} from './environment/engine'
+import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
+import { type EnvironmentRoom, makeEnvironmentRoom } from './environment-room'
 
 const gib = 1024 ** 3
 
@@ -845,6 +857,480 @@ describe('An Environment that starts without a claim', () => {
         const own = yield* reserving(room, { ...preparation, workUnitId: 'first' })
         const other = yield* reserving(room, preparation)
         expect([own.started(), other.started()]).toEqual([true, false])
+      })
+    )
+  )
+})
+
+describe('Idle and paused Environments giving way for memory', () => {
+  const image = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
+
+  const setup = Effect.gen(function* () {
+    const fake = makeInMemoryEngine()
+    const baseEngine = Context.get(yield* Layer.build(fake.layer), Engine)
+    const pausedCalls: string[] = []
+    const resumedCalls: string[] = []
+    const failPause = new Set<string>()
+    let beforePause: (id: string) => Effect.Effect<void> = () => Effect.void
+
+    const host = {
+      totalBytes: 16 * gib,
+      availableBytes: 10 * gib,
+      pressure: { memorySaturated: false, memoryThrottled: false, cpuSaturated: false },
+      expectedMib: 6144
+    }
+
+    const engine = {
+      ...baseEngine,
+      sample: (id: string) =>
+        Effect.gen(function* () {
+          const usage = yield* baseEngine.sample(id)
+          const env = (yield* baseEngine.list({ runnerId: 'runner-1' })).find(item => item.id === id)
+
+          return env?.state === 'running' ? { ...usage, memoryMib: env.memoryMib ?? usage.memoryMib } : usage
+        }),
+      pause: (id: string) =>
+        Effect.gen(function* () {
+          yield* beforePause(id)
+
+          if (failPause.has(id))
+            return yield* new EngineRefused({ operation: 'pause an Environment', reason: 'pause failed' })
+          const before = (yield* baseEngine.list({ runnerId: 'runner-1' })).find(item => item.id === id)
+          yield* baseEngine.pause(id)
+
+          if (before?.state === 'running') {
+            pausedCalls.push(id)
+            host.availableBytes += (before.memoryMib ?? 0) * 1024 ** 2
+          }
+        }),
+      resume: (id: string) =>
+        Effect.gen(function* () {
+          const before = (yield* baseEngine.list({ runnerId: 'runner-1' })).find(item => item.id === id)
+          yield* baseEngine.resume(id)
+
+          if (before?.state === 'paused') {
+            resumedCalls.push(id)
+            host.availableBytes = Math.max(0, host.availableBytes - (before.memoryMib ?? 0) * 1024 ** 2)
+          }
+        })
+    }
+
+    let roomRef: EnvironmentRoom | undefined
+
+    const environments = makeCheckEnvironments({
+      engine,
+      runnerId: 'runner-1',
+      noteKey: 'note-key',
+      reserve: work => (roomRef === undefined ? Effect.void : roomRef.reserve(work))
+    })
+
+    const room = yield* makeEnvironmentRoom({
+      engine,
+      runnerId: 'runner-1',
+      readMemory: () => ({
+        totalBytes: host.totalBytes,
+        availableBytes: host.availableBytes,
+        swapTotalBytes: 0,
+        swapFreeBytes: 0
+      }),
+      pressure: () => host.pressure,
+      expectedSize: () => Effect.succeed(sized(host.expectedMib)),
+      claimAgain: Effect.void,
+      pauseIdle: environments.pauseNextIdle
+    })
+
+    roomRef = room
+
+    const startAgent = (workUnitId: string, runId: string, memoryGib = 4) =>
+      Effect.gen(function* () {
+        const created = yield* engine.create({
+          runnerId: 'runner-1',
+          work: { kind: 'agent', runId, workUnitId, repoBindingId: 'repo-1' },
+          image,
+          cpus: 1,
+          memory: GiB.make(memoryGib)
+        })
+
+        yield* engine.start(created.id)
+        host.availableBytes = Math.max(0, host.availableBytes - memoryGib * gib)
+
+        return created.id
+      })
+
+    const makeIdle = (workUnitId: string, runId: string, memoryGib = 4) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const id = yield* environments.using({ workUnitId, kind: 'agent' }, startAgent(workUnitId, runId, memoryGib))
+          yield* environments.tryClaimForRun(runId, id)
+          yield* environments.idleForRun(id, { runId, repoBindingId: 'repo-1', hasLogin: false })
+
+          return id
+        })
+      )
+
+    const makeParked = (workUnitId: string, runId: string, memoryGib = 4) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const id = yield* environments.using({ workUnitId, kind: 'agent' }, startAgent(workUnitId, runId, memoryGib))
+          yield* environments.park(id)
+
+          return id
+        })
+      )
+
+    const claimWith = (neededMemoryMib: number, workUnitId = 'next') => {
+      const limits: (number | undefined)[] = []
+
+      const answer = room.claiming(
+        { pool: 'compute', idempotencyKey: `claim-${workUnitId}`, heldOnly: undefined },
+        ({ freeMemoryMib }) =>
+          Effect.sync(() => {
+            limits.push(freeMemoryMib)
+
+            return {
+              answer:
+                freeMemoryMib === undefined || neededMemoryMib <= freeMemoryMib
+                  ? { workUnit: unit(workUnitId), expected: sized(neededMemoryMib) }
+                  : { heldBack: { ...large, workUnitId, neededMemoryMib, freeMemoryMib } },
+              sought: true
+            }
+          })
+      )
+
+      return Effect.map(answer, result => ({ result, limits }))
+    }
+
+    return {
+      engine,
+      environments,
+      room,
+      host,
+      pausedCalls,
+      resumedCalls,
+      failPause,
+      setBeforePause: (fn: (id: string) => Effect.Effect<void>) => {
+        beforePause = fn
+      },
+      startAgent,
+      makeIdle,
+      makeParked,
+      claimWith
+    }
+  })
+
+  it.effect('pauses an idle Environment at once without waiting 2 minutes so a new start fits', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { engine, host, pausedCalls, makeIdle, claimWith } = yield* setup
+        // 16 GiB total, 2 GiB kept free. Idle takes 4 GiB, leaving 10 GiB free, wait: set available to 6 GiB before idle.
+        host.availableBytes = 6 * gib
+        const idle = yield* makeIdle('step-1', 'run-1', 4)
+        // Only 2 GiB left (0 GiB above reserve). Pausing idle frees 4 GiB -> 4 GiB free above reserve.
+        const { result, limits } = yield* claimWith(4 * 1024, 'step-new')
+
+        expect(result).toMatchObject({ workUnit: { id: 'step-new' } })
+        expect(limits).toEqual([0, undefined])
+        expect(pausedCalls).toEqual([idle])
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: idle, state: 'paused' }])
+      })
+    )
+  )
+
+  it.effect('pauses the longest-idle Environments first and stops once the start fits', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { engine, host, pausedCalls, makeIdle, claimWith } = yield* setup
+        host.availableBytes = 14 * gib
+        const oldest = yield* makeIdle('step-1', 'run-1', 4)
+        yield* TestClock.adjust('30 seconds')
+        const middle = yield* makeIdle('step-2', 'run-2', 4)
+        yield* TestClock.adjust('30 seconds')
+        const newest = yield* makeIdle('step-3', 'run-3', 4)
+        // 2 GiB raw available (0 free above 2 GiB reserve). Pausing oldest gives 4 GiB; middle and newest stay running.
+        host.expectedMib = 4 * 1024
+        const { result } = yield* claimWith(4 * 1024, 'step-new')
+
+        expect(result).toMatchObject({ workUnit: { id: 'step-new' } })
+        expect(pausedCalls).toEqual([oldest])
+        const listed = yield* engine.list({ runnerId: 'runner-1' })
+
+        expect(listed.find(item => item.id === oldest)?.state).toBe('paused')
+        expect(listed.find(item => item.id === middle)?.state).toBe('running')
+        expect(listed.find(item => item.id === newest)?.state).toBe('running')
+      })
+    )
+  )
+
+  it.effect('never pauses an Environment in which a Step works and holds the start back', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { engine, environments, host, pausedCalls, startAgent, claimWith } = yield* setup
+        host.availableBytes = 6 * gib
+        host.expectedMib = 4 * 1024
+
+        const working = yield* environments.using(
+          { workUnitId: 'working', kind: 'agent' },
+          startAgent('working', 'run-1', 4)
+        )
+
+        const { result } = yield* claimWith(4 * 1024, 'step-new')
+
+        expect(result).toMatchObject({ heldBack: { workUnitId: 'step-new' } })
+        expect(pausedCalls).toEqual([])
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: working, state: 'running' }])
+      })
+    )
+  )
+
+  it.effect('tries the next idle Environment when a pause fails, and holds back when none is left', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { engine, host, pausedCalls, failPause, makeIdle, claimWith } = yield* setup
+        host.availableBytes = 10 * gib
+        host.expectedMib = 4 * 1024
+        const first = yield* makeIdle('step-1', 'run-1', 4)
+        yield* TestClock.adjust('10 seconds')
+        const second = yield* makeIdle('step-2', 'run-2', 4)
+        failPause.add(first)
+
+        const { result } = yield* claimWith(4 * 1024, 'step-new')
+
+        expect(result).toMatchObject({ workUnit: { id: 'step-new' } })
+        expect(pausedCalls).toEqual([second])
+
+        const listed = yield* engine.list({ runnerId: 'runner-1' })
+
+        expect(listed.find(item => item.id === first)?.state).toBe('running')
+        expect(listed.find(item => item.id === second)?.state).toBe('paused')
+
+        // Now only `first` remains running and its pause fails, so the next start is held back.
+        host.availableBytes = 2 * gib
+        const blocked = yield* claimWith(4 * 1024, 'step-blocked')
+        expect(blocked.result).toMatchObject({ heldBack: { workUnitId: 'step-blocked' } })
+      })
+    )
+  )
+
+  it.effect('resumes an idle Environment when a Step is claimed for it while it is being paused', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { engine, environments, host, pausedCalls, resumedCalls, setBeforePause, makeIdle } = yield* setup
+        host.availableBytes = 10 * gib
+        const idle = yield* makeIdle('step-1', 'run-1', 4)
+
+        const pauseStarted = yield* Deferred.make<void>()
+        const allowPause = yield* Deferred.make<void>()
+        setBeforePause(id =>
+          id === idle
+            ? Effect.andThen(Deferred.succeed(pauseStarted, undefined), Deferred.await(allowPause))
+            : Effect.void
+        )
+
+        const pausing = yield* Effect.forkChild(environments.pauseNextIdle(new Set()))
+        yield* Deferred.await(pauseStarted)
+
+        // Claim Step 2 for the same Run while its idle Environment is mid-pause.
+        const taking = yield* Effect.forkChild(
+          environments.takeForRun({
+            runId: 'run-1',
+            workUnitId: 'step-2',
+            repoBindingId: 'repo-1',
+            hasLogin: false
+          })
+        )
+
+        yield* settled
+        yield* Deferred.succeed(allowPause, undefined)
+
+        expect(yield* Fiber.join(pausing)).toBe(idle)
+        const taken = yield* Fiber.join(taking)
+        expect(taken).toEqual({ id: idle, wasPaused: true })
+        expect(pausedCalls).toEqual([idle])
+        expect(resumedCalls).toEqual([idle])
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([
+          { id: idle, state: 'running', work: { workUnitId: 'step-2' } }
+        ])
+      })
+    )
+  )
+
+  it.effect('holds back resuming a parked Step without memory until another Environment ends', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { engine, environments, room, host, resumedCalls, startAgent, makeParked } = yield* setup
+        host.availableBytes = 8 * gib
+        host.expectedMib = 4 * 1024
+
+        // Parked Step takes 4 GiB when resumed; pausing already returned its 4 GiB to availableBytes.
+        const parked = yield* makeParked('parked', 'run-parked', 4)
+
+        // Claim `parked` (as carriesOn does) so claimed has its expected memory too.
+        yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-parked', heldOnly: true }, () =>
+          Effect.succeed({ answer: { workUnit: unit('parked'), expected: sized(4 * 1024) }, sought: true })
+        )
+
+        // Another running Environment uses 4 GiB, leaving only 2 GiB free above the 2 GiB reserve.
+        const other = yield* environments.using(
+          { workUnitId: 'other', kind: 'agent' },
+          startAgent('other', 'run-other', 4)
+        )
+
+        yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-other', heldOnly: true }, () =>
+          Effect.succeed({ answer: { workUnit: unit('other'), expected: sized(4 * 1024) }, sought: true })
+        )
+
+        const resuming = yield* Effect.forkChild(environments.resumed('parked'))
+        yield* settled
+        yield* TestClock.adjust('10 seconds')
+        yield* settled
+
+        // Still held back and paused while `other` runs.
+        expect(resumedCalls).toEqual([])
+        expect((yield* engine.list({ runnerId: 'runner-1' })).find(item => item.id === parked)?.state).toBe('paused')
+
+        // Once `other` ends, the parked Step resumes immediately.
+        yield* engine.remove(other)
+        host.availableBytes += 4 * gib
+        yield* room.finished('lease-other')
+        yield* settled
+
+        expect(yield* Fiber.join(resuming)).toEqual({ id: parked, isWorking: false })
+        expect(resumedCalls).toEqual([parked])
+        expect((yield* engine.list({ runnerId: 'runner-1' })).find(item => item.id === parked)?.state).toBe('running')
+      })
+    )
+  )
+
+  it.effect(
+    'holds back takeForRun when Step 2 is already in claimed and memory is short, and resumes once memory frees',
+    () =>
+      inScope(
+        Effect.gen(function* () {
+          const { engine, environments, room, host, pausedCalls, resumedCalls, startAgent, makeIdle } = yield* setup
+          // 16 GiB total, 2 GiB kept free. `idle` (4 GiB, step-1) is paused first, returning its 4 GiB.
+          host.availableBytes = 10 * gib
+          host.expectedMib = 4 * 1024
+          const idle = yield* makeIdle('step-1', 'run-1', 4)
+          yield* environments.pauseNextIdle(new Set())
+          expect(pausedCalls).toEqual([idle])
+
+          // Step 2 is already recorded in `claimed` (4 GiB).
+          yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-step-2', heldOnly: true }, () =>
+            Effect.succeed({ answer: { workUnit: unit('step-2'), expected: sized(4 * 1024) }, sought: true })
+          )
+
+          // `other` (working, 5 GiB) leaves only 3 GiB free above the 2 GiB reserve; no idle VM can be paused.
+          const other = yield* environments.using(
+            { workUnitId: 'other', kind: 'agent' },
+            startAgent('other', 'run-other', 5)
+          )
+
+          yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-other', heldOnly: true }, () =>
+            Effect.succeed({ answer: { workUnit: unit('other'), expected: sized(5 * 1024) }, sought: true })
+          )
+
+          const taking = yield* Effect.forkChild(
+            environments.takeForRun({
+              runId: 'run-1',
+              workUnitId: 'step-2',
+              repoBindingId: 'repo-1',
+              hasLogin: false
+            })
+          )
+
+          yield* settled
+          yield* TestClock.adjust('10 seconds')
+          yield* settled
+
+          // Still held back and paused while `other` holds memory.
+          expect(resumedCalls).toEqual([])
+          expect((yield* engine.list({ runnerId: 'runner-1' })).find(item => item.id === idle)?.state).toBe('paused')
+
+          // Once `other` ends, Step 2 resumes cleanly without deadlocking against its own claim.
+          yield* engine.remove(other)
+          host.availableBytes += 5 * gib
+          yield* room.finished('lease-other')
+          yield* settled
+
+          expect(yield* Fiber.join(taking)).toEqual({ id: idle, wasPaused: true })
+          expect(resumedCalls).toEqual([idle])
+          expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([
+            { id: idle, state: 'running', work: { workUnitId: 'step-2' } }
+          ])
+        })
+      )
+  )
+
+  it.effect('resumes takeForRun without double-counting Step 2 against its own claim after an idle VM pauses', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { engine, environments, room, host, pausedCalls, resumedCalls, startAgent, makeIdle } = yield* setup
+        // 16 GiB total, 2 GiB kept free. `idle` (4 GiB, step-1) is paused, returning its 4 GiB.
+        host.availableBytes = 10 * gib
+        host.expectedMib = 4 * 1024
+        const idle = yield* makeIdle('step-1', 'run-1', 4)
+        yield* environments.pauseNextIdle(new Set())
+
+        // Step 2 is already in `claimed` (4 GiB).
+        yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-step-2', heldOnly: true }, () =>
+          Effect.succeed({ answer: { workUnit: unit('step-2'), expected: sized(4 * 1024) }, sought: true })
+        )
+
+        // `other` (working, 4 GiB) + `bystander` (idle, 4 GiB) leave 0 GiB free above the 2 GiB reserve.
+        // Pausing `bystander` frees 4 GiB — exact fit for Step 2, which would deadlock if Step 2 double-counted.
+        yield* environments.using({ workUnitId: 'other', kind: 'agent' }, startAgent('other', 'run-other', 4))
+        yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-other', heldOnly: true }, () =>
+          Effect.succeed({ answer: { workUnit: unit('other'), expected: sized(4 * 1024) }, sought: true })
+        )
+        const bystander = yield* makeIdle('step-bystander', 'run-bystander', 4)
+
+        const taken = yield* environments.takeForRun({
+          runId: 'run-1',
+          workUnitId: 'step-2',
+          repoBindingId: 'repo-1',
+          hasLogin: false
+        })
+
+        expect(taken).toEqual({ id: idle, wasPaused: true })
+        expect(pausedCalls).toEqual([idle, bystander])
+        expect(resumedCalls).toEqual([idle])
+        const listed = yield* engine.list({ runnerId: 'runner-1' })
+
+        expect(listed.find(item => item.id === idle)).toMatchObject({
+          state: 'running',
+          work: { workUnitId: 'step-2' }
+        })
+        expect(listed.find(item => item.id === bystander)?.state).toBe('paused')
+      })
+    )
+  )
+
+  it.effect('resumes takeForRun when Step 2 is already in claimed and is the only work on the host', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { engine, environments, room, host, resumedCalls, makeIdle } = yield* setup
+        // 16 GiB total, 2 GiB kept free. `idle` (4 GiB, step-1) is paused, leaving 4 GiB free above reserve.
+        host.availableBytes = 6 * gib
+        host.expectedMib = 4 * 1024
+        const idle = yield* makeIdle('step-1', 'run-1', 4)
+        yield* environments.pauseNextIdle(new Set())
+
+        yield* room.claiming({ pool: 'compute', idempotencyKey: 'claim-step-2', heldOnly: true }, () =>
+          Effect.succeed({ answer: { workUnit: unit('step-2'), expected: sized(4 * 1024) }, sought: true })
+        )
+
+        const taken = yield* environments.takeForRun({
+          runId: 'run-1',
+          workUnitId: 'step-2',
+          repoBindingId: 'repo-1',
+          hasLogin: false
+        })
+
+        expect(taken).toEqual({ id: idle, wasPaused: true })
+        expect(resumedCalls).toEqual([idle])
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([
+          { id: idle, state: 'running', work: { workUnitId: 'step-2' } }
+        ])
       })
     )
   )

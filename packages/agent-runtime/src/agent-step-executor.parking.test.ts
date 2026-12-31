@@ -1,10 +1,13 @@
 import type { AgentStepWorkUnit, TranscriptAppendEntry } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { describe, expect, it } from '@effect/vitest'
+import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
 import type { AgentStepRun, CheckpointTree, PlacedSession, StepCheckpoints, StepSession } from './agent-step-executor'
 import {
   agentStepExecutor,
@@ -16,9 +19,16 @@ import {
   submitted,
   work
 } from './agent-step-executor.test-support'
+import { makeCheckEnvironments } from './check-environments'
 import { runCommand } from './command'
-import type { ParkedStep } from './environment/parked-step'
+import { Engine, EnvironmentImage, GiB } from './environment/engine'
+import { engineFiles } from './environment/engine-files'
+import { pausableEngine } from './environment/engine-pause'
+import { makeEnvironmentDisk } from './environment/environment-disk'
+import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
+import { parkedStep, type ParkedStep } from './environment/parked-step'
 import { CheckEnvironmentLost } from './environment-shell'
+import { makeMemoryFiles } from './memory-files.test-support'
 
 const answer = 'You asked: “Which one?” The answer: “The blue one.”'
 
@@ -176,6 +186,126 @@ describe.concurrent('a Step in an Environment that waits on a person', () => {
       const next = yield* answered(origin, undefined, { attempt: 2 }, 'vm', checkpoints)
 
       expect(next.session).toMatchObject({ id: session?.id, workspaceRestored: true, notes: [answer] })
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('starts the next Step from the checkpoint after the disk budget deletes its paused Environment', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      const { checkpoints } = yield* kitman
+      const tree = yield* treeAt(origin)
+      const { session } = yield* parked(origin, { ...(yield* directories), checkpoints, read: Effect.succeed(tree) })
+
+      const gib = 1024 ** 3
+      const files = engineFiles('/data', 'runner-1')
+      const image = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
+      const memory = makeMemoryFiles()
+      const fake = makeInMemoryEngine()
+      const inMemory = Context.get(yield* Layer.build(fake.layer), Engine)
+      const vmPaths = new Map<string, string>()
+
+      const engine = pausableEngine({
+        ...inMemory,
+        remove: id =>
+          Effect.andThen(
+            inMemory.remove(id),
+            Effect.sync(() => {
+              const path = vmPaths.get(id)
+
+              if (path !== undefined) {
+                vmPaths.delete(id)
+                memory.forget(path)
+              }
+            })
+          )
+      })
+
+      const environments = makeCheckEnvironments({ engine: engine.engine, runnerId: 'runner-1', noteKey: 'note-key' })
+
+      const disk = yield* makeEnvironmentDisk({
+        files,
+        engine,
+        settings: () => ({ environmentDiskGib: 20, concurrency: 1 }),
+        mayDelete: () => true,
+        versionInUse: Effect.succeed('1.45.0'),
+        withheldSpare: Effect.void,
+        paused: {
+          pausedAt: environments.pausedAt,
+          remove: environments.removePaused
+        },
+        host: {
+          space: Effect.sync(() => ({
+            paths: [files.directory],
+            size: 900 * gib,
+            available: 900 * gib - memory.bytesIn(files.directory)
+          })),
+          use: Effect.sync(() => ({
+            snapshots: memory.bytesIn(files.snapshots),
+            images: memory.bytesIn(files.images),
+            harnesses: memory.bytesIn(files.harnesses),
+            versions: memory.bytesIn(files.versions),
+            state: memory.bytesIn(files.state)
+          })),
+          flush: Effect.void,
+          pruneUnpacked: () => Effect.void
+        }
+      }).pipe(Effect.provideService(FileSystem.FileSystem, memory.fs))
+
+      const now = yield* Clock.currentTimeMillis
+      const snap = `${files.snapshots}/workspace-1/repo-snap/snapshot-1`
+      memory.put(`${snap}/snapshot`, 10 * gib, now - 10 * 60 * 60 * 1000, snap)
+      memory.put(`${snap}/about.json`, 0, now - 10 * 60 * 60 * 1000, snap)
+
+      const stepWork = claudeWork(origin, { attempt: 1 })
+
+      const envId = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const id = yield* environments.using(
+            { workUnitId: stepWork.id, kind: 'agent' },
+            Effect.flatMap(
+              engine.engine.create({
+                runnerId: 'runner-1',
+                work: { kind: 'agent', runId: stepWork.runId, workUnitId: stepWork.id, repoBindingId: 'repo-1' },
+                image,
+                cpus: 1,
+                memory: GiB.make(4)
+              }),
+              created => Effect.as(engine.engine.start(created.id), created.id)
+            )
+          )
+
+          yield* environments.park(id)
+          const path = `${files.state}/.cache/smolvm/vms/${id}/mem`
+          vmPaths.set(id, path)
+          memory.put(path, 12 * gib, now - 60 * 60 * 1000)
+
+          return id
+        })
+      )
+
+      yield* disk.check
+      expect(disk.report()).toEqual({ hasRoom: true, problem: undefined })
+      expect(memory.has(snap)).toBe(true)
+      expect(yield* engine.engine.list({ runnerId: 'runner-1' })).toEqual([])
+      expect(envId).toBeDefined()
+
+      let nextSession: PlacedSession | undefined
+
+      yield* agentStepExecutor({
+        ...(yield* directories),
+        checkpoints,
+        sandbox: 'vm',
+        parkedStep: attemptId => parkedStep({ engine: engine.engine, environments, files }, attemptId),
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: (_work, _worktree, given) =>
+          Effect.sync(() => {
+            nextSession = given
+
+            return { status: 'finished' as const }
+          })
+      })(claudeWork(origin, { resumeNotes: [answer], attempt: 2 }))
+
+      expect(nextSession).toMatchObject({ id: session?.id, workspaceRestored: true, notes: [answer] })
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 

@@ -354,6 +354,7 @@ import { sizeRows } from './runner-sizes'
 import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime/docker-build-probe'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
+import type { EnvironmentRoom } from '@kitman/agent-runtime/environment-room'
 import { claudeKeyVariable, codexKeyVariable } from '@kitman/agent-runtime/env'
 import { harnessKeysIn } from '@kitman/agent-runtime/harness-keys'
 import { hasRunnerLogin, runnerLoginFile, runnerLoginTexts, runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
@@ -4551,13 +4552,16 @@ function startCanonicalHerdrRunnerCommand(input: {
       yield* startupStep('stop what a crashed Runner left', '30 seconds', reapLeftWork)
     }
 
+    let environmentRoom: EnvironmentRoom | undefined
+
     const checkEnvironments =
       runnerEngine === undefined
         ? undefined
         : makeCheckEnvironments({
             engine: runnerEngine,
             runnerId: input.runnerId,
-            noteKey: runnerNoteKey(credential)
+            noteKey: runnerNoteKey(credential),
+            reserve: work => (environmentRoom === undefined ? Effect.void : environmentRoom.reserve(work))
           })
 
     if (!personal && runnerEngine !== undefined && checkEnvironments !== undefined && environments !== undefined)
@@ -5314,8 +5318,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                   pressure: pressureMonitor.current,
                   expectedSize: rpc.expectedSize,
                   claimAgain: signals.push(WorkAvailable.make({})),
+                  ...(checkEnvironments === undefined ? undefined : { pauseIdle: checkEnvironments.pauseNextIdle }),
                   ...(programEnvironments === undefined ? undefined : { withdrawSpare: programEnvironments.withdraw })
                 })
+
+          environmentRoom = room
+          yield* Effect.addFinalizer(() => Effect.sync(() => (environmentRoom = undefined)))
 
           const networkHosts = makeNetworkHostWatch(rpcNetworkHosts(rpc))
           const heartbeat = networkHosts.heartbeating(rpc.heartbeat)
@@ -5610,7 +5618,15 @@ function startCanonicalHerdrRunnerCommand(input: {
               }),
               mayDelete: () => aloneHere() && services?.switching() !== true,
               versionInUse,
-              withheldSpare
+              withheldSpare,
+              ...(checkEnvironments === undefined
+                ? undefined
+                : {
+                    paused: {
+                      pausedAt: checkEnvironments.pausedAt,
+                      remove: checkEnvironments.removePaused
+                    }
+                  })
             })
           }
 
