@@ -793,4 +793,180 @@ describe('Classifiers tab, conditional rules, and Try it resolve panel (KIT-824)
     expect(wrapper.get('[data-fact-name="work.paths.planned"]').text()).toContain('redacted')
     expect(wrapper.get('[data-fact-name="work.paths.planned"]').text()).toContain('2 (paths hidden)')
   })
+
+  test('Try it panel ignores a stale resolveAgent response after switching Agent/Team', async () => {
+    let resolveFirst: ((response: Response) => void) | undefined
+    let callCount = 0
+
+    const makeResolveResponse = (agentId: string, model: string, teamId?: string): AgentResolveResponse => ({
+      owner: { workspaceId: 'ws-1', ...(teamId ? { teamId } : undefined) },
+      agent: { ...reviewerResolved, id: agentId },
+      candidates: [
+        {
+          harness: 'claude',
+          model,
+          effort: 'medium',
+          source: {
+            kind: 'kit_agent',
+            kit: 'software',
+            agent: agentId,
+            fields: { harness: agentId, model: agentId, effort: agentId }
+          }
+        }
+      ],
+      rules: [],
+      classifiers: [],
+      facts: []
+    })
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
+      const { method } = await readBodyJson(input, init)
+
+      if (url.pathname === '/v1/workspaces/ws-1/agents/resolved') return Response.json(reviewerResolved)
+
+      if (url.pathname === '/v1/workspaces/ws-1/program-loops') return Response.json(programLoops)
+
+      if (url.pathname === '/v1/workspaces/ws-1/classifiers') {
+        return Response.json({ workspaceId: 'ws-1', items: [] })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/agents/resolve' && method === 'POST') {
+        callCount += 1
+
+        if (callCount === 1) {
+          return new Promise<Response>(resolve => {
+            resolveFirst = resolve
+          })
+        }
+
+        return Response.json(makeResolveResponse('coder', 'fresh-model', 'team-1'))
+      }
+
+      return Response.json({ items: [] })
+    })
+
+    const wrapper = await mountSuspended(AgentPage, {
+      route: '/loops/-/agents/reviewer?team=KIT',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(wrapper)
+
+    await settle()
+
+    // Start first request for reviewer
+    await wrapper.get('section[aria-labelledby="agent-resolve-heading"] form').trigger('submit')
+    await flushPromises()
+    expect(callCount).toBe(1)
+
+    // Switch target Agent while first request is still pending
+    await navigateTo('/loops/-/agents/coder?team=KIT')
+    await settle()
+
+    // Resolve the second target cleanly
+    await wrapper.get('section[aria-labelledby="agent-resolve-heading"] form').trigger('submit')
+    await settle()
+    expect(callCount).toBe(2)
+    expect(wrapper.get('[data-resolve-section="candidates"]').text()).toContain('fresh-model')
+
+    // Now resolve the stale first request — it must NOT overwrite the current result
+    resolveFirst?.(Response.json(makeResolveResponse('reviewer', 'stale-model', 'team-1')))
+    await settle()
+
+    const candidatesText = wrapper.get('[data-resolve-section="candidates"]').text()
+
+    expect(candidatesText).toContain('fresh-model')
+    expect(candidatesText).not.toContain('stale-model')
+  })
+
+  test('surfaces Classifiers load failure on Rules tab, Rules editor, and Try it panel', async () => {
+    const conditionalRule: AgentRule = {
+      id: 'rule-tag-1',
+      owner: { workspaceId: 'ws-1' },
+      match: { agent: 'reviewer', facts: { fact: 'tag.area', is: 'frontend' } },
+      set: { candidates: ['opus'] },
+      position: 0,
+      revision: 1,
+      flags: [],
+      createdBy: 'user-1',
+      createdAt: '2026-12-31T10:05:00.000Z'
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
+
+      if (url.pathname === '/v1/workspaces/ws-1/classifiers') {
+        return Response.json({ error: { message: 'Classifier service offline' } }, { status: 503 })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/agent-rules') {
+        return Response.json({ workspaceId: 'ws-1', items: [conditionalRule] })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/model-profiles') {
+        return Response.json({ workspaceId: 'ws-1', items: [opusProfile] })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/program-agents') return Response.json(programAgents)
+
+      if (url.pathname === '/v1/workspaces/ws-1/program-loops') return Response.json(programLoops)
+
+      if (url.pathname === '/v1/workspaces/ws-1/agents/resolved') return Response.json(reviewerResolved)
+
+      return Response.json({ items: [] })
+    })
+
+    const rulesWrapper = await mountSuspended(AgentsPage, {
+      route: '/loops/-/agents?tab=rules',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(rulesWrapper)
+
+    await settle()
+
+    expect(rulesWrapper.text()).toContain('Classifiers failed to load')
+    expect(rulesWrapper.text()).toContain('Kitman is having trouble right now. Try again in a moment.')
+    expect(rulesWrapper.text()).toContain('tag.* Facts cannot be loaded or validated until Classifiers load.')
+
+    // Opening and saving the conditional tag.area rule reports the real failure instead of "Choose a valid Fact"
+    const editBtn = rulesWrapper
+      .get('article[data-rule-id="rule-tag-1"]')
+      .findAll('button')
+      .find(button => button.text().trim() === 'Edit')
+
+    await editBtn?.trigger('click')
+    await settle()
+
+    const body = bodyWrapper()
+
+    expect(body.text()).toContain('Classifiers failed to load')
+
+    await body.get('#agent-rule-editor-form').trigger('submit')
+    await settle()
+
+    expect(body.text()).toContain('Cannot validate "tag.area" because Classifiers failed to load.')
+    expect(body.text()).not.toContain('Choose a valid Fact instead of "tag.area"')
+
+    // Close modal before mounting Agent detail page
+    rulesWrapper.unmount()
+    document.body.innerHTML = ''
+
+    const agentWrapper = await mountSuspended(AgentPage, {
+      route: '/loops/-/agents/reviewer?team=KIT',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(agentWrapper)
+
+    await settle()
+
+    expect(agentWrapper.text()).toContain('Classifiers failed to load')
+    expect(agentWrapper.text()).toContain('Kitman is having trouble right now. Try again in a moment.')
+    expect(agentWrapper.text()).toContain('tag.* Facts are unavailable until Classifiers load.')
+  })
 })

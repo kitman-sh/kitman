@@ -498,6 +498,17 @@ const openDeletedHistory = () => {
       :actions="[{ label: 'Retry', color: 'error', variant: 'soft', onClick: () => rulesQuery.refetch() }]"
     />
 
+    <UAlert
+      v-if="classifiersQuery.isError.value"
+      color="error"
+      variant="soft"
+      icon="i-lucide-shield-alert"
+      title="Classifiers failed to load"
+      :description="`${classifiersQuery.error.value?.message ?? 'Could not load Classifiers.'} tag.* Facts cannot be loaded or validated until Classifiers load.`"
+      role="alert"
+      :actions="[{ label: 'Retry', color: 'error', variant: 'soft', onClick: () => classifiersQuery.refetch() }]"
+    />
+
     <div v-if="rulesQuery.isPending.value" class="space-y-3" aria-label="Loading Agent Rules" aria-busy="true">
       <USkeleton v-for="index in 3" :key="index" class="h-24" />
     </div>
@@ -653,6 +664,7 @@ const openDeletedHistory = () => {
       :agent-ids="agentIds"
       :loop-ids="loopIds"
       :classifiers="classifiers"
+      :classifiers-unavailable="classifiersQuery.isError.value"
       @saved="onSaved"
       @after-leave="restoreEditorFocus"
     />

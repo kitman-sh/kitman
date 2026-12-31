@@ -32,11 +32,13 @@ const props = withDefaults(
     agentIds: readonly string[]
     loopIds: readonly string[]
     classifiers?: readonly Classifier[]
+    classifiersUnavailable?: boolean
   }>(),
   {
     teamName: undefined,
     rule: undefined,
-    classifiers: () => []
+    classifiers: () => [],
+    classifiersUnavailable: false
   }
 )
 
@@ -165,7 +167,8 @@ const onSubmit = async () => {
 
   fieldErrors.value = validateAgentRuleDraft(draft, {
     catalogue: factCatalogue.value,
-    tagOptions: tagOptions.value
+    tagOptions: tagOptions.value,
+    classifiersUnavailable: props.classifiersUnavailable
   })
   submitError.value = ''
 
@@ -284,7 +287,16 @@ const onSubmit = async () => {
             </UFormField>
           </div>
 
-          <div class="border-t border-default pt-3">
+          <div class="space-y-2 border-t border-default pt-3">
+            <UAlert
+              v-if="classifiersUnavailable"
+              color="error"
+              variant="soft"
+              icon="i-lucide-shield-alert"
+              title="Classifiers failed to load"
+              description="tag.* Facts are unavailable and cannot be validated until Classifiers load."
+              role="alert"
+            />
             <FactPredicateBuilder
               v-model="draft.facts"
               :catalogue="factCatalogue"

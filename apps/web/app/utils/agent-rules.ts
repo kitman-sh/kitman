@@ -204,7 +204,11 @@ const instructionSectionPattern = /^## \S[^\r\n]*$/u
 
 export const validateAgentRuleDraft = (
   draft: AgentRuleDraft,
-  options: { readonly catalogue?: FactCatalogue; readonly tagOptions?: ReadonlyMap<string, readonly string[]> } = {}
+  options: {
+    readonly catalogue?: FactCatalogue
+    readonly tagOptions?: ReadonlyMap<string, readonly string[]>
+    readonly classifiersUnavailable?: boolean
+  } = {}
 ): AgentRuleFieldErrors => {
   const errors: AgentRuleFieldErrors = {}
   const agents = parseCommaList(draft.agentsText)
@@ -217,7 +221,10 @@ export const validateAgentRuleDraft = (
 
   const factsError = validatePredicateDraft(draft.facts, options.catalogue ?? PlatformFactCatalogue, {
     required: false,
-    ...(options.tagOptions === undefined ? undefined : { tagOptions: options.tagOptions })
+    ...(options.tagOptions === undefined ? undefined : { tagOptions: options.tagOptions }),
+    ...(options.classifiersUnavailable === undefined
+      ? undefined
+      : { classifiersUnavailable: options.classifiersUnavailable })
   })
 
   if (factsError !== undefined) errors.facts = factsError

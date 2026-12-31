@@ -126,6 +126,14 @@ const inputTypeFor = (leaf: PredicateLeafDraft): 'text' | 'number' => {
   return 'number'
 }
 
+const inputStepFor = (leaf: PredicateLeafDraft): 1 | 'any' | undefined => {
+  const definition = factDefinitionFor(props.catalogue, leaf.fact)
+
+  if (!definition || !isNumericFactType(definition.type) || leaf.operator === 'in') return undefined
+
+  return definition.type === 'int' ? 1 : 'any'
+}
+
 const isCheckboxChecked = (event: Event): boolean =>
   event.target instanceof HTMLInputElement ? event.target.checked : false
 </script>
@@ -244,6 +252,7 @@ const isCheckboxChecked = (event: Event): boolean =>
               <UInput
                 :model-value="node.valueText"
                 :type="inputTypeFor(node)"
+                :step="inputStepFor(node)"
                 :aria-label="`${label} condition ${index + 1} value`"
                 :placeholder="valuePlaceholderFor(node)"
                 size="xs"

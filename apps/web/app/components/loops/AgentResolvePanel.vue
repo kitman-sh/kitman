@@ -157,9 +157,13 @@ const resolveError = ref('')
 
 const result = shallowRef<AgentResolveResponse | undefined>(undefined)
 
+let resolveSeq = 0
+
 watch(
   () => [props.workspaceId, props.teamId, props.agentId],
   () => {
+    resolveSeq += 1
+    running.value = false
     result.value = undefined
     resolveError.value = ''
     selectedTask.value = undefined
@@ -180,7 +184,10 @@ const onResolve = async () => {
     const definition = factDefinitionFor(catalogue.value, row.fact)
 
     if (definition === undefined) {
-      resolveError.value = `Unknown Fact "${row.fact}".`
+      resolveError.value =
+        row.fact.startsWith('tag.') && classifiersQuery.isError.value
+          ? `Classifiers failed to load, so "${row.fact}" cannot be validated right now. Retry loading Classifiers.`
+          : `Unknown Fact "${row.fact}".`
 
       return
     }
@@ -197,23 +204,37 @@ const onResolve = async () => {
   }
 
   running.value = true
+  const requestSeq = ++resolveSeq
+  const targetWorkspaceId = props.workspaceId
+  const targetTeamId = props.teamId
+  const targetAgentId = props.agentId
+
+  const isSameRequest = () =>
+    requestSeq === resolveSeq &&
+    props.workspaceId === targetWorkspaceId &&
+    props.teamId === targetTeamId &&
+    props.agentId === targetAgentId
 
   try {
-    result.value = await kitmanRequest(
+    const response = await kitmanRequest(
       'resolveAgent',
-      createKitmanClient(apiBaseUrl).resolveAgent(props.workspaceId, {
-        agent: props.agentId,
-        ...(props.teamId ? { teamId: props.teamId } : undefined),
+      createKitmanClient(apiBaseUrl).resolveAgent(targetWorkspaceId, {
+        agent: targetAgentId,
+        ...(targetTeamId ? { teamId: targetTeamId } : undefined),
         ...(loop.value.trim() ? { loop: loop.value.trim() } : undefined),
         ...(role.value.trim() ? { role: role.value.trim() } : undefined),
         ...(selectedTask.value ? { taskId: selectedTask.value.id } : undefined),
         ...(Object.keys(factsPayload).length > 0 ? { facts: factsPayload } : undefined)
       })
     )
+
+    if (!isSameRequest()) return
+
+    result.value = response
   } catch (error) {
-    resolveError.value = agentRuleErrorMessage(error, 'Could not resolve Agent.')
+    if (isSameRequest()) resolveError.value = agentRuleErrorMessage(error, 'Could not resolve Agent.')
   } finally {
-    running.value = false
+    if (isSameRequest()) running.value = false
   }
 }
 
@@ -292,6 +313,14 @@ const inputTypeForFact = (factName: string): 'text' | 'number' => {
   return definition && isNumericFactType(definition.type) ? 'number' : 'text'
 }
 
+const inputStepForFact = (factName: string): 1 | 'any' | undefined => {
+  const definition = factDefinitionFor(catalogue.value, factName)
+
+  if (!definition || !isNumericFactType(definition.type)) return undefined
+
+  return definition.type === 'int' ? 1 : 'any'
+}
+
 const factPlaceholderFor = (factName: string): string => {
   const definition = factDefinitionFor(catalogue.value, factName)
 
@@ -317,6 +346,17 @@ const factPlaceholderFor = (factName: string): string => {
         Dry-run resolve {{ agentId }} against a Task and optional Facts without writing anything.
       </p>
     </div>
+
+    <UAlert
+      v-if="classifiersQuery.isError.value"
+      color="error"
+      variant="soft"
+      icon="i-lucide-shield-alert"
+      title="Classifiers failed to load"
+      :description="`${classifiersQuery.error.value?.message ?? 'Could not load Classifiers.'} tag.* Facts are unavailable until Classifiers load.`"
+      role="alert"
+      :actions="[{ label: 'Retry', color: 'error', variant: 'soft', onClick: () => classifiersQuery.refetch() }]"
+    />
 
     <form class="space-y-4 rounded-md border border-default p-4" novalidate @submit.prevent="onResolve">
       <div class="grid gap-3 sm:grid-cols-2">
@@ -458,6 +498,7 @@ const factPlaceholderFor = (factName: string): string => {
             <UInput
               :model-value="row.valueText"
               :type="inputTypeForFact(row.fact)"
+              :step="inputStepForFact(row.fact)"
               :aria-label="`Fact ${index + 1} value`"
               :placeholder="factPlaceholderFor(row.fact)"
               size="xs"

@@ -149,7 +149,7 @@ const parseStrictNumber = (raw: string | number, integer: boolean): number | und
   if (RuntimeType.isNumber(raw)) {
     if (!Number.isFinite(raw)) return undefined
 
-    if (integer && !Number.isInteger(raw)) return undefined
+    if (integer && !Number.isSafeInteger(raw)) return undefined
 
     return raw
   }
@@ -162,7 +162,7 @@ const parseStrictNumber = (raw: string | number, integer: boolean): number | und
 
   if (!Number.isFinite(parsed)) return undefined
 
-  if (integer && !Number.isInteger(parsed)) return undefined
+  if (integer && !Number.isSafeInteger(parsed)) return undefined
 
   return parsed
 }
@@ -269,12 +269,21 @@ export const predicateToDraft = (predicate: FactPredicate | undefined): Predicat
 const buildLeafPredicate = (
   leaf: PredicateLeafDraft,
   catalogue: FactCatalogue,
-  tagOptions?: ReadonlyMap<string, readonly string[]>
+  tagOptions?: ReadonlyMap<string, readonly string[]>,
+  classifiersUnavailable = false
 ): { readonly ok: true; readonly predicate: FactPredicate } | { readonly ok: false; readonly error: string } => {
   const fact = leaf.fact.trim()
   const definition = factDefinitionFor(catalogue, fact)
 
-  if (definition === undefined) return { ok: false, error: `Choose a valid Fact instead of "${fact || '(blank)'}".` }
+  if (definition === undefined) {
+    if (classifiersUnavailable && fact.startsWith('tag.'))
+      return {
+        ok: false,
+        error: `Cannot validate "${fact}" because Classifiers failed to load. Retry loading Classifiers before saving.`
+      }
+
+    return { ok: false, error: `Choose a valid Fact instead of "${fact || '(blank)'}".` }
+  }
 
   const allowed = operatorsForFactType(definition.type)
 
@@ -419,16 +428,17 @@ const buildLeafPredicate = (
 const buildNodePredicate = (
   node: PredicateNodeDraft,
   catalogue: FactCatalogue,
-  tagOptions?: ReadonlyMap<string, readonly string[]>
+  tagOptions?: ReadonlyMap<string, readonly string[]>,
+  classifiersUnavailable = false
 ): { readonly ok: true; readonly predicate: FactPredicate } | { readonly ok: false; readonly error: string } => {
-  if (node.kind === 'leaf') return buildLeafPredicate(node, catalogue, tagOptions)
+  if (node.kind === 'leaf') return buildLeafPredicate(node, catalogue, tagOptions, classifiersUnavailable)
 
   if (node.items.length === 0) return { ok: false, error: 'Add at least one condition to each group.' }
 
   const children: FactPredicate[] = []
 
   for (const child of node.items) {
-    const built = buildNodePredicate(child, catalogue, tagOptions)
+    const built = buildNodePredicate(child, catalogue, tagOptions, classifiersUnavailable)
 
     if (!built.ok) return built
     children.push(built.predicate)
@@ -443,12 +453,16 @@ const buildNodePredicate = (
 export const validatePredicateDraft = (
   draft: PredicateDraft,
   catalogue: FactCatalogue,
-  options: { readonly required?: boolean; readonly tagOptions?: ReadonlyMap<string, readonly string[]> } = {}
+  options: {
+    readonly required?: boolean
+    readonly tagOptions?: ReadonlyMap<string, readonly string[]>
+    readonly classifiersUnavailable?: boolean
+  } = {}
 ): string | undefined => {
   if (draft.items.length === 0) return options.required ? 'Add at least one condition.' : undefined
 
   for (const item of draft.items) {
-    const built = buildNodePredicate(item, catalogue, options.tagOptions)
+    const built = buildNodePredicate(item, catalogue, options.tagOptions, options.classifiersUnavailable)
 
     if (!built.ok) return built.error
   }

@@ -125,6 +125,7 @@ describe('fact-predicates utilities', () => {
       value: 180
     })
     expect(parseFactRowValue('work.diff.lines', diffLines, '12.5', []).ok).toBe(false)
+    expect(parseFactRowValue('work.diff.lines', diffLines, '9007199254740992', []).ok).toBe(false)
     expect(parseFactRowValue('tag.area', tagArea, 'unknown-tag', []).ok).toBe(false)
     expect(parseFactRowValue('tag.risk', tagRisk, '', ['auth', 'billing'])).toEqual({
       ok: true,
@@ -134,5 +135,15 @@ describe('fact-predicates utilities', () => {
       ok: true,
       value: ['apps/web/a.vue', 'apps/web/b.vue']
     })
+  })
+
+  test('explains Classifiers failed to load instead of invalid Fact for tag.* when unavailable', () => {
+    const emptyCatalogue = buildAgentRuleFactCatalogue([])
+    const draft = predicateToDraft({ fact: 'tag.area', is: 'frontend' })
+
+    const error = validatePredicateDraft(draft, emptyCatalogue, { classifiersUnavailable: true })
+
+    expect(error).toContain('Classifiers failed to load')
+    expect(error).not.toContain('Choose a valid Fact')
   })
 })
