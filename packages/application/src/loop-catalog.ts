@@ -727,6 +727,17 @@ export const programAgents = (db: Reader, scope: LoopScope & { readonly loop?: s
             ...(scope.teamId === undefined ? undefined : { teamId: scope.teamId })
           })).items
 
+    const hasSkillRule = [...workspaceRules, ...teamRules].some(rule => rule.set.skills !== undefined)
+
+    const providedSkills = hasSkillRule
+      ? new Set(
+          yield* ownerKitSkillNames(db, {
+            workspaceId: scope.workspaceId,
+            teamId: scope.teamId
+          })
+        )
+      : undefined
+
     if (scope.loop !== undefined) {
       const requestedLoop = scope.loop
       const loopListing = yield* loopListings(db, scope)
@@ -757,7 +768,8 @@ export const programAgents = (db: Reader, scope: LoopScope & { readonly loop?: s
               profiles,
               baseEffort: merged.agent.effort,
               baseSkills: merged.agent.skills,
-              baseInstructions: merged.agent.instructions
+              baseInstructions: merged.agent.instructions,
+              ...(providedSkills === undefined ? undefined : { providedSkills })
             })
 
             return buildProgramAgent(merged, entry, ruleResolution, { role, loop: requestedLoop })

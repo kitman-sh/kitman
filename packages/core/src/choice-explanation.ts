@@ -166,7 +166,7 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
       items: [
         ...appliedRules.map(rule => ({
           label: `Rule ${rule.ruleId} (rev ${rule.revision})`,
-          detail: `${rule.owner.teamId === undefined ? 'Workspace' : `Team ${rule.owner.teamId}`} · set ${rule.fields.join(', ')}${rule.candidatesDropped === true ? ' (candidates dropped: provider terms not accepted)' : ''}`
+          detail: `${rule.owner.teamId === undefined ? 'Workspace' : `Team ${rule.owner.teamId}`} · ${rule.fields.length === 0 ? 'no fields applied' : `set ${rule.fields.join(', ')}`}${rule.candidatesDropped === true ? ' (candidates dropped: provider terms not accepted)' : ''}${rule.skippedSkills === undefined || rule.skippedSkills.length === 0 ? '' : ` (skipped missing skills: ${rule.skippedSkills.join(', ')})`}`
         })),
         ...appliedProfiles.map(profile => ({
           label: `Profile ${profile.name} (${profile.profileId}, rev ${profile.revision})`,

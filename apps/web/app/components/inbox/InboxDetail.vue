@@ -55,6 +55,8 @@ const fullPage = computed(() => {
 
   if (value.kind === 'forge_connection') return '/settings/forges'
 
+  if (value.kind === 'agent_rule') return '/loops/-/agents'
+
   return undefined
 })
 

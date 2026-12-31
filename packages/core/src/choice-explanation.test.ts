@@ -450,4 +450,43 @@ describe('explainChoiceRecord', () => {
       }
     ])
   })
+
+  test('renders skippedSkills on applied rules including rules with zero applied fields', () => {
+    const record: ChoiceRecord = {
+      version: 1,
+      agent: baseRecord.agent,
+      candidates: [],
+      rules: [
+        {
+          ruleId: 'rule-effort-and-missing-skill',
+          revision: 2,
+          owner: { workspaceId: 'ws-1' },
+          fields: ['effort'],
+          skippedSkills: ['gone-skill']
+        },
+        {
+          ruleId: 'rule-only-missing-skill',
+          revision: 3,
+          owner: { workspaceId: 'ws-1', teamId: 'team-1' },
+          fields: [],
+          skippedSkills: ['other-gone']
+        }
+      ]
+    }
+
+    expect(explainChoiceRecord({ record }).sections[1]).toEqual({
+      kind: 'rules_and_profiles',
+      title: 'Rules and Profiles',
+      items: [
+        {
+          label: 'Rule rule-effort-and-missing-skill (rev 2)',
+          detail: 'Workspace · set effort (skipped missing skills: gone-skill)'
+        },
+        {
+          label: 'Rule rule-only-missing-skill (rev 3)',
+          detail: 'Team team-1 · no fields applied (skipped missing skills: other-gone)'
+        }
+      ]
+    })
+  })
 })

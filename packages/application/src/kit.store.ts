@@ -55,6 +55,7 @@ import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { KitmanDb, type KitmanDbValue } from './db'
+import { checkAgentRulesAfterKitChange } from './agent-rule'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { requireServedHostSteps } from './kit-compatibility'
 import type { Transaction } from './program-journal'
@@ -846,6 +847,13 @@ const applyIn = (
       ...(input.npm === undefined ? undefined : { npm: `${input.npm.name}@${input.npm.version}` })
     })
 
+    if (row.layer !== 'personal')
+      yield* checkAgentRulesAfterKitChange(tx, {
+        workspaceId: input.workspaceId,
+        ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+        now
+      })
+
     return versionSummary(version)
   })
 
@@ -1485,6 +1493,12 @@ export const KitStoreLive = Layer.effect(
                   )
                 )
             yield* audit(tx, input.workspaceId, row, input.actor, 'kit.removed', {})
+
+            if (row.layer !== 'personal')
+              yield* checkAgentRulesAfterKitChange(tx, {
+                workspaceId: input.workspaceId,
+                ...(row.teamId === null ? undefined : { teamId: row.teamId })
+              })
           })
         ),
       createDev: input =>

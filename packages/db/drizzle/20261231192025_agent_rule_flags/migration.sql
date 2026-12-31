@@ -1,0 +1,1 @@
+ALTER TABLE "agent_rules" ADD COLUMN "flags_json" jsonb DEFAULT '[]' NOT NULL;

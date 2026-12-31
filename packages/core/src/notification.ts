@@ -29,7 +29,8 @@ export const NotificationKinds = [
   'idea_drafted',
   'gate_ready',
   'forge_tokens_needed',
-  'question_rating'
+  'question_rating',
+  'agent_rule_flagged'
 ] as const
 
 export type NotificationKind = (typeof NotificationKinds)[number]
@@ -163,7 +164,8 @@ export const NotificationSubject = Schema.Struct({
     NotificationProjectUpdateSubject,
     Schema.Literal('runner'),
     NotificationProjectSubject,
-    Schema.Literal('forge_connection')
+    Schema.Literal('forge_connection'),
+    Schema.Literal('agent_rule')
   ]),
   id: Id
 })
@@ -480,6 +482,15 @@ export const renderNotification = (notification: {
         title: `${payload.projectName ?? 'A Mission'}: a draft Update is ready for you`,
         body: writtenFromText(payload.writtenFrom),
         link: `/missions/${encodeURIComponent(payload.projectId ?? '')}`
+      }
+    case 'agent_rule_flagged':
+      return {
+        title: `Agent Rule flagged: ${payload.cause ?? subject.id}`,
+        body:
+          payload.reason === undefined
+            ? 'An Agent Rule names an Agent or skill your Kits no longer provide.'
+            : `No Kit provides ${payload.reason}.`,
+        link: '/loops/-/agents'
       }
   }
 }

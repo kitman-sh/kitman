@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "4d81f45e-2d8b-4880-ada0-f9d9cb514fd7",
+  "prevIds": [
+    "5e0b5529-a1f0-4af2-a96b-f8b02e9f8a51"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "agent_rules",
+        "flags_json"
+      ],
+      "writes": [
+        "s|col|public.agent_rules.flags_json",
+        "n|col|public.agent_rules.flags_json",
+        "e|col|public.agent_rules.flags_json"
+      ],
+      "reads": [
+        "n|tbl|public.agent_rules",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "flags_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

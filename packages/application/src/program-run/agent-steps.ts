@@ -96,7 +96,7 @@ import * as Option from 'effect/Option'
 import { listAgentRules } from '../agent-rule'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { heldLeaseWhere, holdsLease } from '../lease'
-import { declaredSecrets, resolveProgramAgentWithProvenance, runManifest } from '../loop-catalog'
+import { declaredSecrets, ownerKitSkillNames, resolveProgramAgentWithProvenance, runManifest } from '../loop-catalog'
 import { listModelProfiles } from '../model-profile'
 import {
   buildChoiceClaim,
@@ -1026,6 +1026,17 @@ export const agentStepsStore = ({
                   ...(run.teamId === null ? undefined : { teamId: run.teamId })
                 })).items
 
+                const hasSkillRule = [...workspaceRules, ...teamRules].some(rule => rule.set.skills !== undefined)
+
+                const providedSkills = hasSkillRule
+                  ? new Set(
+                      yield* ownerKitSkillNames(tx, {
+                        workspaceId: run.workspaceId,
+                        teamId: run.teamId ?? undefined
+                      })
+                    )
+                  : undefined
+
                 const applied = resolveAgentRules({
                   target: {
                     agent: {
@@ -1040,7 +1051,8 @@ export const agentStepsStore = ({
                   profiles,
                   baseEffort: agent?.effort,
                   baseSkills: agent?.skills,
-                  baseInstructions: agent?.instructions
+                  baseInstructions: agent?.instructions,
+                  ...(providedSkills === undefined ? undefined : { providedSkills })
                 })
 
                 return applied.rules.length === 0 ? undefined : applied

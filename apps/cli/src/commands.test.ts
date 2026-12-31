@@ -4244,6 +4244,7 @@ describe('CLI commands', () => {
           set: { candidates?: readonly string[]; effort?: string }
           position: number
           revision: number
+          flags: readonly { kind: 'agent_missing' | 'skill_missing'; name: string; since: string }[]
           createdBy: string
           createdAt: string
         }
@@ -4272,6 +4273,7 @@ describe('CLI commands', () => {
               },
               position: rules.length,
               revision: 1,
+              flags: [],
               createdBy: 'u-1',
               createdAt: '2026-12-31T12:00:00.000Z'
             }
@@ -4376,6 +4378,61 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('agent rules marks flagged rules with their reason', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch(input => {
+          const url = new URL(input.toString())
+
+          if (url.pathname === '/v1/workspaces/ws-2/agent-rules')
+            return Response.json({
+              workspaceId: 'ws-2',
+              items: [
+                {
+                  id: 'rule-ok',
+                  owner: { workspaceId: 'ws-2' },
+                  match: { agent: 'reviewer' },
+                  set: { effort: 'high' },
+                  position: 0,
+                  revision: 1,
+                  flags: [],
+                  createdBy: 'u-1',
+                  createdAt: '2026-12-31T12:00:00.000Z'
+                },
+                {
+                  id: 'rule-flagged',
+                  owner: { workspaceId: 'ws-2' },
+                  match: { agent: 'removed-agent' },
+                  set: { effort: 'xhigh', skills: { add: ['gone-skill'] } },
+                  position: 1,
+                  revision: 2,
+                  flags: [
+                    { kind: 'agent_missing', name: 'removed-agent', since: '2026-12-31T12:30:00.000Z' },
+                    { kind: 'skill_missing', name: 'gone-skill', since: '2026-12-31T12:30:00.000Z' }
+                  ],
+                  createdBy: 'u-1',
+                  createdAt: '2026-12-31T12:00:00.000Z'
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['agent', 'rules', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const output = (yield* loggedLines).join('\n')
+
+        expect(output).toContain('rule-ok')
+        expect(output).toContain('rule-flagged')
+        expect(output).toContain('FLAGGED: agent_missing: removed-agent, skill_missing: gone-skill')
+      })
+    )
+  )
+
   it.live('agent set patches skills and instruction sections independently and clears them', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -4451,6 +4508,7 @@ describe('CLI commands', () => {
           }
           position: number
           revision: number
+          flags: readonly { kind: 'agent_missing' | 'skill_missing'; name: string; since: string }[]
           createdBy: string
           createdAt: string
         }
@@ -4486,6 +4544,7 @@ describe('CLI commands', () => {
               },
               position: rules.length,
               revision: 1,
+              flags: [],
               createdBy: 'u-1',
               createdAt: '2026-12-31T12:00:00.000Z'
             }

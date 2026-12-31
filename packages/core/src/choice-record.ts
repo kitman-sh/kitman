@@ -167,7 +167,9 @@ export const ChoiceRecordRule = Schema.Struct({
   owner: ModelProfileOwner,
   fields: Schema.Array(ChoiceRecordRuleField),
   /** True when all candidates declared by this rule were dropped for data-terms consent (ADR-0117). */
-  candidatesDropped: Schema.optionalKey(Schema.Literal(true))
+  candidatesDropped: Schema.optionalKey(Schema.Literal(true)),
+  /** Skills named by this rule that were skipped because no Kit provides them. */
+  skippedSkills: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
 export type ChoiceRecordRule = (typeof ChoiceRecordRule)['Type']

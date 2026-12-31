@@ -141,6 +141,22 @@ export const AgentRuleSet = Schema.Struct({
 
 export type AgentRuleSet = (typeof AgentRuleSet)['Type']
 
+/** Flag kinds recorded on an Agent Rule when a Kit change leaves a named Agent or skill missing. */
+export const AgentRuleFlagKinds = ['agent_missing', 'skill_missing'] as const
+
+export const AgentRuleFlagKind = Schema.Literals(AgentRuleFlagKinds)
+
+export type AgentRuleFlagKind = (typeof AgentRuleFlagKind)['Type']
+
+/** A health flag attached to an Agent Rule whose `match.agent` or `set.skills` names something no Kit provides. */
+export const AgentRuleFlag = Schema.Struct({
+  kind: AgentRuleFlagKind,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  since: Timestamp
+})
+
+export type AgentRuleFlag = (typeof AgentRuleFlag)['Type']
+
 /** An unconditional Agent Rule owned by a Workspace or Team, with immutable revisions (ADR-0145). */
 export const AgentRule = Schema.Struct({
   id: Id,
@@ -149,6 +165,7 @@ export const AgentRule = Schema.Struct({
   set: AgentRuleSet,
   position: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  flags: Schema.Array(AgentRuleFlag),
   createdBy: Id,
   createdAt: Timestamp
 })
@@ -260,6 +277,78 @@ export const agentRuleSkillNames = (set: AgentRuleSetInput | AgentRuleSet): stri
   ...new Set([...(set.skills?.add ?? []), ...(set.skills?.remove ?? [])])
 ]
 
+/** Returns the unique Agent ids referenced by an Agent Rule's `match.agent`. */
+export const agentRuleAgentNames = (match: AgentRuleMatch): string[] =>
+  match.agent === undefined ? [] : [...new Set(Array.isArray(match.agent) ? match.agent : [match.agent])]
+
+/** Formats a single Agent Rule flag for CLI output and Inbox Notifications. */
+export const formatAgentRuleFlag = (flag: AgentRuleFlag): string => `${flag.kind}: ${flag.name}`
+
+/** Formats a rule's flags deterministically for CLI output and Inbox Notifications. */
+export const formatAgentRuleFlags = (flags: readonly AgentRuleFlag[]): string =>
+  flags.map(formatAgentRuleFlag).join(', ')
+
+const sameFlags = (left: readonly AgentRuleFlag[], right: readonly AgentRuleFlag[]): boolean =>
+  left.length === right.length &&
+  left.every((flag, index) => {
+    const other = right[index]
+
+    return other !== undefined && flag.kind === other.kind && flag.name === other.name && flag.since === other.since
+  })
+
+/**
+ * Recomputes an Agent Rule's missing-Agent and missing-skill flags against the Owner's currently
+ * provided Kit Agents and skills. Preserves existing `since` timestamps for flags that stay present.
+ * `newlyFlagged` is true only when transitioning from zero flags to at least one flag.
+ */
+export const computeAgentRuleFlags = (input: {
+  readonly match: AgentRuleMatch
+  readonly set: AgentRuleSet
+  readonly existing: readonly AgentRuleFlag[]
+  readonly providedAgents: ReadonlySet<string>
+  readonly providedSkills: ReadonlySet<string>
+  readonly now: Date
+}) => {
+  const existingSince = new Map<string, string>()
+
+  for (const flag of input.existing) existingSince.set(`${flag.kind}:${flag.name}`, flag.since)
+
+  const nowIso = input.now.toISOString()
+  const next: AgentRuleFlag[] = []
+
+  for (const agentName of agentRuleAgentNames(input.match)) {
+    if (input.providedAgents.has(agentName)) continue
+
+    next.push({
+      kind: 'agent_missing',
+      name: agentName,
+      since: existingSince.get(`agent_missing:${agentName}`) ?? nowIso
+    })
+  }
+
+  for (const skillName of agentRuleSkillNames(input.set)) {
+    if (input.providedSkills.has(skillName)) continue
+
+    next.push({
+      kind: 'skill_missing',
+      name: skillName,
+      since: existingSince.get(`skill_missing:${skillName}`) ?? nowIso
+    })
+  }
+
+  next.sort((left, right) => {
+    const byKind = left.kind.localeCompare(right.kind)
+
+    return byKind !== 0 ? byKind : left.name.localeCompare(right.name)
+  })
+
+  return {
+    flags: next,
+    changed: !sameFlags(input.existing, next),
+    newlyFlagged: input.existing.length === 0 && next.length > 0
+  }
+}
+
 const sameSkillList = (left: readonly string[] | undefined, right: readonly string[] | undefined): boolean => {
   if (left === right) return true
 
@@ -313,6 +402,7 @@ export interface AppliedAgentRuleRef {
   readonly revision: number
   readonly owner: AgentRuleOwner
   readonly fields: readonly AgentRuleSetField[]
+  readonly skippedSkills?: readonly string[]
 }
 
 /** Summary of an expanded Model Profile recorded on a Choice Record or `agent list`. */
@@ -371,6 +461,8 @@ export const resolveAgentRules = (input: {
   readonly baseEffort?: AgentEffort | undefined
   readonly baseSkills?: readonly string[] | undefined
   readonly baseInstructions?: string | undefined
+  /** Skills currently provided by the Owner's Kits. When supplied, missing skills in `add`/`remove` are skipped and recorded. */
+  readonly providedSkills?: ReadonlySet<string> | undefined
 }): AgentRuleResolution => {
   const appliedRules: AppliedAgentRuleRef[] = []
   let winningCandidates: readonly AgentRuleCandidate[] | undefined
@@ -386,13 +478,37 @@ export const resolveAgentRules = (input: {
     if (!agentRuleMatches(rule.match, input.target)) continue
 
     const fields: AgentRuleSetField[] = []
+    const skippedSkills: string[] = []
 
     if (rule.set.candidates !== undefined) fields.push('candidates')
 
     if (rule.set.effort !== undefined) fields.push('effort')
 
     if (rule.set.skills !== undefined) {
-      const patched = applyAgentRuleSkillsPatch(currentSkills, rule.set.skills)
+      let effectivePatch = rule.set.skills
+
+      if (input.providedSkills !== undefined) {
+        const provided = input.providedSkills
+        const add: string[] = []
+        const remove: string[] = []
+
+        for (const name of rule.set.skills.add ?? []) {
+          if (provided.has(name)) add.push(name)
+          else if (!skippedSkills.includes(name)) skippedSkills.push(name)
+        }
+
+        for (const name of rule.set.skills.remove ?? []) {
+          if (provided.has(name)) remove.push(name)
+          else if (!skippedSkills.includes(name)) skippedSkills.push(name)
+        }
+
+        effectivePatch = {
+          ...(rule.set.skills.add === undefined ? undefined : { add }),
+          ...(rule.set.skills.remove === undefined ? undefined : { remove })
+        }
+      }
+
+      const patched = applyAgentRuleSkillsPatch(currentSkills, effectivePatch)
 
       currentSkills = patched.skills
 
@@ -413,13 +529,14 @@ export const resolveAgentRules = (input: {
       }
     }
 
-    if (fields.length === 0) continue
+    if (fields.length === 0 && skippedSkills.length === 0) continue
 
     const ref: AppliedAgentRuleRef = {
       ruleId: rule.id,
       revision: rule.revision,
       owner: rule.owner,
-      fields
+      fields,
+      ...(skippedSkills.length === 0 ? undefined : { skippedSkills })
     }
 
     appliedRules.push(ref)

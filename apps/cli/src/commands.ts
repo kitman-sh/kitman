@@ -150,6 +150,7 @@ import {
   canonicalAgentRuleMatch,
   describeEmbedderRoute,
   EmbedderQueryDisclosure,
+  formatAgentRuleFlags,
   formatAgentRuleMatch,
   isBranchName,
   isRunFileRefusalReason,
@@ -8306,8 +8307,9 @@ const formatAgentRuleSet = (set: AgentRule['set']): string => {
 
 const formatAgentRule = (rule: AgentRule): string => {
   const owner = rule.owner.teamId === undefined ? 'workspace' : `team:${rule.owner.teamId}`
+  const flagSuffix = rule.flags.length === 0 ? '' : ` [FLAGGED: ${formatAgentRuleFlags(rule.flags)}]`
 
-  return `#${rule.position} ${rule.id} (rev ${rule.revision}, ${owner}): match [${formatAgentRuleMatch(rule.match)}] set [${formatAgentRuleSet(rule.set)}]`
+  return `#${rule.position} ${rule.id} (rev ${rule.revision}, ${owner}): match [${formatAgentRuleMatch(rule.match)}] set [${formatAgentRuleSet(rule.set)}]${flagSuffix}`
 }
 
 const agentRuleListRows = (list: AgentRuleList) =>
@@ -8316,6 +8318,7 @@ const agentRuleListRows = (list: AgentRuleList) =>
     id: item.id,
     match: formatAgentRuleMatch(item.match),
     set: formatAgentRuleSet(item.set),
+    flags: item.flags.length === 0 ? '' : `FLAGGED: ${formatAgentRuleFlags(item.flags)}`,
     revision: String(item.revision),
     createdBy: item.createdBy,
     createdAt: item.createdAt
@@ -9360,7 +9363,8 @@ const inboxSubjectKinds = [
   'mission_update',
   'runner',
   'mission',
-  'forge_connection'
+  'forge_connection',
+  'agent_rule'
 ] as const
 
 const inboxSubjectOf = (ref: string) => {
