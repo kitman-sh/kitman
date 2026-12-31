@@ -7,20 +7,23 @@ import {
   type EnvironmentPort
 } from '@kitman/agent-runtime/environment/engine'
 import { KitmanClientError } from '@kitman-sh/sdk/effect'
-import { decodeJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import { OpenRunnerEngine } from './runner-engine'
 import {
   closeRunPortCommand,
   FreeLoopbackPort,
+  listEnvironmentListeningPorts,
   listRunPortsCommand,
   mergeListeningPorts,
   openPortsFile,
   openRunPortCommand,
   parseProcNetTcp,
-  reconcileOpenPorts
+  reconcileOpenPorts,
+  SavedPortEntry
 } from './run-ports'
 import { engineOf } from './runner-engine'
 import { cliTest } from './test-support'
@@ -50,6 +53,8 @@ const makeFakeEngine = (
   options: {
     readonly events?: string[]
     readonly procOutput?: string
+    readonly commands?: string[][]
+    readonly onRun?: () => void
     readonly setPorts?: (id: string, ports: readonly EnvironmentPort[]) => Effect.Effect<void, EngineRefused>
   } = {}
 ) => {
@@ -57,7 +62,10 @@ const makeFakeEngine = (
   const events = options.events ?? []
 
   const engine: Partial<EngineValue> = {
-    list: () => Effect.sync(() => envs),
+    list: () =>
+      Effect.sync(() =>
+        envs.map(item => ({ ...item, ...(item.ports === undefined ? undefined : { ports: [...item.ports] }) }))
+      ),
     resume: id =>
       Effect.sync(() => {
         events.push(`resume:${id}`)
@@ -68,7 +76,13 @@ const makeFakeEngine = (
         events.push(`pause:${id}`)
         envs = envs.map(item => (item.id === id ? { ...item, state: 'paused' as const } : item))
       }),
-    run: () => Effect.succeed({ environment: 'env-1', id: 'cmd-1' }),
+    run: (_envId, input) =>
+      Effect.sync(() => {
+        options.commands?.push([...input.command])
+        options.onRun?.()
+
+        return { environment: 'env-1', id: 'cmd-1' }
+      }),
     follow: () =>
       Stream.fromIterable([
         CommandEvent.Output({
@@ -80,14 +94,18 @@ const makeFakeEngine = (
     setPorts: (id, ports) => {
       events.push(`setPorts:${id}:${JSON.stringify(ports)}`)
 
-      if (options.setPorts !== undefined) return options.setPorts(id, ports)
+      const apply = () => {
+        envs = envs.map(item => {
+          if (item.id !== id) return item
+          const { ports: _ignored, ...rest } = item
 
-      envs = envs.map(item => {
-        if (item.id !== id) return item
-        const { ports: _ignored, ...rest } = item
+          return ports.length === 0 ? rest : { ...rest, ports: [...ports] }
+        })
+      }
 
-        return ports.length === 0 ? rest : { ...rest, ports: [...ports] }
-      })
+      if (options.setPorts !== undefined) return options.setPorts(id, ports).pipe(Effect.tap(() => Effect.sync(apply)))
+
+      apply()
 
       return Effect.void
     }
@@ -97,6 +115,9 @@ const makeFakeEngine = (
     // SAFETY: test double implementing only the Engine methods exercised by run-ports helpers.
     engine: engine as EngineValue,
     envs: () => envs,
+    setEnvs: (next: readonly Environment[]) => {
+      envs = next.map(item => ({ ...item }))
+    },
     events
   }
 }
@@ -255,5 +276,183 @@ describe('run-ports', () => {
           expect(root.length).toBeGreaterThan(0)
         })
       )
+  )
+
+  it.effect('lists tcp4 listeners on an IPv6-disabled guest without failing on missing /proc/net/tcp6', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const commands: string[][] = []
+
+        const fake = makeFakeEngine([makeEnv()], {
+          commands,
+          procOutput: `${sampleTcp4}\n---KITMAN-TCP6---\n`
+        })
+
+        const ports = yield* listEnvironmentListeningPorts(fake.engine, 'env-1')
+
+        expect(commands[0]?.[2]).toContain('cat /proc/net/tcp6 2>/dev/null || true')
+        expect(ports).toEqual([
+          { port: 3000, address: '0.0.0.0', family: 'tcp4', loopbackOnly: false },
+          { port: 5173, address: '127.0.0.1', family: 'tcp4', loopbackOnly: true }
+        ])
+      })
+    )
+  )
+
+  it.effect('re-reads environment ports before setPorts so concurrent opens are not overwritten', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const client = {
+          authorizeRunPorts: (_runId: string, input: { action: 'list' | 'open' | 'close'; port?: number }) =>
+            Effect.succeed({
+              runId: 'run-1',
+              runnerId: 'runner-1',
+              action: input.action,
+              ...(input.port === undefined ? undefined : { port: input.port })
+            })
+        }
+
+        const fake = makeFakeEngine([makeEnv({ state: 'paused', ports: [] })], {
+          onRun: () => {
+            // Simulate another process opening port 5173 while this call was resuming and probing listeners.
+            fake.setEnvs([makeEnv({ state: 'running', ports: [{ host: 45173, guest: 5173 }] })])
+          }
+        })
+
+        const opened = yield* openRunPortCommand({
+          // SAFETY: test double providing only `authorizeRunPorts`.
+          client: client as never,
+          runId: 'run-1',
+          portArg: '3000'
+        }).pipe(
+          Effect.provideService(OpenRunnerEngine, () => Effect.succeed(fake.engine)),
+          Effect.provideService(FreeLoopbackPort, Effect.succeed(43000))
+        )
+
+        expect(opened).toMatchObject({ guest: 3000, host: 43000, alreadyOpen: false })
+        expect(fake.envs()[0]?.ports).toEqual([
+          { host: 45173, guest: 5173 },
+          { host: 43000, guest: 3000 }
+        ])
+      })
+    )
+  )
+
+  it.effect('propagates open-ports.json write failures and leaves no stray temp files', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const { files } = yield* engineOf('runner-1')
+        const portsFile = openPortsFile(files.directory)
+
+        // Making open-ports.json a directory (with a non-empty .unreadable directory blocking readKept's rename)
+        // forces renameSync to fail on POSIX so we exercise write-failure propagation and temp-file cleanup.
+        yield* fs.makeDirectory(portsFile, { recursive: true })
+        yield* fs.makeDirectory(`${portsFile}.unreadable/blocker`, { recursive: true })
+
+        const client = {
+          authorizeRunPorts: (_runId: string, input: { action: 'list' | 'open' | 'close'; port?: number }) =>
+            Effect.succeed({
+              runId: 'run-1',
+              runnerId: 'runner-1',
+              action: input.action,
+              ...(input.port === undefined ? undefined : { port: input.port })
+            })
+        }
+
+        const fake = makeFakeEngine([makeEnv()])
+
+        const failure = yield* openRunPortCommand({
+          // SAFETY: test double providing only `authorizeRunPorts`.
+          client: client as never,
+          runId: 'run-1',
+          portArg: '3000'
+        }).pipe(
+          Effect.provideService(OpenRunnerEngine, () => Effect.succeed(fake.engine)),
+          Effect.provideService(FreeLoopbackPort, Effect.succeed(43001)),
+          Effect.flip
+        )
+
+        expect(failure.message).toContain(`Could not write ${portsFile}`)
+        const entries = yield* fs.readDirectory(files.directory)
+        expect(entries.filter(name => name.endsWith('.next'))).toEqual([])
+      })
+    )
+  )
+
+  it.effect('serializes concurrent open updates without losing either port and prunes stale entries on reconcile', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const { files } = yield* engineOf('runner-1')
+        const portsFile = openPortsFile(files.directory)
+        const fake = makeFakeEngine([makeEnv()])
+
+        const client = {
+          authorizeRunPorts: (_runId: string, input: { action: 'list' | 'open' | 'close'; port?: number }) =>
+            Effect.succeed({
+              runId: 'run-1',
+              runnerId: 'runner-1',
+              action: input.action,
+              ...(input.port === undefined ? undefined : { port: input.port })
+            })
+        }
+
+        const hostPorts = [43100, 43200]
+        let nextHost = 0
+
+        yield* Effect.all(
+          [
+            openRunPortCommand({
+              // SAFETY: test double providing only `authorizeRunPorts`.
+              client: client as never,
+              runId: 'run-1',
+              portArg: '3000'
+            }),
+            openRunPortCommand({
+              // SAFETY: test double providing only `authorizeRunPorts`.
+              client: client as never,
+              runId: 'run-1',
+              portArg: '5173'
+            })
+          ],
+          { concurrency: 'unbounded' }
+        ).pipe(
+          Effect.provideService(OpenRunnerEngine, () => Effect.succeed(fake.engine)),
+          Effect.provideService(
+            FreeLoopbackPort,
+            Effect.sync(() => hostPorts[nextHost++] ?? 43300)
+          )
+        )
+
+        const savedPortsCodec = Schema.fromJsonString(Schema.Struct({ ports: Schema.Array(SavedPortEntry) }))
+        const afterOpen = yield* Schema.decodeEffect(savedPortsCodec)(yield* fs.readFileString(portsFile))
+
+        expect(afterOpen.ports.map(item => item.guest).toSorted((a, b) => a - b)).toEqual([3000, 5173])
+        expect((fake.envs()[0]?.ports ?? []).map(item => item.guest).toSorted((a, b) => a - b)).toEqual([3000, 5173])
+
+        const entries = yield* fs.readDirectory(files.directory)
+        expect(entries.filter(name => name.endsWith('.next'))).toEqual([])
+
+        // Seed a stale entry for a removed Environment and a stopped Environment, then reconcile.
+        const staleData = {
+          ports: [
+            ...afterOpen.ports,
+            { runId: 'run-gone', environmentId: 'env-gone', guest: 4000, host: 44000 },
+            { runId: 'run-stopped', environmentId: 'env-stopped', guest: 4001, host: 44001 }
+          ]
+        }
+
+        yield* fs.writeFileString(portsFile, encodeJsonStringSync(staleData))
+        fake.setEnvs([makeEnv({ ports: [] }), makeEnv({ id: 'env-stopped', state: 'stopped' })])
+
+        yield* reconcileOpenPorts(fake.engine, portsFile, 'runner-1')
+
+        const afterReconcile = yield* Schema.decodeEffect(savedPortsCodec)(yield* fs.readFileString(portsFile))
+
+        expect(afterReconcile.ports.map(item => item.guest).toSorted((a, b) => a - b)).toEqual([3000, 5173])
+        expect((fake.envs()[0]?.ports ?? []).map(item => item.guest).toSorted((a, b) => a - b)).toEqual([3000, 5173])
+      })
+    )
   )
 })
