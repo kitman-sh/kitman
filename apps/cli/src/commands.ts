@@ -4059,10 +4059,14 @@ function startCanonicalHerdrRunnerCommand(input: {
       dockerContainerRunnerIn,
       HerdrCore,
       herdrCoreAgentBackendLayer,
-      detectEmbedders,
+      detectEmbeddersWithEntries,
       detectHarnesses,
       createHarnessModelsCache,
       probeHarnessModels,
+      embeddingConcurrencyFromEnv,
+      makeEmbeddingLaneState,
+      sanitizeEmbeddingReason,
+      superviseEmbeddingLane,
       dockerCheckDaemon,
       dockerCheckPostgres,
       liveReplicaIds,
@@ -4909,17 +4913,22 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* readHarnessKeys
 
+    const embeddingHttpClient = yield* Effect.provide(Effect.service(HttpClient.HttpClient), FetchHttpClient.layer)
+    const embeddingConcurrency = yield* embeddingConcurrencyFromEnv
+    const embeddingState = makeEmbeddingLaneState({ httpClient: embeddingHttpClient })
     let embedders: readonly RunnerEmbedderReport[] | undefined
 
     let harnessModels: readonly RunnerHarnessModelReport[] | undefined
 
-    const readEmbedders = detectEmbedders().pipe(
+    const readEmbedders = detectEmbeddersWithEntries().pipe(
       Effect.tap(({ errors }) =>
         Effect.forEach(errors, message => Effect.logWarning('runner_embedder_config_rejected', message), {
           discard: true
         })
       ),
-      Effect.map(({ configured, reports }) => void (embedders = configured ? reports : undefined)),
+      Effect.map(({ configured, entries }) => {
+        embedders = configured ? embeddingState.updateFromDetection(entries) : undefined
+      }),
       Effect.provideService(FileSystem.FileSystem, fs)
     )
 
@@ -5005,7 +5014,9 @@ function startCanonicalHerdrRunnerCommand(input: {
         ...(!deploysOnly && worksInEnvironments()
           ? { environmentMemoryMib: mostEnvironmentMemoryMib(hostResources().totalMemoryBytes) }
           : undefined),
-        ...(embedders === undefined ? undefined : { embedders }),
+        ...(embedders === undefined
+          ? undefined
+          : { embedders: embeddingState.overlayReports(embedders, { markReported: true }) }),
         ...(harnessModels === undefined ? undefined : { harnessModels }),
         resourceLimits: { ...advertised.resourceLimits, ...reportedCapacity(poolsOf(live.settings)) }
       }
@@ -6714,6 +6725,25 @@ function startCanonicalHerdrRunnerCommand(input: {
                 yield* stepProcesses.reapAttempt(input.runnerId, attemptId)
               })
           })
+
+          // The embedding lane runs beside the Run lanes with its own concurrency and never acquires a Run capacity slot.
+          if (embedders !== undefined)
+            yield* superviseEmbeddingLane({
+              runnerReplicaId: replica.id,
+              control: {
+                claimEmbedding: rpc.claimEmbedding,
+                completeEmbedding: rpc.completeEmbedding
+              },
+              state: embeddingState,
+              concurrency: embeddingConcurrency,
+              signals,
+              claiming: () => updater.claiming() && !siblings.draining() && !isBeingRemoved()
+            }).pipe(
+              Effect.catch(error =>
+                Effect.logError('runner_embedding_lane_stopped', sanitizeEmbeddingReason(error.message))
+              ),
+              Effect.forkScoped
+            )
 
           const supervised = superviseReplica({
             concurrency: deploysOnly

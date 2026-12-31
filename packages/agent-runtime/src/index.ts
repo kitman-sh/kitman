@@ -108,6 +108,8 @@ export * from './harness-models'
 
 export * from './embedder-detection'
 
+export * from './embedding-lane'
+
 export * from './herdr-executor'
 
 export * from './materialization-plan'
