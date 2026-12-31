@@ -10,6 +10,7 @@ import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
 import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
 import { KitmanProgram } from '@kitman/agent-runtime/environment/harnesses'
 import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
+import { keepClaudeLogin } from '@kitman/agent-runtime/runner-logins'
 import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { HerdrCoreMissing } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
@@ -287,7 +288,11 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
             expect(last?.capabilities.harnesses.includes('codex')).toBe(inVm('agents') && hasCodexKey)
 
             expect(last?.capabilities.harnessWaysInVm).toEqual(
-              hasClaudeKey ? { claude: ['api_key'] } : hasCodexKey ? { codex: ['api_key'] } : undefined
+              hasClaudeKey
+                ? { claude: ['api_key'], pi: ['api_key'], opencode: ['api_key'] }
+                : hasCodexKey
+                  ? { codex: ['api_key'], pi: ['api_key'], opencode: ['api_key'] }
+                  : undefined
             )
 
             if (!inVm('agents'))
@@ -298,13 +303,15 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
     )
 
   it.live.each([
-    { step: 'a Step on another Harness', brief: {}, chosen: {} },
+    { step: 'a Step on another Harness', brief: {}, chosen: {}, env: {}, login: true },
     {
       step: 'a Claude Code Step of a Run started in `current`',
       brief: { harness: 'claude' as const },
-      chosen: { runSandbox: 'current' as const }
+      chosen: { runSandbox: 'current' as const },
+      env: withKey,
+      login: false
     }
-  ])('runs $step in its other sandbox, and tells Kitman so', ({ brief, chosen }) =>
+  ])('runs $step in its other sandbox, and tells Kitman so', ({ brief, chosen, env, login }) =>
     cliTest(
       home =>
         Effect.gen(function* () {
@@ -312,6 +319,14 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
           yield* stubCommands(home)
           yield* writeText(`${home}/bin/claude`, '#!/bin/sh\n', { mode: 0o755 })
           yield* storeRunnerCredential
+
+          if (login)
+            yield* keepClaudeLogin(
+              { dataDir: `${home}/.kitman/runner/data`, runnerId: 'runner-1' },
+              { kind: 'setup_token', token: 'sk-ant-oat01-planted' },
+              Effect.void
+            )
+
           const here = yield* engineRunningHere()
 
           const rpc = yield* fakeRunnerRpc(
@@ -359,7 +374,7 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
             appliedSettings: { sandbox: 'vm' }
           })
         }),
-      withKey
+      env
     )
   )
 
@@ -392,11 +407,13 @@ describe('a personal Runner of a machine that starts VMs and has neither srt nor
     home: string,
     kitman: ReturnType<typeof fakeKitman>,
     open: (typeof OpenRunnerRpc)['Service'],
-    kvm: () => KvmAccess = () => ({ kind: 'open' })
+    kvm: () => KvmAccess = () => ({ kind: 'open' }),
+    extraHarnesses: readonly string[] = []
   ) {
     yield* stubCommands(home)
 
-    for (const harness of ['pi', 'claude']) yield* writeText(`${home}/bin/${harness}`, '#!/bin/sh\n', { mode: 0o755 })
+    for (const harness of ['pi', 'claude', ...extraHarnesses])
+      yield* writeText(`${home}/bin/${harness}`, '#!/bin/sh\n', { mode: 0o755 })
     yield* storeRunnerCredential
     const here = yield* engineRunningHere()
 
@@ -424,14 +441,17 @@ describe('a personal Runner of a machine that starts VMs and has neither srt nor
     return { runner, engine: here.engine }
   })
 
-  it.effect('offers Claude Code alone once it is changed from host to vm, and nothing once KVM is lost', () =>
+  it.effect('offers Pi and Claude Code alone once it is changed from host to vm, and nothing once KVM is lost', () =>
     cliTest(home =>
       Effect.gen(function* () {
+        yield* makeDir(`${home}/.gemini/antigravity-cli/cache`, { recursive: true })
+        yield* writeText(`${home}/.gemini/antigravity-cli/cache/onboarding.json`, '{"onboardingComplete": true}')
+
         let sandbox: 'host' | 'vm' = 'host'
         let kvm: KvmAccess = { kind: 'open' }
         const kitman = fakeKitman(withSettings(() => ({ sandbox, checkSandbox: 'vm' })))
         const rpc = yield* fakeRunnerRpc(undefined)
-        const { runner } = yield* starting(home, kitman, rpc.open, () => kvm)
+        const { runner } = yield* starting(home, kitman, rpc.open, () => kvm, ['agy'])
 
         const beatOf = (applied: string, harnesses: string) =>
           Effect.gen(function* () {
@@ -451,9 +471,9 @@ describe('a personal Runner of a machine that starts VMs and has neither srt nor
             return yield* Effect.die(`no heartbeat said ${applied} with ${harnesses}`)
           })
 
-        yield* beatOf('host', 'pi,claude')
+        yield* beatOf('host', 'pi,claude,antigravity')
         sandbox = 'vm'
-        const inVm = yield* beatOf('vm', 'claude')
+        const inVm = yield* beatOf('vm', 'pi,claude')
         expect(inVm.problems.map(({ code }) => code)).not.toContain('sandbox_missing')
 
         kvm = { kind: 'missing' }
@@ -462,9 +482,9 @@ describe('a personal Runner of a machine that starts VMs and has neither srt nor
         expect(broken.problems.map(({ code }) => code)).toEqual(expect.arrayContaining(['sandbox_missing', 'no_kvm']))
 
         kvm = { kind: 'open' }
-        yield* beatOf('vm', 'claude')
+        yield* beatOf('vm', 'pi,claude')
         sandbox = 'host'
-        yield* beatOf('host', 'pi,claude')
+        yield* beatOf('host', 'pi,claude,antigravity')
         yield* Fiber.interrupt(runner)
       })
     )
@@ -500,7 +520,12 @@ describe('a personal Runner of a machine that starts VMs and has neither srt nor
   ])('gives back a Step it has no sandbox for as if it had not claimed it, set to $sandbox', ({ sandbox, chosen }) =>
     cliTest(home =>
       Effect.gen(function* () {
-        const rpc = yield* fakeRunnerRpc({ ...agentStep, ...chosen })
+        const rpc = yield* fakeRunnerRpc({
+          ...agentStep,
+          brief: { ...agentStep.brief, harness: 'antigravity' },
+          ...chosen
+        })
+
         const released = yield* Deferred.make<unknown>()
 
         const { runner } = yield* starting(home, fakeKitman(withSettings(() => ({ sandbox }))), () =>
@@ -513,7 +538,7 @@ describe('a personal Runner of a machine that starts VMs and has neither srt nor
         expect(yield* Deferred.await(released)).toMatchObject({
           workUnitId: 'attempt-1',
           unstarted: true,
-          crashed: { reason: 'This Runner has no sandbox for pi now.' }
+          crashed: { reason: 'This Runner has no sandbox for antigravity now.' }
         })
         yield* Fiber.interrupt(runner)
       })
