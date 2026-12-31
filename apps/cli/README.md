@@ -12,6 +12,7 @@ kitman run start build "Fix the flaky login test"
 
 ```sh
 kitman inbox
+kitman decide question:<id> <option id>
 ```
 
 - [Your first fetch](https://kitman.sh/docs/start/first-fetch)
