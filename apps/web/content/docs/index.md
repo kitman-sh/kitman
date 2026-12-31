@@ -36,6 +36,7 @@ description: Short guides first, then every detail.
 
 ## Choose and measure models
 
+- [Override](/docs/choose-and-measure-models/override): Define reusable Model Profiles, validate them against Runner model lists, and apply unconditional Agent Rules.
 - [See](/docs/choose-and-measure-models/see): Inspect Choice Records, Review finding fates, Agent performance reports, and the Agents pages.
 
 ## Run it

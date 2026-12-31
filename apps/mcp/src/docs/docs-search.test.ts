@@ -13,16 +13,33 @@ import { pinnedLink, readDoc, searchDocs } from './docs-search'
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
 
 describe('docs search', () => {
-  test('finds the Agent layers section when asked how to override an Agent harness for a Team', () => {
-    const [first] = searchDocs({ query: 'override an agent harness for a team' }).items
+  test('finds the Override and Agent layers sections when asked how to override an Agent harness for a Team', () => {
+    const { items } = searchDocs({ query: 'override an agent harness for a team' })
 
-    expect(first).toMatchObject({
+    expect(items[0]).toMatchObject({
+      title: 'Override › Model Profiles',
+      path: 'choose-and-measure-models/override#model-profiles',
+      link: 'https://kitman.sh/docs/choose-and-measure-models/override#model-profiles'
+    })
+
+    const layers = items.find(hit => hit.path === 'loop-operations#agents-and-effort')
+
+    expect(layers).toMatchObject({
       title: 'Loop Operations Guide › Agents and effort',
       path: 'loop-operations#agents-and-effort',
       link: 'https://kitman.sh/docs/loop-operations#agents-and-effort'
     })
-    expect(first?.excerpt).toContain('overrides one')
-    expect(first?.excerpt.length).toBeLessThanOrEqual(240)
+    expect(layers?.excerpt).toContain('overrides one')
+    expect(layers?.excerpt.length).toBeLessThanOrEqual(240)
+  })
+
+  test('finds the Override page for Model Profile and Agent Rule queries', () => {
+    expect(searchDocs({ query: 'Model Profile' }).items[0]?.path).toBe(
+      'choose-and-measure-models/override#model-profiles'
+    )
+    expect(searchDocs({ query: 'Agent Rule' }).items[0]?.path).toBe(
+      'choose-and-measure-models/override#unconditional-agent-rules'
+    )
   })
 
   test('puts the page a query is the title of first', () => {

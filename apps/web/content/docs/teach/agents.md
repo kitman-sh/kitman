@@ -60,6 +60,8 @@ Name nothing, and Kitman picks a model for the role from the ones your Workspace
 kitman routing
 ```
 
+`fallbacks` are Kit candidates a rule can replace, and `defineKit` declarations keep working.
+
 ## Skills
 
 A Kit can carry skills. Kitman puts them on the machine of whoever runs the agent, and in your own coding agent too:
@@ -68,4 +70,4 @@ A Kit can carry skills. Kitman puts them on the machine of whoever runs the agen
 kitman sync
 ```
 
-More in [Agents and effort](/docs/loop-operations#agents-and-effort). To inspect why a Step picked its model, track Review finding fates, and measure Agent performance, see [Choose and measure models: See](/docs/choose-and-measure-models/see).
+More in [Agents and effort](/docs/loop-operations#agents-and-effort). To override Agents with Model Profiles and unconditional Agent Rules without editing a Kit, see [Choose and measure models: Override](/docs/choose-and-measure-models/override). To inspect why a Step picked its model, track Review finding fates, and measure Agent performance, see [Choose and measure models: See](/docs/choose-and-measure-models/see).
