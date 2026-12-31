@@ -284,8 +284,34 @@ describe('every embedding source writer excludes Transcript entries and Run file
         'decisionEmbeddingSource',
         'runOutputEmbeddingSource',
         'reviewFindingEmbeddingSource',
-        'makeKitmanFeedbackEmbeddingSource'
+        'makeKitmanFeedbackEmbeddingSource',
+        'makeDocEmbeddingSource'
       ])
+
+      const splitTopLevelEntries = (source: string): string[] => {
+        const entries: string[] = []
+        let depth = 0
+        let start = 0
+
+        for (let i = 0; i < source.length; i++) {
+          const ch = source[i]
+
+          if (ch === '(' || ch === '{' || ch === '[') depth++
+          else if (ch === ')' || ch === '}' || ch === ']') depth = Math.max(0, depth - 1)
+          else if (ch === ',' && depth === 0) {
+            const entry = source.slice(start, i).trim()
+
+            if (entry.length > 0) entries.push(entry)
+            start = i + 1
+          }
+        }
+
+        const tail = source.slice(start).trim()
+
+        if (tail.length > 0) entries.push(tail)
+
+        return entries
+      }
 
       for (const layerPath of [
         path.join(repoRoot, 'apps/api/src/layer.ts'),
@@ -296,15 +322,15 @@ describe('every embedding source writer excludes Transcript entries and Run file
 
         expect(match, `Missing EmbeddingSourceRegistryLive in ${layerPath}`).not.toBeNull()
 
-        const registered = (match?.[1] ?? '')
-          .split(',')
-          .map(item => item.trim())
-          .filter(item => item.length > 0)
-          .map(item =>
-            /^makeKitmanFeedbackEmbeddingSource\(\{ destination: [^,{}]+ \}\)$/.test(item)
-              ? 'makeKitmanFeedbackEmbeddingSource'
-              : item
-          )
+        const registered = splitTopLevelEntries(match?.[1] ?? '').map(item => {
+          if (/^makeKitmanFeedbackEmbeddingSource\(\{ destination: [^,{}]+ \}\)$/.test(item))
+            return 'makeKitmanFeedbackEmbeddingSource'
+
+          if (/^makeDocEmbeddingSource\(\{ guides: [^,{}]+, kitmanVersion(?:: [^,{}]+)? \}\)$/.test(item))
+            return 'makeDocEmbeddingSource'
+
+          return item
+        })
 
         expect(new Set(registered)).toEqual(allowedHandlerNames)
       }
