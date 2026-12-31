@@ -4,6 +4,8 @@ import {
   ChoiceRecord,
   explainChoiceRecord,
   FactSnapshot,
+  isWorkPathFact,
+  unknownFact,
   type ChoiceExplainResponse,
   type FactPredicate
 } from '@kitman/core'
@@ -197,6 +199,21 @@ export interface BuildChoiceExplanationOptions extends ChoiceExplanationMetadata
   readonly forgeContentReadable?: boolean | undefined
 }
 
+const redactRecordFacts = (record: ChoiceRecord): ChoiceRecord => {
+  if (record.facts === undefined) return record
+
+  const entries = Object.entries(record.facts)
+
+  if (!entries.some(([name, value]) => isWorkPathFact(name) && value.status === 'known')) return record
+
+  return {
+    ...record,
+    facts: Object.fromEntries(
+      entries.map(([name, value]) => [name, isWorkPathFact(name) && value.status === 'known' ? unknownFact : value])
+    )
+  }
+}
+
 /** Decodes a raw row's Choice Record and Facts and projects them into ordered explanation sections. */
 export const buildChoiceExplanation = (
   row: ChoiceExplanationRawRow,
@@ -209,13 +226,14 @@ export const buildChoiceExplanation = (
       row.factsJson === null || row.factsJson === undefined ? undefined : yield* decodeFactSnapshot(row.factsJson)
 
     const reportedModel = row.ranModel ?? undefined
+    const canReadPaths = options.forgeContentReadable === true
 
     return {
       attemptId: row.attemptId,
       runId: row.runId,
       stepKey: row.stepKey,
       agentId: record?.agent.id ?? row.agentId ?? '',
-      record,
+      record: record === null || canReadPaths ? record : redactRecordFacts(record),
       ...(reportedModel === undefined ? undefined : { reportedModel }),
       explanation: explainChoiceRecord({
         record,
@@ -223,7 +241,7 @@ export const buildChoiceExplanation = (
         facts,
         rulePredicates: options.rulePredicates,
         classifierNames: options.classifierNames,
-        canReadPaths: options.forgeContentReadable === true
+        canReadPaths
       })
     }
   })

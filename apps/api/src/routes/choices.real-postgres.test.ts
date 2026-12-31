@@ -984,7 +984,292 @@ contract('choices.explain against Postgres', () => {
           ]
         })
 
+        expect(explained.body?.record?.facts?.['work.paths.planned']).toEqual({ status: 'unknown' })
         expect(explained.rawText).not.toContain('apps/web/app/secret.vue')
+      }),
+    60_000
+  )
+
+  it.live(
+    'does not leak rule predicates or classifier names from other workspaces or private teams',
+    () =>
+      Effect.gen(function* () {
+        const workspaceId = `${id}-iso-ws`
+        const otherWorkspaceId = `${id}-iso-other-ws`
+        const teamId = `${id}-iso-team`
+        const otherTeamId = `${id}-iso-other-team`
+        const runId = `${id}-iso-run`
+        const attemptId = `${id}-iso-attempt`
+        const otherWsRuleId = `${id}-iso-other-ws-rule`
+        const otherTeamRuleId = `${id}-iso-other-team-rule`
+        const otherWsClfId = `${id}-iso-other-ws-clf`
+        const otherTeamClfId = `${id}-iso-other-team-clf`
+        const now = toDate(wallClockMillis())
+        const viewer = yield* signUp('iso-viewer')
+
+        const isoRecord: ChoiceRecord = {
+          version: 1,
+          agent: recordedChoice.agent,
+          candidates: recordedChoice.candidates,
+          rules: [
+            {
+              ruleId: otherWsRuleId,
+              revision: 1,
+              owner: { workspaceId },
+              fields: [],
+              matched: true
+            },
+            {
+              ruleId: otherTeamRuleId,
+              revision: 1,
+              owner: { workspaceId, teamId },
+              fields: [],
+              matched: false
+            }
+          ],
+          classifiers: [
+            {
+              classifierId: otherWsClfId,
+              revision: 1,
+              tags: ['alpha'],
+              reasons: []
+            },
+            {
+              classifierId: otherTeamClfId,
+              revision: 1,
+              tags: ['beta'],
+              reasons: []
+            }
+          ]
+        }
+
+        yield* inApp(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db.insert(organizations).values([
+              { id: workspaceId, name: 'Iso Workspace', slug: `${id}-iso-ws`, createdAt: now },
+              { id: otherWorkspaceId, name: 'Other Iso Workspace', slug: `${id}-iso-other-ws`, createdAt: now }
+            ])
+
+            yield* db.insert(members).values({
+              id: `${id}-m-iso-viewer`,
+              organizationId: workspaceId,
+              userId: viewer.userId,
+              role: 'member',
+              createdAt: now
+            })
+
+            yield* db.insert(teams).values([
+              {
+                id: teamId,
+                organizationId: workspaceId,
+                name: 'Iso Team',
+                visibility: 'workspace',
+                createdAt: now,
+                updatedAt: now
+              },
+              {
+                id: otherTeamId,
+                organizationId: workspaceId,
+                name: 'Other Private Team',
+                visibility: 'private',
+                createdAt: now,
+                updatedAt: now
+              }
+            ])
+
+            yield* db.insert(agentRules).values([
+              {
+                id: otherWsRuleId,
+                workspaceId: otherWorkspaceId,
+                teamId: null,
+                matchJson: { facts: { fact: 'tag.secret', is: 'cross-workspace-leak' } },
+                setJson: { effort: 'low' },
+                position: 0,
+                revision: 1,
+                createdBy: viewer.userId,
+                createdAt: now
+              },
+              {
+                id: otherTeamRuleId,
+                workspaceId,
+                teamId: otherTeamId,
+                matchJson: { facts: { fact: 'tag.secret', is: 'other-team-leak' } },
+                setJson: { effort: 'high' },
+                position: 0,
+                revision: 1,
+                createdBy: viewer.userId,
+                createdAt: now
+              }
+            ])
+
+            yield* db.insert(agentRuleRevisions).values([
+              {
+                id: `${id}-iso-rev-other-ws`,
+                ruleId: otherWsRuleId,
+                workspaceId: otherWorkspaceId,
+                teamId: null,
+                revision: 1,
+                action: 'created',
+                matchJson: { facts: { fact: 'tag.secret', is: 'cross-workspace-leak' } },
+                setJson: { effort: 'low' },
+                position: 0,
+                createdBy: viewer.userId,
+                createdAt: now
+              },
+              {
+                id: `${id}-iso-rev-other-team`,
+                ruleId: otherTeamRuleId,
+                workspaceId,
+                teamId: otherTeamId,
+                revision: 1,
+                action: 'created',
+                matchJson: { facts: { fact: 'tag.secret', is: 'other-team-leak' } },
+                setJson: { effort: 'high' },
+                position: 0,
+                createdBy: viewer.userId,
+                createdAt: now
+              }
+            ])
+
+            yield* db.insert(classifiers).values([
+              {
+                id: otherWsClfId,
+                workspaceId: otherWorkspaceId,
+                teamId: null,
+                name: 'cross-ws-secret',
+                description: 'Cross-workspace classifier',
+                cardinality: 'one',
+                tagsJson: [{ name: 'alpha', description: 'Alpha' }],
+                stagesJson: [{ kind: 'human' }],
+                revision: 1,
+                createdBy: viewer.userId,
+                createdAt: now
+              },
+              {
+                id: otherTeamClfId,
+                workspaceId,
+                teamId: otherTeamId,
+                name: 'other-team-secret',
+                description: 'Other private team classifier',
+                cardinality: 'one',
+                tagsJson: [{ name: 'beta', description: 'Beta' }],
+                stagesJson: [{ kind: 'human' }],
+                revision: 1,
+                createdBy: viewer.userId,
+                createdAt: now
+              }
+            ])
+
+            yield* db.insert(classifierRevisions).values([
+              {
+                id: `${id}-iso-clf-rev-other-ws`,
+                classifierId: otherWsClfId,
+                workspaceId: otherWorkspaceId,
+                teamId: null,
+                name: 'cross-ws-secret',
+                revision: 1,
+                action: 'created',
+                description: 'Cross-workspace classifier',
+                cardinality: 'one',
+                tagsJson: [{ name: 'alpha', description: 'Alpha' }],
+                stagesJson: [{ kind: 'human' }],
+                createdBy: viewer.userId,
+                createdAt: now
+              },
+              {
+                id: `${id}-iso-clf-rev-other-team`,
+                classifierId: otherTeamClfId,
+                workspaceId,
+                teamId: otherTeamId,
+                name: 'other-team-secret',
+                revision: 1,
+                action: 'created',
+                description: 'Other private team classifier',
+                cardinality: 'one',
+                tagsJson: [{ name: 'beta', description: 'Beta' }],
+                stagesJson: [{ kind: 'human' }],
+                createdBy: viewer.userId,
+                createdAt: now
+              }
+            ])
+
+            yield* db.insert(runs).values({
+              id: runId,
+              workspaceId,
+              teamId,
+              loopId: 'review',
+              // SAFETY: minimal manual trigger and empty state satisfy tenant-isolation metadata tests.
+              triggerJson: {
+                event: 'manual.requested',
+                eventId: `${id}-iso-evt`,
+                occurredAt: now.toISOString(),
+                metadata: {}
+              } as never,
+              // SAFETY: minimal empty state satisfies tenant-isolation metadata tests.
+              stateJson: { stepStates: [], resultMetadata: {} } as never,
+              resourceVersion: 1,
+              claimable: false
+            })
+
+            yield* db.insert(stepAttempts).values({
+              id: attemptId,
+              workspaceId,
+              teamId,
+              runId,
+              stepKey: 'review',
+              sequence: 1,
+              required: true,
+              attempt: 1,
+              status: 'completed' as const,
+              // SAFETY: minimal manifest satisfies step_attempts NOT NULL jsonb object check.
+              inputManifestJson: { contractVersion: 'step-attempt-input.v1', items: [] } as never,
+              // SAFETY: minimal execution environment satisfies step_attempts NOT NULL jsonb object check.
+              executionJson: { agent: { id: 'code-reviewer' }, metadata: { role: 'reviewer' } } as never,
+              launchJson: {
+                role: 'reviewer',
+                agentId: 'code-reviewer',
+                harness: 'claude',
+                model: 'opus',
+                prompt: 'Review',
+                outputSchema: { type: 'object' }
+              },
+              choiceRecordJson: isoRecord
+            })
+          })
+        )
+
+        const explained = yield* explain(attemptId, viewer.cookie)
+        expect(explained.status).toBe(200)
+
+        expect(explained.body?.explanation.sections.find(section => section.kind === 'conditional_rules')).toEqual({
+          kind: 'conditional_rules',
+          title: 'Conditional rules',
+          items: [
+            { label: `Rule ${otherWsRuleId} (rev 1)`, detail: 'Workspace · matched' },
+            { label: `Rule ${otherTeamRuleId} (rev 1)`, detail: `Team ${teamId} · did not match` }
+          ]
+        })
+
+        expect(explained.body?.explanation.sections.find(section => section.kind === 'classifiers')).toEqual({
+          kind: 'classifiers',
+          title: 'Classifiers',
+          items: [
+            { label: `${otherWsClfId} (rev 1)`, detail: 'alpha' },
+            { label: `${otherTeamClfId} (rev 1)`, detail: 'beta' }
+          ]
+        })
+
+        for (const leaked of [
+          'cross-workspace-leak',
+          'other-team-leak',
+          'tag.secret',
+          'cross-ws-secret',
+          'other-team-secret'
+        ]) {
+          expect(explained.rawText).not.toContain(leaked)
+        }
       }),
     60_000
   )
