@@ -21,6 +21,7 @@ import {
   ProgramRunStore,
   ProgramRunStoreLive,
   type ProgramLease,
+  resumeIn,
   runFileStoreLayer,
   RunServiceLive,
   SecretKeyringLive,
@@ -39,6 +40,8 @@ import {
   surfaceDefinitionDigest,
   type SurfaceDefinition,
   type SurfaceRef,
+  journalFailure,
+  JournalStepFailed,
   journalSuccess,
   LiveEventTypes,
   mintProgramCredential,
@@ -70,9 +73,16 @@ import {
   auditEvents,
   controlCommands,
   deployApprovals,
+  eventDispatches,
+  events,
   forgeTokens as forgeTokenRows,
   repoTokens as repoTokenRows,
   integrations,
+  kitBundles,
+  kitResources,
+  kits,
+  kitVersions,
+  npmKitVersions,
   organizations,
   teams,
   runnerTeamGrants,
@@ -87,6 +97,7 @@ import {
   resourceClaims,
   runFiles as runFileRows,
   runIntents,
+  runJournalActivities,
   runnerLogins,
   runnerLosses,
   runnerReplicas,
@@ -8409,6 +8420,488 @@ contract('Runner RPC group against Postgres', () => {
 
         expect(yield* attemptOf(second.id)).toEqual([{ status: 'failed', attempt: 1 }])
       }),
+    30_000
+  )
+
+  it.live(
+    'refuses pre-7 PutQuestion calls with KitOutdated naming the published protocol-7 release (or none), and retries on the current Kit',
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* inRuntime(ownRunner('kit-outdated', 'workspace'))
+        const team = `${runner.workspaceId}-team`
+        const kitName = `@test/outdated-${createId()}`
+        const kitId = createId()
+        const oldVersionId = createId()
+        const newVersionId = createId()
+        const oldDigest = digestSha256(`${runner.workspaceId}:old-bundle`, 'hex')
+        const newDigest = digestSha256(`${runner.workspaceId}:new-bundle`, 'hex')
+        const loopSlug = 'legacy-asker'
+        const now = toDate(wallClockMillis())
+
+        const owner = {
+          actor: { actorType: 'human' as const, actorId: runner.ownerId },
+          requestedByUserId: runner.ownerId
+        }
+
+        const declarations = {
+          loops: [
+            {
+              id: loopSlug,
+              title: 'Legacy asker',
+              input: {},
+              output: {},
+              agents: {},
+              checkout: 'none',
+              when: [],
+              offers: [],
+              capabilities: ['ask']
+            }
+          ],
+          agents: {}
+        }
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            yield* seedTeam(db, { workspaceId: runner.workspaceId, teamId: team, key: 'KOD' })
+            yield* db.insert(kitBundles).values([
+              { digest: oldDigest, bundle: Buffer.from('old'), uploadedAt: now, referencedAt: now },
+              { digest: newDigest, bundle: Buffer.from('new'), uploadedAt: now, referencedAt: now }
+            ])
+            yield* db.insert(kits).values({
+              id: kitId,
+              workspaceId: runner.workspaceId,
+              name: kitName,
+              layer: 'workspace',
+              source: 'npm',
+              createdAt: now
+            })
+            yield* db.insert(kitVersions).values({
+              id: oldVersionId,
+              kitId,
+              number: 1,
+              bundleDigest: oldDigest,
+              declarationsJson: declarations,
+              setupDigests: [],
+              protocolVersion: 5,
+              npmName: kitName,
+              npmVersion: '1.0.0',
+              clean: true,
+              deployedByActorType: 'human',
+              deployedByActorId: runner.ownerId,
+              deployedAt: now,
+              status: 'current'
+            })
+            yield* db.insert(kitResources).values({
+              kitId,
+              workspaceId: runner.workspaceId,
+              installed: true,
+              kind: 'loop',
+              resourceId: loopSlug,
+              kit: kitName
+            })
+          })
+        )
+
+        const admitted = yield* inRuntime(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.admit({ workspaceId: runner.workspaceId, teamId: team, loop: loopSlug, input: {}, ...owner })
+          )
+        )
+
+        const rpc = yield* rpcClient
+
+        const { workUnit: work } = yield* RpcClient.withHeaders(
+          rpc.Claim({
+            runnerReplicaId: runner.replicaId,
+            capacitySlot: 'slot-1',
+            pool: 'io',
+            idempotencyKey: `${runner.workspaceId}-kit-outdated-claim`
+          }),
+          { authorization: `Bearer agent:${runner.agentId}`, 'x-kitman-runner-id': runner.runnerId, ...protocol }
+        )
+
+        if (work?.kind !== 'orchestration' || work.runId !== admitted.id || work.program === undefined)
+          return yield* new TestFailure({ message: "expected the Run's orchestration Work Unit" })
+
+        const programAuth = (version: number) => ({
+          authorization: `Bearer ${work.program.credential}`,
+          'x-kitman-runner-id': runner.runnerId,
+          [RunnerHeaders.protocolVersion]: String(version)
+        })
+
+        const legacyPayload = {
+          lease: {
+            workUnitId: work.id,
+            leaseOwnerId: work.lease.leaseOwnerId,
+            runnerReplicaId: work.lease.runnerReplicaId,
+            leaseId: work.lease.leaseId,
+            attempt: work.lease.attempt,
+            fencingToken: work.lease.fencingToken,
+            capacitySlot: work.lease.capacitySlot
+          },
+          step: 'confirm',
+          prompt: 'Legacy prompt?',
+          options: ['Yes', 'No'],
+          deferredName: 'ask/confirm'
+        }
+
+        // Before any protocol-7 release is published, KitOutdated says none is published yet.
+        const noRelease = yield* Effect.flip(RpcClient.withHeaders(rpc.PutQuestion(legacyPayload), programAuth(1)))
+
+        expect(noRelease).toBeInstanceOf(RunnerRpcError)
+        expect(noRelease).toMatchObject({ code: 'KitOutdated', status: 400 })
+        expect(noRelease.message).toContain(kitName)
+        expect(noRelease.message).toContain('protocol 5')
+        expect(noRelease.message).toContain('no release')
+
+        // Once a protocol-7 release is published, KitOutdated names it for both protocol-1 and protocol-6 callers.
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db.insert(npmKitVersions).values({
+              name: kitName,
+              version: '2.1.0',
+              bundleDigest: newDigest,
+              declarationsJson: declarations,
+              setupDigests: [],
+              protocolVersion: RunnerRpcProtocolVersion,
+              storedAt: now
+            })
+          )
+        )
+
+        for (const legacyProtocol of [1, 6]) {
+          const withRelease = yield* Effect.flip(
+            RpcClient.withHeaders(rpc.PutQuestion(legacyPayload), programAuth(legacyProtocol))
+          )
+
+          expect(withRelease).toBeInstanceOf(RunnerRpcError)
+          expect(withRelease).toMatchObject({
+            code: 'KitOutdated',
+            status: 400
+          })
+          expect(withRelease.message).toContain(kitName)
+          expect(withRelease.message).toContain('protocol 5')
+          expect(withRelease.message).toContain('2.1.0')
+          expect(refusedStep(withRelease)).toBe(true)
+        }
+
+        // Upgrade the Kit to protocol 7 and mark the Run as failed with KitOutdated.
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            yield* db.update(kitVersions).set({ status: 'superseded' }).where(eq(kitVersions.id, oldVersionId))
+            yield* db.insert(kitVersions).values({
+              id: newVersionId,
+              kitId,
+              number: 2,
+              bundleDigest: newDigest,
+              declarationsJson: declarations,
+              setupDigests: [],
+              protocolVersion: RunnerRpcProtocolVersion,
+              npmName: kitName,
+              npmVersion: '2.1.0',
+              clean: true,
+              deployedByActorType: 'human',
+              deployedByActorId: runner.ownerId,
+              deployedAt: now,
+              status: 'current'
+            })
+            yield* db.insert(runJournalActivities).values({
+              runId: admitted.id,
+              name: 'ask/confirm',
+              attempt: 1,
+              exitJson: journalFailure(
+                JournalStepFailed.make({ step: 'confirm', reason: 'outdated', code: 'KitOutdated' })
+              )
+            })
+            yield* db
+              .update(runs)
+              .set({
+                status: 'failed',
+                failureSummary: 'StepFailed: Step "confirm" failed: outdated',
+                completedAt: now
+              })
+              .where(eq(runs.id, admitted.id))
+            yield* db.update(workUnits).set({ status: 'failed', settledAt: now }).where(eq(workUnits.id, work.id))
+
+            // Retrying a KitOutdated Run switches to the Kit's current version and clears the cached failure.
+            yield* db
+              .transaction(tx => resumeIn(tx, admitted.id))
+              .pipe(Effect.provideService(Notifications, silentNotifications))
+          })
+        )
+
+        const [retriedRun] = yield* inRuntime(
+          Effect.flatMap(Db, db => db.select().from(runs).where(eq(runs.id, admitted.id)))
+        )
+
+        expect(retriedRun?.kitVersionId).toBe(newVersionId)
+        expect(retriedRun?.kitBundleDigest).toBe(newDigest)
+        expect(retriedRun?.attempt).toBe(2)
+
+        const remainingActivities = yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db.select().from(runJournalActivities).where(eq(runJournalActivities.runId, admitted.id))
+          )
+        )
+
+        expect(remainingActivities).toEqual([])
+
+        // A retry for any other failure keeps the pinned Kit version and digest.
+        const otherRun = yield* inRuntime(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.admit({ workspaceId: runner.workspaceId, teamId: team, loop: loopSlug, input: {}, ...owner })
+          )
+        )
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            yield* db
+              .update(runs)
+              .set({
+                kitVersionId: oldVersionId,
+                kitBundleDigest: oldDigest,
+                status: 'failed',
+                failureSummary: 'Error: transient boom',
+                completedAt: now
+              })
+              .where(eq(runs.id, otherRun.id))
+            yield* db
+              .update(workUnits)
+              .set({ status: 'failed', settledAt: now })
+              .where(eq(workUnits.runId, otherRun.id))
+
+            yield* db
+              .transaction(tx => resumeIn(tx, otherRun.id))
+              .pipe(Effect.provideService(Notifications, silentNotifications))
+          })
+        )
+
+        const [otherRetried] = yield* inRuntime(
+          Effect.flatMap(Db, db => db.select().from(runs).where(eq(runs.id, otherRun.id)))
+        )
+
+        expect(otherRetried?.kitVersionId).toBe(oldVersionId)
+        expect(otherRetried?.kitBundleDigest).toBe(oldDigest)
+      }),
+    30_000
+  )
+
+  it.live(
+    'migration 20261231165954 closes open legacy PutQuestion rows as withdrawn and records question.settled',
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* inRuntime(ownRunner('legacy-q-mig', 'workspace'))
+        const team = `${runner.workspaceId}-team`
+        const now = toDate(wallClockMillis())
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+
+        const migrationSql = yield* fs.readFileString(
+          path.resolve('packages/db/drizzle/20261231165954_close_legacy_put_questions/migration.sql')
+        )
+
+        const deploy = (loopSlug: string) =>
+          Effect.provide(
+            deployedLoop({
+              workspaceId: runner.workspaceId,
+              digest: digestSha256(`${runner.workspaceId}:${loopSlug}`, 'hex'),
+              loopSlug,
+              manifest: { id: loopSlug, capabilities: ['ask'], checkout: 'none' },
+              bundle: 'fixture'
+            }),
+            kitmanDb
+          )
+
+        const admitted = yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            yield* seedTeam(db, { workspaceId: runner.workspaceId, teamId: team, key: 'LQM' })
+            yield* deploy('mig-loop')
+
+            return yield* (yield* ProgramRunStore).admit({
+              workspaceId: runner.workspaceId,
+              teamId: team,
+              loop: 'mig-loop',
+              input: {},
+              actor: { actorType: 'human' as const, actorId: runner.ownerId },
+              requestedByUserId: runner.ownerId
+            })
+          })
+        )
+
+        const legacyId = createId()
+        const legacyPmId = createId()
+        const decisionId = createId()
+        const networkHostId = createId()
+        const refusedPushId = createId()
+        const feedbackConfirmId = createId()
+        const stepAttemptId = createId()
+        const agentAskedId = createId()
+
+        const base = {
+          workspaceId: runner.workspaceId,
+          teamId: team,
+          runId: admitted.id,
+          stepKey: 'ask-step',
+          prompt: 'Prompt?',
+          responderPolicyJson: { eligibleMemberIds: [runner.ownerId], allowWorkspaceAdmins: true },
+          createdAt: now,
+          updatedAt: now
+        }
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            yield* db.insert(stepAttempts).values({
+              id: stepAttemptId,
+              workspaceId: runner.workspaceId,
+              teamId: team,
+              runId: admitted.id,
+              stepKey: 'agent-step',
+              sequence: 1,
+              required: true,
+              attempt: 1,
+              // SAFETY: a program Step's attempt; nothing here reads its manifest.
+              inputManifestJson: {} as never,
+              // SAFETY: nor its execution.
+              executionJson: {} as never,
+              status: 'waiting',
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.insert(questions).values([
+              {
+                ...base,
+                id: legacyId,
+                waitId: `${admitted.id}:ask/legacy`,
+                deferredName: 'ask/legacy',
+                options: ['Yes', 'No'],
+                contract: 'legacy'
+              },
+              {
+                ...base,
+                id: legacyPmId,
+                waitId: `${admitted.id}:ask/legacy-pm`,
+                deferredName: 'ask/legacy-pm',
+                options: ['Yes', 'No'],
+                contract: 'legacy',
+                pmTurn: 'open',
+                pmTurnLevel: 'mission'
+              },
+              {
+                ...base,
+                id: decisionId,
+                waitId: `${admitted.id}:ask/decision`,
+                deferredName: 'ask/decision',
+                contract: 'decision',
+                decisionOptionsJson: [{ id: 'yes', label: 'Yes', consequence: 'Does it.' }],
+                decisionRecommendationJson: { option: 'yes', why: 'Good.' }
+              },
+              {
+                ...base,
+                id: networkHostId,
+                waitId: `${admitted.id}:net`,
+                deferredName: 'network/example.com',
+                networkHost: 'example.com',
+                contract: 'legacy'
+              },
+              {
+                ...base,
+                id: refusedPushId,
+                waitId: `${admitted.id}:push`,
+                deferredName: 'push/refused',
+                refusedPush: 'working',
+                contract: 'legacy'
+              },
+              {
+                ...base,
+                id: feedbackConfirmId,
+                waitId: `${admitted.id}:fb`,
+                deferredName: 'feedback/confirm',
+                confirmsFeedbackDraftId: 'draft-1',
+                contract: 'legacy'
+              },
+              {
+                ...base,
+                id: agentAskedId,
+                waitId: `${admitted.id}:agent`,
+                stepAttemptId,
+                contract: 'legacy'
+              }
+            ])
+
+            yield* db.execute(sql.raw(migrationSql))
+          })
+        )
+
+        const rows = yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .select({
+                id: questions.id,
+                status: questions.status,
+                closedBecause: questions.closedBecause,
+                pmTurn: questions.pmTurn
+              })
+              .from(questions)
+              .where(eq(questions.runId, admitted.id))
+          )
+        )
+
+        const byId = new Map(rows.map(row => [row.id, row]))
+
+        expect(byId.get(legacyId)).toMatchObject({ status: 'no_longer_needed', closedBecause: 'withdrawn' })
+        expect(byId.get(legacyPmId)).toMatchObject({
+          status: 'no_longer_needed',
+          closedBecause: 'withdrawn',
+          pmTurn: 'ended'
+        })
+        expect(byId.get(decisionId)?.status).toBe('open')
+        expect(byId.get(networkHostId)?.status).toBe('open')
+        expect(byId.get(refusedPushId)?.status).toBe('open')
+        expect(byId.get(feedbackConfirmId)?.status).toBe('open')
+        expect(byId.get(agentAskedId)?.status).toBe('open')
+
+        const settledEvents = yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .select()
+              .from(events)
+              .where(and(eq(events.workspaceId, runner.workspaceId), eq(events.eventType, 'question.settled')))
+          )
+        )
+
+        expect(settledEvents).toHaveLength(2)
+        expect(settledEvents.map(event => event.id).toSorted()).toEqual(
+          [`question.settled:${admitted.id}:${legacyId}`, `question.settled:${admitted.id}:${legacyPmId}`].toSorted()
+        )
+        expect(settledEvents.every(event => toJsonObject(event.payloadJson)?.closedBecause === 'withdrawn')).toBe(true)
+
+        const dispatches = yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .select()
+              .from(eventDispatches)
+              .where(
+                inArray(
+                  eventDispatches.eventId,
+                  settledEvents.map(event => event.id)
+                )
+              )
+          )
+        )
+
+        expect(dispatches).toHaveLength(2)
+        expect(dispatches.every(dispatch => dispatch.queuedAt !== null && dispatch.dispatchedAt === null)).toBe(true)
+      }).pipe(Effect.provide(BunServices.layer)),
     30_000
   )
 })

@@ -53,7 +53,7 @@ export const wholeRepositoryTests: readonly string[] = [
  */
 export const recordedContractTests: readonly string[] = [
   'packages/live/src/rpc/runner-group.test.ts',
-  'packages/live/src/rpc/runner-protocol.test.ts',
+  'packages/live/src/rpc/runner-protocol-7.test.ts',
   'packages/sdk/src/loop/host-step.test.ts',
   'packages/sdk/src/program/host-steps.test.ts'
 ]

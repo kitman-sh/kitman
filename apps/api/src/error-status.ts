@@ -1,4 +1,4 @@
-import { DecisionRules } from '@kitman/core'
+import { DecisionRules, KitOutdated } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { ApplicationError, StorageQuotaExceeded } from '@kitman/application'
 import { surfaceAddressRefused, SurfaceRefusals } from '@kitman/core'
@@ -547,6 +547,8 @@ export function errorStatus<ErrorType>(error: ErrorType) {
   if (error instanceof ApplicationError) return applicationErrorStatus(error)
 
   if (Schema.is(StorageQuotaExceeded)(error)) return 413
+
+  if (Schema.is(KitOutdated)(error)) return 400
 
   const oversight = oversightError(error)
 

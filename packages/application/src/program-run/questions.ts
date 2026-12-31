@@ -10,6 +10,7 @@ import {
   type AnswerSchemaJson,
   type DecisionDeclaration,
   type EarlierAnswer,
+  KitOutdated,
   type PmAnswerKind,
   type PmLevel,
   type Precedent,
@@ -25,6 +26,7 @@ import {
   type ReleaseTrigger
 } from '@kitman/core'
 import { needsDecisionCode, type QuestionsPolicy } from '@kitman/core/needs-decision'
+import { isPrerelease, newerKitmanVersion } from '@kitman/core/release-channel'
 import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { pmInterruptionOf } from '@kitman/core/pm-interruption'
@@ -32,7 +34,10 @@ import { targetDateAnswered } from '@kitman/core/target-date-answer'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
   changeRequests,
+  kits,
+  kitVersions,
   missions,
+  npmKitVersions,
   questions,
   repoBindings,
   runs,
@@ -42,8 +47,9 @@ import {
   workUnits
 } from '@kitman/db'
 import { readableVision, teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
+import { RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import type { Notifications } from '@kitman/tasks/application'
-import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -168,6 +174,11 @@ export interface QuestionsStore {
     lease: ProgramLease,
     question: { readonly name: string }
   ) => Effect.Effect<{ readonly name: string; readonly withdrawn: boolean }, Error>
+  /**
+   * Refuses a pre-protocol-7 bundle's legacy `PutQuestion` ask with `KitOutdated`, naming the published release of that
+   * Kit built for protocol `>= RunnerRpcProtocolVersion` when one exists.
+   */
+  readonly refuseOutdatedQuestion: (lease: ProgramLease, protocolVersion?: number) => Effect.Effect<never, Error>
   /**
    * Opens a Question as `putQuestion` does, journaled by `step`, whose settling records `question.settled` for the
    * Run to read rather than resuming it.
@@ -1166,6 +1177,53 @@ export const questionsStore = ({
         })
       )
       .pipe(noticed),
+  refuseOutdatedQuestion: (lease, protocolVersion) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { run } = yield* requireRunLease(tx, lease)
+
+        const [pinned] =
+          run.kitVersionId === null
+            ? []
+            : yield* tx
+                .select({
+                  protocolVersion: kitVersions.protocolVersion,
+                  npmName: kitVersions.npmName,
+                  kitName: kits.name
+                })
+                .from(kitVersions)
+                .leftJoin(kits, eq(kits.id, kitVersions.kitId))
+                .where(eq(kitVersions.id, run.kitVersionId))
+                .limit(1)
+
+        const lookupName = pinned?.npmName ?? pinned?.kitName ?? null
+        const kit = lookupName ?? 'this Kit'
+        const builtWith = pinned?.protocolVersion ?? protocolVersion ?? 0
+
+        const published =
+          lookupName === null
+            ? []
+            : yield* tx
+                .select({ version: npmKitVersions.version })
+                .from(npmKitVersions)
+                .where(
+                  and(
+                    eq(npmKitVersions.name, lookupName),
+                    gte(npmKitVersions.protocolVersion, RunnerRpcProtocolVersion)
+                  )
+                )
+
+        const stable = published.filter(({ version }) => !isPrerelease(version))
+        const candidates = stable.length > 0 ? stable : published
+
+        const updateTo = candidates.reduce<string | null>(
+          (best, { version }) => (best === null || newerKitmanVersion(version, best) ? version : best),
+          null
+        )
+
+        return yield* new KitOutdated({ kit, builtWith, updateTo })
+      })
+    ),
   openQuestion: (lease, step, { timeoutMillis, ...question }) =>
     Effect.map(
       questionsStore({ db, noticed, feedbackFiler, tasteMemoryProposer, ...context }).putQuestion(lease, {
