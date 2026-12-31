@@ -7,7 +7,7 @@ description: Define reusable Model Profiles, validate them against Runner model 
 
 Use Model Profiles and unconditional Agent Rules to change which model, effort, skills, and instructions an Agent runs with, without forking or redeploying a Kit. Every change is stored in Kitman as an immutable revision, and each StepAttempt records what applied in its [Choice Record](/docs/choose-and-measure-models/see#choice-records).
 
-This page covers Model Profiles and unconditional Agent Rules. Kits keep owning `network`, `sandbox`, and `tools`.
+This page covers Model Profiles and unconditional Agent Rules. For conditional rules, Facts, and static Classifiers, see [Route](/docs/choose-and-measure-models/route). Kits keep owning `network`, `sandbox`, and `tools`.
 
 ## Model Profiles
 
@@ -125,8 +125,8 @@ flowchart LR
 ```
 
 1. **Dynamic routing baseline and Kit Agent:** starts from Kitman's dynamic routing defaults and the Kit's Agent (a Team's Kit extends its Workspace's; an explicit Kit pin sets the base candidates).
-2. **Workspace unconditional rules:** applied in `position` order.
-3. **Team unconditional rules:** applied in `position` order.
+2. **Workspace rules:** unconditional rules in `position` order, then conditional rules in `position` order (see [Route](/docs/choose-and-measure-models/route#conditional-rules-and-resolution-order)).
+3. **Team rules:** unconditional rules in `position` order, then conditional rules in `position` order.
 4. **Explicit Run override:** when a Run sets `harnessOverride` or `modelOverride` in `run.triggerJson.metadata`, Kitman collapses `choices` to a single element containing the rewritten `candidates[0]` (dropping remaining and fallback candidates) and records `source.kind: "run_override"` without rule or Profile provenance.
 
 Reordering rules changes their `position` and writes a `reordered` revision for each rule that moved.
@@ -262,6 +262,7 @@ kitman profile restore reviewer-alt --revision 1 --team platform
 
 ## Related pages
 
+- [Route](/docs/choose-and-measure-models/route): route Agents with Facts, static Classifiers, conditional Agent Rules, and `kitman agent resolve`.
 - [See](/docs/choose-and-measure-models/see): inspect Choice Records, **Why this model**, Review finding fates, and Agent reports.
 - [Agents](/docs/teach/agents): extend Agents, set house rules, and declare `fallbacks` in a Kit.
 - [Agents and effort](/docs/loop-operations#agents-and-effort): layer merging rules, fallback inheritance, and `defineKit` overrides.

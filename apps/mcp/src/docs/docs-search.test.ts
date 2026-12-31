@@ -42,6 +42,14 @@ describe('docs search', () => {
     )
   })
 
+  test('finds the Route section for Classifier and Fact queries', () => {
+    const classifierPaths = searchDocs({ query: 'Classifier' }).items.map(hit => hit.path.split('#')[0])
+    const factPaths = searchDocs({ query: 'Fact' }).items.map(hit => hit.path.split('#')[0])
+
+    expect(classifierPaths).toContain('choose-and-measure-models/route')
+    expect(factPaths).toContain('choose-and-measure-models/route')
+  })
+
   test('puts the page a query is the title of first', () => {
     expect(searchDocs({ query: 'Sandbox' }).items[0]?.path).toBe('run/sandbox')
     expect(searchDocs({ query: 'revert' }).items[0]?.path).toBe('loops/revert')
