@@ -2534,6 +2534,26 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Exact Needs you count for the viewer (for rail badge and desktop app).'
   },
   {
+    name: 'getDecisionInboxInProgress',
+    parameters: ['workspaceId'],
+    namespacePath: ['decisionInbox', 'inProgress'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Top-level Runs whose Delivery Owner is you that have not settled (plus unretried failed, canceled, or expired Runs on open Tasks), with projected status, actions, Task, and current Step by display name, ordered by projected since.'
+  },
+  {
+    name: 'getDecisionInboxClosed',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['decisionInbox', 'closed'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Settled Questions and Proposals you could have decided, newest first, with cursor pagination, optional filter (pm | mine | no_longer_needed), precedent names, write-backs, closedBecause, and overturnable flag.'
+  },
+  {
     name: 'markInboxRead',
     parameters: ['workspaceId', 'input'],
     namespacePath: ['inbox', 'read'],

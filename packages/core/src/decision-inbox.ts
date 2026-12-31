@@ -2,9 +2,16 @@ import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
 import { PmQuestionKind } from './decision-question'
 import { DecisionRef } from './decision-ref'
-import { PmLevel } from './decision'
-import { PendingQuestionAnswer, ReadQuestion } from './loop'
-import { TaskProjectedStatus } from './projected-status'
+import {
+  DecisionChoice,
+  DecisionChosenBy,
+  DecisionKind,
+  MissionPrecedentPart,
+  PmLevel,
+  RecordedWriteBack
+} from './decision'
+import { PendingQuestionAnswer, QuestionClosedReason, ReadQuestion } from './loop'
+import { ProjectedStatusAction, RunProjectedStatus, TaskProjectedStatus } from './projected-status'
 import { ProposalDecisionView, ProposalMessagePage } from './proposal-decision'
 import { QuestionMessagePage } from './question-thread'
 
@@ -133,6 +140,108 @@ export const DecisionInboxCount = Schema.Struct({
 })
 
 export type DecisionInboxCount = (typeof DecisionInboxCount)['Type']
+
+/** A Task referenced by id, key and title on a Decision Inbox item. */
+export const DecisionInboxTaskRef = Schema.Struct({
+  id: Id,
+  key: Schema.String,
+  title: Schema.String
+})
+
+export type DecisionInboxTaskRef = (typeof DecisionInboxTaskRef)['Type']
+
+/** One Run in a person's In progress queue. */
+export const DecisionInboxInProgressRow = Schema.Struct({
+  runId: Id,
+  loop: Schema.Struct({
+    id: Schema.String,
+    title: Schema.String
+  }),
+  status: RunProjectedStatus,
+  /** Actions currently available on this Run (from its projected status). */
+  actions: Schema.Array(ProjectedStatusAction),
+  task: Schema.optionalKey(DecisionInboxTaskRef),
+  mission: Schema.optionalKey(DecisionInboxMissionRef),
+  /** Current Step by display name (ADR-0118). */
+  currentStep: Schema.optionalKey(Schema.String)
+})
+
+export type DecisionInboxInProgressRow = (typeof DecisionInboxInProgressRow)['Type']
+
+/** A person's In progress top-level Runs, ordered by projected `since` ascending (`null` last). */
+export const DecisionInboxInProgress = Schema.Struct({
+  items: Schema.Array(DecisionInboxInProgressRow)
+})
+
+export type DecisionInboxInProgress = (typeof DecisionInboxInProgress)['Type']
+
+/** Optional filter for the Closed tab. */
+export const DecisionInboxClosedFilters = ['pm', 'mine', 'no_longer_needed'] as const
+
+export const DecisionInboxClosedFilter = Schema.Literals(DecisionInboxClosedFilters)
+
+export type DecisionInboxClosedFilter = (typeof DecisionInboxClosedFilter)['Type']
+
+/** A PM answer's precedent with resolved display names for referenced entities. */
+export const DecisionInboxPrecedent = Schema.Union([
+  Schema.Struct({
+    decision: Id,
+    title: Schema.optionalKey(Schema.String)
+  }),
+  Schema.Struct({
+    tasteMemory: Id,
+    content: Schema.optionalKey(Schema.String)
+  }),
+  Schema.Struct({
+    guide: Schema.Struct({
+      repoBindingId: Id,
+      repoName: Schema.optionalKey(Schema.String),
+      path: Schema.String,
+      section: Schema.String
+    })
+  }),
+  Schema.Struct({
+    mission: Schema.Struct({
+      missionId: Id,
+      missionName: Schema.optionalKey(Schema.String),
+      part: MissionPrecedentPart
+    })
+  })
+])
+
+export type DecisionInboxPrecedent = (typeof DecisionInboxPrecedent)['Type']
+
+/** One row in a person's Closed decisions queue. */
+export const DecisionInboxClosedRow = Schema.Struct({
+  ref: DecisionRef.fields.ref,
+  id: Id,
+  /** Set when a settled Question logged a Decision record (used to call `overturnDecision`). */
+  decisionId: Schema.optionalKey(Id),
+  title: Schema.String,
+  ask: Schema.String,
+  mission: Schema.optionalKey(DecisionInboxMissionRef),
+  kind: Schema.optionalKey(DecisionKind),
+  status: Schema.String,
+  settledAt: Timestamp,
+  askedAt: Timestamp,
+  askedBy: DecisionInboxAskedBy,
+  chosenBy: Schema.optionalKey(DecisionChosenBy),
+  choice: Schema.optionalKey(DecisionChoice),
+  precedent: Schema.optionalKey(DecisionInboxPrecedent),
+  writeBacks: Schema.Array(RecordedWriteBack),
+  closedBecause: Schema.optionalKey(QuestionClosedReason),
+  overturnable: Schema.Boolean
+})
+
+export type DecisionInboxClosedRow = (typeof DecisionInboxClosedRow)['Type']
+
+/** A person's Closed decisions, newest first, with opaque cursor pagination. */
+export const DecisionInboxClosed = Schema.Struct({
+  items: Schema.Array(DecisionInboxClosedRow),
+  nextCursor: Schema.optionalKey(Schema.String)
+})
+
+export type DecisionInboxClosed = (typeof DecisionInboxClosed)['Type']
 
 /** Returns the first sentence of `text` with collapsed whitespace. */
 export const firstSentence = (text: string): string => {
