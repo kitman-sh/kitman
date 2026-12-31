@@ -128,6 +128,7 @@ import type {
   LoopLayer,
   SkippedChoice,
   HarnessHoldReason,
+  HarnessUsageWindow,
   HarnessWayIn,
   RunnerLoginHarness,
   RunnerEmbedderRoute,
@@ -1916,6 +1917,8 @@ export const runnerHarnessHolds = pgTable(
     workspaceId: text('workspace_id').notNull(),
     harness: text('harness').notNull(),
     model: text('model').notNull(),
+    /** Which way in is held; null holds both, as holds from before this or without a known way in do. */
+    wayIn: text('way_in').$type<HarnessWayIn>(),
     reason: text('reason').$type<HarnessHoldReason>().notNull(),
     until: timestamp('until').notNull(),
     /** The quota reset its provider reported, which neither a default nor another reason's end stands in for. */
@@ -1927,6 +1930,34 @@ export const runnerHarnessHolds = pgTable(
     index('runner_harness_holds_until_idx').on(table.until),
     foreignKey({
       name: 'runner_harness_holds_runner_workspace_fkey',
+      columns: [table.runnerId, table.workspaceId],
+      foreignColumns: [runners.id, runners.workspaceId]
+    }).onDelete('cascade')
+  ]
+)
+
+/**
+ * The latest rate-limit usage reading a Runner observed for a (harness, model, way_in).
+ * Keeps only shares, window durations, and reset/read timestamps — never anything of a login.
+ */
+export const runnerHarnessUsage = pgTable(
+  'runner_harness_usage',
+  {
+    runnerId: text('runner_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    harness: text('harness').notNull(),
+    /** Empty for the Harness's own default model. */
+    model: text('model').notNull(),
+    wayIn: text('way_in').$type<HarnessWayIn>().notNull(),
+    windowsJson: jsonb('windows_json').$type<readonly HarnessUsageWindow[]>().notNull(),
+    /** When the Harness reported these windows. */
+    readAt: timestamp('read_at').notNull(),
+    ...timestamps
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.harness, table.model, table.wayIn] }),
+    foreignKey({
+      name: 'runner_harness_usage_runner_workspace_fkey',
       columns: [table.runnerId, table.workspaceId],
       foreignColumns: [runners.id, runners.workspaceId]
     }).onDelete('cascade')

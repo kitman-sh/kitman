@@ -3,6 +3,8 @@ import {
   reportedModelName,
   tokensSpent,
   type AttemptTokens,
+  type HarnessUsageReading,
+  type HarnessUsageWindow,
   type RefusedNetworkHost,
   type TranscriptAppendEntry,
   type Redact,
@@ -14,6 +16,7 @@ import { toIso } from '@kitman/core/time'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
@@ -336,6 +339,100 @@ export const codexReset = (limits: JsonObject | undefined) => {
 
   return resetTime(resets.length === 0 ? undefined : Math.max(...resets))
 }
+
+const lineTimestampMs = (line: JsonValue | undefined): number | undefined => {
+  if (!RuntimeType.isJsonObject(line) || !RuntimeType.isString(line.timestamp)) return undefined
+  const parsed = Date.parse(line.timestamp)
+
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+}
+
+const usageWindow = (
+  usedPercent: JsonValue | undefined,
+  windowMinutes: JsonValue | undefined,
+  resetsAt: JsonValue | undefined
+): HarnessUsageWindow | undefined => {
+  if (!RuntimeType.isNumber(usedPercent) || !Number.isFinite(usedPercent) || usedPercent < 0) return undefined
+
+  if (!RuntimeType.isNumber(windowMinutes) || !Number.isFinite(windowMinutes) || windowMinutes <= 0) return undefined
+  const reset = RuntimeType.isNumber(resetsAt) ? resetTime(resetsAt) : undefined
+
+  return {
+    usedPercent: Math.min(usedPercent, 1000),
+    windowMinutes: Math.round(windowMinutes),
+    ...(reset === undefined ? undefined : { resetsAt: reset.until })
+  }
+}
+
+/**
+ * The usage reading from a Codex `rate_limits` object (from `codexRateLimits`).
+ * Keeps only shares, window durations, and reset/read timestamps — never anything else.
+ */
+export const codexUsageReading = (
+  limits: JsonObject | undefined,
+  readAtMs: number
+): HarnessUsageReading | undefined => {
+  if (limits === undefined) return undefined
+
+  const windows = [limits.primary, limits.secondary].flatMap(entry => {
+    if (!RuntimeType.isJsonObject(entry)) return []
+    const parsed = usageWindow(entry.used_percent, entry.window_minutes, entry.resets_at)
+
+    return parsed === undefined ? [] : [parsed]
+  })
+
+  return windows.length === 0 ? undefined : { windows, readAt: toIso(readAtMs) }
+}
+
+/**
+ * The usage reading from Claude Code's documented status line JSON input (`rate_limits.five_hour` and
+ * `rate_limits.seven_day`). Keeps only shares, window durations, and reset/read timestamps — never anything else.
+ */
+export const claudeStatusLineUsage = (
+  input: JsonValue | undefined,
+  readAtMs: number
+): HarnessUsageReading | undefined => {
+  if (!RuntimeType.isJsonObject(input) || !RuntimeType.isJsonObject(input.rate_limits)) return undefined
+  const limits = input.rate_limits
+
+  const specs = [
+    ['five_hour', 300],
+    ['seven_day', 10_080]
+  ] as const
+
+  const windows = specs.flatMap(([key, windowMinutes]) => {
+    const entry = limits[key]
+
+    if (!RuntimeType.isJsonObject(entry)) return []
+    const parsed = usageWindow(entry.used_percentage, windowMinutes, entry.resets_at)
+
+    return parsed === undefined ? [] : [parsed]
+  })
+
+  return windows.length === 0 ? undefined : { windows, readAt: toIso(readAtMs) }
+}
+
+/** Reads Claude Code's status line JSON snapshot file into a `HarnessUsageReading`; `undefined` if absent or invalid. */
+export const readClaudeStatusLineUsage = (
+  filePath: string
+): Effect.Effect<HarnessUsageReading | undefined, never, FileSystem.FileSystem> =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const text = yield* fs.readFileString(filePath)
+    const parsed = decoded(text)
+
+    if (parsed === undefined) return undefined
+
+    const mtime = yield* fs.stat(filePath).pipe(
+      Effect.map(info => Option.getOrUndefined(info.mtime)?.getTime()),
+      Effect.orElseSucceed(() => undefined)
+    )
+
+    const now = yield* Clock.currentTimeMillis
+    const readAtMs = mtime !== undefined && Number.isFinite(mtime) && mtime > 0 ? mtime : now
+
+    return claudeStatusLineUsage(parsed, readAtMs)
+  }).pipe(Effect.orElseSucceed(() => undefined))
 
 const opencodeQuotaErrors = /^provider\.(quota|free-limit|go-limit|budget-limit|model-budget-limit|chatgpt-limit)$/
 
@@ -1105,6 +1202,7 @@ export const transcriptRelay = (input: {
   let refusal: ProviderRefusal | undefined
   let harnessError: string | undefined
   let codexLimits: JsonObject | undefined
+  let usageReading: HarnessUsageReading | undefined
   /** The sandboxed database as the last whole look at it found it, which an unchanged one adds nothing to. */
   let lookedAt: string | undefined
   let stampSeen: string | undefined
@@ -1323,7 +1421,15 @@ export const transcriptRelay = (input: {
 
             if (input.harness === 'claude') loginLost = claudeLoginLost(value) ?? loginLost
 
-            if (input.harness === 'codex') codexLimits = codexRateLimits(value) ?? codexLimits
+            if (input.harness === 'codex') {
+              const limits = codexRateLimits(value)
+
+              if (limits !== undefined) {
+                codexLimits = limits
+                usageReading = codexUsageReading(limits, lineTimestampMs(value) ?? now) ?? usageReading
+              }
+            }
+
             const said = sessionRefusals.get(input.harness)?.(value)
 
             const refused =
@@ -1696,6 +1802,8 @@ export const transcriptRelay = (input: {
     harnessError: Effect.sync(() => harnessError),
     /** The model the session last named, when it is a bare model identifier. */
     ranModel: Effect.sync(() => opencodeModel ?? tokens.model()),
+    /** The latest rate-limit usage reading observed in the session (Codex), if any. */
+    usage: Effect.sync(() => usageReading),
     /**
      * What the session's lines read so far say the model spent, past those another attempt already relayed, with what
      * its subagents' files say they spent in this attempt. OpenCode's are read from its database when asked for.

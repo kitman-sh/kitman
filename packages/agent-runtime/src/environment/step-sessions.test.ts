@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
 import { engineFilesIn, engineProgram } from './engine-files'
 import { pinnedEngine } from './engine-release'
 import { followSessions } from './step-sessions'
@@ -94,6 +95,52 @@ describe('the sessions a Harness writes in an Environment', () => {
         '{"type":"session_meta"}\n'
       )
       expect(yield* fs.exists(`${directory}/home/.codex/auth.json`)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('copies rate limits with mode 0o600 and does not bump host mtime when bytes are unchanged', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-rate-limits-' })
+      const files = engineFilesIn(`${directory}/engine`)
+      const program = engineProgram(files, pinnedEngine.version)
+      const guestFile = `${directory}/guest/.kitman-rate-limits.json`
+      const hostFile = `${directory}/host/.kitman-rate-limits.json`
+
+      yield* fs.makeDirectory(program.slice(0, program.lastIndexOf('/')), { recursive: true })
+      yield* fs.writeFileString(program, '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\n"$@"\n')
+      yield* fs.chmod(program, 0o755)
+      yield* fs.makeDirectory(`${directory}/guest`, { recursive: true })
+      yield* fs.writeFileString(guestFile, '{"rate_limits":{"five_hour":{"used_percentage":10}}}')
+
+      const { lastUpdate } = yield* followSessions({
+        files,
+        environment: 'environment-1',
+        guestHome: `${directory}/guest`,
+        home: `${directory}/home`,
+        rateLimits: { guestFile, hostFile }
+      })
+
+      yield* lastUpdate
+
+      const firstStat = yield* fs.stat(hostFile)
+      expect(firstStat.mode & 0o777).toBe(0o600)
+      const firstMtime = Option.getOrUndefined(firstStat.mtime)?.getTime()
+      expect(firstMtime).toBeDefined()
+
+      yield* Effect.sleep('25 millis')
+      yield* lastUpdate
+
+      const secondStat = yield* fs.stat(hostFile)
+      expect(Option.getOrUndefined(secondStat.mtime)?.getTime()).toBe(firstMtime)
+
+      yield* Effect.sleep('25 millis')
+      yield* fs.writeFileString(guestFile, '{"rate_limits":{"five_hour":{"used_percentage":25}}}')
+      yield* lastUpdate
+
+      const thirdStat = yield* fs.stat(hostFile)
+      expect(yield* fs.readFileString(hostFile)).toBe('{"rate_limits":{"five_hour":{"used_percentage":25}}}')
+      expect((Option.getOrUndefined(thirdStat.mtime)?.getTime() ?? 0) > (firstMtime ?? 0)).toBe(true)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

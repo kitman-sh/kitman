@@ -373,13 +373,15 @@ type ModelRoutingDeps = WorkspaceLookupDeps & {
   readonly fleet: (workspaceId: string) => Effect.Effect<readonly WorkspaceModelRoutingFleetRunner[], Error>
 }
 
-const effectiveFleetHolds = (runners: readonly WorkspaceModelRoutingFleetRunner[]): readonly RunnerHarnessHold[] => {
+export const effectiveFleetHolds = (
+  runners: readonly WorkspaceModelRoutingFleetRunner[]
+): readonly RunnerHarnessHold[] => {
   const seen = new Set<string>()
   const fleetHolds: RunnerHarnessHold[] = []
 
   for (const runner of runners) {
     for (const hold of runner.holds) {
-      const key = `${hold.harness}\0${hold.model}`
+      const key = `${hold.harness}\0${hold.model}\0${hold.wayIn ?? ''}`
 
       if (seen.has(key)) continue
       seen.add(key)
@@ -392,11 +394,17 @@ const effectiveFleetHolds = (runners: readonly WorkspaceModelRoutingFleetRunner[
           candidate.holds.some(
             candidateHold =>
               candidateHold.harness === hold.harness &&
-              (candidateHold.model === hold.model || candidateHold.model === '')
+              (candidateHold.model === hold.model || candidateHold.model === '') &&
+              (candidateHold.wayIn === undefined || candidateHold.wayIn === hold.wayIn)
           )
         )
       ) {
-        fleetHolds.push({ harness: hold.harness, model: hold.model, reason: hold.reason })
+        fleetHolds.push({
+          harness: hold.harness,
+          model: hold.model,
+          ...(hold.wayIn === undefined ? undefined : { wayIn: hold.wayIn }),
+          reason: hold.reason
+        })
       }
     }
   }
@@ -1017,6 +1025,7 @@ export const WorkspaceServiceLive = Layer.effect(
                           runnerId: runnerHarnessHolds.runnerId,
                           harness: runnerHarnessHolds.harness,
                           model: runnerHarnessHolds.model,
+                          wayIn: runnerHarnessHolds.wayIn,
                           reason: runnerHarnessHolds.reason,
                           until: runnerHarnessHolds.until,
                           quotaResetsAt: runnerHarnessHolds.quotaResetsAt,
@@ -1032,6 +1041,7 @@ export const WorkspaceServiceLive = Layer.effect(
                   const entry: RunnerHarnessHoldEntry = {
                     harness: row.harness,
                     model: row.model,
+                    ...(row.wayIn === null ? undefined : { wayIn: row.wayIn }),
                     reason: row.reason,
                     until: row.until.toISOString(),
                     ...(row.quotaResetsAt === null ? undefined : { quotaResetsAt: row.quotaResetsAt.toISOString() }),

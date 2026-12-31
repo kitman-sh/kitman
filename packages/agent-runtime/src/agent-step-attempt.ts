@@ -1,4 +1,5 @@
 import {
+  claudeSubscriptionVariable,
   withoutBlockedHosts,
   type AgentSandboxPolicy,
   type BlockedPolicies,
@@ -230,6 +231,52 @@ export const stepSandboxPolicy = (input: {
 /** The StepAttempt's own temp directory, in its config directory so it goes with the attempt. */
 export const attemptTempDirectory = (configDir: string) => `${configDir}/tmp`
 
+/** Filename inside the Step's config directory for the Claude Code status line helper script. */
+export const claudeStatusLineScriptName = '.kitman-statusline.sh'
+
+/** Filename inside the Step's config directory where the status line helper keeps the latest input JSON. */
+export const claudeRateLimitsFileName = '.kitman-rate-limits.json'
+
+/** POSIX shell command keeping the latest Claude Code status line JSON in the Step's own config directory. */
+export const claudeStatusLineScript = [
+  'umask 077',
+  `out="$(dirname "$0")/${claudeRateLimitsFileName}"`,
+  'tmp="${out}.$$"',
+  'cat > "$tmp" && mv "$tmp" "$out"',
+  ''
+].join('\n')
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+
+/** Whether a Claude Code Step runs on a subscription (where Claude Code sends `rate_limits` to its status line). */
+export const usesClaudeSubscription = (agent: Pick<AgentStepLaunch, 'wayIn' | 'secrets'>): boolean =>
+  agent.wayIn === 'subscription' || (agent.secrets !== undefined && claudeSubscriptionVariable in agent.secrets)
+
+export const withClaudeStatusLine = (launch: HarnessLaunch, configDir: string): HarnessLaunch => {
+  const scriptPath = `${configDir}/${claudeStatusLineScriptName}`
+  const statusLine = { type: 'command', command: `sh ${shellQuote(scriptPath)}` }
+  const args = [...launch.args]
+  const settingsIndex = args.indexOf('--settings')
+
+  if (settingsIndex >= 0 && settingsIndex + 1 < args.length) {
+    const existing = Option.getOrUndefined(decodeJsonStringOption(args[settingsIndex + 1] ?? ''))
+
+    if (!RuntimeType.isJsonObject(existing)) return launch
+
+    args[settingsIndex + 1] = encodeUnknownJsonStringSync(
+      Object.fromEntries([...Object.entries(existing), ['statusLine', statusLine]])
+    )
+  } else {
+    args.push('--settings', encodeUnknownJsonStringSync({ statusLine }))
+  }
+
+  return {
+    ...launch,
+    args,
+    files: [...launch.files, { path: scriptPath, content: claudeStatusLineScript }]
+  }
+}
+
 export type PreparedHarness = {
   readonly adapter: HarnessAdapter
   readonly launch: HarnessLaunch
@@ -338,6 +385,9 @@ export const prepareHarness = (input: {
           })
     })
 
+    const configuredLaunch =
+      adapter.id === 'claude' && usesClaudeSubscription(input.agent) ? withClaudeStatusLine(launch, configDir) : launch
+
     const reachable = yield* Effect.exit(input.agent.preflight(mcp))
 
     if (Exit.isFailure(reachable))
@@ -348,7 +398,7 @@ export const prepareHarness = (input: {
 
     return {
       adapter,
-      launch,
+      launch: configuredLaunch,
       mcp,
       configDir,
       ...(kitSetup === undefined ? undefined : { kitSetup })
