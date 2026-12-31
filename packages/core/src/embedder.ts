@@ -297,7 +297,9 @@ export const EmbeddingQueryPayload = Schema.Struct({
   embedderId: Id,
   spaceKey: EmbedderSpaceKey,
   /** Query text is held only until the unit settles, expires, or is canceled, when this field is cleared. */
-  query: Schema.optionalKey(Schema.String)
+  query: Schema.optionalKey(Schema.String),
+  /** Ephemeral query vector written on completion for cross-replica polling and cleared on read. */
+  resultVector: Schema.optionalKey(Schema.Array(Schema.Finite))
 })
 
 export type EmbeddingQueryPayload = (typeof EmbeddingQueryPayload)['Type']

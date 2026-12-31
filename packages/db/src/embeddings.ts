@@ -69,9 +69,9 @@ const clearedEmbeddingLease = {
 const stripQueryFromPayload = (payload: RuntimeType.JsonValue): RuntimeType.JsonValue => {
   if (!RuntimeType.isJsonObject(payload)) return payload
 
-  if (payload['purpose'] !== 'query' || !('query' in payload)) return payload
+  if (payload['purpose'] !== 'query' || (!('query' in payload) && !('resultVector' in payload))) return payload
 
-  const { query: _query, ...rest } = payload
+  const { query: _query, resultVector: _resultVector, ...rest } = payload
 
   return rest
 }

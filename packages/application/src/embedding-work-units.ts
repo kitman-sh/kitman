@@ -27,7 +27,9 @@ import {
 import { lockTeamForEmbeddingIn, retargetEmbeddingSourceIn, teamAllowsEmbedding } from '@kitman/db/embeddings'
 import { and, asc, eq, inArray, isNotNull, isNull, lte, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -131,6 +133,7 @@ export interface EmbeddingCompleteRequest extends EmbeddingCompleteInput {
 }
 
 export interface EnqueueQueryEmbeddingInput {
+  readonly id?: string | undefined
   readonly workspaceId: string
   readonly teamId: string | null
   readonly embedderId: string
@@ -138,6 +141,55 @@ export interface EnqueueQueryEmbeddingInput {
   readonly query: string
   readonly now?: Date | undefined
 }
+
+export type QueryEmbeddingSettlement =
+  | { readonly status: 'completed'; readonly vector: readonly number[] }
+  | { readonly status: 'failed'; readonly reason: string }
+  | { readonly status: 'canceled' }
+
+export interface QueryEmbeddingWaitersValue {
+  /** Registers a waiter for `unitId` before the enqueue transaction commits. */
+  readonly register: (unitId: string) => Effect.Effect<Deferred.Deferred<QueryEmbeddingSettlement>>
+  /** Resolves a waiting `unitId` after settlement commits; no-op when nobody is waiting. */
+  readonly resolve: (unitId: string, settlement: QueryEmbeddingSettlement) => Effect.Effect<void>
+  /** Removes a waiter on completion, timeout, cancellation, or rollback. */
+  readonly unregister: (unitId: string) => Effect.Effect<void>
+}
+
+export class QueryEmbeddingWaiters extends Context.Service<QueryEmbeddingWaiters, QueryEmbeddingWaitersValue>()(
+  'QueryEmbeddingWaiters'
+) {}
+
+export const makeQueryEmbeddingWaiters = (): QueryEmbeddingWaitersValue => {
+  const waiters = new Map<string, Deferred.Deferred<QueryEmbeddingSettlement>>()
+
+  return {
+    register: unitId =>
+      Effect.sync(() => {
+        const deferred = Deferred.makeUnsafe<QueryEmbeddingSettlement>()
+        waiters.set(unitId, deferred)
+
+        return deferred
+      }),
+    resolve: (unitId, settlement) =>
+      Effect.sync(() => {
+        const deferred = waiters.get(unitId)
+
+        if (deferred === undefined) return
+        waiters.delete(unitId)
+        Deferred.doneUnsafe(deferred, Exit.succeed(settlement))
+      }),
+    unregister: unitId =>
+      Effect.sync(() => {
+        waiters.delete(unitId)
+      })
+  }
+}
+
+export const QueryEmbeddingWaitersLive: Layer.Layer<QueryEmbeddingWaiters> = Layer.sync(
+  QueryEmbeddingWaiters,
+  makeQueryEmbeddingWaiters
+)
 
 export interface EmbeddingWorkUnitsStoreValue {
   readonly claimEmbedding: (input: EmbeddingClaimReach) => Effect.Effect<EmbeddingClaimResult, Error>
@@ -871,6 +923,23 @@ export const completeEmbeddingIn = (
     }
 
     if (payload.purpose === 'query') {
+      if (input.results.length !== 1 || input.results[0] === undefined) {
+        yield* tx
+          .update(workUnits)
+          .set({ ...noLease, payloadJson: nextPayload, status: 'failed', settledAt: now, updatedAt: now })
+          .where(eq(workUnits.id, unit.id))
+
+        yield* recordUsageIn(tx, {
+          workspaceId: unit.workspaceId,
+          embedderId: embedder.id,
+          purpose: 'query',
+          day,
+          usage: input.usage
+        })
+
+        return { settled: true, status: 'failed', reason: 'invalid_query_result' }
+      }
+
       yield* recordUsageIn(tx, {
         workspaceId: unit.workspaceId,
         embedderId: embedder.id,
@@ -881,7 +950,16 @@ export const completeEmbeddingIn = (
 
       yield* tx
         .update(workUnits)
-        .set({ ...noLease, payloadJson: nextPayload, status: 'completed', settledAt: now, updatedAt: now })
+        .set({
+          ...noLease,
+          payloadJson: {
+            ...clearedQueryPayload(payload),
+            resultVector: [...input.results[0].vector]
+          },
+          status: 'completed',
+          settledAt: now,
+          updatedAt: now
+        })
         .where(eq(workUnits.id, unit.id))
 
       return { settled: true, status: 'completed' }
@@ -1252,7 +1330,7 @@ export const cancelEmbeddingIn = (tx: Transaction, unitId: string, now: Date): E
 export const enqueueQueryEmbeddingIn = (tx: Transaction, input: EnqueueQueryEmbeddingInput) =>
   Effect.gen(function* () {
     const now = input.now ?? (yield* currentDate)
-    const id = createId()
+    const id = input.id ?? createId()
 
     yield* tx.insert(workUnits).values({
       id,
@@ -1278,13 +1356,37 @@ export const enqueueQueryEmbeddingIn = (tx: Transaction, input: EnqueueQueryEmbe
 
 export const embeddingWorkUnitsStore = (
   db: KitmanDbValue,
-  registry: EmbeddingSourceRegistryValue = makeEmbeddingSourceRegistry([])
+  registry: EmbeddingSourceRegistryValue = makeEmbeddingSourceRegistry([]),
+  waiters?: QueryEmbeddingWaitersValue
 ): EmbeddingWorkUnitsStoreValue => ({
   claimEmbedding: input => db.transaction(tx => claimEmbeddingIn(tx, input, registry)),
-  completeEmbedding: input => db.transaction(tx => completeEmbeddingIn(tx, input, registry)),
+  completeEmbedding: input =>
+    db
+      .transaction(tx => completeEmbeddingIn(tx, input, registry))
+      .pipe(
+        Effect.tap(result => {
+          if (!result.settled || waiters === undefined) return Effect.void
+
+          if (result.status === 'completed') {
+            const single = input.results.length === 1 ? input.results[0] : undefined
+
+            return single === undefined
+              ? waiters.resolve(input.unitId, { status: 'failed', reason: 'invalid_query_result' })
+              : waiters.resolve(input.unitId, { status: 'completed', vector: [...single.vector] })
+          }
+
+          return waiters.resolve(input.unitId, { status: 'failed', reason: result.reason ?? 'failed' })
+        })
+      ),
   cancelEmbedding: (unitId, candidateNow) =>
     Effect.flatMap(candidateNow === undefined ? currentDate : Effect.succeed(candidateNow), now =>
-      db.transaction(tx => cancelEmbeddingIn(tx, unitId, now))
+      db
+        .transaction(tx => cancelEmbeddingIn(tx, unitId, now))
+        .pipe(
+          Effect.tap(canceled =>
+            canceled && waiters !== undefined ? waiters.resolve(unitId, { status: 'canceled' }) : Effect.void
+          )
+        )
     ),
   enqueueQueryEmbedding: input => db.transaction(tx => enqueueQueryEmbeddingIn(tx, input))
 })
@@ -1298,6 +1400,8 @@ export const EmbeddingWorkUnitsStoreLive = Layer.effect(
       makeEmbeddingSourceRegistry([])
     )
 
-    return EmbeddingWorkUnitsStore.of(embeddingWorkUnitsStore(db, registry))
+    const waiters = Option.getOrUndefined(yield* Effect.serviceOption(QueryEmbeddingWaiters))
+
+    return EmbeddingWorkUnitsStore.of(embeddingWorkUnitsStore(db, registry, waiters))
   })
 )

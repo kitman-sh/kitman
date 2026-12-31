@@ -170,6 +170,8 @@ export * from './embedding-store'
 
 export * from './embedding-work-units'
 
+export * from './query-embedding'
+
 export * from './task-embedding-source'
 
 export * from './memory-embedding-source'
