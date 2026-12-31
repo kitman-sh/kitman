@@ -153,13 +153,68 @@ export const choiceLaunch = (choice: AgentChoice) => ({
     : { effortIgnored: true as const })
 })
 
+const matchOpeningFence = (line: string): { readonly char: '`' | '~'; readonly length: number } | undefined => {
+  const normalized = line.endsWith('\r') ? line.slice(0, -1) : line
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(normalized)
+
+  if (match === null) return undefined
+  const fence = match[1] ?? ''
+  const info = match[2] ?? ''
+  const char = fence[0] === '~' ? '~' : '`'
+
+  if (char === '`' && info.includes('`')) return undefined
+
+  return { char, length: fence.length }
+}
+
+const isClosingFence = (line: string, opening: { readonly char: '`' | '~'; readonly length: number }): boolean => {
+  const normalized = line.endsWith('\r') ? line.slice(0, -1) : line
+  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(normalized)
+
+  if (match === null) return false
+  const fence = match[1] ?? ''
+
+  return fence[0] === opening.char && fence.length >= opening.length
+}
+
 const instructionSections = (instructions: string) => {
-  const sections = instructions.split(/^(?=## )/m)
-  const preamble = sections[0]?.startsWith('## ') === true ? '' : (sections.shift() ?? '')
+  const lines = instructions.split('\n')
+  const blocks: string[][] = []
+  let current: string[] = []
+  let fence: { readonly char: '`' | '~'; readonly length: number } | undefined
+
+  for (const line of lines) {
+    if (fence !== undefined) {
+      if (isClosingFence(line, fence)) fence = undefined
+      current.push(line)
+      continue
+    }
+
+    const opening = matchOpeningFence(line)
+
+    if (opening !== undefined) {
+      fence = opening
+      current.push(line)
+      continue
+    }
+
+    if (line.startsWith('## ') && current.length > 0) {
+      blocks.push(current)
+      current = [line]
+      continue
+    }
+
+    current.push(line)
+  }
+
+  if (current.length > 0) blocks.push(current)
+
+  const rawBlocks = blocks.map(block => block.join('\n'))
+  const preamble = rawBlocks[0]?.startsWith('## ') === true ? '' : (rawBlocks.shift() ?? '')
 
   return {
     preamble: preamble.trim(),
-    sections: sections.map(section => ({
+    sections: rawBlocks.map(section => ({
       heading: section.split('\n', 1)[0]?.trim() ?? '',
       text: section.trim()
     }))
@@ -173,9 +228,47 @@ const appendSectionText = (existing: string, incoming: string): string => {
   const existingBody = existing.slice(heading.length).trim()
   const incomingHeading = incoming.split('\n', 1)[0]?.trim() ?? ''
   const incomingBody = incoming.slice(incomingHeading.length).trim()
+
+  if (incomingBody === '') return existing
   const body = [existingBody, incomingBody].filter(part => part !== '').join('\n\n')
 
   return body === '' ? heading : `${heading}\n\n${body}`
+}
+
+/**
+ * Applies a single section patch to `parent`, strictly scoped to `heading` so any `## ` lines inside `body`
+ * (fenced or unfenced) stay inside that section rather than replacing or creating other sections.
+ */
+export const applyInstructionSectionPatch = (
+  parent: string,
+  heading: string,
+  body: string,
+  mode: InstructionMergeMode = 'replace'
+): string => {
+  const normalizedHeading = heading.trim()
+  const normalizedBody = body.trim()
+  const base = instructionSections(parent)
+  const matched = base.sections.some(section => section.heading === normalizedHeading)
+
+  if (mode === 'append' && normalizedBody === '' && matched) return parent
+
+  const sectionText = normalizedBody === '' ? normalizedHeading : `${normalizedHeading}\n\n${normalizedBody}`
+
+  if (!matched)
+    return [base.preamble, ...base.sections.map(section => section.text), sectionText]
+      .filter(part => part !== '')
+      .join('\n\n')
+
+  return [
+    base.preamble,
+    ...base.sections.map(section => {
+      if (section.heading !== normalizedHeading) return section.text
+
+      return mode === 'append' ? appendSectionText(section.text, sectionText) : sectionText
+    })
+  ]
+    .filter(part => part !== '')
+    .join('\n\n')
 }
 
 /**

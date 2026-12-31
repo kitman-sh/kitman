@@ -1254,11 +1254,16 @@ contract('Choice Record on StepAttempt against Postgres', () => {
 
         teamRulesCreated.push(teamPatch.id)
 
-        const stepAttemptId = yield* startStep(admitted.id, agentId, { step: 'skills-step' })
+        const stepAttemptId = yield* startStep(admitted.id, agentId, {
+          step: 'skills-step',
+          deferredName: 'agent_work/skills-step'
+        })
+
         const row = yield* attemptOf(stepAttemptId)
         const record = yield* decodeRecord(row?.choiceRecordJson)
 
         expect(row?.launchJson?.skills).toEqual(['ws-extra', 'team-extra'])
+        expect(row?.launchJson?.instructions).toBe('Intro.\n\n## Rules\n\nTeam rule.\n\n## Extra\n\nAdded section.')
         expect(row?.launchJson?.prompt).toContain('Intro.\n\n## Rules\n\nTeam rule.\n\n## Extra\n\nAdded section.')
         expect(record.rules).toEqual([
           {
@@ -1274,6 +1279,39 @@ contract('Choice Record on StepAttempt against Postgres', () => {
             fields: ['skills', 'instructions']
           }
         ])
+
+        // Round 2 preserves frozen rule-patched skills and instructions even after the rule is removed.
+        const claimed = yield* run(claimStepOf(admitted.id, { harnesses: ['claude'] }))
+
+        expect(claimed.attempt.id).toBe(stepAttemptId)
+        yield* run(
+          withDb(db =>
+            db
+              .update(stepAttempts)
+              .set({ submittedOutputJson: { ok: true } })
+              .where(eq(stepAttempts.id, claimed.attempt.id))
+          )
+        )
+        yield* run(withStore(store => store.completeAgentStep(stepLease(claimed), { status: 'completed' })))
+        yield* run(withDb(db => deleteAgentRule(db, { workspaceId, teamId }, teamPatch.id, { userId })))
+
+        const round2Id = yield* startStep(admitted.id, agentId, {
+          step: 'skills-step',
+          deferredName: 'agent_work/skills-step#2'
+        })
+
+        const round2Row = yield* attemptOf(round2Id)
+        const round2Record = yield* decodeRecord(round2Row?.choiceRecordJson)
+
+        expect(round2Row?.launchJson?.skills).toEqual(['ws-extra', 'team-extra'])
+        expect(round2Row?.launchJson?.instructions).toBe(
+          'Intro.\n\n## Rules\n\nTeam rule.\n\n## Extra\n\nAdded section.'
+        )
+        expect(round2Row?.launchJson?.prompt).toContain(
+          'Intro.\n\n## Rules\n\nTeam rule.\n\n## Extra\n\nAdded section.'
+        )
+        expect(round2Record.rules).toEqual(record.rules)
+        expect('claim' in round2Record).toBe(false)
       }).pipe(Effect.ensuring(cleanup))
     })
   )

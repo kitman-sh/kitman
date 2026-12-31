@@ -1006,9 +1006,10 @@ export const agentStepsStore = ({
         const agent = resolvedAgent?.agent
 
         const earlier = yield* earlierRound(tx, run.id, launch.step)
+        const earlierLaunch = earlier !== undefined && earlier.launchJson !== null ? earlier.launchJson : undefined
 
         const ruleResolution =
-          earlier !== undefined && earlier.launchJson !== null
+          earlierLaunch !== undefined
             ? undefined
             : yield* Effect.gen(function* () {
                 const workspaceRules = (yield* listAgentRules(tx, { workspaceId: run.workspaceId })).items
@@ -1064,12 +1065,22 @@ export const agentStepsStore = ({
                   : { instructions: ruleResolution.instructions })
               }
 
+        const effectiveSkills = earlierLaunch !== undefined ? earlierLaunch.skills : effectiveAgent?.skills
+
+        const frozenInstructions =
+          earlierLaunch !== undefined ? earlierLaunch.instructions : ruleResolution?.instructions
+
+        const effectiveInstructions =
+          earlierLaunch !== undefined
+            ? (earlierLaunch.instructions ?? agent?.instructions)
+            : effectiveAgent?.instructions
+
         const resolved =
-          earlier !== undefined && earlier.launchJson !== null
+          earlierLaunch !== undefined
             ? {
-                choices: launchChoices(earlier.launchJson),
-                domain: earlier.launchJson.domain,
-                routing: earlier.launchJson.routing,
+                choices: launchChoices(earlierLaunch),
+                domain: earlierLaunch.domain,
+                routing: earlierLaunch.routing,
                 ruleCandidates: undefined,
                 rules: undefined,
                 profiles: undefined
@@ -1312,14 +1323,13 @@ export const agentStepsStore = ({
               ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
               ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
               ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
-              ...(effectiveAgent?.skills === undefined ? undefined : { skills: effectiveAgent.skills }),
+              ...(effectiveSkills === undefined ? undefined : { skills: effectiveSkills }),
+              ...(frozenInstructions === undefined ? undefined : { instructions: frozenInstructions }),
               ...(launch.secrets === undefined || launch.secrets.length === 0
                 ? undefined
                 : { secrets: [...launch.secrets] }),
               prompt:
-                effectiveAgent?.instructions === undefined
-                  ? launch.prompt
-                  : `${effectiveAgent.instructions}\n\n${launch.prompt}`,
+                effectiveInstructions === undefined ? launch.prompt : `${effectiveInstructions}\n\n${launch.prompt}`,
               ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
               outputSchema: launch.outputSchema,
               ...(launch.timeoutMillis === undefined

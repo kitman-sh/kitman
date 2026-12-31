@@ -4604,6 +4604,41 @@ describe('CLI commands', () => {
           { section: '## Findings', mode: 'replace', text: 'Blockers only.' }
         ])
 
+        // 4b. Replace removes ALL existing entries for that heading (e.g. API-created duplicate entries)
+        if (rules[0] !== undefined) {
+          rules[0] = {
+            ...rules[0],
+            set: {
+              ...rules[0].set,
+              instructions: [
+                { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+                { section: '## Findings', mode: 'replace', text: 'Old findings.' },
+                { section: '## Findings', mode: 'append', text: 'Old trailing append.' }
+              ]
+            }
+          }
+        }
+
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--instructions-section',
+            '## Findings',
+            '--instructions-file',
+            findingsReplaceFile,
+            '--replace',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(rules[0]?.set.instructions).toEqual([
+          { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+          { section: '## Findings', mode: 'replace', text: 'Blockers only.' }
+        ])
+
         // 5. --clear skills leaves instructions intact
         yield* run(
           ['agent', 'set', 'code-reviewer', '--clear', 'skills', '--api-url', 'https://api.kitman.test'],

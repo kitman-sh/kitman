@@ -8655,7 +8655,11 @@ function agentCommand(args: readonly string[]): CliEffect {
 
               if (at === -1) return [...current, incoming]
 
-              return current.map((entry, index) => (index === at ? incoming : entry))
+              return current.flatMap((entry, index) => {
+                if (index === at) return [incoming]
+
+                return entry.section.trim() === instructionsSection ? [] : [entry]
+              })
             })()
 
       const saved =

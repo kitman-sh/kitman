@@ -3,8 +3,8 @@ import * as RuntimeType from './runtime-type'
 import { Id, Timestamp } from './common'
 import {
   AgentEfforts,
+  applyInstructionSectionPatch,
   matchesAgentFamily,
-  mergeAgentInstructions,
   type AgentChoice,
   type AgentEffort
 } from './loop-layers'
@@ -283,6 +283,8 @@ export const applyAgentRuleSkillsPatch = (current: readonly string[] | undefined
     if (next !== undefined) next = next.filter(item => item !== name)
   }
 
+  if (current === undefined && next !== undefined && next.length === 0) next = undefined
+
   return { skills: next, changed: !sameSkillList(current, next) }
 }
 
@@ -294,11 +296,7 @@ export const applyAgentRuleInstructionPatches = (
   let next = current
 
   for (const patch of patches) {
-    const heading = patch.section.trim()
-    const body = patch.text.trim()
-    const sectionMarkdown = body === '' ? heading : `${heading}\n\n${body}`
-
-    next = mergeAgentInstructions(next ?? '', sectionMarkdown, patch.mode)
+    next = applyInstructionSectionPatch(next ?? '', patch.section, patch.text, patch.mode)
   }
 
   return { instructions: next, changed: next !== current }

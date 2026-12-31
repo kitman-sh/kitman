@@ -184,6 +184,8 @@ export type ProgramStepLaunch = {
   readonly tools?: readonly AgentCapability[]
   /** The skills the Agent lists. */
   readonly skills?: readonly string[]
+  /** Rule-patched Agent instructions frozen on round 1 so subsequent rounds preserve them. */
+  readonly instructions?: string
   /** The names of the Secrets put into the Step's sandbox. */
   readonly secrets?: readonly string[]
   readonly effort?: AgentEffort

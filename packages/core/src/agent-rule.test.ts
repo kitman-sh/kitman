@@ -14,6 +14,7 @@ import {
   type AgentRule,
   type ModelProfile
 } from './index'
+import { applyAgentRuleInstructionPatches, applyAgentRuleSkillsPatch } from './agent-rule'
 import { guard } from './schema'
 
 describe('agent-rule core helpers', () => {
@@ -411,6 +412,67 @@ describe('agent-rule core helpers', () => {
 
     expect(emptyRemove.skills).toBeUndefined()
     expect(emptyRemove.rules).toEqual([])
+  })
+
+  it('keeps undefined skills and reports unchanged when add and remove cancel out in one rule', () => {
+    expect(applyAgentRuleSkillsPatch(undefined, { add: ['a'], remove: ['a'] })).toEqual({
+      skills: undefined,
+      changed: false
+    })
+    expect(applyAgentRuleSkillsPatch([], { add: ['a'], remove: ['a'] })).toEqual({
+      skills: [],
+      changed: false
+    })
+    expect(applyAgentRuleSkillsPatch(['a'], { remove: ['a'] })).toEqual({
+      skills: [],
+      changed: true
+    })
+  })
+
+  it('keeps instruction patches scoped to their section and ignores headings inside fenced code blocks', () => {
+    // (a) ## Summary inside a fenced code block in a replace patch does NOT destroy the real ## Summary.
+    const fencedReplace = applyAgentRuleInstructionPatches('## Examples\n\nOld.\n\n## Summary\n\nReal summary.', [
+      {
+        section: '## Examples',
+        mode: 'replace',
+        text: 'Use:\n\n```markdown\n## Summary\n\nFake summary inside code block.\n```'
+      }
+    ])
+
+    expect(fencedReplace).toEqual({
+      changed: true,
+      instructions:
+        '## Examples\n\nUse:\n\n```markdown\n## Summary\n\nFake summary inside code block.\n```\n\n## Summary\n\nReal summary.'
+    })
+
+    // (b) ## Summary inside a fenced code block in the parent does NOT get appended to.
+    const fencedParent = applyAgentRuleInstructionPatches(
+      '## Examples\n\n~~~markdown\n## Summary\n\nFake.\n~~~\n\n## Summary\n\nReal.',
+      [{ section: '## Summary', mode: 'append', text: 'Appended.' }]
+    )
+
+    expect(fencedParent).toEqual({
+      changed: true,
+      instructions: '## Examples\n\n~~~markdown\n## Summary\n\nFake.\n~~~\n\n## Summary\n\nReal.\n\nAppended.'
+    })
+
+    // (c) An unfenced ## Other inside patch.text stays inside patch.section.
+    const unfencedHeading = applyAgentRuleInstructionPatches('## Examples\n\nOld.\n\n## Other\n\nReal other.', [
+      { section: '## Examples', mode: 'replace', text: 'Intro.\n\n## Other\n\nInline heading in examples.' }
+    ])
+
+    expect(unfencedHeading).toEqual({
+      changed: true,
+      instructions: '## Examples\n\nIntro.\n\n## Other\n\nInline heading in examples.\n\n## Other\n\nReal other.'
+    })
+
+    // Empty/whitespace-only append does not normalize CRLF or single-newline separators.
+    expect(
+      applyAgentRuleInstructionPatches('## Rules\r\n\r\nBase.', [{ section: '## Rules', mode: 'append', text: '' }])
+    ).toEqual({ instructions: '## Rules\r\n\r\nBase.', changed: false })
+    expect(
+      applyAgentRuleInstructionPatches('## Rules\nBase.', [{ section: '## Rules', mode: 'append', text: '   \n  ' }])
+    ).toEqual({ instructions: '## Rules\nBase.', changed: false })
   })
 
   it('applies instruction patches in rule and list order across append and replace modes', () => {
