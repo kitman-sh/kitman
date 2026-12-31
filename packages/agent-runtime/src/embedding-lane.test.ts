@@ -232,6 +232,9 @@ describe('parseRetryAfterMs', () => {
     expect(parseRetryAfterMs('Thu, 31 Dec 2026 15:59:59 GMT', now, 5_000)).toBe(0)
     expect(parseRetryAfterMs(undefined, now, 5_000)).toBe(5_000)
     expect(parseRetryAfterMs('not-a-delay', now, 5_000)).toBe(5_000)
+    // Clamps oversized delta-seconds and far-future HTTP dates to maxRateLimitBackoffMs (300_000 ms).
+    expect(parseRetryAfterMs('999999', now, 5_000)).toBe(300_000)
+    expect(parseRetryAfterMs('Fri, 31 Dec 2027 16:00:00 GMT', now, 5_000)).toBe(300_000)
   })
 })
 
@@ -408,6 +411,102 @@ describe('OpenAI-compatible embedding client', () => {
       includeUsage = false
       const withoutUsage = yield* executeEmbeddingUnit(makeQueryUnit(report.spaceKey, 'q2'), client)
       expect(withoutUsage.complete.usage).toBeNull()
+    })
+  )
+
+  it.effect('fails closed with unavailable on vector dimension mismatch or empty vector', () =>
+    Effect.gen(function* () {
+      const entry = makeEntry({ maxInputs: 4 })
+      const report = makeReport(entry, 3)
+
+      const mismatchClient = createOpenAiEmbeddingClient(entry, {
+        httpClient: mockHttpClient((_req, body) =>
+          Effect.succeed(
+            Response.json({
+              data: body.input.map((_, index) => ({ index, embedding: [0.1, 0.2] }))
+            })
+          )
+        )
+      })
+
+      const queryMismatch = yield* executeEmbeddingUnit(makeQueryUnit(report.spaceKey, 'q'), mismatchClient)
+      expect(queryMismatch.complete.results).toEqual([])
+      expect(queryMismatch.complete.error?.code).toBe('unavailable')
+      expect(queryMismatch.complete.error?.reason).toContain('2 dimensions')
+      expect(queryMismatch.complete.error?.reason).toContain('expected 3')
+
+      const indexMismatch = yield* executeEmbeddingUnit(makeIndexUnit({ spaceKey: report.spaceKey }), mismatchClient)
+      expect(indexMismatch.complete.results).toEqual([])
+      expect(indexMismatch.complete.refused).toEqual([])
+      expect(indexMismatch.complete.usage).toBeNull()
+      expect(indexMismatch.complete.error?.code).toBe('unavailable')
+      expect(indexMismatch.complete.error?.reason).toContain('2 dimensions')
+
+      const emptyClient = createOpenAiEmbeddingClient(entry, {
+        httpClient: mockHttpClient((_req, body) =>
+          Effect.succeed(
+            Response.json({
+              data: body.input.map((_, index) => ({ index, embedding: [] }))
+            })
+          )
+        )
+      })
+
+      const emptyResult = yield* executeEmbeddingUnit(makeQueryUnit(report.spaceKey, 'q'), emptyClient)
+      expect(emptyResult.complete.results).toEqual([])
+      expect(emptyResult.complete.error?.code).toBe('unavailable')
+      expect(emptyResult.complete.error?.reason).toContain('empty')
+    })
+  )
+
+  it.effect('rejects partial-index responses where only some items specify index', () =>
+    Effect.gen(function* () {
+      const entry = makeEntry({ maxInputs: 4 })
+      const report = makeReport(entry, 3)
+
+      const partialClient = createOpenAiEmbeddingClient(entry, {
+        httpClient: mockHttpClient(() =>
+          Effect.succeed(
+            Response.json({
+              data: [{ index: 0, embedding: [0.1, 0.2, 0.3] }, { embedding: [0.4, 0.5, 0.6] }]
+            })
+          )
+        )
+      })
+
+      const result = yield* executeEmbeddingUnit(makeIndexUnit({ spaceKey: report.spaceKey }), partialClient)
+      expect(result.complete.results).toEqual([])
+      expect(result.complete.error?.code).toBe('unavailable')
+      expect(result.complete.error?.reason).toContain('indices')
+    })
+  )
+
+  it.effect('redacts secrets and input text crossing index 1,000 before truncating', () =>
+    Effect.gen(function* () {
+      const secretKey = 'sk-crossing-boundary-secret-value-123456'
+      const inputText = 'SENSITIVE_INPUT_CROSSING_1000_BOUNDARY'
+      const entry = makeEntry({ maxInputs: 2, apiKeyEnv: 'BOUNDARY_KEY' })
+      const report = makeReport(entry, 3)
+
+      // Long URL pushes the secret and input text across index 1,000, while collapsing to `[url]` brings them into view.
+      const paddingUrl = `https://example.com/${'a'.repeat(968)}`
+      expect(paddingUrl.length).toBe(988)
+      const bodyWithSecret = `${paddingUrl} ${secretKey} ${inputText}`
+      expect(bodyWithSecret.indexOf(secretKey)).toBeLessThan(1_000)
+      expect(bodyWithSecret.indexOf(secretKey) + secretKey.length).toBeGreaterThan(1_000)
+
+      const client = createOpenAiEmbeddingClient(entry, {
+        readEnv: name => Effect.succeed(name === 'BOUNDARY_KEY' ? secretKey : undefined),
+        httpClient: mockHttpClient(() => Effect.succeed(new Response(bodyWithSecret, { status: 500 })))
+      })
+
+      const result = yield* executeEmbeddingUnit(makeQueryUnit(report.spaceKey, inputText), client)
+      expect(result.complete.error?.code).toBe('unavailable')
+      expect(result.complete.error?.reason).toContain('[url]')
+      expect(result.complete.error?.reason).toContain('[redacted]')
+      expect(result.complete.error?.reason).toContain('[text]')
+      expect(result.complete.error?.reason).not.toContain('sk-crossing')
+      expect(result.complete.error?.reason).not.toContain('SENSITIVE_INPUT')
     })
   )
 })
@@ -829,10 +928,10 @@ describe('superviseEmbeddingLane', () => {
               const now = yield* Clock.currentTimeMillis
               expect(state.availableSpaceKeys(now)).toEqual([])
 
-              // Next heartbeat overlay marks both unavailable with sanitized reason.
-              const heartbeatReports = state.overlayReports(initialReports, { markReported: true })
-              const h401 = heartbeatReports.find(item => item.spaceKey === report401.spaceKey)
-              const hDown = heartbeatReports.find(item => item.spaceKey === reportDown.spaceKey)
+              // Building a heartbeat payload must NOT mark unavailable entries reported before the heartbeat succeeds.
+              const unconfirmedReports = state.overlayReports(initialReports)
+              const h401 = unconfirmedReports.find(item => item.spaceKey === report401.spaceKey)
+              const hDown = unconfirmedReports.find(item => item.spaceKey === reportDown.spaceKey)
               expect(h401?.status).toBe('unavailable')
               expect(h401?.reason).toContain('Unauthorized')
               expect(h401?.reason).not.toContain(secretKey)
@@ -841,7 +940,18 @@ describe('superviseEmbeddingLane', () => {
               expect(hDown?.reason).toContain('ECONNREFUSED')
               expect(hDown?.reason).not.toContain(inputText)
 
-              // After heartbeat reports the failure, a subsequent fresh probe returning available restores service.
+              // Without confirmReported, a healthy probe does NOT clear the unreported failure.
+              const stillUnavailable = state.updateFromDetection([
+                { entry: entry401, report: report401 },
+                { entry: entryDown, report: reportDown }
+              ])
+
+              expect(stillUnavailable.every(item => item.status === 'unavailable')).toBe(true)
+              expect(state.availableSpaceKeys(now)).toEqual([])
+
+              // Confirming delivery marks both reported; a subsequent healthy probe then restores service.
+              state.confirmReported(unconfirmedReports)
+
               const recovered = state.updateFromDetection([
                 { entry: entry401, report: report401 },
                 { entry: entryDown, report: reportDown }

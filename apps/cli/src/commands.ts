@@ -5014,9 +5014,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         ...(!deploysOnly && worksInEnvironments()
           ? { environmentMemoryMib: mostEnvironmentMemoryMib(hostResources().totalMemoryBytes) }
           : undefined),
-        ...(embedders === undefined
-          ? undefined
-          : { embedders: embeddingState.overlayReports(embedders, { markReported: true }) }),
+        ...(embedders === undefined ? undefined : { embedders: embeddingState.overlayReports(embedders) }),
         ...(harnessModels === undefined ? undefined : { harnessModels }),
         resourceLimits: { ...advertised.resourceLimits, ...reportedCapacity(poolsOf(live.settings)) }
       }
@@ -5321,18 +5319,26 @@ function startCanonicalHerdrRunnerCommand(input: {
           Effect.flatMap(
             Effect.tap(initialDiskProblems, () => measureOthers),
             disk =>
-              heartbeatReporting(
-                ({ programsInVm }) =>
-                  controlPlane.client.heartbeatRunner(input.runnerId, {
+              heartbeatReporting(({ programsInVm }) => {
+                const capabilities = capabilitiesNow()
+
+                return controlPlane.client
+                  .heartbeatRunner(input.runnerId, {
                     ...reported,
                     runnerReplicaId: replica.id,
                     problems: [...problemsNow(), ...disk],
-                    capabilities: capabilitiesNow(),
+                    capabilities,
                     labels: runner.labels,
                     ...appliedSettingsReport(programsInVm)
-                  }),
-                Effect.void
-              )
+                  })
+                  .pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        if (capabilities.embedders !== undefined) embeddingState.confirmReported(capabilities.embedders)
+                      })
+                    )
+                  )
+              }, Effect.void)
           ).pipe(
             Effect.tap(followUpdateSettings),
             Effect.andThen(
@@ -6543,26 +6549,38 @@ function startCanonicalHerdrRunnerCommand(input: {
                       ]),
                       ([unreaped, disk, stalled, , , , short]) =>
                         heartbeatReporting(
-                          ({ programsInVm, ...servicesUpdate }) =>
-                            controlPlane.client.heartbeatRunner(input.runnerId, {
-                              ...reported,
-                              runnerReplicaId: replica.id,
-                              problems: joinedUpdateFailures([
-                                ...problemsNow(),
-                                ...updater.problems(),
-                                ...(services?.problems() ?? []),
-                                ...unreaped,
-                                ...joinedProblems(environmentDiskProblem(), disk[0]),
-                                ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
-                                ...hostPressureProblems(pressureMonitor.current(), currentPools().compute),
-                                ...short.map(problem => ({ ...problem, runnerReplicaId: replica.id }))
-                              ]),
-                              capabilities: capabilitiesNow(),
-                              labels: runner.labels,
-                              ...appliedSettingsReport(programsInVm),
-                              ...updateDrainReport(updater.updateDrain()),
-                              ...servicesUpdate
-                            }),
+                          ({ programsInVm, ...servicesUpdate }) => {
+                            const capabilities = capabilitiesNow()
+
+                            return controlPlane.client
+                              .heartbeatRunner(input.runnerId, {
+                                ...reported,
+                                runnerReplicaId: replica.id,
+                                problems: joinedUpdateFailures([
+                                  ...problemsNow(),
+                                  ...updater.problems(),
+                                  ...(services?.problems() ?? []),
+                                  ...unreaped,
+                                  ...joinedProblems(environmentDiskProblem(), disk[0]),
+                                  ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
+                                  ...hostPressureProblems(pressureMonitor.current(), currentPools().compute),
+                                  ...short.map(problem => ({ ...problem, runnerReplicaId: replica.id }))
+                                ]),
+                                capabilities,
+                                labels: runner.labels,
+                                ...appliedSettingsReport(programsInVm),
+                                ...updateDrainReport(updater.updateDrain()),
+                                ...servicesUpdate
+                              })
+                              .pipe(
+                                Effect.tap(() =>
+                                  Effect.sync(() => {
+                                    if (capabilities.embedders !== undefined)
+                                      embeddingState.confirmReported(capabilities.embedders)
+                                  })
+                                )
+                              )
+                          },
                           signals.push(WorkAvailable.make({}))
                         )
                     ).pipe(

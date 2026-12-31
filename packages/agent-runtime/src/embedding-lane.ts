@@ -108,12 +108,12 @@ export const parseRetryAfterMs = (header: string | undefined, nowMs: number, fal
   if (/^\d+(?:\.\d+)?$/u.test(trimmed)) {
     const seconds = Number(trimmed)
 
-    if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1_000)
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.min(Math.ceil(seconds * 1_000), maxRateLimitBackoffMs)
   }
 
   const timestamp = Date.parse(trimmed)
 
-  if (Number.isFinite(timestamp)) return Math.max(0, timestamp - nowMs)
+  if (Number.isFinite(timestamp)) return Math.min(Math.max(0, timestamp - nowMs), maxRateLimitBackoffMs)
 
   return fallbackMs
 }
@@ -167,7 +167,7 @@ const extractErrorMessage = (rawBody: string): string => {
     }
   }
 
-  return trimmed.slice(0, 1_000)
+  return trimmed
 }
 
 const isTooLargeResponse = (status: number, message: string): boolean => {
@@ -221,18 +221,25 @@ const orderVectors = (
 ): readonly (readonly number[])[] | undefined => {
   if (data.length !== expectedCount) return undefined
 
-  const hasAllIndices = data.every(
-    item => item.index !== undefined && Number.isInteger(item.index) && item.index >= 0 && item.index < expectedCount
-  )
+  const indexedCount = data.filter(item => item.index !== undefined).length
 
-  if (!hasAllIndices) return data.map(item => item.embedding)
+  if (indexedCount === 0) return data.map(item => item.embedding)
+
+  if (indexedCount !== expectedCount) return undefined
 
   const ordered: (readonly number[] | undefined)[] = Array.from({ length: expectedCount })
 
   for (const item of data) {
     const index = item.index
 
-    if (index === undefined || ordered[index] !== undefined) return undefined
+    if (
+      index === undefined ||
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= expectedCount ||
+      ordered[index] !== undefined
+    )
+      return undefined
     ordered[index] = item.embedding
   }
 
@@ -244,6 +251,21 @@ const orderVectors = (
   }
 
   return result
+}
+
+const validateVectorDimensions = (
+  vectors: readonly (readonly number[])[],
+  expectedDimensions: number
+): string | undefined => {
+  for (const vector of vectors) {
+    if (vector.length === 0) return 'Endpoint returned an empty embedding vector'
+
+    if (!Number.isInteger(expectedDimensions) || expectedDimensions <= 0 || vector.length !== expectedDimensions) {
+      return `Endpoint returned embedding vector with ${vector.length} dimensions, expected ${expectedDimensions}`
+    }
+  }
+
+  return undefined
 }
 
 /** One OpenAI-compatible client per configured embedder entry, calling `POST /v1/embeddings` via Effect `HttpClient`. */
@@ -353,7 +375,7 @@ export const createOpenAiEmbeddingClient = (
         const vectors = orderVectors(parsed.value.data, inputs.length)
 
         if (vectors === undefined) {
-          return EmbeddingBatchOutcome.Unavailable({ reason: 'Endpoint returned an unexpected number of embeddings' })
+          return EmbeddingBatchOutcome.Unavailable({ reason: 'Endpoint returned invalid embedding indices or count' })
         }
 
         const rawPromptTokens = parsed.value.usage?.prompt_tokens
@@ -431,6 +453,21 @@ export const executeEmbeddingUnit = (
                   refused: [],
                   usage: null,
                   error: { code: 'unavailable' as const, reason: 'Endpoint returned no vector for query' }
+                }
+              }
+            }
+
+            const dimensionError = validateVectorDimensions([vector], unit.dimensions)
+
+            if (dimensionError !== undefined) {
+              return {
+                complete: {
+                  unitId: unit.id,
+                  fencingToken: unit.fencingToken,
+                  results: [],
+                  refused: [],
+                  usage: null,
+                  error: { code: 'unavailable' as const, reason: sanitizeEmbeddingReason(dimensionError) }
                 }
               }
             }
@@ -525,6 +562,14 @@ export const executeEmbeddingUnit = (
           Match.tags({
             Ok: ok =>
               Effect.sync(() => {
+                const dimensionError = validateVectorDimensions(ok.vectors, unit.dimensions)
+
+                if (dimensionError !== undefined) {
+                  return {
+                    error: { code: 'unavailable' as const, reason: sanitizeEmbeddingReason(dimensionError) }
+                  }
+                }
+
                 sawSuccess = true
 
                 if (ok.promptTokens === undefined) sawMissingUsage = true
@@ -627,11 +672,10 @@ const entryClientKey = (entry: EmbedderConfigEntry) =>
 export type EmbeddingLaneState = {
   /** Updates configured entries and reports from a fresh probe while preserving un-reported runtime unavailability. */
   readonly updateFromDetection: (entries: readonly EmbedderDetectionEntry[]) => readonly RunnerEmbedderReport[]
-  /** Overlays any runtime unavailability marks onto `reports`; pass `markReported: true` when building a heartbeat payload. */
-  readonly overlayReports: (
-    reports: readonly RunnerEmbedderReport[],
-    options?: { readonly markReported?: boolean }
-  ) => readonly RunnerEmbedderReport[]
+  /** Overlays any runtime unavailability marks onto `reports` without marking them reported. */
+  readonly overlayReports: (reports: readonly RunnerEmbedderReport[]) => readonly RunnerEmbedderReport[]
+  /** Confirms that the unavailable embedder entries in a succeeded heartbeat payload were delivered to Kitman. */
+  readonly confirmReported: (reports: readonly RunnerEmbedderReport[]) => void
   /** Space keys that are currently available (not marked unavailable and not paused on 429). */
   readonly availableSpaceKeys: (nowMs: number) => readonly string[]
   /** Maximum `maxInputs` across the supplied space keys (clamped to >= 1). */
@@ -675,20 +719,13 @@ export const makeEmbeddingLaneState = (options: MakeEmbeddingLaneStateOptions): 
     return created
   }
 
-  const overlayReports = (
-    reports: readonly RunnerEmbedderReport[],
-    overlayOptions?: { readonly markReported?: boolean }
-  ): readonly RunnerEmbedderReport[] => {
-    const markReported = overlayOptions?.markReported === true
-
-    return reports.map(report => {
+  const overlayReports = (reports: readonly RunnerEmbedderReport[]): readonly RunnerEmbedderReport[] =>
+    reports.map(report => {
       const runtime = unavailableBySpace.get(report.spaceKey)
 
       if (runtime === undefined) return report
 
       if (!runtime.reportedInHeartbeat || report.status === 'unavailable') {
-        if (markReported) runtime.reportedInHeartbeat = true
-
         return {
           ...report,
           status: 'unavailable',
@@ -701,6 +738,14 @@ export const makeEmbeddingLaneState = (options: MakeEmbeddingLaneStateOptions): 
 
       return report
     })
+
+  const confirmReported = (reports: readonly RunnerEmbedderReport[]) => {
+    for (const report of reports) {
+      if (report.status !== 'unavailable') continue
+      const runtime = unavailableBySpace.get(report.spaceKey)
+
+      if (runtime !== undefined && runtime.reason === report.reason) runtime.reportedInHeartbeat = true
+    }
   }
 
   return {
@@ -710,10 +755,7 @@ export const makeEmbeddingLaneState = (options: MakeEmbeddingLaneStateOptions): 
       const nextAvailable = new Set<string>()
       const activeKeys = new Set<string>()
 
-      const overlaid = overlayReports(
-        entries.map(item => item.report),
-        { markReported: false }
-      )
+      const overlaid = overlayReports(entries.map(item => item.report))
 
       for (const [index, item] of entries.entries()) {
         const report = overlaid[index]
@@ -751,6 +793,7 @@ export const makeEmbeddingLaneState = (options: MakeEmbeddingLaneStateOptions): 
       return overlaid
     },
     overlayReports,
+    confirmReported,
     availableSpaceKeys: nowMs => {
       const keys: string[] = []
 
@@ -911,10 +954,10 @@ export const superviseEmbeddingLane = (options: SuperviseEmbeddingLaneOptions): 
           continue
         }
 
-        failuresInARow = 0
         const unit = claimExit.value.workUnit
 
         if (unit === undefined) {
+          failuresInARow = 0
           const afterClaimMs = yield* Clock.currentTimeMillis
           yield* waitForNextTurn(seen, afterClaimMs)
           continue
@@ -981,6 +1024,8 @@ export const superviseEmbeddingLane = (options: SuperviseEmbeddingLaneOptions): 
           yield* Effect.sleep(errorBackoff(failuresInARow++))
           continue
         }
+
+        failuresInARow = 0
 
         yield* Effect.logInfo('runner_embedding_completed', {
           unitId: unit.id,
