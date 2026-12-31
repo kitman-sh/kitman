@@ -259,7 +259,7 @@ const overdueSinceName = 'claim_overdue_since'
 const units = (q: Pick<Transaction, 'select'>, scope: ClaimScope, now: Date) =>
   q
     .select({
-      kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`,
+      kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind'),
       claimRank: workUnits.claimRank,
       ships: claimShips,
       urgency: claimUrgency(now),
@@ -327,7 +327,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
       const now = input.now ?? (yield* currentDate)
 
       const [held] = yield* db
-        .select({ kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}` })
+        .select({ kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind') })
         .from(workUnits)
         .where(and(heldByClaim(input, now), sql`${workUnits.kind} <> 'embedding'`))
         .limit(1)

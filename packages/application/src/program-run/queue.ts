@@ -275,7 +275,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           devFor: kitVersions.deployedForUserId,
           devIn: kitVersions.workspaceId,
           devStatus: kitVersions.status,
-          kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`,
+          kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind'),
           claims: workUnits.leaseAttempt,
           claimRank: workUnits.claimRank,
           ships: claimShips,

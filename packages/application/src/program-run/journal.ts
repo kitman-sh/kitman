@@ -395,9 +395,9 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
               )
               .unionAll(
                 db
-                  .select({ runId: sql<string>`${workUnits.runId}` })
+                  .select({ runId: sql<string>`${workUnits.runId}`.as('run_id') })
                   .from(workUnits)
-                  .where(and(wakeWhere(now), sql`${workUnits.runId} IS NOT NULL`))
+                  .where(and(wakeWhere(now), isNotNull(workUnits.runId)))
               )
               .limit(1)
           ))
