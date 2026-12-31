@@ -23,6 +23,7 @@ import {
   normalizedMemoryText
 } from '@kitman/core'
 import { members, memories, repoBindings, tasks } from '@kitman/db'
+import { deleteEmbeddingSourceIn, enqueueEmbeddingSourceIn, resolveMemoryEffectiveTeamIn } from '@kitman/db/embeddings'
 import { isMemorySubjectScopeSql, memorySubjectReviewer, readableMemorySubject } from '@kitman/db/memory-reviewer'
 import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { Notifications } from '@kitman/tasks/application'
@@ -346,6 +347,37 @@ export const MemoryServiceLive = Layer.effect(
       proposed: 'memory_deprecated'
     } as const
 
+    const syncMemoryEmbeddingIn = (
+      tx: Transaction,
+      row: Pick<MemoryRow, 'id' | 'workspaceId' | 'scopeType' | 'scopeId' | 'status'>,
+      now: Date
+    ) =>
+      Effect.gen(function* () {
+        if (row.status === 'accepted') {
+          const resolved = yield* resolveMemoryEffectiveTeamIn(tx, row.workspaceId, row.scopeType, row.scopeId)
+
+          if (resolved.eligible) {
+            yield* enqueueEmbeddingSourceIn(tx, {
+              workspaceId: row.workspaceId,
+              sourceType: 'memory',
+              sourceId: row.id,
+              parentType: 'memory',
+              parentId: row.id,
+              ownerTeamId: resolved.effectiveTeamId,
+              now
+            })
+
+            return
+          }
+        }
+
+        yield* deleteEmbeddingSourceIn(tx, {
+          workspaceId: row.workspaceId,
+          sourceType: 'memory',
+          sourceId: row.id
+        })
+      })
+
     const transition = (actor: ActorContext, memoryId: string, to: MemoryStatus) =>
       Effect.gen(function* () {
         const existing = yield* findMemory(actor, memoryId)
@@ -374,6 +406,8 @@ export const MemoryServiceLive = Layer.effect(
                 .returning()
 
               if (!updated) return yield* new ConflictError(`This Memory is no longer ${from}`)
+
+              yield* syncMemoryEmbeddingIn(tx, updated, now)
 
               const change = { reason: `memory_${to}`, changedEntityType: 'memory', changedEntityId: updated.id }
 
@@ -604,6 +638,8 @@ export const MemoryServiceLive = Layer.effect(
 
                 if (status !== 'accepted') return { result: inserted, events: [proposed] }
 
+                yield* syncMemoryEmbeddingIn(tx, inserted, now)
+
                 const change = { reason: 'memory_accepted', changedEntityType: 'memory', changedEntityId: inserted.id }
 
                 return {
@@ -673,11 +709,23 @@ export const MemoryServiceLive = Layer.effect(
             )
           }
 
-          const [updated] = yield* db
-            .update(memories)
-            .set({ content: input.content, updatedAt: yield* currentDate })
-            .where(and(eq(memories.id, memoryId), inArray(memories.status, editable)))
-            .returning()
+          const now = yield* currentDate
+
+          const updated = yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              const [row] = yield* tx
+                .update(memories)
+                .set({ content: input.content, updatedAt: now })
+                .where(and(eq(memories.id, memoryId), inArray(memories.status, editable)))
+                .returning()
+
+              if (row === undefined) return undefined
+
+              if (row.status === 'accepted') yield* syncMemoryEmbeddingIn(tx, row, now)
+
+              return row
+            })
+          )
 
           if (updated === undefined) return yield* new NotFoundError('Memory not found')
 

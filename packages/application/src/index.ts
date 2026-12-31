@@ -165,6 +165,10 @@ export * from './embedding-work-units'
 
 export * from './task-embedding-source'
 
+export * from './memory-embedding-source'
+
+export * from './decision-embedding-source'
+
 export * from './kit.store'
 
 export * from './deploy-binding.store'

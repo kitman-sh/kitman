@@ -1,6 +1,6 @@
 import { createId } from '@kitman/core'
-import { contextEmbeddings, embeddingSources } from '@kitman/db'
-import { retargetEmbeddingSourceIn, type EmbeddingSourceRef } from '@kitman/db/embeddings'
+import { contextEmbeddings } from '@kitman/db'
+import { deleteEmbeddingSourceIn, retargetEmbeddingSourceIn, type EmbeddingSourceRef } from '@kitman/db/embeddings'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -203,29 +203,7 @@ export const replaceSlicesIn = (
  * Deletes `embedding_sources` first to maintain the `embedding_sources` -> `context_embeddings` lock order.
  */
 export const deleteSourceIn = (tx: Transaction, source: EmbeddingSourceRef, embedderId?: string) =>
-  Effect.gen(function* () {
-    yield* tx
-      .delete(embeddingSources)
-      .where(
-        and(
-          eq(embeddingSources.workspaceId, source.workspaceId),
-          eq(embeddingSources.sourceType, source.sourceType),
-          eq(embeddingSources.sourceId, source.sourceId),
-          embedderId === undefined ? undefined : eq(embeddingSources.embedderId, embedderId)
-        )
-      )
-
-    yield* tx
-      .delete(contextEmbeddings)
-      .where(
-        and(
-          eq(contextEmbeddings.workspaceId, source.workspaceId),
-          eq(contextEmbeddings.sourceType, source.sourceType),
-          eq(contextEmbeddings.sourceId, source.sourceId),
-          embedderId === undefined ? undefined : eq(contextEmbeddings.embedderId, embedderId)
-        )
-      )
-  })
+  deleteEmbeddingSourceIn(tx, source, embedderId)
 
 export const EmbeddingStoreLive = Layer.effect(
   EmbeddingStore,

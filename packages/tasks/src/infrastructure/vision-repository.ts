@@ -1,4 +1,5 @@
 import { missions, removedVisionLinks, visionMembers, visions } from '@kitman/db'
+import { deleteEmbeddingSourcesForMemoryScopeIn, enqueueAcceptedMemoriesForScopeIn } from '@kitman/db/embeddings'
 import { readableMission, readableVision, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, eq, inArray, isNotNull, notInArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -152,6 +153,15 @@ export const VisionRepositoryLive = Layer.effect(
         }).pipe(Effect.orDie),
       update: (vision, previousRevision) =>
         Effect.gen(function* () {
+          const [before] = yield* db
+            .select({ visibility: visions.visibility })
+            .from(visions)
+            .where(and(eq(visions.id, vision.id), eq(visions.revision, previousRevision)))
+            .for('update')
+            .limit(1)
+
+          if (before === undefined) return false
+
           const saved = yield* db
             .update(visions)
             .set({ ...columns(vision), updatedAt: sql`now()` })
@@ -161,6 +171,16 @@ export const VisionRepositoryLive = Layer.effect(
           if (saved.length === 0) return false
 
           yield* saveMembers(vision)
+
+          if (before.visibility === 'workspace' && vision.visibility === 'private') {
+            yield* deleteEmbeddingSourcesForMemoryScopeIn(db, vision.workspaceId, 'vision', vision.id)
+          } else if (before.visibility === 'private' && vision.visibility === 'workspace') {
+            yield* enqueueAcceptedMemoriesForScopeIn(db, {
+              workspaceId: vision.workspaceId,
+              scopeType: 'vision',
+              scopeId: vision.id
+            })
+          }
 
           // Project reads name the Vision and show its removed links only to its readers.
           yield* announced(vision.workspaceId, true)
