@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { pgTable, text, timestamp, boolean, integer, jsonb, index, uniqueIndex } from 'drizzle-orm/pg-core'
+import { pgTable, text, timestamp, boolean, integer, jsonb, index, uniqueIndex, check } from 'drizzle-orm/pg-core'
 
 export const users = pgTable('users', {
   id: text('id').primaryKey(),
@@ -79,16 +79,22 @@ export const verifications = pgTable(
   table => [index('verifications_identifier_idx').on(table.identifier)]
 )
 
-export const organizations = pgTable('organizations', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  slug: text('slug').notNull().unique(),
-  logo: text('logo'),
-  createdAt: timestamp('created_at').notNull(),
-  metadata: text('metadata'),
-  /** When a Runner may last have lost reach to the Workspace's work; `runnerReachChanged` writes it. */
-  runnerReachChangedAt: timestamp('runner_reach_changed_at')
-})
+export const organizations = pgTable(
+  'organizations',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    slug: text('slug').notNull().unique(),
+    logo: text('logo'),
+    createdAt: timestamp('created_at').notNull(),
+    metadata: text('metadata'),
+    /** When a Runner may last have lost reach to the Workspace's work; `runnerReachChanged` writes it. */
+    runnerReachChangedAt: timestamp('runner_reach_changed_at'),
+    /** Days shown in the Decision Inbox caught-up chart; defaults to 14. */
+    caughtUpDays: integer('caught_up_days').default(14).notNull()
+  },
+  table => [check('organizations_caught_up_days_check', sql`${table.caughtUpDays} BETWEEN 1 AND 365`)]
+)
 
 export const teams = pgTable(
   'teams',

@@ -344,6 +344,7 @@ import type {
   DecisionInboxDecision,
   DecisionInboxInProgress,
   DecisionInboxNeedsYou,
+  DecisionInboxShipped,
   DecisionRef,
   LatestLoopRuns,
   LatestTaskRuns,
@@ -2166,6 +2167,10 @@ export class KitmanClient {
 
   getDecisionInboxClosed(workspaceId: string, options: DecisionInboxClosedOptions = {}): Promise<DecisionInboxClosed> {
     return this.run(this.effectClient.getDecisionInboxClosed(workspaceId, options))
+  }
+
+  getDecisionInboxShipped(workspaceId: string): Promise<DecisionInboxShipped> {
+    return this.run(this.effectClient.getDecisionInboxShipped(workspaceId))
   }
 
   markInboxRead(workspaceId: string, input: InboxSubjects): Promise<InboxCounts> {

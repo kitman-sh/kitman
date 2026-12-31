@@ -243,6 +243,31 @@ export const DecisionInboxClosed = Schema.Struct({
 
 export type DecisionInboxClosed = (typeof DecisionInboxClosed)['Type']
 
+/** Merged Task count for one Mission on a single day in the caught-up chart. */
+export const DecisionInboxShippedMission = Schema.Struct({
+  id: Id,
+  name: Schema.String,
+  merged: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type DecisionInboxShippedMission = (typeof DecisionInboxShippedMission)['Type']
+
+/** One calendar day (`YYYY-MM-DD` in the viewer's time zone) in the caught-up chart. */
+export const DecisionInboxShippedDay = Schema.Struct({
+  date: Schema.String,
+  missions: Schema.Array(DecisionInboxShippedMission),
+  decided: Schema.Boolean
+})
+
+export type DecisionInboxShippedDay = (typeof DecisionInboxShippedDay)['Type']
+
+/** Merged Tasks per day by Mission and whether the viewer decided that day, oldest day first. */
+export const DecisionInboxShipped = Schema.Struct({
+  days: Schema.Array(DecisionInboxShippedDay)
+})
+
+export type DecisionInboxShipped = (typeof DecisionInboxShipped)['Type']
+
 /** Returns the first sentence of `text` with collapsed whitespace. */
 export const firstSentence = (text: string): string => {
   const normalized = text.replace(/\s+/gu, ' ').trim()
