@@ -13,8 +13,38 @@ import { readValue, readView } from '~/utils/kitman-atoms'
 import { ownerMoveAtom } from '~/utils/owner-atoms'
 import { repositoriesAtom } from '~/utils/task-atoms'
 import { teamsAtom } from '~/utils/team-atoms'
+import RelatedWork from '~/components/RelatedWork.vue'
 
 const props = defineProps<{ workspaceId: string }>()
+
+const route = useRoute()
+
+const openRelated = ref<ReadonlySet<string>>(new Set())
+
+const hashMemoryId = (hash: string) => (hash.startsWith('#memory-') ? decodeURIComponent(hash.slice('#memory-'.length)) : undefined)
+
+watch(
+  () => route.hash,
+  hash => {
+    const id = hashMemoryId(hash)
+
+    if (id && !openRelated.value.has(id)) openRelated.value = new Set([...openRelated.value, id])
+  },
+  { immediate: true }
+)
+
+const onRelatedToggle = (memoryId: string, event: Event) => {
+  const details = event.currentTarget
+
+  if (!(details instanceof HTMLDetailsElement)) return
+
+  const next = new Set(openRelated.value)
+
+  if (details.open) next.add(memoryId)
+  else next.delete(memoryId)
+
+  openRelated.value = next
+}
 
 const proposed = useAtomValue(() => proposedMemoryAtom(props.workspaceId))
 
@@ -26,6 +56,8 @@ const acceptedView = computed(() => readView(accepted.value))
 const proposals = computed(() => readValue(readView(proposed.value))?.items ?? [])
 
 const teams = useAtomValue(() => teamsAtom(props.workspaceId))
+
+const teamItems = computed(() => readValue(readView(teams.value))?.items ?? [])
 
 const repositories = useAtomValue(() => repositoriesAtom(props.workspaceId))
 
@@ -175,7 +207,7 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
       :actions="[{ label: 'Open the Marketplace', to: '/marketplace', icon: 'i-lucide-store', color: 'neutral', variant: 'outline' }]"
     />
     <ul v-else class="kitman-knowledge-list" aria-label="Memory">
-      <li v-for="row in rows" :key="row.id" class="kitman-knowledge-row" :class="{ 'is-proposed': row.actions }">
+      <li v-for="row in rows" :key="row.id" :id="`memory-${row.id}`" class="kitman-knowledge-row" :class="{ 'is-proposed': row.actions }">
         <UIcon
           :name="row.actions ? 'i-lucide-circle-dashed' : 'i-lucide-circle-check'"
           class="kitman-knowledge-glyph"
@@ -207,6 +239,22 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
             <span>{{ row.scope }}</span>
             <span v-if="row.actions"><UBadge color="warning" variant="soft" label="Proposed" /></span>
           </p>
+          <details
+            v-if="!row.actions"
+            :open="openRelated.has(row.id) || undefined"
+            class="mt-1"
+            @toggle="event => onRelatedToggle(row.id, event)"
+          >
+            <summary class="cursor-pointer text-xs text-muted">Related</summary>
+            <RelatedWork
+              v-if="openRelated.has(row.id)"
+              :workspace-id="workspaceId"
+              kind="memory"
+              :id="row.id"
+              :teams="teamItems"
+              class="mt-2"
+            />
+          </details>
         </div>
         <div v-if="row.actions && editing !== row.id" class="kitman-knowledge-actions">
           <UButton

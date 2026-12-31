@@ -19,6 +19,7 @@ import {
   type TaskChangeOutcome
 } from '~/utils/task-atoms'
 import { branchName, currentTaskPath } from '~/utils/task-view'
+import RelatedWork from '~/components/RelatedWork.vue'
 import TaskAcceptanceCriteria from './TaskAcceptanceCriteria.vue'
 import TaskDelivery from './TaskDelivery.vue'
 import TaskLabelChips from './TaskLabelChips.vue'
@@ -410,6 +411,7 @@ onBeforeUnmount(() => {
         <TaskAcceptanceCriteria :task="view.value" :change="changeFrom" />
         <TaskOutOfScope :task="view.value" :change="changeFrom" />
         <TaskSubTasks :workspace-id="workspaceId" :task="view.value" />
+        <RelatedWork :workspace-id="workspaceId" kind="task" :id="view.value.id" />
       </div>
       <details class="kitman-task-side" :open="(wide && !inPane) || undefined">
         <summary>

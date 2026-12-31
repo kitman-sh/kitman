@@ -4,6 +4,7 @@ import { decisionsAtom } from '~/utils/knowledge'
 import { readView } from '~/utils/kitman-atoms'
 import { ownerMoveAtom } from '~/utils/owner-atoms'
 import { routeTeamKey, routeTeamQuery } from '~/utils/route-team'
+import RelatedWork from '~/components/RelatedWork.vue'
 
 const props = defineProps<{ workspaceId: string; teamId?: string | undefined }>()
 
@@ -14,6 +15,34 @@ const move = useAtomAction(ownerMoveAtom)
 const view = computed(() => readView(decisions.value))
 
 const route = useRoute()
+
+const openDecisions = ref<ReadonlySet<string>>(new Set())
+
+const hashDecisionId = (hash: string) =>
+  hash.startsWith('#decision-') ? decodeURIComponent(hash.slice('#decision-'.length)) : undefined
+
+watch(
+  () => route.hash,
+  hash => {
+    const id = hashDecisionId(hash)
+
+    if (id && !openDecisions.value.has(id)) openDecisions.value = new Set([...openDecisions.value, id])
+  },
+  { immediate: true }
+)
+
+const onDecisionToggle = (decisionId: string, event: Event) => {
+  const details = event.currentTarget
+
+  if (!(details instanceof HTMLDetailsElement)) return
+
+  const next = new Set(openDecisions.value)
+
+  if (details.open) next.add(decisionId)
+  else next.delete(decisionId)
+
+  openDecisions.value = next
+}
 
 const proposalsTab = computed(() => ({ path: '/knowledge', query: routeTeamQuery({ tab: 'proposals' }, routeTeamKey(route.query)) }))
 
@@ -52,12 +81,23 @@ const statusColor = { active: 'success', superseded: 'neutral', deprecated: 'war
       :actions="[{ label: 'See Proposals', to: proposalsTab, icon: 'i-lucide-git-pull-request-arrow', color: 'neutral', variant: 'outline' }]"
     />
     <ul v-else class="kitman-knowledge-list" aria-label="Decisions">
-      <li v-for="decision in view.value.items" :key="decision.id" class="kitman-knowledge-row">
+      <li v-for="decision in view.value.items" :key="decision.id" :id="`decision-${decision.id}`" class="kitman-knowledge-row">
         <UIcon name="i-lucide-book-open" class="kitman-knowledge-glyph text-muted" aria-hidden="true" />
-        <details class="kitman-knowledge-row-body">
+        <details
+          class="kitman-knowledge-row-body"
+          :open="openDecisions.has(decision.id) || undefined"
+          @toggle="event => onDecisionToggle(decision.id, event)"
+        >
           <summary class="kitman-knowledge-title">{{ decision.title }}</summary>
           <p class="kitman-knowledge-text">{{ decision.decision }}</p>
           <p class="kitman-knowledge-text text-muted">{{ decision.rationale }}</p>
+          <RelatedWork
+            v-if="openDecisions.has(decision.id)"
+            :workspace-id="workspaceId"
+            kind="decision"
+            :id="decision.id"
+            class="mt-3 border-t border-muted pt-3"
+          />
         </details>
         <span class="kitman-knowledge-actions">
           <OwnerSelect
