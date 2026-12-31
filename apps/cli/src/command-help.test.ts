@@ -31,7 +31,9 @@ describe('kitman <command> --help', () => {
       const commands = topLevelCommands()
       const unhelpful: string[] = []
 
-      expect(commands).toEqual(expect.arrayContaining(['run', 'task', 'inbox', 'runner', 'transcript', 'lifecycle']))
+      expect(commands).toEqual(
+        expect.arrayContaining(['run', 'task', 'inbox', 'decide', 'runner', 'transcript', 'lifecycle'])
+      )
 
       for (const command of commands)
         for (const flag of ['--help', '-h']) {

@@ -69,8 +69,9 @@ Each comment then shows where it stands: **Sent** once the agent got the note, *
 
 ```sh
 kitman inbox
-kitman inbox --unread
-kitman inbox done task:<id>
-kitman inbox snooze run:<id> --until 2026-10-16T09:00
-kitman inbox my-teams
+kitman inbox --progress
+kitman inbox --closed --filter pm
+kitman decide question:<id> <option id>
+kitman decide question:<id> --reply "Why is this needed?"
+kitman decide <decision> --overturn
 ```

@@ -26,23 +26,14 @@ const runOperations = [
   { operation: 'takeRunAction', cli: ['run', 'action', 'run-1', 'stop'] }
 ] as const
 
-/** Every Inbox operation, and the CLI command that performs it. */
+/** Every Decision Inbox operation, and the CLI command that performs it. */
 const inboxOperations = [
-  { operation: 'listInbox', namespace: 'inbox', cli: ['inbox'] },
-  { operation: 'inboxCounts', namespace: 'inbox' },
-  { operation: 'showMyTeams', namespace: 'inbox', cli: ['inbox', 'my-teams'] },
-  { operation: 'showReviewQueue', namespace: 'inbox' },
-  { operation: 'markInboxRead', namespace: 'inbox', cli: ['inbox', 'read', 'run:run-1'] },
-  { operation: 'markInboxUnread', namespace: 'inbox', cli: ['inbox', 'unread', 'run:run-1'] },
-  { operation: 'markInboxDone', namespace: 'inbox', cli: ['inbox', 'done', 'task:task-1'] },
-  { operation: 'markInboxUndone', namespace: 'inbox', cli: ['inbox', 'undone', 'task:task-1'] },
-  {
-    operation: 'snoozeInbox',
-    namespace: 'inbox',
-    cli: ['inbox', 'snooze', 'proposal:proposal-1', '--until', '2026-10-16T09:00:00Z']
-  },
-  { operation: 'unsnoozeInbox', namespace: 'inbox', cli: ['inbox', 'unsnooze', 'task:task-1'] },
-  { operation: 'unsubscribeFromTasks', namespace: 'inbox', cli: ['inbox', 'unsubscribe', 'task-1'] }
+  { operation: 'getDecisionInboxNeedsYou', namespace: 'decisionInbox', cli: ['inbox'] },
+  { operation: 'getDecisionInboxInProgress', namespace: 'decisionInbox', cli: ['inbox', '--progress'] },
+  { operation: 'getDecisionInboxClosed', namespace: 'decisionInbox', cli: ['inbox', '--closed'] },
+  { operation: 'getDecisionInboxDecision', namespace: 'decisionInbox', cli: ['decide', 'question:q-1'] },
+  { operation: 'getDecisionInboxCount', namespace: 'decisionInbox' },
+  { operation: 'overturnDecision', namespace: 'decisions', cli: ['decide', 'decision-1', '--overturn'] }
 ] as const
 
 /** Every Loop and Agent reading operation, and the CLI command that performs it. */

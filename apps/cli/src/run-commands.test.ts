@@ -2,6 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { makeCompression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
 import { decodeJsonStringSync } from '@kitman/core/json'
+import { Answer } from '@kitman/core/question-answer'
 import { macosIsolationNotice } from '@kitman/core/project-platform'
 import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -2210,149 +2211,447 @@ describe('kitman run drift', () => {
   )
 })
 
-describe('kitman inbox', () => {
-  const waiting = {
-    id: 'notification-1',
-    workspaceId: 'workspace-1',
-    recipientUserId: 'user-1',
-    kind: 'question_waiting',
-    subject: { kind: 'run', id: 'run-1' },
-    actorId: 'user-2',
-    actorName: 'Bea',
-    payload: { loopTitle: 'Hello', cause: 'mood' },
-    title: 'Hello is waiting on your answer',
-    body: 'The Question "mood" is open.',
-    link: '/runs/run-1',
-    createdAt: '2026-10-09T00:00:00.000Z'
+describe('kitman inbox and kitman decide', () => {
+  const needsYouResponse = {
+    header: {
+      heldTotal: 3,
+      segments: [
+        { id: 'q-1', heldCount: 2, missionId: 'mission-1' },
+        { id: 'q-2', heldCount: 1 }
+      ],
+      pmAnsweredSince: { count: 0, since: '2026-10-09T00:00:00.000Z' }
+    },
+    items: [
+      {
+        ref: 'question',
+        id: 'q-1',
+        title: 'Merge PR #42',
+        ask: 'Merge PR #42 into master?',
+        mission: { id: 'mission-1', name: 'Launch' },
+        kind: 'irreversible',
+        heldCount: 2,
+        askedAt: '2026-10-09T00:00:00.000Z',
+        askedBy: { runId: 'run-1', loop: 'build', agent: 'shepherd' }
+      },
+      {
+        ref: 'proposal',
+        id: 'p-1',
+        title: 'Save taste memory',
+        ask: 'Accept this Memory?',
+        kind: 'taste',
+        heldCount: 0,
+        askedAt: '2026-10-09T01:00:00.000Z',
+        askedBy: { runId: 'run-2', loop: 'pm-mission' }
+      }
+    ]
   }
 
-  it.live('lists unread items with the action they ask for, and marks one done', () =>
+  const decisionQuestionDetail = {
+    ref: 'question',
+    id: 'q-1',
+    title: 'Merge PR #42',
+    ask: 'Merge PR #42 into master?',
+    mission: { id: 'mission-1', name: 'Launch' },
+    kind: 'irreversible',
+    askedAt: '2026-10-09T00:00:00.000Z',
+    askedBy: { runId: 'run-1', loop: 'build', agent: 'shepherd' },
+    acceptsDrafts: true,
+    askerWriting: false,
+    heldCount: 1,
+    heldTasks: [
+      {
+        id: 'task-1',
+        key: 'KIT-42',
+        title: 'Ship decision inbox',
+        status: shownRunStatus('needs_you', { reason: 'Waiting on your decision' })
+      }
+    ],
+    question: {
+      ...question,
+      id: 'q-1',
+      stepKey: 'merge',
+      prompt: 'Merge PR #42 into master?',
+      options: undefined,
+      answerSchema: {
+        type: 'object',
+        properties: { deferDays: { type: 'integer', minimum: 1 } },
+        required: ['deferDays'],
+        additionalProperties: false
+      },
+      decision: {
+        options: [
+          { id: 'merge', label: 'Merge it', consequence: 'Merges PR #42 into master.' },
+          { id: 'hold', label: 'Hold off', consequence: 'Leaves PR #42 open.' }
+        ],
+        recommendation: { option: 'merge', why: 'All checks passed.' },
+        blocks: [
+          { kind: 'image', runFileId: 'file-img', caption: 'Inbox screenshot' },
+          { kind: 'artifact', runFileId: 'file-html', title: 'Diff summary HTML' },
+          { kind: 'table', columns: ['Check', 'Status'], rows: [['typecheck', 'pass']] }
+        ]
+      },
+      heldTasks: [{ id: 'task-1', key: 'KIT-42' }],
+      heldCount: 1
+    },
+    messages: { items: [] }
+  }
+
+  it.live('prints Needs you in ranked order with held Tasks, Mission, kind, and age, and --json returns raw rows', () =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
 
         const api = fakeApi({
-          'GET /v1/workspaces/workspace-1/inbox': () =>
-            Response.json({
-              items: [
-                {
-                  subject: waiting.subject,
-                  action: 'answer',
-                  unread: 1,
-                  latestAt: waiting.createdAt,
-                  notifications: [waiting]
-                }
-              ]
-            }),
-          'POST /v1/workspaces/workspace-1/inbox/done': () => Response.json({ items: 0, unread: 0 })
-        })
-
-        yield* kitman(['inbox', '--unread'], api.fetch)
-        yield* kitman(['inbox', 'done', 'run:run-1'], api.fetch)
-
-        expect(api.requests.map(request => `${request.method} ${request.url}`)).toEqual([
-          `GET ${apiUrl}/v1/workspaces/workspace-1/inbox?filter=unread`,
-          `POST ${apiUrl}/v1/workspaces/workspace-1/inbox/done`
-        ])
-        expect(yield* logged).toContain(
-          [
-            '* Hello is waiting on your answer: The Question "mood" is open. by Bea [Answer] (/runs/run-1) run:run-1',
-            '0 in your Inbox, 0 unread'
-          ].join('\n')
-        )
-      })
-    )
-  )
-
-  it.live('lists a waiting draft Update with its Project, and marks it done by its subject', () =>
-    cliTest(() =>
-      Effect.gen(function* () {
-        yield* loggedIn
-
-        const drafted = {
-          id: 'notification-2',
-          workspaceId: 'workspace-1',
-          recipientUserId: 'user-1',
-          kind: 'update_drafted',
-          subject: { kind: 'mission_update', id: 'draft-1' },
-          payload: {
-            projectId: 'project-1',
-            projectName: 'Launch',
-            writtenFrom: { runs: 6, taskChanges: 9, since: '2026-10-20T08:00:00.000Z' }
-          },
-          title: 'Launch: a draft Update is ready for you',
-          body: 'Written from 6 Runs and 9 Task changes since Oct 20.',
-          link: '/missions/project-1',
-          createdAt: '2026-10-26T00:00:00.000Z'
-        }
-
-        const api = fakeApi({
-          'GET /v1/workspaces/workspace-1/inbox': () =>
-            Response.json({
-              items: [
-                {
-                  subject: drafted.subject,
-                  action: 'review',
-                  unread: 1,
-                  latestAt: drafted.createdAt,
-                  notifications: [drafted]
-                }
-              ]
-            }),
-          'POST /v1/workspaces/workspace-1/inbox/done': () => Response.json({ items: 0, unread: 0 })
+          'GET /v1/workspaces/workspace-1/decision-inbox/needs-you': () => Response.json(needsYouResponse)
         })
 
         yield* kitman(['inbox'], api.fetch)
-        yield* kitman(['inbox', 'done', 'mission_update:draft-1'], api.fetch)
 
-        expect(yield* logged).toContain(
-          '* Launch: a draft Update is ready for you: Written from 6 Runs and 9 Task changes since Oct 20. [Review] (/missions/project-1) mission_update:draft-1'
-        )
-        expect(api.requests[1]?.body).toEqual({ subjects: [{ kind: 'mission_update', id: 'draft-1' }] })
+        const printed = yield* logged
+        const firstIndex = printed.indexOf('question:q-1')
+        const secondIndex = printed.indexOf('proposal:p-1')
+
+        expect(firstIndex).toBeGreaterThanOrEqual(0)
+        expect(secondIndex).toBeGreaterThan(firstIndex)
+        expect(printed).toContain('Merge PR #42')
+        expect(printed).toContain('[irreversible]')
+        expect(printed).toContain('Mission: Launch')
+        expect(printed).toContain('2 Tasks held')
+        expect(printed).toContain('0 Tasks held')
+        expect(printed).toMatch(/\d+[smhd] ago|just now/)
+
+        yield* kitman(['inbox', '--json'], api.fetch)
+
+        const jsonOutput = (yield* logged).split('\n').slice(printed.split('\n').length).join('\n')
+
+        expect(decodeJsonStringSync(jsonOutput)).toEqual(needsYouResponse)
       })
     )
   )
 
-  it.live('prints a My Teams card’s latest Run by its projected status', () =>
+  it.live('supports --progress and --closed with optional --filter', () =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
 
-        const card = {
-          id: 'task-1',
-          teamId: 'team-1',
-          task: {
-            id: 'task-1',
-            teamId: 'team-1',
-            title: 'Fix the cache',
-            key: 'ENG-12',
-            team: { id: 'team-1', key: 'ENG', name: 'Engineering' },
-            state: { name: 'Todo', category: 'unstarted' }
-          },
-          runs: [
+        const inProgress = {
+          items: [
             {
-              ...run,
-              display: { state: 'blocked', retried: false, summary: 'No eligible Runner is online' },
-              projectedStatus: shownRunStatus('blocked', { reason: 'No eligible Runner is online' })
+              runId: 'run-9',
+              loop: { id: 'build', title: 'Build' },
+              status: shownRunStatus('running'),
+              actions: [{ id: 'stop', label: 'Stop', kind: 'stop' }],
+              task: { id: 'task-9', key: 'KIT-9', title: 'Add CLI' },
+              mission: { id: 'mission-1', name: 'Launch' },
+              currentStep: 'implement'
             }
-          ],
-          questions: [],
-          changeRequests: [],
-          proposals: [],
-          updatedAt: run.updatedAt
+          ]
+        }
+
+        const closed = {
+          items: [
+            {
+              ref: 'question',
+              id: 'q-old',
+              decisionId: 'decision-old',
+              title: 'Use flat layout',
+              ask: 'Which layout?',
+              mission: { id: 'mission-1', name: 'Launch' },
+              kind: 'taste',
+              status: 'answered',
+              settledAt: '2026-10-09T02:00:00.000Z',
+              askedAt: '2026-10-09T00:00:00.000Z',
+              askedBy: { runId: 'run-3', loop: 'build' },
+              chosenBy: { pm: { level: 'mission', runId: 'pm-1' } },
+              precedent: { decision: 'd-0', title: 'Minimal UI' },
+              writeBacks: [],
+              overturnable: true
+            }
+          ]
         }
 
         const api = fakeApi({
-          'GET /v1/workspaces/workspace-1/inbox/my-teams': () =>
-            Response.json({ needsYou: [], waitingOnYou: [], working: [card], finished: [] })
+          'GET /v1/workspaces/workspace-1/decision-inbox/in-progress': () => Response.json(inProgress),
+          'GET /v1/workspaces/workspace-1/decision-inbox/closed': () => Response.json(closed)
         })
 
-        yield* kitman(['inbox', 'my-teams'], api.fetch)
+        yield* kitman(['inbox', '--progress'], api.fetch)
+        yield* kitman(['inbox', '--closed', '--filter', 'pm'], api.fetch)
 
-        const printed = yield* logged
+        expect(api.requests.map(request => `${request.method} ${request.url}`)).toEqual([
+          `GET ${apiUrl}/v1/workspaces/workspace-1/decision-inbox/in-progress`,
+          `GET ${apiUrl}/v1/workspaces/workspace-1/decision-inbox/closed?filter=pm`
+        ])
 
-        expect(printed).toContain('Working (1)\n  ENG-12 Fix the cache · run run-1 running · Blocked\n')
-        expect(printed).not.toContain('no eligible Runner online')
+        const output = yield* logged
+
+        expect(output).toContain('run-9  Build')
+        expect(output).toContain('KIT-9')
+        expect(output).toContain('Step: implement')
+        expect(output).toContain('question:q-old  Use flat layout')
+        expect(output).toContain('by PM (mission)')
+        expect(output).toContain('precedent: Minimal UI')
+        expect(output).toContain('(overturn: decision-old)')
+      })
+    )
+  )
+
+  it.live('shows removed inbox subcommands such as snooze as unknown commands', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({})
+
+        for (const old of ['snooze', 'read', 'unread', 'done', 'undone', 'unsnooze', 'unsubscribe', 'my-teams']) {
+          expect(yield* failureMessage(kitman(['inbox', old], api.fetch))).toContain(`Unknown command: inbox ${old}`)
+        }
+      })
+    )
+  )
+
+  it.live('shows decision blocks as text with Run File links for image and artifact blocks', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/workspaces/workspace-1/decision-inbox/decisions/question/q-1': () =>
+            Response.json(decisionQuestionDetail),
+          'POST /v1/runs/run-1/files/urls': () =>
+            Response.json({
+              urls: [
+                { id: 'file-img', url: 'https://files.kitman.test/img.png', expiresAt: '2026-12-31T00:00:00.000Z' },
+                { id: 'file-html', url: 'https://files.kitman.test/diff.html', expiresAt: '2026-12-31T00:00:00.000Z' }
+              ]
+            })
+        })
+
+        yield* kitman(['decide', 'question:q-1'], api.fetch)
+
+        const output = yield* logged
+
+        expect(output).toContain('Merge PR #42 into master?')
+        expect(output).toContain('Image: Inbox screenshot')
+        expect(output).toContain('https://files.kitman.test/img.png')
+        expect(output).toContain('Artifact: Diff summary HTML')
+        expect(output).toContain('https://files.kitman.test/diff.html')
+        expect(output).toContain('Check | Status')
+        expect(output).toContain('typecheck | pass')
+        expect(output).toContain('[merge] Merge it  (recommended)')
+        expect(output).toContain('Merges PR #42 into master.')
+        expect(output).toContain('Why: All checks passed.')
+        expect(output).toContain('[hold] Hold off')
+        expect(output).toContain('Leaves PR #42 open.')
+      })
+    )
+  )
+
+  it.live(
+    'answers a decision by option id, supports --answer <json>, and refuses a label naming valid option ids',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          yield* loggedIn
+
+          const api = fakeApi({
+            'GET /v1/workspaces/workspace-1/decision-inbox/decisions/question/q-1': () =>
+              Response.json(decisionQuestionDetail),
+            'POST /v1/runs/run-1/answer': () =>
+              Response.json({ ...decisionQuestionDetail.question, status: 'answered' })
+          })
+
+          const refused = yield* failureMessage(kitman(['decide', 'question:q-1', 'Merge it'], api.fetch))
+
+          expect(refused).toContain('"Merge it" is a label, not an option id')
+          expect(refused).toContain('merge, hold')
+          expect(api.requests.filter(request => request.method === 'POST')).toHaveLength(0)
+
+          yield* kitman(['decide', 'question:q-1', 'merge'], api.fetch)
+          expect(api.requests.at(-1)?.body).toMatchObject({ value: 'merge', question: 'q-1' })
+
+          yield* kitman(['decide', 'question:q-1', '--answer', '{"deferDays":3}'], api.fetch)
+          expect(api.requests.at(-1)?.body).toMatchObject({ value: '{"deferDays":3}', question: 'q-1' })
+        })
+      )
+  )
+
+  it.live('sends a reply with --reply and overturns a PM Decision with --overturn', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const overturned = {
+          ...decisionQuestionDetail.question,
+          id: 'q-overturn',
+          stepKey: 'overturn:decision-1',
+          overturns: { decisionId: 'decision-1', optionId: 'hold' }
+        }
+
+        const api = fakeApi({
+          'GET /v1/workspaces/workspace-1/decision-inbox/decisions/question/q-1': () =>
+            Response.json(decisionQuestionDetail),
+          'POST /v1/runs/run-1/questions/q-1/replies': () =>
+            Response.json({
+              id: 'msg-1',
+              questionId: 'q-1',
+              author: { kind: 'person', userId: 'user-1' },
+              words: 'Did staging pass?',
+              createdAt: '2026-10-09T01:00:00.000Z'
+            }),
+          'POST /v1/decisions/decision-1/overturn': () => Response.json(overturned)
+        })
+
+        yield* kitman(['decide', 'question:q-1', '--reply', 'Did staging pass?'], api.fetch)
+        expect(api.requests.at(-1)?.url).toBe(`${apiUrl}/v1/runs/run-1/questions/q-1/replies`)
+        expect(api.requests.at(-1)?.body).toMatchObject({ words: 'Did staging pass?' })
+        expect(yield* logged).toContain('Replied to question:q-1')
+
+        yield* kitman(['decide', 'decision-1', '--overturn'], api.fetch)
+        expect(api.requests.at(-1)?.url).toBe(`${apiUrl}/v1/decisions/decision-1/overturn`)
+        expect(yield* logged).toContain('Overturned Decision decision-1')
+        expect(yield* logged).toContain('question:q-overturn')
+      })
+    )
+  )
+
+  it.live(
+    'on a terminal, kitman decide and kitman run answer refuse a label and accept an option id on decision-schema Questions',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          yield* loggedIn
+
+          const answerOnTty = (
+            args: readonly string[],
+            replies: readonly string[],
+            routes: Record<string, () => Response>
+          ) => {
+            const api = fakeApi(routes)
+            let index = 0
+
+            const terminal = Terminal.make({
+              columns: Effect.succeed(80),
+              rows: Effect.succeed(24),
+              size: Effect.die('not interactive'),
+              display: () => Effect.void,
+              readInput: Effect.die('unused'),
+              readLine: Effect.sync(() => replies[index++] ?? '')
+            })
+
+            return kitman(args, api.fetch).pipe(
+              Effect.provide(
+                Stdio.layerTest({ stdinIsTerminal: Effect.succeed(true), stdoutIsTerminal: Effect.succeed(true) })
+              ),
+              Effect.provideService(Terminal.Terminal, terminal),
+              Effect.as(api.requests)
+            )
+          }
+
+          const decideRequests = yield* answerOnTty(['decide', 'question:q-1'], ['Merge it', 'hold'], {
+            'GET /v1/workspaces/workspace-1/decision-inbox/decisions/question/q-1': () =>
+              Response.json(decisionQuestionDetail),
+            'POST /v1/runs/run-1/answer': () =>
+              Response.json({ ...decisionQuestionDetail.question, status: 'answered' })
+          })
+
+          expect(decideRequests.filter(request => request.method === 'POST').at(-1)?.body).toMatchObject({
+            value: 'hold',
+            question: 'q-1'
+          })
+
+          const decideOutput = yield* logged
+
+          expect(decideOutput).toContain('"Merge it" is a label, not an option id. Valid option ids: merge, hold.')
+
+          const runAnswerRequests = yield* answerOnTty(['run', 'answer', 'run-1'], ['Hold off', 'merge'], {
+            'GET /v1/runs/run-1/overview': () =>
+              Response.json({
+                run,
+                steps: [],
+                questions: [decisionQuestionDetail.question],
+                children: [],
+                steers: [],
+                waiting: []
+              }),
+            'POST /v1/runs/run-1/answer': () =>
+              Response.json({ ...decisionQuestionDetail.question, status: 'answered' })
+          })
+
+          expect(runAnswerRequests.filter(request => request.method === 'POST').at(-1)?.body).toMatchObject({
+            value: 'merge',
+            question: 'q-1'
+          })
+          expect(yield* logged).toContain('"Hold off" is a label, not an option id. Valid option ids: merge, hold.')
+        })
+      )
+  )
+
+  it.live('answers and replies on a proposal decision, refusing labels', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const proposalDetail = {
+          ref: 'proposal',
+          id: 'p-1',
+          title: 'Save taste memory',
+          ask: 'Accept this Memory?',
+          kind: 'taste',
+          askedAt: '2026-10-09T01:00:00.000Z',
+          askedBy: { runId: 'run-2', loop: 'pm-mission' },
+          acceptsDrafts: false,
+          askerWriting: false,
+          heldCount: 0,
+          heldTasks: [],
+          proposal: {
+            ref: { ref: 'proposal', id: 'p-1' },
+            question: 'Accept this Memory?',
+            options: [
+              { id: 'accept', label: 'Accept', consequence: 'Saves this Memory.' },
+              { id: 'reject', label: 'Reject', consequence: 'Rejects this Memory.' }
+            ],
+            answerSchema: Answer.describe(
+              Answer.struct({
+                decision: Answer.literal('reject'),
+                reason: Answer.string({ minLength: 1, maxLength: 4000 })
+              }),
+              'Reject with a reason'
+            ),
+            recommendation: { option: 'accept', why: 'Consistent with past choices.' },
+            blocks: [{ kind: 'table', columns: ['Field', 'After'], rows: [['Memory', 'Use flat layout']] }],
+            acceptsDrafts: false,
+            askerWriting: false
+          },
+          messages: { items: [] }
+        }
+
+        const api = fakeApi({
+          'GET /v1/workspaces/workspace-1/decision-inbox/decisions/proposal/p-1': () => Response.json(proposalDetail),
+          'POST /v1/proposals/p-1/decide': () =>
+            Response.json({ proposal: { id: 'p-1' }, decision: 'reject', revisionId: 'rev-1' }),
+          'POST /v1/proposals/p-1/replies': () =>
+            Response.json({
+              id: 'pm-1',
+              proposalId: 'p-1',
+              author: { kind: 'person', userId: 'user-1' },
+              words: 'Which Mission does this apply to?',
+              createdAt: '2026-10-09T01:05:00.000Z'
+            })
+        })
+
+        const refused = yield* failureMessage(kitman(['decide', 'proposal:p-1', 'Accept'], api.fetch))
+
+        expect(refused).toContain('"Accept" is a label, not an option id')
+        expect(refused).toContain('accept, reject')
+
+        yield* kitman(['decide', 'proposal:p-1', '--answer', '{"decision":"reject","reason":"Outdated"}'], api.fetch)
+        expect(api.requests.at(-1)?.url).toBe(`${apiUrl}/v1/proposals/p-1/decide`)
+        expect(api.requests.at(-1)?.body).toEqual({ decision: 'reject', reason: 'Outdated' })
+
+        yield* kitman(['decide', 'proposal:p-1', '--reply', 'Which Mission does this apply to?'], api.fetch)
+        expect(api.requests.at(-1)?.url).toBe(`${apiUrl}/v1/proposals/p-1/replies`)
+        expect(api.requests.at(-1)?.body).toEqual({ words: 'Which Mission does this apply to?' })
       })
     )
   )
