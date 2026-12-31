@@ -374,7 +374,9 @@ export const questionsBelow = (db: KitmanDb['Service'] | Transaction, runIds: re
 
       for (let run = runOf.get(id); run !== undefined; run = runOf.get(run.parentRunId ?? '')) {
         names.unshift(run.deferredName === null ? run.loopId : run.deferredName.replace(/^call\//, ''))
-        asked.get(run.parentRunId ?? '')?.push({ name: names.join(' › '), question: questionFromRow(question) })
+        asked
+          .get(run.parentRunId ?? '')
+          ?.push({ name: names.join(' › '), question: questionFromRow(question, reader?.person) })
       }
     }
 
@@ -469,7 +471,7 @@ export const readableQuestions = (db: KitmanDb['Service'], runIds: readonly stri
       .where(and(inArray(questions.runId, [...runIds]), eq(questions.status, 'open'), readableRun(reader)))
       .orderBy(asc(questions.createdAt))
 
-    return open.map(({ question }) => questionFromRow(question))
+    return open.map(({ question }) => questionFromRow(question, reader?.person))
   })
 
 const idsOf = (shown: readonly Run[], statuses: readonly Run['status'][]) =>

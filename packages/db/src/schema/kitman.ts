@@ -289,14 +289,28 @@ const timestamps = {
     .notNull()
 }
 
-export const userAgentPreferences = pgTable('user_agent_preferences', {
-  userId: text('user_id').primaryKey(),
-  defaultHarness: text('default_harness'),
-  modelPreferencesJson: jsonb('model_preferences_json').$type<readonly AgentModelPreference[]>().default([]).notNull(),
-  providerAuthRefsJson: jsonb('provider_auth_refs_json').$type<readonly ProviderAuthRef[]>().default([]).notNull(),
-  uiJson: jsonb('ui_json').$type<PersistedJsonObject>().default({}).notNull(),
-  ...timestamps
-})
+export const userAgentPreferences = pgTable(
+  'user_agent_preferences',
+  {
+    userId: text('user_id').primaryKey(),
+    defaultHarness: text('default_harness'),
+    modelPreferencesJson: jsonb('model_preferences_json')
+      .$type<readonly AgentModelPreference[]>()
+      .default([])
+      .notNull(),
+    providerAuthRefsJson: jsonb('provider_auth_refs_json').$type<readonly ProviderAuthRef[]>().default([]).notNull(),
+    uiJson: jsonb('ui_json').$type<PersistedJsonObject>().default({}).notNull(),
+    /** Seconds to hold an undoable Inbox answer before it settles; 0 settles at once. */
+    undoWindowSeconds: integer('undo_window_seconds').default(5).notNull(),
+    ...timestamps
+  },
+  table => [
+    check(
+      'user_agent_preferences_undo_window_check',
+      sql`${table.undoWindowSeconds} >= 0 AND ${table.undoWindowSeconds} <= 300`
+    )
+  ]
+)
 
 export const repoBindings = pgTable(
   'repo_bindings',
@@ -3097,6 +3111,9 @@ export const questions = pgTable(
     pmTargetDate: date('pm_target_date', { mode: 'string' }),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     closedBecause: text('closed_because').$type<QuestionClosedReason>(),
+    /** Pending undoable answer held until `pending_answer_settles_at`; null when none is pending. */
+    pendingAnswerJson: jsonb('pending_answer_json').$type<NonNullable<Question['pendingAnswer']>>(),
+    pendingAnswerSettlesAt: timestamp('pending_answer_settles_at'),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),
     resolvedAt: timestamp('resolved_at'),
@@ -3111,6 +3128,9 @@ export const questions = pgTable(
     index('questions_open_unanswered_at_idx')
       .on(table.unansweredAt)
       .where(sql`${table.status} = 'open'`),
+    index('questions_open_pending_settles_at_idx')
+      .on(table.pendingAnswerSettlesAt)
+      .where(sql`${table.status} = 'open' AND ${table.pendingAnswerSettlesAt} IS NOT NULL`),
     index('questions_task_status_created_idx').on(table.taskId, table.status, table.createdAt, table.id),
     index('questions_run_status_created_idx').on(table.runId, table.status, table.createdAt),
     index('questions_team_status_updated_idx').on(table.teamId, table.status, table.updatedAt, table.id),

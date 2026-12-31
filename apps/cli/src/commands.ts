@@ -500,6 +500,7 @@ export type CommandFlags = {
   snoozed?: boolean
   done?: boolean
   snoozeUntil?: string
+  undoWindow?: number
   follow?: boolean
   limit?: number
   maxWait?: number
@@ -657,6 +658,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'logout') return yield* logout(rest)
 
     if (command === 'whoami') return yield* whoami(rest)
+
+    if (command === 'preferences') return yield* preferencesCommand(args)
 
     if (command === 'config') return yield* configCommand(args)
 
@@ -1046,6 +1049,13 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--question requires a value')
       flags.question = value
+    } else if (arg === '--undo-window') {
+      const value = args[++index]
+      const parsed = value !== undefined && /^\d+$/u.test(value) ? Number(value) : Number.NaN
+
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 300)
+        throw new Error('--undo-window must be a whole number of seconds from 0 to 300')
+      flags.undoWindow = parsed
     } else if (arg === '--harness') {
       const value = args[++index]
 
@@ -1400,6 +1410,43 @@ function whoami(args: readonly string[]) {
     yield* Console.log(`Workspace role: ${output.workspaceRole ?? 'unknown'}`)
     yield* Console.log(`Credential type: ${output.credentialType}`)
     yield* Console.log(`Token expires: ${output.tokenExpires ?? 'unknown'}`)
+  })
+}
+
+function preferencesCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(
+      args.length === 1 || args[1]?.startsWith('--') ? ['preferences', 'get', ...args.slice(1)] : args
+    )
+
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+
+    if (command.action === 'get' || command.action === 'show') {
+      const preferences = yield* client.getMyPreferences()
+
+      if (command.flags.json) return yield* printJson(preferences)
+
+      return yield* Console.log(
+        preferences.undoWindow === 0 ? 'Undo window: 0s (settles at once)' : `Undo window: ${preferences.undoWindow}s`
+      )
+    }
+
+    if (command.action === 'set') {
+      if (command.flags.undoWindow === undefined)
+        return yield* new CliError({ message: 'preferences set requires --undo-window <seconds>' })
+
+      const preferences = yield* client.updateMyPreferences({ undoWindow: command.flags.undoWindow })
+
+      if (command.flags.json) return yield* printJson(preferences)
+
+      return yield* Console.log(
+        preferences.undoWindow === 0 ? 'Undo window: 0s (settles at once)' : `Undo window: ${preferences.undoWindow}s`
+      )
+    }
+
+    return yield* new CliError({
+      message: 'Usage: kitman preferences [get] | kitman preferences set --undo-window <0..300>'
+    })
   })
 }
 

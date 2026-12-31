@@ -253,7 +253,11 @@ export const readMyTeams = (
 
     const shownOf = yield* runDisplays(db, store, boardRuns, input.now)
 
-    const asked = yield* readQuestions(db, open.map(questionFromRow), { person: input.userId })
+    const asked = yield* readQuestions(
+      db,
+      open.map(row => questionFromRow(row, input.userId)),
+      { person: input.userId }
+    )
 
     const myTeams = buildMyTeams({
       now: input.now.toISOString(),

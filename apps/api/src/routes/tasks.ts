@@ -551,7 +551,8 @@ export const TaskRoutes = new Elysia({ tags: ['Tasks'] })
               answeredByUserId,
               ...(actor.actorType === 'human' ? undefined : { byAgent: true as const }),
               value: body.value,
-              idempotencyKey: body.idempotencyKey
+              idempotencyKey: body.idempotencyKey,
+              ...(body.undoable === true ? { undoable: true as const } : undefined)
             })
             .pipe(
               Effect.catch(error => {
@@ -563,6 +564,9 @@ export const TaskRoutes = new Elysia({ tags: ['Tasks'] })
 
                 if (
                   error.code === 'question_not_open' ||
+                  error.code === 'question_answer_pending' ||
+                  error.code === 'AnswerSettled' ||
+                  error.code === 'no_pending_answer' ||
                   error.code === 'resume_failed' ||
                   error.code === 'idempotency_conflict'
                 )

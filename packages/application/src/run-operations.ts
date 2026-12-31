@@ -1010,7 +1010,15 @@ const resumeRunIn = (
 
     const reopened = yield* tx
       .update(questions)
-      .set({ status: 'open', closedBecause: null, resolvedAt: null, reopenedAt: now, updatedAt: now })
+      .set({
+        status: 'open',
+        closedBecause: null,
+        pendingAnswerJson: null,
+        pendingAnswerSettlesAt: null,
+        resolvedAt: null,
+        reopenedAt: now,
+        updatedAt: now
+      })
       .where(
         and(
           eq(questions.runId, runId),
@@ -2677,7 +2685,7 @@ export const RunOperationsLive = Layer.effect(
           const shown = {
             run: runFromRow(run),
             steps: stepsOf(attempts, stepFallback),
-            questions: asked.map(question => readQuestion(questionFromRow(question), held)),
+            questions: asked.map(question => readQuestion(questionFromRow(question, reader?.person), held)),
             children: children.map(child => ({
               runId: child.id,
               name: (child.deferredName ?? '').replace(/^call\//, ''),
@@ -2806,7 +2814,11 @@ export const RunOperationsLive = Layer.effect(
 
             const { run, waited } = yield* Effect.gen(function* () {
               const run = yield* runRow(input.runId)
-              const open = (yield* openQuestions(input.runId)).map(questionFromRow)
+              const reader = yield* TeamReader
+
+              const open = (yield* openQuestions(input.runId)).map(question =>
+                questionFromRow(question, reader?.person)
+              )
 
               const reason = ((): RunWaitResult['reason'] | undefined => {
                 if (input.until === 'attention' && open.length > 0) return 'question'
