@@ -460,6 +460,11 @@ import type {
   WorkspaceEmbedderStatus,
   SimilarInput,
   SimilarResult,
+  RelationSuggestionAcceptInput,
+  RelationSuggestionAcceptResult,
+  RelationSuggestionDismissInput,
+  RelationSuggestionList,
+  RelationSuggestionRecord,
   WorkspaceEmbedderUsage,
   WorkspaceEmbedderUsageQuery,
   WorkspaceList,
@@ -1311,6 +1316,32 @@ export class KitmanClient {
 
   removeTeamTaskRelation(workspaceId: string, taskId: string, relationId: string): Promise<TeamTaskRelations> {
     return this.run(this.effectClient.removeTeamTaskRelation(workspaceId, taskId, relationId))
+  }
+
+  listTaskRelationSuggestions(
+    workspaceId: string,
+    taskId: string,
+    options?: { readonly limit?: number }
+  ): Promise<RelationSuggestionList> {
+    return this.run(this.effectClient.listTaskRelationSuggestions(workspaceId, taskId, options))
+  }
+
+  acceptTaskRelationSuggestion(
+    workspaceId: string,
+    taskId: string,
+    candidateTaskId: string,
+    input: RelationSuggestionAcceptInput
+  ): Promise<RelationSuggestionAcceptResult> {
+    return this.run(this.effectClient.acceptTaskRelationSuggestion(workspaceId, taskId, candidateTaskId, input))
+  }
+
+  dismissTaskRelationSuggestion(
+    workspaceId: string,
+    taskId: string,
+    candidateTaskId: string,
+    input?: RelationSuggestionDismissInput
+  ): Promise<RelationSuggestionRecord> {
+    return this.run(this.effectClient.dismissTaskRelationSuggestion(workspaceId, taskId, candidateTaskId, input))
   }
 
   setTeamTriage(workspaceId: string, teamId: string, enabled: boolean): Promise<TeamDetail> {

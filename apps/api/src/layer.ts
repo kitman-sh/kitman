@@ -5,7 +5,8 @@ import * as HttpClient from 'effect/http/HttpClient'
 import * as Layer from 'effect/Layer'
 import { hmacSha256 } from '@kitman/core/crypto'
 import * as Redacted from 'effect/Redacted'
-import { TaskRepository } from '@kitman/tasks/application'
+import { TaskCommands, TaskQueries, TaskRepository } from '@kitman/tasks/application'
+import { PgClient } from '@effect/sql-pg'
 import {
   CitedProposalAccessLive,
   EmbeddingSourceRegistryLive,
@@ -30,6 +31,8 @@ import {
   QueryEmbeddingWaitersLive,
   SimilarKindRegistry,
   SimilarService,
+  RelationSuggestionsService,
+  makeRelationSuggestionsService,
   makeDecisionSimilarHandler,
   makeMemorySimilarHandler,
   makeReviewFindingSimilarHandler,
@@ -494,6 +497,27 @@ const SimilarServiceAppLive = Layer.effect(
   )
 )
 
+const RelationSuggestionsServiceAppLive = Layer.effect(
+  RelationSuggestionsService,
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const sql = yield* PgClient.PgClient
+    const similar = yield* SimilarService
+    const taskRepository = yield* TaskRepository
+    const taskQueries = yield* TaskQueries
+    const taskCommands = yield* TaskCommands
+
+    return makeRelationSuggestionsService({
+      db,
+      sql,
+      similar,
+      taskRepository,
+      taskQueries,
+      taskCommands
+    })
+  })
+).pipe(Layer.provide(Layer.mergeAll(ApplicationDbLive, PgClientLive, SimilarServiceAppLive, TasksAppLive)))
+
 const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -640,6 +664,7 @@ const AppServices = Layer.mergeAll(
   TeamServiceAppLive,
   GlobalSearchServiceAppLive,
   SimilarServiceAppLive,
+  RelationSuggestionsServiceAppLive,
   ChangeRequestProviderServiceAppLive,
   ChangeRequestServiceAppLive,
   DeliveryOperationServiceAppLive,

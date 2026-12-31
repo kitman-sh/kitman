@@ -109,6 +109,11 @@ export interface KitmanSdkNamespaces {
       readonly add: ClientMethod<'addTeamTaskRelation'>
       readonly remove: ClientMethod<'removeTeamTaskRelation'>
     }
+    readonly suggestions: {
+      readonly list: ClientMethod<'listTaskRelationSuggestions'>
+      readonly accept: ClientMethod<'acceptTaskRelationSuggestion'>
+      readonly dismiss: ClientMethod<'dismissTaskRelationSuggestion'>
+    }
     readonly previewMove: ClientMethod<'previewTeamTaskMove'>
     readonly move: ClientMethod<'moveTeamTask'>
     readonly batch: ClientMethod<'batchTeamTasks'>

@@ -112,7 +112,8 @@ const ApplicationConflictCodes = new Set([
   'feedback_confirm_pending',
   'feedback_evidence_private',
   'model_profile_name_taken',
-  'model_profile_in_use'
+  'model_profile_in_use',
+  'relation_suggestion_already_decided'
 ])
 
 const ApplicationBadRequestCodes = new Set([
@@ -121,6 +122,7 @@ const ApplicationBadRequestCodes = new Set([
   'release_plan_unconfirmed',
   'invalid_cursor',
   'invalid_similar_input',
+  'invalid_relation_suggestion',
   'invalid_period',
   'run_file_not_text',
   'run_file_page_too_large',

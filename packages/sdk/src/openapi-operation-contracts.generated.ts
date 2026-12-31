@@ -3,6 +3,187 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 
 export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly [field: string]: JsonValue } } =
   JSON.parse(`{
+"acceptTaskRelationSuggestion.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"taskId",
+"candidateTaskId",
+"input"
+],
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"taskId": {
+"type": "string",
+"description": "The Task: its id or any key it has had, such as \`KIT-12\`."
+},
+"candidateTaskId": {
+"type": "string",
+"description": "The Task: its id or any key it has had, such as \`KIT-12\`."
+},
+"input": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"duplicate",
+"related"
+]
+},
+"personsWords": {
+"type": "string",
+"maxLength": 1000,
+"description": "Required from an agent acting for the person who signed it in: what that person said in this conversation that decided this, in their own words, such as \\"accept it for me\\". Never write it for them: ask when they have not said it. A person signed in as themselves leaves it out."
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+}
+}
+},
+"acceptTaskRelationSuggestion.output": {
+"type": "object",
+"properties": {
+"suggestion": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"workspaceId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"candidateTaskId": {
+"type": "string"
+},
+"source": {
+"type": "string",
+"enum": [
+"similar",
+"run"
+]
+},
+"runId": {
+"type": [
+"string",
+"null"
+]
+},
+"step": {
+"type": [
+"string",
+"null"
+]
+},
+"verdict": {
+"type": [
+"string",
+"null"
+],
+"enum": [
+"duplicate_of",
+"related",
+"distinct",
+null
+]
+},
+"reason": {
+"type": [
+"string",
+"null"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open",
+"accepted",
+"dismissed"
+]
+},
+"decidedBy": {
+"type": [
+"string",
+"null"
+]
+},
+"decidedAt": {
+"type": [
+"string",
+"null"
+]
+},
+"createdAt": {
+"type": "string"
+},
+"updatedAt": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"workspaceId",
+"taskId",
+"candidateTaskId",
+"source",
+"runId",
+"step",
+"verdict",
+"reason",
+"state",
+"decidedBy",
+"decidedAt",
+"createdAt",
+"updatedAt"
+],
+"additionalProperties": false
+},
+"relation": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"duplicate",
+"related"
+]
+},
+"taskId": {
+"type": "string"
+},
+"relatedTaskId": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"kind",
+"taskId",
+"relatedTaskId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"suggestion",
+"relation"
+],
+"additionalProperties": false
+},
 "acceptTriageTask.input": {
 "type": "object",
 "additionalProperties": false,
@@ -33245,6 +33426,141 @@ true
 "reports",
 "boundaries",
 "judgements"
+],
+"additionalProperties": false
+},
+"dismissTaskRelationSuggestion.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"taskId",
+"candidateTaskId"
+],
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"taskId": {
+"type": "string",
+"description": "The Task: its id or any key it has had, such as \`KIT-12\`."
+},
+"candidateTaskId": {
+"type": "string",
+"description": "The Task: its id or any key it has had, such as \`KIT-12\`."
+},
+"input": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"personsWords": {
+"type": "string",
+"maxLength": 1000,
+"description": "Required from an agent acting for the person who signed it in: what that person said in this conversation that decided this, in their own words, such as \\"accept it for me\\". Never write it for them: ask when they have not said it. A person signed in as themselves leaves it out."
+}
+},
+"additionalProperties": false
+}
+}
+},
+"dismissTaskRelationSuggestion.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"workspaceId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"candidateTaskId": {
+"type": "string"
+},
+"source": {
+"type": "string",
+"enum": [
+"similar",
+"run"
+]
+},
+"runId": {
+"type": [
+"string",
+"null"
+]
+},
+"step": {
+"type": [
+"string",
+"null"
+]
+},
+"verdict": {
+"type": [
+"string",
+"null"
+],
+"enum": [
+"duplicate_of",
+"related",
+"distinct",
+null
+]
+},
+"reason": {
+"type": [
+"string",
+"null"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open",
+"accepted",
+"dismissed"
+]
+},
+"decidedBy": {
+"type": [
+"string",
+"null"
+]
+},
+"decidedAt": {
+"type": [
+"string",
+"null"
+]
+},
+"createdAt": {
+"type": "string"
+},
+"updatedAt": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"workspaceId",
+"taskId",
+"candidateTaskId",
+"source",
+"runId",
+"step",
+"verdict",
+"reason",
+"state",
+"decidedBy",
+"decidedAt",
+"createdAt",
+"updatedAt"
 ],
 "additionalProperties": false
 },
@@ -82826,6 +83142,193 @@ true
 ],
 "additionalProperties": false
 }
+}
+},
+"required": [
+"items"
+],
+"additionalProperties": false
+},
+"listTaskRelationSuggestions.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"taskId"
+],
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"taskId": {
+"type": "string",
+"description": "The Task: its id or any key it has had, such as \`KIT-12\`."
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"limit": {
+"type": "string"
+}
+}
+}
+}
+},
+"listTaskRelationSuggestions.output": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"candidateTaskId": {
+"type": "string"
+},
+"candidate": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"key": {
+"type": "string"
+},
+"title": {
+"type": "string"
+},
+"team": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"key": {
+"type": "string"
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"key",
+"name"
+],
+"additionalProperties": false
+},
+"stateCategory": {
+"type": "string"
+},
+"stateName": {
+"type": "string"
+},
+"link": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"key",
+"title",
+"team",
+"stateCategory",
+"stateName",
+"link"
+],
+"additionalProperties": false
+},
+"source": {
+"type": "string",
+"enum": [
+"similar",
+"run"
+]
+},
+"runId": {
+"type": [
+"string",
+"null"
+]
+},
+"step": {
+"type": [
+"string",
+"null"
+]
+},
+"verdict": {
+"type": [
+"string",
+"null"
+],
+"enum": [
+"duplicate_of",
+"related",
+"distinct",
+null
+]
+},
+"reason": {
+"type": [
+"string",
+"null"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open",
+"accepted",
+"dismissed"
+]
+},
+"matchedBy": {
+"type": "string",
+"enum": [
+"lexical",
+"vector",
+"both"
+]
+},
+"rank": {
+"type": "integer",
+"minimum": -9007199254740991,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"candidateTaskId",
+"candidate",
+"source",
+"runId",
+"step",
+"verdict",
+"reason",
+"state"
+],
+"additionalProperties": false
+}
+},
+"mode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+},
+"lexicalReason": {
+"type": "string",
+"enum": [
+"no_embedder",
+"no_vectors",
+"opted_out",
+"no_runner",
+"timed_out"
+]
 }
 },
 "required": [

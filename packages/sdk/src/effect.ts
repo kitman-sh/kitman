@@ -404,6 +404,11 @@ import type {
   WorkspaceEmbedderStatus,
   SimilarInput,
   SimilarResult,
+  RelationSuggestionAcceptInput,
+  RelationSuggestionAcceptResult,
+  RelationSuggestionDismissInput,
+  RelationSuggestionList,
+  RelationSuggestionRecord,
   WorkspaceEmbedderUsage,
   WorkspaceEmbedderUsageQuery,
   WorkspaceList,
@@ -2677,6 +2682,46 @@ export class KitmanEffectClient {
       'removeTeamTaskRelation',
       `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/relations/${segment(relationId)}`,
       { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listTaskRelationSuggestions(
+    workspaceId: string,
+    taskId: string,
+    options: { readonly limit?: number } = {}
+  ): Effect.Effect<RelationSuggestionList, KitmanClientError> {
+    const query = options.limit === undefined ? '' : `?limit=${encodeURIComponent(String(options.limit))}`
+
+    return this.request(
+      'listTaskRelationSuggestions',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/suggestions${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  acceptTaskRelationSuggestion(
+    workspaceId: string,
+    taskId: string,
+    candidateTaskId: string,
+    input: RelationSuggestionAcceptInput
+  ): Effect.Effect<RelationSuggestionAcceptResult, KitmanClientError> {
+    return this.request(
+      'acceptTaskRelationSuggestion',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/suggestions/${segment(candidateTaskId)}/accept`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  dismissTaskRelationSuggestion(
+    workspaceId: string,
+    taskId: string,
+    candidateTaskId: string,
+    input: RelationSuggestionDismissInput = {}
+  ): Effect.Effect<RelationSuggestionRecord, KitmanClientError> {
+    return this.request(
+      'dismissTaskRelationSuggestion',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/suggestions/${segment(candidateTaskId)}/dismiss`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 

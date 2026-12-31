@@ -1291,6 +1291,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       arg === '--out' ||
       arg === '--replica' ||
       arg === '--work-unit-kind' ||
+      arg === '--kind' ||
       arg === '--host' ||
       arg === '--owner' ||
       arg === '--repository-url' ||
@@ -1360,7 +1361,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       else if (arg === '--change-request') flags.changeRequestId = value
       else if (arg === '--out') flags.out = value
       else if (arg === '--replica') flags.replicaId = value
-      else if (arg === '--work-unit-kind') flags.kindValue = value
+      else if (arg === '--work-unit-kind' || arg === '--kind') flags.kindValue = value
       else if (arg === '--host') {
         flags.host = value
         flags.hosts = [...(flags.hosts ?? []), value]
@@ -8013,6 +8014,76 @@ function taskCommand(args: readonly string[]) {
       if (command.flags.json) return yield* printJson(response)
 
       return yield* printRows(response.items.map(taskDependencyRow), false)
+    }
+
+    if (command.action === 'suggestions') {
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const taskRef = requiredArg(command, 'task')
+
+      const response = yield* client.listTaskRelationSuggestions(
+        workspaceId,
+        taskRef,
+        command.flags.limit === undefined ? {} : { limit: command.flags.limit }
+      )
+
+      if (command.flags.json) return yield* printJson(response)
+
+      if (response.items.length === 0) return yield* Console.log('No suggested duplicates or related Tasks.')
+
+      return yield* printRows(
+        response.items.map(item => ({
+          key: item.candidate.key,
+          title: item.candidate.title,
+          team: item.candidate.team.key,
+          state: item.candidate.stateName,
+          source: item.source,
+          verdict: item.verdict ?? '',
+          reason: item.reason ?? ''
+        })),
+        false
+      )
+    }
+
+    if (command.action === 'suggestion') {
+      const subAction = command.args[0]
+
+      if (subAction !== 'accept' && subAction !== 'dismiss')
+        return yield* new CliError({
+          message: 'Usage: kitman task suggestion accept|dismiss <task> <candidate> [--kind duplicate|related] [--json]'
+        })
+
+      const taskRef = command.args[1]
+      const candidateRef = command.args[2]
+
+      if (!taskRef || !candidateRef)
+        return yield* new CliError({
+          message: `Usage: kitman task suggestion ${subAction} <task> <candidate>${subAction === 'accept' ? ' --kind duplicate|related' : ''} [--json]`
+        })
+
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+
+      if (subAction === 'accept') {
+        const kind = command.flags.kindValue
+
+        if (kind !== 'duplicate' && kind !== 'related')
+          return yield* new CliError({
+            message: 'task suggestion accept requires --kind duplicate or --kind related'
+          })
+
+        const result = yield* client.acceptTaskRelationSuggestion(workspaceId, taskRef, candidateRef, { kind })
+
+        if (command.flags.json) return yield* printJson(result)
+
+        return yield* Console.log(
+          `Accepted suggestion: marked ${taskRef} ${kind === 'duplicate' ? 'duplicate of' : 'related to'} ${candidateRef}`
+        )
+      }
+
+      const result = yield* client.dismissTaskRelationSuggestion(workspaceId, taskRef, candidateRef)
+
+      if (command.flags.json) return yield* printJson(result)
+
+      return yield* Console.log(`Dismissed suggestion ${candidateRef} for ${taskRef}`)
     }
 
     if (command.action === 'assets') {

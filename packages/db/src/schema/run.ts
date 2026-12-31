@@ -44,6 +44,9 @@ import type {
   ReviewFindingFate,
   ReviewFindingFateEntry,
   ReviewFindingSeverity,
+  RelationSuggestionSource,
+  RelationSuggestionState,
+  RelationSuggestionVerdict,
   RunClosureKind,
   RunDiffStatFile,
   RunDiffStatJobStatus,
@@ -1168,6 +1171,46 @@ export const runDiffStats = pgTable(
   table => [
     primaryKey({ columns: [table.runId, table.headSha] }),
     check('run_diff_stats_files_array_check', sql`jsonb_typeof(${table.filesJson}) = 'array'`)
+  ]
+)
+
+/** Suggested duplicate/related Task candidates surfaced for a person to judge (KIT-885). */
+export const relationSuggestions = pgTable(
+  'relation_suggestions',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    candidateTaskId: text('candidate_task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    source: text('source').$type<RelationSuggestionSource>().notNull(),
+    runId: text('run_id').references(() => runs.id, { onDelete: 'set null' }),
+    step: text('step'),
+    verdict: text('verdict').$type<RelationSuggestionVerdict>(),
+    reason: text('reason'),
+    state: text('state').$type<RelationSuggestionState>().notNull().default('open'),
+    decidedBy: text('decided_by'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('relation_suggestions_task_candidate_uidx').on(table.taskId, table.candidateTaskId),
+    index('relation_suggestions_task_state_idx').on(table.taskId, table.state),
+    index('relation_suggestions_candidate_idx').on(table.candidateTaskId),
+    index('relation_suggestions_workspace_idx').on(table.workspaceId),
+    check('relation_suggestions_not_self_check', sql`${table.taskId} <> ${table.candidateTaskId}`),
+    check('relation_suggestions_source_check', sql`${table.source} IN ('similar', 'run')`),
+    check(
+      'relation_suggestions_verdict_check',
+      sql`${table.verdict} IS NULL OR ${table.verdict} IN ('duplicate_of', 'related', 'distinct')`
+    ),
+    check('relation_suggestions_state_check', sql`${table.state} IN ('open', 'accepted', 'dismissed')`)
   ]
 )
 

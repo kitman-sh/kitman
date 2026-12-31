@@ -23,6 +23,7 @@ import { SessionRoutes } from './routes/sessions'
 import { TaskRoutes } from './routes/tasks'
 import { TeamRoutes } from './routes/teams'
 import { TeamTaskRoutes } from './routes/team-tasks'
+import { RelationSuggestionRoutes } from './routes/relation-suggestions'
 import { FollowingRoutes } from './routes/following'
 import { AgentReportRoutes } from './routes/agent-report'
 import { FindingRoutes } from './routes/findings'
@@ -81,6 +82,7 @@ export const KitmanApiRoutes = new Elysia()
   .use(ScopeDirectoryRoutes)
   .use(TeamRoutes)
   .use(TeamTaskRoutes)
+  .use(RelationSuggestionRoutes)
   .use(RepoBindingRoutes)
   .use(ReleaseTriggerRoutes)
   .use(InputDefaultRoutes)
