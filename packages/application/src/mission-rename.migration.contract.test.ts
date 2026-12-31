@@ -161,6 +161,9 @@ const blockPoliciesMigration = await Effect.runPromise(migrationNamed('block_pol
 /** Adds the subscription policy columns every read and write of a repository or Run names. */
 const subscriptionPolicyMigration = await Effect.runPromise(migrationNamed('subscription_policy'))
 
+/** Adds the caught_up_days column every read and write of a Workspace names. */
+const workspaceCaughtUpDaysMigration = await Effect.runPromise(migrationNamed('workspace_caught_up_days'))
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -299,7 +302,8 @@ contract('the Mission rename migration', () => {
               heldRefusedPushesMigration,
               runSandboxMigration,
               blockPoliciesMigration,
-              subscriptionPolicyMigration
+              subscriptionPolicyMigration,
+              workspaceCaughtUpDaysMigration
             ],
             name => migrations.apply(name)
           )
@@ -396,7 +400,8 @@ contract('the Mission rename runbook', () => {
     runnerLoginsMigration,
     runSandboxMigration,
     blockPoliciesMigration,
-    subscriptionPolicyMigration
+    subscriptionPolicyMigration,
+    workspaceCaughtUpDaysMigration
   ]
 
   const check = run(missionCutoverCheck([]))
