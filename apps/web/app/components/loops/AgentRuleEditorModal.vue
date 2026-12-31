@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import type { AgentRule } from '@kitman/core'
-import { antigravityRejectsEffort } from '@kitman/core/browser'
+import type { AgentRule, Classifier } from '@kitman/core'
+import { antigravityRejectsEffort, buildAgentRuleFactCatalogue } from '@kitman/core/browser'
+import FactPredicateBuilder from '~/components/loops/FactPredicateBuilder.vue'
 import {
   agentRuleErrorMessage,
   draftFromAgentRule,
@@ -19,16 +20,29 @@ import {
   type RuleCandidateDraft
 } from '~/utils/agent-rules'
 import { kitmanRequest } from '~/utils/browser-request'
+import { classifierTagOptionsMap } from '~/utils/fact-predicates'
 
-const props = defineProps<{
-  workspaceId: string
-  teamId: string
-  teamName?: string | undefined
-  rule?: AgentRule | undefined
-  profileNames: readonly string[]
-  agentIds: readonly string[]
-  loopIds: readonly string[]
-}>()
+const props = withDefaults(
+  defineProps<{
+    workspaceId: string
+    teamId: string
+    teamName?: string | undefined
+    rule?: AgentRule | undefined
+    profileNames: readonly string[]
+    agentIds: readonly string[]
+    loopIds: readonly string[]
+    classifiers?: readonly Classifier[]
+  }>(),
+  {
+    teamName: undefined,
+    rule: undefined,
+    classifiers: () => []
+  }
+)
+
+const factCatalogue = computed(() => buildAgentRuleFactCatalogue(props.classifiers))
+
+const tagOptions = computed(() => classifierTagOptionsMap(props.classifiers))
 
 const open = defineModel<boolean>('open', { default: false })
 
@@ -59,8 +73,8 @@ const ownerLabel = computed(() => (props.teamId ? (props.teamName ? `Team ${prop
 
 const modalDescription = computed(() =>
   isEditing.value
-    ? `Update this unconditional rule for ${ownerLabel.value}. Saves a new revision.`
-    : `Create an unconditional rule at the end of ${ownerLabel.value}'s list.`
+    ? `Update this rule for ${ownerLabel.value}. Saves a new revision.`
+    : `Create a rule at the end of ${ownerLabel.value}'s list.`
 )
 
 const resetFromProps = () => {
@@ -69,6 +83,7 @@ const resetFromProps = () => {
   draft.agentsText = next.agentsText
   draft.role = next.role
   draft.loop = next.loop
+  draft.facts = next.facts
   draft.candidates = next.candidates
   draft.effort = next.effort
   draft.skillsAddText = next.skillsAddText
@@ -148,7 +163,10 @@ const removeInstructionPatch = (index: number) => {
 const onSubmit = async () => {
   if (saving.value) return
 
-  fieldErrors.value = validateAgentRuleDraft(draft)
+  fieldErrors.value = validateAgentRuleDraft(draft, {
+    catalogue: factCatalogue.value,
+    tagOptions: tagOptions.value
+  })
   submitError.value = ''
 
   if (Object.keys(fieldErrors.value).length > 0) return
@@ -169,15 +187,23 @@ const onSubmit = async () => {
 
   try {
     const client = createKitmanClient(apiBaseUrl)
+    const predicateOptions = { catalogue: factCatalogue.value, tagOptions: tagOptions.value }
 
     const saved = existingRule
       ? await kitmanRequest(
           'updateAgentRule',
-          client.updateAgentRule(targetWorkspaceId, existingRule.id, toAgentRuleUpdatePayload(draft, targetTeamId || undefined))
+          client.updateAgentRule(
+            targetWorkspaceId,
+            existingRule.id,
+            toAgentRuleUpdatePayload(draft, targetTeamId || undefined, predicateOptions)
+          )
         )
       : await kitmanRequest(
           'createAgentRule',
-          client.createAgentRule(targetWorkspaceId, toAgentRuleCreatePayload(draft, targetTeamId || undefined))
+          client.createAgentRule(
+            targetWorkspaceId,
+            toAgentRuleCreatePayload(draft, targetTeamId || undefined, predicateOptions)
+          )
         )
 
     if (!isSameTarget()) {
@@ -256,6 +282,18 @@ const onSubmit = async () => {
                 <option v-for="id in loopIds" :key="id" :value="id" />
               </datalist>
             </UFormField>
+          </div>
+
+          <div class="border-t border-default pt-3">
+            <FactPredicateBuilder
+              v-model="draft.facts"
+              :catalogue="factCatalogue"
+              :tag-options="tagOptions"
+              label="When"
+              id-prefix="rule-when"
+              empty-text="No Fact conditions. Leave empty for an unconditional rule."
+              :error="fieldErrors.facts"
+            />
           </div>
         </fieldset>
 

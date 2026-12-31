@@ -37,6 +37,8 @@ const serve = (agents: ResolvedProgramAgent[], loops: ProgramLoopList, report?: 
       return found ? Response.json(found) : Response.json({ error: { message: 'Not found' } }, { status: 404 })
     }
 
+    if (url.pathname.includes('/classifiers')) return Response.json({ workspaceId: 'ws-1', items: [] })
+
     return Response.json(url.pathname.includes('/program-loops') ? loops : { items: agents })
   })
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ProgramLoopList, ResolvedProgramAgent } from '@kitman/core'
 import AgentReportPanel from '~/components/loops/AgentReportPanel.vue'
+import AgentResolvePanel from '~/components/loops/AgentResolvePanel.vue'
 import { agentDetailTab, formatAgentFallbacks, loopsUsingAgent } from '~/utils/agent-catalog'
 import { formatFieldSource } from '~/utils/agent-rules'
 import { browserFetchJson, BrowserRequestError, kitmanRequest } from '~/utils/browser-request'
@@ -208,6 +209,12 @@ definePageMeta({ layout: 'dashboard' })
                   </div>
                   <MarkdownText :text="agent.instructions" class="mt-4 text-sm text-muted" />
                 </section>
+                <AgentResolvePanel
+                  :workspace-id="workspaceId"
+                  :team-id="teamId"
+                  :agent-id="agentId"
+                  :loops="loops.data.value?.items ?? []"
+                />
                 <p class="text-sm text-muted">Change this Agent in its Kit's <code>kitman.config.ts</code> and deploy it with <code>kitman deploy</code>, or patch it with an <NuxtLink :to="rulesTabLink">Agent Rule</NuxtLink>.</p>
               </template>
             </div>
