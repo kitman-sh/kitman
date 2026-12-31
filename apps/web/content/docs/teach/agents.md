@@ -68,4 +68,4 @@ A Kit can carry skills. Kitman puts them on the machine of whoever runs the agen
 kitman sync
 ```
 
-More in [Agents and effort](/docs/loop-operations#agents-and-effort).
+More in [Agents and effort](/docs/loop-operations#agents-and-effort). To inspect why a Step picked its model, track Review finding fates, and measure Agent performance, see [Choose and measure models: See](/docs/choose-and-measure-models/see).
