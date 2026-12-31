@@ -62,8 +62,11 @@ Each section has an open `kind` string, a `title`, and `items` with `label` and 
 
 - `launched` (**Launched**): the chosen Harness, model, and effort. It notes when the Harness ignored effort, when `launchedModelId` differed from `model`, and when `reportedModel` differed from `model`.
 - `candidates` (**Candidates**): the numbered candidate list with human-readable provenance from each candidate's `source`.
-- `rules_and_profiles` (**Rules and Profiles**): shown when Agent Rules or Model Profiles applied, listing their revisions, owner scope, and applied fields (including `candidatesDropped` or `skippedSkills` when applicable).
+- `rules_and_profiles` (**Rules and Profiles**): shown when Agent Rules or Model Profiles applied, listing their revisions, owner scope, applied fields, `when` predicates for conditional rules, and `candidatesDropped` or `skippedSkills` when applicable.
+- `conditional_rules` (**Conditional rules**): shown when conditional rules were considered, listing each rule's match outcome, `when` predicate, and the Facts read.
+- `classifiers` (**Classifiers**): shown when conditional rules evaluated static Classifiers, listing each Classifier revision, tags (or `unknown`), deciding stage, and reasons.
 - `skipped` (**Skipped**): each skipped candidate with its reason and any hold expiry (`until`).
+- `facts` (**Facts**): every Fact read by considered conditional rules, with values or `unknown` (and `<count> (paths hidden)` when path Facts are redacted without `ForgeContentAccess`).
 - `no_record` (**No Choice Record**): shown for attempts that ran before Choice Records existed, including `reportedModel` when present.
 
 Because `kind` is an open string, clients render unknown section kinds generically instead of failing when later versions add new ones.
@@ -138,13 +141,13 @@ When a Step starts on candidate 1 and falls back to candidate 2, it counts under
 
 ## Use the Agents pages
 
-In the web app, open **Loops → Agents** (`/loops/-/agents`) to inspect resolved Agents for the Workspace layer or a selected Team. The route uses `/-/` so it doesn't collide with a Loop named `agents`. It has three tabs: **Agents** (`?tab=agents`, default), **Profiles** (`?tab=profiles`), and **Rules** (`?tab=rules`). See [Override](/docs/choose-and-measure-models/override) for editing Model Profiles and unconditional Agent Rules.
+In the web app, open **Loops → Agents** (`/loops/-/agents`) to inspect resolved Agents for the Workspace layer or a selected Team. The route uses `/-/` so it doesn't collide with a Loop named `agents`. It has four tabs: **Agents** (`?tab=agents`, default), **Profiles** (`?tab=profiles`), **Classifiers** (`?tab=classifiers`), and **Rules** (`?tab=rules`). See [Override](/docs/choose-and-measure-models/override) for Model Profiles and unconditional rules, and [Route](/docs/choose-and-measure-models/route) for Classifiers and conditional rules.
 
 Each row shows `Harness`, `Model`, `Effort`, and `Fallbacks`, plus `Extends` when set. Badges beside `Harness`, `Model`, `Effort`, and `Fallbacks` show the layer (`fieldLayers`) that supplied each value: `workspace` or `team`. `Extends` has no `fieldLayers` badge.
 
 Select an Agent to open `/loops/-/agents/<agentId>`, which has two tabs:
 
-- **Overview** (`?tab=overview`, default): displays `Extends` when set (with no `fieldLayers` badge), `Harness`, `Model`, `Effort`, and `Fallbacks` (with their `fieldLayers` badges), `Network`, `Sandbox` when set, `Web search` when blocked, the Loops and roles under **Used by**, and **Instructions**.
+- **Overview** (`?tab=overview`, default): displays `Extends` when set (with no `fieldLayers` badge), `Harness`, `Model`, `Effort`, and `Fallbacks` (with their `fieldLayers` badges), `Network`, `Sandbox` when set, `Web search` when blocked, the Loops and roles under **Used by**, **Instructions**, and the **Try it** dry-run panel.
 - **Report** (`?tab=report`): shows the Agent family's performance table grouped by `harness`, `model`, and `effort`, including **Reported model diffs**, **Attempts**, **Tokens**, **Latency**, **Steps**, **Fallback**, **Attempts to serve**, **Skips**, and **Finding fates**.
 
 The **Report** tab's period picker starts empty. **Since** is required, **Until** is optional, and Kitman does not request the report until you enter a valid start time. Invalid dates or an **Until** value earlier than **Since** show an **Invalid period** warning. Use **Clear** to reset both inputs.
@@ -162,5 +165,6 @@ Unverified `gemini-4-neon` choices can still fail when a Runner claims a Step (a
 ## Related pages
 
 - [Override](/docs/choose-and-measure-models/override): define Model Profiles and unconditional Agent Rules without changing a Kit.
+- [Route](/docs/choose-and-measure-models/route): route Agents by typed Facts, static Classifiers, conditional Agent Rules, and `kitman agent resolve`.
 - [Agents](/docs/teach/agents): extend Agents, set house rules, and declare fallbacks in a Kit.
 - [Agents and effort](/docs/loop-operations#agents-and-effort): layer merging rules, fallback inheritance, and `kitman agent list`.
