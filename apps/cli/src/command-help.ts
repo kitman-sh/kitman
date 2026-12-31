@@ -77,7 +77,7 @@ export const Usage = [
   "  kitman agent list [--team <team>] [--loop <loop>]   (each Agent as the Team's Runs resolve it, or the Workspace's without a Team; --loop resolves each role of that Loop)",
   '  kitman agent report [<agent>] [--exact] [--loop <loop>] [--team <team>] --since <time> [--until <time>] [--by agent,harness,model,effort] [--json]   (how each Harness, model and effort performed)',
   '  kitman agent rules [--team <team>] [--json]   (unconditional Agent Rules in position order)',
-  '  kitman agent set <agent>[,<agent>...] [--profile <p>[,<p>...]] [--effort <e>] [--loop <loop>] [--role <role>] [--clear candidates|effort] [--team <team>] [--json]   (creates or updates the rule with exact match, keeping omitted fields)',
+  '  kitman agent set <agent>[,<agent>...] [--profile <p>[,<p>...]] [--effort <e>] [--add-skill <s>] [--remove-skill <s>] [--instructions-section "<heading>" --instructions-file <path> [--append|--replace]] [--loop <loop>] [--role <role>] [--clear candidates|effort|skills|instructions] [--team <team>] [--json]   (creates or updates the rule with exact match, keeping omitted fields)',
   '  kitman agent unset <agent>[,<agent>...] [--loop <loop>] [--role <role>] [--team <team>] [--json]   (deletes the rule with exact match)',
   "  kitman routing [--domain <domain>] [--json]   (the Workspace's live model routing table and fleet supply)",
   '  kitman profile list [--team <team>] [--json]   (active Model Profiles; Team Profiles shadow Workspace Profiles)',

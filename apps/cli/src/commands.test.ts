@@ -12,6 +12,7 @@ import {
 } from '@kitman/core'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import { agentCredentialForApi, readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
@@ -4371,6 +4372,323 @@ describe('CLI commands', () => {
         expect(textOut).toContain('candidates=opus,sonnet effort=medium')
         expect(textOut).toContain('candidates=opus,sonnet effort=high')
         expect(textOut).toContain('Deleted Agent Rule rule-1')
+      })
+    )
+  )
+
+  it.live('agent set patches skills and instruction sections independently and clears them', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-agent-set-' })
+        const rulesFile = `${dir}/house-rules.md`
+        const findingsFile = `${dir}/findings.md`
+        const findingsReplaceFile = `${dir}/findings-replace.md`
+
+        yield* fs.writeFileString(rulesFile, 'Keep diffs minimal.')
+        yield* fs.writeFileString(findingsFile, 'Cite line numbers.')
+        yield* fs.writeFileString(findingsReplaceFile, 'Blockers only.')
+
+        type SkillsPatch = { add?: readonly string[]; remove?: readonly string[] }
+
+        type InstructionPatch = { section: string; mode: 'append' | 'replace'; text: string }
+
+        const decodeRuleBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(
+            Schema.Struct({
+              match: Schema.optionalKey(
+                Schema.Struct({
+                  agent: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+                  role: Schema.optionalKey(Schema.String),
+                  loop: Schema.optionalKey(Schema.String)
+                })
+              ),
+              set: Schema.Struct({
+                candidates: Schema.optionalKey(
+                  Schema.NullOr(Schema.Array(Schema.Union([Schema.String, Schema.Struct({ harness: Schema.String })])))
+                ),
+                effort: Schema.optionalKey(Schema.NullOr(Schema.String)),
+                skills: Schema.optionalKey(
+                  Schema.NullOr(
+                    Schema.Struct({
+                      add: Schema.optionalKey(Schema.Array(Schema.String)),
+                      remove: Schema.optionalKey(Schema.Array(Schema.String))
+                    })
+                  )
+                ),
+                instructions: Schema.optionalKey(
+                  Schema.NullOr(
+                    Schema.Array(
+                      Schema.Struct({
+                        section: Schema.String,
+                        mode: Schema.Literals(['append', 'replace']),
+                        text: Schema.String
+                      })
+                    )
+                  )
+                )
+              })
+            })
+          )
+        )
+
+        type RuleSetPayload = {
+          readonly candidates?: readonly (string | { readonly harness: string })[] | null
+          readonly effort?: string | null
+          readonly skills?: SkillsPatch | null
+          readonly instructions?: readonly InstructionPatch[] | null
+        }
+
+        type StoredRule = {
+          id: string
+          owner: { workspaceId: string }
+          match: { agent?: string | readonly string[]; role?: string; loop?: string }
+          set: {
+            candidates?: readonly string[]
+            effort?: string
+            skills?: SkillsPatch
+            instructions?: readonly InstructionPatch[]
+          }
+          position: number
+          revision: number
+          createdBy: string
+          createdAt: string
+        }
+
+        const rules: StoredRule[] = []
+        const patchBodies: RuleSetPayload[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+          const body = RuntimeType.isString(init?.body) ? Option.getOrUndefined(decodeRuleBody(init.body)) : undefined
+
+          if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'GET')
+            return Response.json({ workspaceId: 'ws-2', items: rules })
+
+          if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'POST') {
+            if (body === undefined) return new Response(null, { status: 400 })
+
+            const created: StoredRule = {
+              id: `rule-${rules.length + 1}`,
+              owner: { workspaceId: 'ws-2' },
+              match: body.match ?? {},
+              set: {
+                ...(body.set.effort === undefined || body.set.effort === null
+                  ? undefined
+                  : { effort: body.set.effort }),
+                ...(body.set.skills === undefined || body.set.skills === null
+                  ? undefined
+                  : { skills: body.set.skills }),
+                ...(body.set.instructions === undefined || body.set.instructions === null
+                  ? undefined
+                  : { instructions: body.set.instructions })
+              },
+              position: rules.length,
+              revision: 1,
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T12:00:00.000Z'
+            }
+
+            rules.push(created)
+
+            return Response.json(created)
+          }
+
+          const matchRule = /^\/v1\/workspaces\/ws-2\/agent-rules\/([^/]+)$/.exec(url.pathname)
+
+          if (matchRule !== null && method === 'PATCH') {
+            const target = rules.find(r => r.id === matchRule[1])
+
+            if (target === undefined || body === undefined) return new Response(null, { status: 404 })
+            patchBodies.push(body.set)
+            const nextSet = { ...target.set }
+
+            if (body.set.effort === null) delete nextSet.effort
+            else if (body.set.effort !== undefined) nextSet.effort = body.set.effort
+
+            if (body.set.skills === null) delete nextSet.skills
+            else if (body.set.skills !== undefined) nextSet.skills = body.set.skills
+
+            if (body.set.instructions === null) delete nextSet.instructions
+            else if (body.set.instructions !== undefined) nextSet.instructions = body.set.instructions
+
+            target.set = nextSet
+            target.revision += 1
+
+            return Response.json(target)
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        // 1. Create with --add-skill and --remove-skill
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--add-skill',
+            'tdd',
+            '--remove-skill',
+            'legacy',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(rules[0]?.set).toEqual({ skills: { add: ['tdd'], remove: ['legacy'] } })
+
+        // 2. Add ## House rules patch (default mode: append) — leaves skills untouched
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--instructions-section',
+            '## House rules',
+            '--instructions-file',
+            rulesFile,
+            '--append',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(patchBodies.at(-1)).toEqual({
+          instructions: [{ section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' }]
+        })
+        expect(rules[0]?.set.skills).toEqual({ add: ['tdd'], remove: ['legacy'] })
+
+        // 3. Add ## Findings patch — preserves ## House rules
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--instructions-section',
+            '## Findings',
+            '--instructions-file',
+            findingsFile,
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(rules[0]?.set.instructions).toEqual([
+          { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+          { section: '## Findings', mode: 'append', text: 'Cite line numbers.' }
+        ])
+
+        // 4. Replace ## Findings patch with --replace — preserves ## House rules
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--instructions-section',
+            '## Findings',
+            '--instructions-file',
+            findingsReplaceFile,
+            '--replace',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(rules[0]?.set.instructions).toEqual([
+          { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+          { section: '## Findings', mode: 'replace', text: 'Blockers only.' }
+        ])
+
+        // 4b. Replace removes ALL existing entries for that heading (e.g. API-created duplicate entries)
+        if (rules[0] !== undefined) {
+          rules[0] = {
+            ...rules[0],
+            set: {
+              ...rules[0].set,
+              instructions: [
+                { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+                { section: '## Findings', mode: 'replace', text: 'Old findings.' },
+                { section: '## Findings', mode: 'append', text: 'Old trailing append.' }
+              ]
+            }
+          }
+        }
+
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--instructions-section',
+            '## Findings',
+            '--instructions-file',
+            findingsReplaceFile,
+            '--replace',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(rules[0]?.set.instructions).toEqual([
+          { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+          { section: '## Findings', mode: 'replace', text: 'Blockers only.' }
+        ])
+
+        // 5. --clear skills leaves instructions intact
+        yield* run(
+          ['agent', 'set', 'code-reviewer', '--clear', 'skills', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        expect(patchBodies.at(-1)).toEqual({ skills: null })
+        expect(rules[0]?.set).toEqual({
+          instructions: [
+            { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+            { section: '## Findings', mode: 'replace', text: 'Blockers only.' }
+          ]
+        })
+
+        // 6. --clear instructions clears instructions
+        yield* run(
+          ['agent', 'set', 'code-reviewer', '--clear', 'instructions', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        expect(patchBodies.at(-1)).toEqual({ instructions: null })
+        expect(rules[0]?.set).toEqual({})
+
+        // 7. Reject mismatched --instructions-section without --instructions-file
+        const missingFile = yield* Effect.flip(
+          run(['agent', 'set', 'code-reviewer', '--instructions-section', '## House rules'], fetch)
+        )
+
+        expect(missingFile.message).toMatch(/must be passed together/i)
+
+        // 8. Reject invalid heading without `## `
+        const badHeading = yield* Effect.flip(
+          run(
+            [
+              'agent',
+              'set',
+              'code-reviewer',
+              '--instructions-section',
+              '# Wrong level',
+              '--instructions-file',
+              rulesFile
+            ],
+            fetch
+          )
+        )
+
+        expect(badHeading.message).toMatch(/Expected a "## Heading"/i)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('skills=+tdd,-legacy')
+        expect(textOut).toContain('instructions=## House rules (append), ## Findings (replace)')
       })
     )
   )

@@ -203,6 +203,7 @@ const ApplicationBadRequestCodes = new Set([
   'deploy_runner_out_of_reach',
   'deploy_runner_personal',
   'unknown_harness',
+  'unknown_kit_skill',
   'model_profile_revision_deleted',
   'model_profile_missing',
   'agent_rule_revision_deleted',

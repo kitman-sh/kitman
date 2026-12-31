@@ -1006,9 +1006,10 @@ export const agentStepsStore = ({
         const agent = resolvedAgent?.agent
 
         const earlier = yield* earlierRound(tx, run.id, launch.step)
+        const earlierLaunch = earlier !== undefined && earlier.launchJson !== null ? earlier.launchJson : undefined
 
         const ruleResolution =
-          earlier !== undefined && earlier.launchJson !== null
+          earlierLaunch !== undefined
             ? undefined
             : yield* Effect.gen(function* () {
                 const workspaceRules = (yield* listAgentRules(tx, { workspaceId: run.workspaceId })).items
@@ -1037,7 +1038,9 @@ export const agentStepsStore = ({
                   workspaceRules,
                   teamRules,
                   profiles,
-                  baseEffort: agent?.effort
+                  baseEffort: agent?.effort,
+                  baseSkills: agent?.skills,
+                  baseInstructions: agent?.instructions
                 })
 
                 return applied.rules.length === 0 ? undefined : applied
@@ -1050,18 +1053,34 @@ export const agentStepsStore = ({
           )
 
         const effectiveAgent =
-          ruleResolution?.effort !== undefined
-            ? agent === undefined
-              ? { id: launch.agentId, effort: ruleResolution.effort }
-              : { ...agent, effort: ruleResolution.effort }
-            : agent
+          ruleResolution === undefined
+            ? agent
+            : {
+                id: launch.agentId,
+                ...agent,
+                ...(ruleResolution.effort === undefined ? undefined : { effort: ruleResolution.effort }),
+                ...(ruleResolution.skills === undefined ? undefined : { skills: ruleResolution.skills }),
+                ...(ruleResolution.instructions === undefined
+                  ? undefined
+                  : { instructions: ruleResolution.instructions })
+              }
+
+        const effectiveSkills = earlierLaunch !== undefined ? earlierLaunch.skills : effectiveAgent?.skills
+
+        const frozenInstructions =
+          earlierLaunch !== undefined ? earlierLaunch.instructions : ruleResolution?.instructions
+
+        const effectiveInstructions =
+          earlierLaunch !== undefined
+            ? (earlierLaunch.instructions ?? agent?.instructions)
+            : effectiveAgent?.instructions
 
         const resolved =
-          earlier !== undefined && earlier.launchJson !== null
+          earlierLaunch !== undefined
             ? {
-                choices: launchChoices(earlier.launchJson),
-                domain: earlier.launchJson.domain,
-                routing: earlier.launchJson.routing,
+                choices: launchChoices(earlierLaunch),
+                domain: earlierLaunch.domain,
+                routing: earlierLaunch.routing,
                 ruleCandidates: undefined,
                 rules: undefined,
                 profiles: undefined
@@ -1304,11 +1323,13 @@ export const agentStepsStore = ({
               ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
               ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
               ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
-              ...(agent?.skills === undefined ? undefined : { skills: agent.skills }),
+              ...(effectiveSkills === undefined ? undefined : { skills: effectiveSkills }),
+              ...(frozenInstructions === undefined ? undefined : { instructions: frozenInstructions }),
               ...(launch.secrets === undefined || launch.secrets.length === 0
                 ? undefined
                 : { secrets: [...launch.secrets] }),
-              prompt: agent?.instructions === undefined ? launch.prompt : `${agent.instructions}\n\n${launch.prompt}`,
+              prompt:
+                effectiveInstructions === undefined ? launch.prompt : `${effectiveInstructions}\n\n${launch.prompt}`,
               ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
               outputSchema: launch.outputSchema,
               ...(launch.timeoutMillis === undefined

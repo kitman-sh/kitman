@@ -1,7 +1,13 @@
 import * as Schema from 'effect/Schema'
 import * as RuntimeType from './runtime-type'
 import { Id, Timestamp } from './common'
-import { AgentEfforts, matchesAgentFamily, type AgentChoice, type AgentEffort } from './loop-layers'
+import {
+  AgentEfforts,
+  applyInstructionSectionPatch,
+  matchesAgentFamily,
+  type AgentChoice,
+  type AgentEffort
+} from './loop-layers'
 import {
   antigravityRejectsEffort,
   ModelProfileHarness,
@@ -69,10 +75,48 @@ export const AgentRuleCandidate = Schema.Union([ModelProfileName, AgentRuleInlin
 
 export type AgentRuleCandidate = (typeof AgentRuleCandidate)['Type']
 
+/** Non-empty Kit skill name referenced by an Agent Rule. */
+export const AgentRuleSkillName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))
+
+export type AgentRuleSkillName = (typeof AgentRuleSkillName)['Type']
+
+/** Skill additions and removals applied in resolution order after the Kit base. */
+export const AgentRuleSkillsPatch = Schema.Struct({
+  add: Schema.optionalKey(Schema.Array(AgentRuleSkillName)),
+  remove: Schema.optionalKey(Schema.Array(AgentRuleSkillName))
+})
+
+export type AgentRuleSkillsPatch = (typeof AgentRuleSkillsPatch)['Type']
+
+export const AgentRuleInstructionModes = ['append', 'replace'] as const
+
+export const AgentRuleInstructionMode = Schema.Literals(AgentRuleInstructionModes)
+
+export type AgentRuleInstructionMode = (typeof AgentRuleInstructionMode)['Type']
+
+/** A `## Heading` instruction section name (e.g. `## House rules`). */
+export const AgentRuleInstructionSection = Schema.String.check(
+  Schema.isPattern(/^## \S[^\r\n]*$/u),
+  Schema.isMaxLength(200)
+)
+
+export type AgentRuleInstructionSection = (typeof AgentRuleInstructionSection)['Type']
+
+/** A single section patch appended to or replacing a `## Heading` section in an Agent's instructions. */
+export const AgentRuleInstructionPatch = Schema.Struct({
+  section: AgentRuleInstructionSection,
+  mode: AgentRuleInstructionMode,
+  text: Schema.String.check(Schema.isMaxLength(20_000))
+})
+
+export type AgentRuleInstructionPatch = (typeof AgentRuleInstructionPatch)['Type']
+
 /** Fields an Agent Rule sets (input schema). */
 export const AgentRuleSetInput = Schema.Struct({
   candidates: Schema.optionalKey(Schema.Array(AgentRuleCandidateInput).check(Schema.isMinLength(1))),
-  effort: Schema.optionalKey(Schema.Literals(AgentEfforts))
+  effort: Schema.optionalKey(Schema.Literals(AgentEfforts)),
+  skills: Schema.optionalKey(AgentRuleSkillsPatch),
+  instructions: Schema.optionalKey(Schema.Array(AgentRuleInstructionPatch).check(Schema.isMinLength(1)))
 })
 
 export type AgentRuleSetInput = (typeof AgentRuleSetInput)['Type']
@@ -80,7 +124,9 @@ export type AgentRuleSetInput = (typeof AgentRuleSetInput)['Type']
 /** Patch to an Agent Rule's `set` fields: omitted fields stay as-is; `null` clears a field. */
 export const AgentRuleSetUpdate = Schema.Struct({
   candidates: Schema.optionalKey(Schema.NullOr(Schema.Array(AgentRuleCandidateInput).check(Schema.isMinLength(1)))),
-  effort: Schema.optionalKey(Schema.NullOr(Schema.Literals(AgentEfforts)))
+  effort: Schema.optionalKey(Schema.NullOr(Schema.Literals(AgentEfforts))),
+  skills: Schema.optionalKey(Schema.NullOr(AgentRuleSkillsPatch)),
+  instructions: Schema.optionalKey(Schema.NullOr(Schema.Array(AgentRuleInstructionPatch).check(Schema.isMinLength(1))))
 })
 
 export type AgentRuleSetUpdate = (typeof AgentRuleSetUpdate)['Type']
@@ -88,7 +134,9 @@ export type AgentRuleSetUpdate = (typeof AgentRuleSetUpdate)['Type']
 /** Stored fields an Agent Rule sets. */
 export const AgentRuleSet = Schema.Struct({
   candidates: Schema.optionalKey(Schema.Array(AgentRuleCandidate).check(Schema.isMinLength(1))),
-  effort: Schema.optionalKey(Schema.Literals(AgentEfforts))
+  effort: Schema.optionalKey(Schema.Literals(AgentEfforts)),
+  skills: Schema.optionalKey(AgentRuleSkillsPatch),
+  instructions: Schema.optionalKey(Schema.Array(AgentRuleInstructionPatch).check(Schema.isMinLength(1)))
 })
 
 export type AgentRuleSet = (typeof AgentRuleSet)['Type']
@@ -207,8 +255,57 @@ export const agentRuleProfileNames = (set: AgentRuleSetInput | AgentRuleSet): st
   return [...names]
 }
 
+/** Returns the unique skill names referenced by an Agent Rule's `set.skills` (both `add` and `remove`). */
+export const agentRuleSkillNames = (set: AgentRuleSetInput | AgentRuleSet): string[] => [
+  ...new Set([...(set.skills?.add ?? []), ...(set.skills?.remove ?? [])])
+]
+
+const sameSkillList = (left: readonly string[] | undefined, right: readonly string[] | undefined): boolean => {
+  if (left === right) return true
+
+  if (left === undefined || right === undefined) return false
+
+  if (left.length !== right.length) return false
+
+  return left.every((value, index) => value === right[index])
+}
+
+/** Applies a single rule's `skills` patch (`add`, then `remove`) to the resolved skill list so far. */
+export const applyAgentRuleSkillsPatch = (current: readonly string[] | undefined, patch: AgentRuleSkillsPatch) => {
+  let next = current === undefined ? undefined : [...current]
+
+  for (const name of patch.add ?? []) {
+    if (next === undefined) next = [name]
+    else if (!next.includes(name)) next.push(name)
+  }
+
+  for (const name of patch.remove ?? []) {
+    if (next !== undefined) next = next.filter(item => item !== name)
+  }
+
+  if (current === undefined && next !== undefined && next.length === 0) next = undefined
+
+  return { skills: next, changed: !sameSkillList(current, next) }
+}
+
+/** Applies a rule's ordered list of instruction section patches to the resolved instructions so far. */
+export const applyAgentRuleInstructionPatches = (
+  current: string | undefined,
+  patches: readonly AgentRuleInstructionPatch[]
+) => {
+  let next = current
+
+  for (const patch of patches) {
+    next = applyInstructionSectionPatch(next ?? '', patch.section, patch.text, patch.mode)
+  }
+
+  return { instructions: next, changed: next !== current }
+}
+
+export const AgentRuleSetFields = ['candidates', 'effort', 'skills', 'instructions'] as const
+
 /** Fields an unconditional Agent Rule can set on an Agent. */
-export type AgentRuleSetField = 'candidates' | 'effort'
+export type AgentRuleSetField = (typeof AgentRuleSetFields)[number]
 
 /** Summary of an applied Agent Rule recorded on a Choice Record or `agent list`. */
 export interface AppliedAgentRuleRef {
@@ -249,12 +346,18 @@ export interface AgentRuleResolution {
   readonly profiles: readonly ExpandedModelProfileRef[]
   /** Profile names referenced by the winning `candidates` rule that were not found. */
   readonly missingProfiles: readonly string[]
+  /** Resolved skills after applying all matching rules' `skills` patches, when at least one rule changed skills. */
+  readonly skills?: readonly string[]
+  /** Resolved instructions after applying all matching rules' `instructions` patches, when at least one rule changed instructions. */
+  readonly instructions?: string
 }
 
 /**
  * Applies unconditional Agent Rules in declared order: Workspace rules in position order,
  * then Team rules in position order. Every matching rule applies and a later field wins.
  * `effort` fills candidates that do not name an effort; it never overrides a candidate's own effort.
+ * `skills` and `instructions` apply in resolution order (rule order, then patch list order)
+ * and appear in `rules[].fields` only when the rule changed them.
  */
 export const resolveAgentRules = (input: {
   readonly target: {
@@ -266,12 +369,18 @@ export const resolveAgentRules = (input: {
   readonly teamRules: readonly AgentRule[]
   readonly profiles: readonly ModelProfile[]
   readonly baseEffort?: AgentEffort | undefined
+  readonly baseSkills?: readonly string[] | undefined
+  readonly baseInstructions?: string | undefined
 }): AgentRuleResolution => {
   const appliedRules: AppliedAgentRuleRef[] = []
   let winningCandidates: readonly AgentRuleCandidate[] | undefined
   let candidatesRule: AppliedAgentRuleRef | undefined
   let winningEffort: AgentEffort | undefined
   let effortRule: AppliedAgentRuleRef | undefined
+  let currentSkills: readonly string[] | undefined = input.baseSkills
+  let skillsChanged = false
+  let currentInstructions: string | undefined = input.baseInstructions
+  let instructionsChanged = false
 
   for (const rule of [...input.workspaceRules, ...input.teamRules]) {
     if (!agentRuleMatches(rule.match, input.target)) continue
@@ -281,6 +390,30 @@ export const resolveAgentRules = (input: {
     if (rule.set.candidates !== undefined) fields.push('candidates')
 
     if (rule.set.effort !== undefined) fields.push('effort')
+
+    if (rule.set.skills !== undefined) {
+      const patched = applyAgentRuleSkillsPatch(currentSkills, rule.set.skills)
+
+      currentSkills = patched.skills
+
+      if (patched.changed) {
+        fields.push('skills')
+        skillsChanged = true
+      }
+    }
+
+    if (rule.set.instructions !== undefined) {
+      const patched = applyAgentRuleInstructionPatches(currentInstructions, rule.set.instructions)
+
+      currentInstructions = patched.instructions
+
+      if (patched.changed) {
+        fields.push('instructions')
+        instructionsChanged = true
+      }
+    }
+
+    if (fields.length === 0) continue
 
     const ref: AppliedAgentRuleRef = {
       ruleId: rule.id,
@@ -302,6 +435,11 @@ export const resolveAgentRules = (input: {
     }
   }
 
+  const extra = {
+    ...(skillsChanged && currentSkills !== undefined ? { skills: currentSkills } : undefined),
+    ...(instructionsChanged && currentInstructions !== undefined ? { instructions: currentInstructions } : undefined)
+  }
+
   const effectiveEffort = winningEffort ?? input.baseEffort
 
   if (winningCandidates === undefined || candidatesRule === undefined)
@@ -310,7 +448,8 @@ export const resolveAgentRules = (input: {
       ...(winningEffort === undefined ? undefined : { effort: winningEffort }),
       ...(effortRule === undefined ? undefined : { effortRule }),
       profiles: [],
-      missingProfiles: []
+      missingProfiles: [],
+      ...extra
     }
 
   const profileByName = new Map(input.profiles.map(profile => [profile.name, profile]))
@@ -379,7 +518,8 @@ export const resolveAgentRules = (input: {
     ...(winningEffort === undefined ? undefined : { effort: winningEffort }),
     ...(effortRule === undefined ? undefined : { effortRule }),
     profiles: usedProfiles,
-    missingProfiles
+    missingProfiles,
+    ...extra
   }
 }
 

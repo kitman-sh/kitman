@@ -383,7 +383,7 @@ describe('explainChoiceRecord', () => {
           ruleId: 'rule-drop',
           revision: 1,
           owner: { workspaceId: 'ws-1' },
-          fields: ['candidates', 'effort'],
+          fields: ['candidates', 'effort', 'skills', 'instructions'],
           candidatesDropped: true
         }
       ]
@@ -395,7 +395,8 @@ describe('explainChoiceRecord', () => {
       items: [
         {
           label: 'Rule rule-drop (rev 1)',
-          detail: 'Workspace · set candidates, effort (candidates dropped: provider terms not accepted)'
+          detail:
+            'Workspace · set candidates, effort, skills, instructions (candidates dropped: provider terms not accepted)'
         }
       ]
     })

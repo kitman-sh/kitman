@@ -9,10 +9,11 @@ import {
   ModelProfileDeleted,
   ModelProfileSaved
 } from '@kitman/core'
-import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { digestSha256 } from '@kitman/core/crypto'
+import { encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { currentDate, wallClockMillis } from '@kitman/core/time'
-import { members, organizations, teams, users } from '@kitman/db'
+import { kitBundles, kits, kitVersions, members, organizations, teams, users } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { eq } from 'drizzle-orm'
@@ -566,6 +567,153 @@ contract('agent-rules API real-postgres contract', () => {
         expect(yield* Effect.promise(() => delRes.json())).toMatchObject({
           error: { code: 'model_profile_in_use' }
         })
+      }
+    })
+  )
+
+  it.live('validates Kit skills on edit/restore and refuses security fields in the schema', () =>
+    Effect.gen(function* () {
+      const insertKitWithSkills = (name: string, skillNames: readonly string[], teamId?: string) =>
+        Effect.promise(() =>
+          runtime.runPromise(
+            KitmanDb.use(db =>
+              Effect.gen(function* () {
+                const now = yield* currentDate
+
+                const archive = encodeJsonStringSync({
+                  setup: {
+                    skills: skillNames.map(skill => ({
+                      name: skill,
+                      policy: 'recommended',
+                      source: { kind: 'local_path', path: `skills/${skill}` }
+                    }))
+                  },
+                  files: Object.fromEntries(skillNames.map(skill => [`skills/${skill}/SKILL.md`, { utf8: skill }]))
+                })
+
+                const setupBytes = new TextEncoder().encode(archive)
+                const setupDigest = digestSha256(setupBytes, 'hex')
+                const bundleBytes = new TextEncoder().encode(`bundle-${name}`)
+                const bundleDigest = digestSha256(bundleBytes, 'hex')
+
+                yield* db
+                  .insert(kitBundles)
+                  .values([
+                    { digest: setupDigest, bundle: Buffer.from(setupBytes) },
+                    { digest: bundleDigest, bundle: Buffer.from(bundleBytes) }
+                  ])
+                  .onConflictDoNothing()
+
+                const kitId = createId()
+
+                yield* db.insert(kits).values({
+                  id: kitId,
+                  workspaceId: workspaceA,
+                  ...(teamId === undefined ? { layer: 'workspace' } : { teamId, layer: 'team' }),
+                  source: 'deploy',
+                  name
+                })
+
+                yield* db.insert(kitVersions).values({
+                  id: createId(),
+                  kitId,
+                  number: 1,
+                  bundleDigest,
+                  declarationsJson: {
+                    loops: [],
+                    agents: {},
+                    carried: [{ name, version: '1.0.0', setup: setupDigest, loops: [], agents: [] }]
+                  },
+                  protocolVersion: 1,
+                  clean: true,
+                  deployedByActorType: 'human',
+                  deployedByActorId: ownerUser,
+                  deployedForUserId: ownerUser,
+                  deployedAt: now,
+                  status: 'current'
+                })
+              })
+            )
+          )
+        )
+
+      yield* insertKitWithSkills(`${prefix}-ws-kit`, ['tdd', 'research'])
+      yield* insertKitWithSkills(`${prefix}-team-kit`, ['team-only-skill'], teamOpen)
+
+      // Refuses unknown skill on Workspace rule and names the Workspace Kits' skills
+      const unknownWsSkill = yield* req(ownerApp, 'POST', `/v1/workspaces/${workspaceA}/agent-rules`, {
+        match: { agent: 'coder' },
+        set: { skills: { add: ['no-such-skill'] } }
+      })
+
+      expect(unknownWsSkill.status).toBe(400)
+      const unknownWsBody = yield* Effect.promise(() => unknownWsSkill.json())
+
+      expect(unknownWsBody).toMatchObject({
+        error: {
+          code: 'unknown_kit_skill'
+        }
+      })
+      expect(encodeUnknownJsonStringSync(unknownWsBody)).toContain('research')
+      expect(encodeUnknownJsonStringSync(unknownWsBody)).toContain('tdd')
+
+      // Workspace rule cannot reference a Team-only skill
+      const wsTeamSkill = yield* req(ownerApp, 'POST', `/v1/workspaces/${workspaceA}/agent-rules`, {
+        match: { agent: 'coder' },
+        set: { skills: { remove: ['team-only-skill'] } }
+      })
+
+      expect(wsTeamSkill.status).toBe(400)
+      expect(yield* Effect.promise(() => wsTeamSkill.json())).toMatchObject({
+        error: { code: 'unknown_kit_skill' }
+      })
+
+      // Team rule CAN reference both Workspace and Team Kit skills + instructions
+      const teamRuleRes = yield* req(ownerApp, 'POST', `/v1/workspaces/${workspaceA}/agent-rules`, {
+        teamId: teamOpen,
+        match: { agent: 'coder' },
+        set: {
+          skills: { add: ['tdd', 'team-only-skill'], remove: ['research'] },
+          instructions: [{ section: '## House rules', mode: 'append', text: 'Keep diffs focused.' }]
+        }
+      })
+
+      expect(teamRuleRes.status).toBe(200)
+      const teamRule = yield* readJson(AgentRule, teamRuleRes)
+
+      expect(teamRule.set).toEqual({
+        skills: { add: ['tdd', 'team-only-skill'], remove: ['research'] },
+        instructions: [{ section: '## House rules', mode: 'append', text: 'Keep diffs focused.' }]
+      })
+
+      // Clearing skills leaves instructions intact
+      const clearedRes = yield* req(ownerApp, 'PATCH', `/v1/workspaces/${workspaceA}/agent-rules/${teamRule.id}`, {
+        teamId: teamOpen,
+        set: { skills: null }
+      })
+
+      expect(clearedRes.status).toBe(200)
+      const cleared = yield* readJson(AgentRule, clearedRes)
+
+      expect(cleared.set).toEqual({
+        instructions: [{ section: '## House rules', mode: 'append', text: 'Keep diffs focused.' }]
+      })
+
+      // Refuses security fields (`network`, `sandbox`, `tools`) on both POST and PATCH
+      for (const badSet of [{ network: 'open' }, { sandbox: 'docker' }, { tools: ['web'] }]) {
+        const badPost = yield* req(ownerApp, 'POST', `/v1/workspaces/${workspaceA}/agent-rules`, {
+          match: { agent: 'coder' },
+          set: badSet
+        })
+
+        expect(badPost.status).toBe(400)
+
+        const badPatch = yield* req(ownerApp, 'PATCH', `/v1/workspaces/${workspaceA}/agent-rules/${teamRule.id}`, {
+          teamId: teamOpen,
+          set: badSet
+        })
+
+        expect(badPatch.status).toBe(400)
       }
     })
   )

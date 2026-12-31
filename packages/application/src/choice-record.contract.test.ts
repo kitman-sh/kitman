@@ -1,9 +1,19 @@
 import { expect, it } from '@effect/vitest'
 import { createId, ChoiceRecord, explainChoiceRecord, type ChoiceRecordCandidate } from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
-import { kits, kitVersions, organizations, runnerHarnessHolds, runs, stepAttempts, workUnits } from '@kitman/db'
+import {
+  kitBundles,
+  kits,
+  kitVersions,
+  organizations,
+  runnerHarnessHolds,
+  runs,
+  stepAttempts,
+  workUnits
+} from '@kitman/db'
 import { JudgeLauncher } from '@kitman/oversight'
 import { Notifications } from '@kitman/tasks/application'
 import { and, asc, eq, sql } from 'drizzle-orm'
@@ -1117,4 +1127,192 @@ contract('Choice Record on StepAttempt against Postgres', () => {
       }
     ])
   })
+
+  it.live('KIT-810: applies Agent Rule skills and instruction patches at Step start and records changed fields', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const agentId = `${id}-skills-agent`
+      const userId = `${id}-skills-user`
+      const skillNames = ['base-skill', 'ws-extra', 'team-extra']
+
+      const wsRulesCreated: string[] = []
+      const teamRulesCreated: string[] = []
+
+      const cleanup = run(
+        withDb(db =>
+          Effect.gen(function* () {
+            for (const ruleId of wsRulesCreated) {
+              yield* deleteAgentRule(db, { workspaceId }, ruleId, { userId }).pipe(Effect.ignore)
+            }
+
+            for (const ruleId of teamRulesCreated) {
+              yield* deleteAgentRule(db, { workspaceId, teamId }, ruleId, { userId }).pipe(Effect.ignore)
+            }
+          })
+        )
+      )
+
+      return yield* Effect.gen(function* () {
+        const archive = encodeJsonStringSync({
+          setup: {
+            skills: skillNames.map(skill => ({
+              name: skill,
+              policy: 'recommended',
+              source: { kind: 'local_path', path: `skills/${skill}` }
+            }))
+          },
+          files: Object.fromEntries(skillNames.map(skill => [`skills/${skill}/SKILL.md`, { utf8: skill }]))
+        })
+
+        const setupBytes = new TextEncoder().encode(archive)
+        const setupDigest = digestSha256(setupBytes, 'hex')
+
+        const kitVersionId = yield* declareAgents(admitted.id, {
+          [agentId]: {
+            harness: 'claude',
+            model: 'sonnet',
+            effort: 'medium',
+            skills: ['base-skill'],
+            instructions: 'Intro.\n\n## Rules\n\nBase rule.'
+          }
+        })
+
+        const kitInfo = yield* kitInfoOf(admitted.id)
+
+        yield* run(
+          withDb(db =>
+            Effect.gen(function* () {
+              yield* db
+                .insert(kitBundles)
+                .values({ digest: setupDigest, bundle: Buffer.from(setupBytes) })
+                .onConflictDoNothing()
+
+              yield* db
+                .update(kitVersions)
+                .set({
+                  declarationsJson: sql`jsonb_set(${kitVersions.declarationsJson}, '{carried}', ${encodeJsonStringSync([{ name: kitInfo?.kitName ?? 'fixture', version: '1.0.0', setup: setupDigest, loops: [], agents: [agentId] }])}::jsonb)`
+                })
+                .where(eq(kitVersions.id, kitVersionId))
+            })
+          )
+        )
+
+        const wsNoop = yield* run(
+          withDb(db =>
+            createAgentRule(
+              db,
+              { workspaceId },
+              {
+                match: { agent: agentId },
+                set: { skills: { add: ['base-skill'] } },
+                userId
+              }
+            )
+          )
+        )
+
+        wsRulesCreated.push(wsNoop.id)
+
+        const wsPatch = yield* run(
+          withDb(db =>
+            createAgentRule(
+              db,
+              { workspaceId },
+              {
+                match: { agent: agentId },
+                set: {
+                  skills: { add: ['ws-extra'] },
+                  instructions: [{ section: '## Rules', mode: 'append', text: 'WS appended rule.' }]
+                },
+                userId
+              }
+            )
+          )
+        )
+
+        wsRulesCreated.push(wsPatch.id)
+
+        const teamPatch = yield* run(
+          withDb(db =>
+            createAgentRule(
+              db,
+              { workspaceId, teamId },
+              {
+                match: { agent: agentId },
+                set: {
+                  skills: { add: ['team-extra'], remove: ['base-skill'] },
+                  instructions: [
+                    { section: '## Rules', mode: 'replace', text: 'Team rule.' },
+                    { section: '## Extra', mode: 'append', text: 'Added section.' }
+                  ]
+                },
+                userId
+              }
+            )
+          )
+        )
+
+        teamRulesCreated.push(teamPatch.id)
+
+        const stepAttemptId = yield* startStep(admitted.id, agentId, {
+          step: 'skills-step',
+          deferredName: 'agent_work/skills-step'
+        })
+
+        const row = yield* attemptOf(stepAttemptId)
+        const record = yield* decodeRecord(row?.choiceRecordJson)
+
+        expect(row?.launchJson?.skills).toEqual(['ws-extra', 'team-extra'])
+        expect(row?.launchJson?.instructions).toBe('Intro.\n\n## Rules\n\nTeam rule.\n\n## Extra\n\nAdded section.')
+        expect(row?.launchJson?.prompt).toContain('Intro.\n\n## Rules\n\nTeam rule.\n\n## Extra\n\nAdded section.')
+        expect(record.rules).toEqual([
+          {
+            ruleId: wsPatch.id,
+            revision: wsPatch.revision,
+            owner: { workspaceId },
+            fields: ['skills', 'instructions']
+          },
+          {
+            ruleId: teamPatch.id,
+            revision: teamPatch.revision,
+            owner: { workspaceId, teamId },
+            fields: ['skills', 'instructions']
+          }
+        ])
+
+        // Round 2 preserves frozen rule-patched skills and instructions even after the rule is removed.
+        const claimed = yield* run(claimStepOf(admitted.id, { harnesses: ['claude'] }))
+
+        expect(claimed.attempt.id).toBe(stepAttemptId)
+        yield* run(
+          withDb(db =>
+            db
+              .update(stepAttempts)
+              .set({ submittedOutputJson: { ok: true } })
+              .where(eq(stepAttempts.id, claimed.attempt.id))
+          )
+        )
+        yield* run(withStore(store => store.completeAgentStep(stepLease(claimed), { status: 'completed' })))
+        yield* run(withDb(db => deleteAgentRule(db, { workspaceId, teamId }, teamPatch.id, { userId })))
+
+        const round2Id = yield* startStep(admitted.id, agentId, {
+          step: 'skills-step',
+          deferredName: 'agent_work/skills-step#2'
+        })
+
+        const round2Row = yield* attemptOf(round2Id)
+        const round2Record = yield* decodeRecord(round2Row?.choiceRecordJson)
+
+        expect(round2Row?.launchJson?.skills).toEqual(['ws-extra', 'team-extra'])
+        expect(round2Row?.launchJson?.instructions).toBe(
+          'Intro.\n\n## Rules\n\nTeam rule.\n\n## Extra\n\nAdded section.'
+        )
+        expect(round2Row?.launchJson?.prompt).toContain(
+          'Intro.\n\n## Rules\n\nTeam rule.\n\n## Extra\n\nAdded section.'
+        )
+        expect(round2Record.rules).toEqual(record.rules)
+        expect('claim' in round2Record).toBe(false)
+      }).pipe(Effect.ensuring(cleanup))
+    })
+  )
 })

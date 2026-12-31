@@ -1,5 +1,6 @@
 import {
   agentRuleProfileNames,
+  agentRuleSkillNames,
   createId,
   formatAgentRuleMatch,
   isKnownHarness,
@@ -10,6 +11,7 @@ import {
   type AgentRuleDeleted,
   type AgentRuleHistory,
   type AgentRuleInlineChoiceInput,
+  type AgentRuleInstructionPatch,
   type AgentRuleList,
   type AgentRuleMatch,
   type AgentRuleOwner,
@@ -17,6 +19,7 @@ import {
   type AgentRuleSet,
   type AgentRuleSetInput,
   type AgentRuleSetUpdate,
+  type AgentRuleSkillsPatch,
   type ModelProfileDeletedRuleRef,
   type ModelProfileHarness
 } from '@kitman/core'
@@ -27,6 +30,7 @@ import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { ownerKitSkillNames } from './loop-catalog'
 import type { Transaction } from './program-journal'
 
 type Reader = KitmanDbValue | Transaction
@@ -69,6 +73,25 @@ const validateInlineChoice = (
     ...(choice.effort === undefined ? undefined : { effort: choice.effort })
   }))
 
+const normalizeSkillsPatch = (patch: AgentRuleSkillsPatch): AgentRuleSkillsPatch => {
+  const add = patch.add === undefined ? undefined : [...new Set(patch.add)]
+  const remove = patch.remove === undefined ? undefined : [...new Set(patch.remove)]
+
+  return {
+    ...(add === undefined ? undefined : { add }),
+    ...(remove === undefined ? undefined : { remove })
+  }
+}
+
+const normalizeInstructionPatches = (
+  patches: readonly AgentRuleInstructionPatch[]
+): readonly AgentRuleInstructionPatch[] =>
+  patches.map(patch => ({
+    section: patch.section.trim(),
+    mode: patch.mode,
+    text: patch.text
+  }))
+
 const validateSet = (
   db: Reader,
   owner: AgentRuleOwner,
@@ -82,9 +105,15 @@ const validateSet = (
             RuntimeType.isString(candidate) ? Effect.succeed(candidate) : validateInlineChoice(candidate)
           )
 
+    const skills = input.skills === undefined ? undefined : normalizeSkillsPatch(input.skills)
+
+    const instructions = input.instructions === undefined ? undefined : normalizeInstructionPatches(input.instructions)
+
     const set: AgentRuleSet = {
       ...(candidates === undefined ? undefined : { candidates }),
-      ...(input.effort === undefined ? undefined : { effort: input.effort })
+      ...(input.effort === undefined ? undefined : { effort: input.effort }),
+      ...(skills === undefined ? undefined : { skills }),
+      ...(instructions === undefined ? undefined : { instructions })
     }
 
     const profileNames = agentRuleProfileNames(set)
@@ -120,6 +149,24 @@ const validateSet = (
       }
     }
 
+    const skillNames = agentRuleSkillNames(set)
+
+    if (skillNames.length > 0) {
+      const knownSkills = yield* ownerKitSkillNames(db, owner)
+      const knownSet = new Set(knownSkills)
+      const unknown = skillNames.filter(name => !knownSet.has(name))
+
+      if (unknown.length > 0) {
+        const scope = owner.teamId === undefined ? 'Workspace' : `Team "${owner.teamId}"`
+        const available = knownSkills.length === 0 ? 'none' : knownSkills.join(', ')
+
+        return yield* new ApplicationError(
+          'unknown_kit_skill',
+          `Unknown skill(s) for ${scope}: ${unknown.join(', ')}. Skills provided by the Owner's Kits: ${available}.`
+        )
+      }
+    }
+
     return set
   })
 
@@ -128,10 +175,14 @@ const mergeRuleSet = (current: AgentRuleSet, patch: AgentRuleSetUpdate | undefin
 
   const candidates = patch.candidates === undefined ? current.candidates : (patch.candidates ?? undefined)
   const effort = patch.effort === undefined ? current.effort : (patch.effort ?? undefined)
+  const skills = patch.skills === undefined ? current.skills : (patch.skills ?? undefined)
+  const instructions = patch.instructions === undefined ? current.instructions : (patch.instructions ?? undefined)
 
   return {
     ...(candidates === undefined ? undefined : { candidates }),
-    ...(effort === undefined ? undefined : { effort })
+    ...(effort === undefined ? undefined : { effort }),
+    ...(skills === undefined ? undefined : { skills }),
+    ...(instructions === undefined ? undefined : { instructions })
   }
 }
 
