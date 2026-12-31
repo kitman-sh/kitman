@@ -42,9 +42,10 @@ import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import { tmpdir } from 'node:os'
+import { createApp } from './app'
 import type { ActorContext } from './auth/actor-context'
 import { teamReaderOf } from './auth/actor-context'
-import { AppConfigLive } from './infra/config'
+import { AppConfig, AppConfigLive } from './infra/config'
 import { PgClientLive } from './infra/db'
 import { AppLayer } from './layer'
 import { KitmanFeedbackService } from './services/kitman-feedback.service'
@@ -68,6 +69,8 @@ const senderId = `${id}-sender`
 const outsiderMemberId = `${id}-outsider-member`
 
 const taskReaderId = `${id}-task-reader`
+
+const otherWorkspaceUserId = `${id}-other-ws-user`
 
 const embedderId = `${id}-embedder`
 
@@ -109,6 +112,46 @@ const runtime = ManagedRuntime.make(
 type Services = ManagedRuntime.ManagedRuntime.Services<typeof runtime>
 
 const inApp = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.promise(() => runtime.runPromise(effect))
+
+/** Sign-in stubbed: the bearer token is the person's id. */
+const stubAuth = {
+  handler: () => new Response('auth'),
+  api: {
+    oauth2UserInfo: ({ headers }: { readonly headers: Headers }) => {
+      const userId = headers.get('authorization')?.replace('Bearer ', '')
+
+      return Promise.resolve(userId === undefined ? null : { sub: userId, name: userId })
+    },
+    getSession: () => Promise.resolve(null),
+    getAgentSession: () => Promise.resolve(null)
+  }
+}
+
+const started = Effect.runSync(
+  Effect.cached(
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const context = yield* Effect.context<never>()
+
+          // SAFETY: the stub covers the auth calls the routes under test make.
+          return yield* createApp({ context, config: yield* AppConfig, auth: stubAuth as never })
+        })
+      )
+    )
+  )
+)
+
+const getTaskFeedbackHttp = (userId: string, taskId: string) =>
+  Effect.promise(() =>
+    Effect.runPromise(started).then(app =>
+      app.handle(
+        new Request(`http://kitman.test/v1/tasks/${encodeURIComponent(taskId)}/feedback`, {
+          headers: { authorization: `Bearer ${userId}` }
+        })
+      )
+    )
+  )
 
 const db = <A, E>(fn: (db: KitmanDb['Service']) => Effect.Effect<A, E>) => inApp(Effect.flatMap(KitmanDb, fn))
 
@@ -227,7 +270,7 @@ const seeded = Effect.runSync(
         ])
 
         yield* d.insert(users).values(
-          [triagerId, senderId, outsiderMemberId, taskReaderId].map(userId => ({
+          [triagerId, senderId, outsiderMemberId, taskReaderId, otherWorkspaceUserId].map(userId => ({
             id: userId,
             name: userId,
             email: `${userId}@example.test`,
@@ -240,6 +283,13 @@ const seeded = Effect.runSync(
         yield* d.insert(members).values([
           { id: `${triagerId}-m`, organizationId: kitmanWorkspace, userId: triagerId, role: 'member', createdAt: now },
           { id: `${senderId}-m`, organizationId: senderWorkspace, userId: senderId, role: 'owner', createdAt: now },
+          {
+            id: `${otherWorkspaceUserId}-m`,
+            organizationId: senderWorkspace,
+            userId: otherWorkspaceUserId,
+            role: 'member',
+            createdAt: now
+          },
           {
             id: `${senderId}-km`,
             organizationId: kitmanWorkspace,
@@ -516,7 +566,8 @@ contract('KIT-887: kitman_feedback duplicate candidates on real PostgreSQL', () 
         expect(agentBugRead).toMatchObject({ status: 'found', eligible: false, slices: [] })
 
         // 3. Stub Runner embeds both ideas with cosine-close vectors (no shared words!), plus an unrelated idea far away.
-        const unrelatedIdea = yield* sendPersonIdea(human(senderId), senderWorkspace, 'Dark mode toggle for settings')
+        const unrelatedIdeaText = 'Dark mode toggle for settings'
+        yield* sendPersonIdea(human(senderId), senderWorkspace, unrelatedIdeaText)
 
         const embedded = yield* drainWithStubRunner(text => {
           if (text === preExistingText) return [1, 0, 0]
@@ -528,7 +579,7 @@ contract('KIT-887: kitman_feedback duplicate candidates on real PostgreSQL', () 
 
         // Only the person's own text is sent to the stub Runner (never the JSON envelope or metadata).
         expect(embedded.map(item => item.text)).toEqual(
-          expect.arrayContaining([preExistingText, newIdeaText, unrelatedIdea ? 'Dark mode toggle for settings' : ''])
+          expect.arrayContaining([preExistingText, newIdeaText, unrelatedIdeaText])
         )
 
         for (const item of embedded) {
@@ -674,26 +725,18 @@ contract('KIT-887: kitman_feedback duplicate candidates on real PostgreSQL', () 
 
         expect(agentTextQuery.items).toEqual([])
 
-        // taskFeedback helper agrees: allowed for triager, undefined for sender / non-triager / agent.
-        const triagerRef = yield* inApp(
-          Effect.flatMap(KitmanFeedbackService, feedback => feedback.taskFeedback(human(triagerId), secretTaskId))
-        )
+        const triagerHttp = yield* getTaskFeedbackHttp(triagerId, secretTaskId)
 
-        expect(triagerRef).toEqual({ id: secretIdea.id, kind: 'idea', teamId: triageTeam })
+        expect(triagerHttp.status).toBe(200)
+        expect(yield* Effect.promise(() => triagerHttp.json())).toEqual({
+          id: secretIdea.id,
+          kind: 'idea',
+          teamId: triageTeam
+        })
 
-        expect(
-          yield* inApp(
-            Effect.flatMap(KitmanFeedbackService, feedback => feedback.taskFeedback(human(senderId), secretTaskId))
-          )
-        ).toBeUndefined()
-
-        expect(
-          yield* inApp(
-            Effect.flatMap(KitmanFeedbackService, feedback =>
-              feedback.taskFeedback(human(outsiderMemberId), secretTaskId)
-            )
-          )
-        ).toBeUndefined()
+        expect((yield* getTaskFeedbackHttp(senderId, secretTaskId)).status).toBe(404)
+        expect((yield* getTaskFeedbackHttp(outsiderMemberId, secretTaskId)).status).toBe(404)
+        expect((yield* getTaskFeedbackHttp(otherWorkspaceUserId, secretTaskId)).status).toBe(404)
 
         expect(
           yield* inApp(
@@ -717,6 +760,35 @@ contract('KIT-887: kitman_feedback duplicate candidates on real PostgreSQL', () 
             yield* d.update(tasks).set({ teamId: openTeam, stateId: openStateId }).where(eq(tasks.id, secretTaskId))
           })
         )
+
+        // A caller who is NOT a member of kitmanWorkspace still gets 404 even when the Task is in an open Team.
+        expect((yield* getTaskFeedbackHttp(otherWorkspaceUserId, secretTaskId)).status).toBe(404)
+
+        expect(
+          yield* inApp(
+            Effect.flatMap(KitmanFeedbackService, feedback =>
+              feedback.taskFeedback(human(otherWorkspaceUserId), secretTaskId)
+            )
+          )
+        ).toBeUndefined()
+
+        const readerHttp = yield* getTaskFeedbackHttp(taskReaderId, secretTaskId)
+
+        expect(readerHttp.status).toBe(200)
+        expect(yield* Effect.promise(() => readerHttp.json())).toEqual({
+          id: secretIdea.id,
+          kind: 'idea',
+          teamId: triageTeam
+        })
+
+        const triagerOpenHttp = yield* getTaskFeedbackHttp(triagerId, secretTaskId)
+
+        expect(triagerOpenHttp.status).toBe(200)
+        expect(yield* Effect.promise(() => triagerOpenHttp.json())).toEqual({
+          id: secretIdea.id,
+          kind: 'idea',
+          teamId: triageTeam
+        })
 
         const readerRef = yield* inApp(
           Effect.flatMap(KitmanFeedbackService, feedback => feedback.taskFeedback(human(taskReaderId), secretTaskId))
@@ -794,6 +866,100 @@ contract('KIT-887: kitman_feedback duplicate candidates on real PostgreSQL', () 
       )
 
       expect(enumRow[0]?.completedAt).not.toBeNull()
+    })
+  )
+
+  it.effect('ignores blank-text Feedback in taskFeedback and skips unfiled rows in enumerate', () =>
+    Effect.gen(function* () {
+      yield* seeded
+
+      const blankTaskId = `${id}-blank-task`
+      const blankFeedbackId = `${id}-blank-fb`
+      const unfiledFeedbackId = `${id}-unfiled-fb`
+
+      yield* db(d =>
+        Effect.gen(function* () {
+          const stateRow = yield* d.execute<{ id: string }>(
+            sql`SELECT id FROM workflow_states WHERE team_id = ${triageTeam} AND category = 'triage' LIMIT 1`
+          )
+
+          const typeRow = yield* d.execute<{ id: string }>(
+            sql`SELECT id FROM task_types WHERE workspace_id = ${kitmanWorkspace} LIMIT 1`
+          )
+
+          const stateId = stateRow.rows[0]?.id
+          const typeId = typeRow.rows[0]?.id
+
+          if (stateId === undefined || typeId === undefined) throw new Error('Expected seeded state and task type')
+
+          yield* d.insert(tasks).values({
+            id: blankTaskId,
+            workspaceId: kitmanWorkspace,
+            teamId: triageTeam,
+            taskKey: 'KFS-902',
+            number: 902,
+            title: 'Idea from Kitman Feedback',
+            description: '   ',
+            typeId,
+            stateId,
+            stateCategory: 'triage',
+            priority: 0,
+            creatorActorType: 'system',
+            creatorActorId: 'kitman_feedback',
+            originJson: { kind: 'manual' },
+            acceptanceCriteriaJson: [],
+            outOfScopeJson: [],
+            plannedPathsJson: [],
+            sortKey: '0000000902',
+            revision: 1
+          })
+
+          yield* d.insert(kitmanFeedback).values([
+            {
+              id: blankFeedbackId,
+              submissionId: `${id}-blank-sub`,
+              kind: 'idea',
+              payload: { kind: 'idea', text: '   ', kitmanVersion: '0.12.3', hosting: 'cloud' },
+              senderWorkspaceId: senderWorkspace,
+              senderType: 'person',
+              senderId,
+              taskId: blankTaskId,
+              status: 'received'
+            },
+            {
+              id: unfiledFeedbackId,
+              submissionId: `${id}-unfiled-sub`,
+              kind: 'idea',
+              payload: {
+                kind: 'idea',
+                text: 'Forwarded idea not yet filed',
+                kitmanVersion: '0.12.3',
+                hosting: 'cloud'
+              },
+              senderWorkspaceId: senderWorkspace,
+              senderType: 'person',
+              senderId,
+              taskId: null,
+              forwardState: 'pending',
+              status: 'received'
+            }
+          ])
+        })
+      )
+
+      expect((yield* getTaskFeedbackHttp(triagerId, blankTaskId)).status).toBe(404)
+
+      const source = makeKitmanFeedbackEmbeddingSource({
+        destination: { workspaceId: kitmanWorkspace, teamId: triageTeam }
+      })
+
+      const enumerate = source.enumerate
+
+      if (enumerate === undefined) throw new Error('Expected enumerate on kitman_feedback embedding source')
+
+      const page = yield* db(d => d.transaction(tx => enumerate(tx, kitmanWorkspace, undefined)))
+
+      expect(page.ids).not.toContain(unfiledFeedbackId)
     })
   )
 })

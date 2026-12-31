@@ -91,6 +91,7 @@ import { BadRequestError, ForbiddenError, HttpError, NotFoundError, OperationalH
 import { AppConfig } from '../infra/config'
 import { fixedWindowLimit } from '../infra/fixed-window-limit'
 import { releasedKitmanVersion, runReadableBy, senderBugEvidence } from './bug-evidence'
+import { sharedMembership } from './request-access-memo'
 import { requireTeamContentAccessForActor, WorkspaceAccessService } from './workspace-access.service'
 
 export type FeedbackSender =
@@ -1339,6 +1340,20 @@ export const KitmanFeedbackServiceLive = Layer.effect(
 
         if (person === undefined) return undefined
 
+        const isMember = yield* sharedMembership(
+          actor,
+          destination.workspaceId,
+          access.requireWorkspaceMember(actor, destination.workspaceId)
+        ).pipe(
+          Effect.as(true),
+          Effect.catchIf(
+            error => error instanceof ForbiddenError || error instanceof NotFoundError,
+            () => Effect.succeed(false)
+          )
+        )
+
+        if (!isMember) return undefined
+
         const [row] = yield* db
           .select({ id: kitmanFeedback.id, kind: kitmanFeedback.kind })
           .from(kitmanFeedback)
@@ -1346,6 +1361,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
             and(
               eq(kitmanFeedback.taskId, taskId),
               sql`jsonb_typeof(${kitmanFeedback.payload}->'text') = 'string'`,
+              sql`btrim(${kitmanFeedback.payload}->>'text') <> ''`,
               readableKitmanFeedbackSql(destination, { person })
             )
           )

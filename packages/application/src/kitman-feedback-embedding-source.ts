@@ -2,7 +2,7 @@ import { type EmbeddingSliceText } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { kitmanFeedback } from '@kitman/db'
-import { and, asc, eq, gt, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, isNotNull, sql } from 'drizzle-orm'
 import * as Config from 'effect/Config'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
@@ -181,12 +181,15 @@ export const makeKitmanFeedbackEmbeddingSource = (
           return { ids: [] }
         }
 
-        const hasText = sql`jsonb_typeof(${kitmanFeedback.payload}->'text') = 'string'`
+        const eligible = and(
+          isNotNull(kitmanFeedback.taskId),
+          sql`jsonb_typeof(${kitmanFeedback.payload}->'text') = 'string'`
+        )
 
         const rows = yield* tx
           .select({ id: kitmanFeedback.id })
           .from(kitmanFeedback)
-          .where(after === undefined ? hasText : and(hasText, gt(kitmanFeedback.id, after)))
+          .where(after === undefined ? eligible : and(eligible, gt(kitmanFeedback.id, after)))
           .orderBy(asc(kitmanFeedback.id))
           .limit(pageSize + 1)
 
