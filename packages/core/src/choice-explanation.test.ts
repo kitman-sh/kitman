@@ -161,6 +161,10 @@ describe('choiceSourceWords', () => {
     ).toBe('Model routing (default routing): role general, domain general, posture balanced')
 
     expect(choiceSourceWords({ kind: 'run_override' })).toBe('Run override')
+    expect(choiceSourceWords({ kind: 'agent_rule', ruleId: 'rule-9', revision: 2 })).toBe('Agent Rule rule-9 (rev 2)')
+    expect(choiceSourceWords({ kind: 'profile', profileId: 'prof-4', revision: 5 })).toBe(
+      'Model Profile prof-4 (rev 5)'
+    )
     expect(choiceSourceWords({ kind: 'unknown' })).toBe('Unknown source')
   })
 })
@@ -289,6 +293,72 @@ describe('explainChoiceRecord', () => {
     const explanation = explainChoiceRecord({ record })
 
     expect(explanation.sections.map(section => section.kind)).toEqual(['candidates'])
+  })
+
+  test('renders a Rules and Profiles section when rules or profiles are recorded', () => {
+    const record: ChoiceRecord = {
+      version: 1,
+      agent: baseRecord.agent,
+      candidates: [
+        {
+          harness: 'claude',
+          model: 'opus',
+          effort: 'high',
+          source: { kind: 'profile', profileId: 'prof-1', revision: 3 }
+        },
+        {
+          harness: 'codex',
+          model: 'gpt-6.3-astra',
+          effort: 'high',
+          source: { kind: 'agent_rule', ruleId: 'rule-2', revision: 1 }
+        }
+      ],
+      rules: [
+        {
+          ruleId: 'rule-1',
+          revision: 2,
+          owner: { workspaceId: 'ws-1' },
+          fields: ['effort']
+        },
+        {
+          ruleId: 'rule-2',
+          revision: 1,
+          owner: { workspaceId: 'ws-1', teamId: 'team-1' },
+          fields: ['candidates']
+        }
+      ],
+      profiles: [
+        {
+          name: 'opus',
+          profileId: 'prof-1',
+          revision: 3,
+          owner: { workspaceId: 'ws-1', teamId: 'team-1' }
+        }
+      ]
+    }
+
+    const explanation = explainChoiceRecord({ record })
+
+    expect(explanation.sections.map(section => section.kind)).toEqual(['candidates', 'rules_and_profiles'])
+    expect(explanation.sections[0]?.items).toEqual([
+      {
+        label: '1. claude · opus · high effort',
+        detail: 'Model Profile prof-1 (rev 3)'
+      },
+      {
+        label: '2. codex · gpt-6.3-astra · high effort',
+        detail: 'Agent Rule rule-2 (rev 1)'
+      }
+    ])
+    expect(explanation.sections[1]).toEqual({
+      kind: 'rules_and_profiles',
+      title: 'Rules and Profiles',
+      items: [
+        { label: 'Rule rule-1 (rev 2)', detail: 'Workspace · set effort' },
+        { label: 'Rule rule-2 (rev 1)', detail: 'Team team-1 · set candidates' },
+        { label: 'Profile opus (prof-1, rev 3)', detail: 'Team team-1' }
+      ]
+    })
   })
 
   test('decodes unknown future ChoiceSource kinds and renders them cleanly', () => {

@@ -74,7 +74,7 @@ export const Usage = [
   '  kitman loop when <loop> <event> on|off   (turn an automatic start on or off for the Team)',
   `  kitman loop input <loop> [--team <team>|${missionNoun.flag} <${missionNoun.command}>] [--when <name>] [<field>=<value>...] [--off|--on] [--clear]`,
   `                                          (read or set the Workspace's, a Team's or a ${missionNoun.noun}'s Input Defaults)`,
-  "  kitman agent list [--team <team>]   (each Agent as the Team's Runs resolve it, or the Workspace's without a Team)",
+  "  kitman agent list [--team <team>] [--loop <loop>]   (each Agent as the Team's Runs resolve it, or the Workspace's without a Team; --loop resolves each role of that Loop)",
   '  kitman agent report [<agent>] [--exact] [--loop <loop>] [--team <team>] --since <time> [--until <time>] [--by agent,harness,model,effort] [--json]   (how each Harness, model and effort performed)',
   '  kitman agent rules [--team <team>] [--json]   (unconditional Agent Rules in position order)',
   '  kitman agent set <agent>[,<agent>...] [--profile <p>[,<p>...]] [--effort <e>] [--loop <loop>] [--role <role>] [--clear candidates|effort] [--team <team>] [--json]   (creates or updates the rule with exact match, keeping omitted fields)',

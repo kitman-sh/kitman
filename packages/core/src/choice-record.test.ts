@@ -75,19 +75,73 @@ describe('ChoiceRecord codec (version 1)', () => {
           harness: 'claude',
           model: 'sonnet',
           source: {
+            kind: 'future_experiment_arm',
+            armId: 'arm-1'
+          }
+        }
+      ],
+      arm: 'treatment'
+    })
+
+    expect(decoded.candidates[0]?.source).toEqual({ kind: 'unknown' })
+    expect('arm' in decoded).toBe(false)
+  })
+
+  it('round-trips rules, profiles, agent_rule, and profile sources strictly', () => {
+    const raw = {
+      version: 1,
+      agent: {
+        id: 'reviewer',
+        kit: 'my-kit',
+        kitVersion: 'kv-2',
+        extendsChain: ['reviewer']
+      },
+      candidates: [
+        {
+          harness: 'claude',
+          model: 'opus',
+          effort: 'high',
+          source: {
+            kind: 'profile',
+            profileId: 'prof-1',
+            revision: 3
+          }
+        },
+        {
+          harness: 'codex',
+          model: 'gpt-6.3-astra',
+          source: {
             kind: 'agent_rule',
             ruleId: 'rule-123',
             revision: 4
           }
         }
       ],
-      rules: [{ id: 'rule-123' }],
-      arm: 'treatment'
-    })
+      rules: [
+        {
+          ruleId: 'rule-123',
+          revision: 4,
+          owner: { workspaceId: 'ws-1', teamId: 'team-1' },
+          fields: ['candidates', 'effort']
+        }
+      ],
+      profiles: [
+        {
+          name: 'opus',
+          profileId: 'prof-1',
+          revision: 3,
+          owner: { workspaceId: 'ws-1' }
+        }
+      ]
+    }
 
-    expect(decoded.candidates[0]?.source).toEqual({ kind: 'unknown' })
-    expect('rules' in decoded).toBe(false)
-    expect('arm' in decoded).toBe(false)
+    const decoded = decodeRecord(raw)
+
+    expect(decoded).toEqual(raw)
+    expect(encodeRecord(decoded)).toEqual(raw)
+
+    expect(() => decodeSource({ kind: 'agent_rule', ruleId: 'r-1', revision: 0 })).toThrow(/>= 1|Expected/i)
+    expect(() => decodeSource({ kind: 'profile', profileId: 'p-1' })).toThrow(/Missing key|revision/i)
   })
 
   it('validates all known Source kinds strictly', () => {

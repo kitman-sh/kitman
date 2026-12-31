@@ -1,14 +1,16 @@
 import { expect, it } from '@effect/vitest'
-import { createId, ChoiceRecord, type ChoiceRecordCandidate } from '@kitman/core'
+import { createId, ChoiceRecord, explainChoiceRecord, type ChoiceRecordCandidate } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
-import { kits, kitVersions, runnerHarnessHolds, runs, stepAttempts, workUnits } from '@kitman/db'
+import { kits, kitVersions, organizations, runnerHarnessHolds, runs, stepAttempts, workUnits } from '@kitman/db'
 import { JudgeLauncher } from '@kitman/oversight'
 import { Notifications } from '@kitman/tasks/application'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { createAgentRule, deleteAgentRule } from './agent-rule'
+import { createModelProfile, deleteModelProfile } from './model-profile'
 import { judgeLauncherOn } from './oversight'
 import { recordChoiceClaim, updateChoiceCandidates } from './program-run/choice-record'
 import { failedRunner } from './program-run/lost-runners'
@@ -606,6 +608,376 @@ contract('Choice Record on StepAttempt against Postgres', () => {
 
       expect(claimedLegacy.attempt.id).toBe(legacyAttemptId)
       expect(claimedLegacy.attempt.choiceRecordJson).toBeNull()
+    })
+  )
+
+  it.live(
+    'KIT-809: applies Workspace then Team rules in position order, shadows Profiles by Team, records revisions and explanation',
+    () =>
+      Effect.gen(function* () {
+        const wsRulesCreated: string[] = []
+        const teamRulesCreated: string[] = []
+        const wsProfilesCreated: string[] = []
+        const teamProfilesCreated: string[] = []
+        const userId = `${id}-rule-author`
+
+        const wsOpusName = `opus-${createId().toLowerCase().slice(0, 8)}`
+        const wsSolName = `sol-${createId().toLowerCase().slice(0, 8)}`
+
+        const cleanup = run(
+          withDb(db =>
+            Effect.gen(function* () {
+              for (const ruleId of teamRulesCreated)
+                yield* deleteAgentRule(db, { workspaceId, teamId }, ruleId, { userId }).pipe(Effect.ignore)
+
+              for (const ruleId of wsRulesCreated)
+                yield* deleteAgentRule(db, { workspaceId }, ruleId, { userId }).pipe(Effect.ignore)
+
+              for (const name of teamProfilesCreated)
+                yield* deleteModelProfile(db, { workspaceId, teamId }, name, { userId }).pipe(Effect.ignore)
+
+              for (const name of wsProfilesCreated)
+                yield* deleteModelProfile(db, { workspaceId }, name, { userId }).pipe(Effect.ignore)
+            })
+          )
+        )
+
+        yield* Effect.gen(function* () {
+          const admitted = yield* run(admit())
+          const parentId = `parent-${createId()}`
+          const childId = `child-${createId()}`
+
+          yield* declareAgents(admitted.id, {
+            [parentId]: {
+              harness: 'pi',
+              model: 'base-model',
+              effort: 'medium',
+              fallbacks: [{ harness: 'codex', model: 'base-fallback', effort: 'low' }]
+            },
+            [childId]: {
+              extends: parentId,
+              model: 'child-model'
+            }
+          })
+
+          // Workspace Profile (no effort) and Team shadow Profile of the same name (with its own effort).
+          const wsOpus = yield* run(
+            withDb(db =>
+              createModelProfile(
+                db,
+                { workspaceId },
+                { name: wsOpusName, harness: 'claude', model: 'claude-opus-ws', userId }
+              )
+            )
+          )
+
+          wsProfilesCreated.push(wsOpusName)
+
+          const teamOpus = yield* run(
+            withDb(db =>
+              createModelProfile(
+                db,
+                { workspaceId, teamId },
+                { name: wsOpusName, harness: 'claude', model: 'claude-opus-team', userId }
+              )
+            )
+          )
+
+          teamProfilesCreated.push(wsOpusName)
+
+          const wsSol = yield* run(
+            withDb(db =>
+              createModelProfile(
+                db,
+                { workspaceId },
+                { name: wsSolName, harness: 'codex', model: 'gpt-6.2-sol', effort: 'low', userId }
+              )
+            )
+          )
+
+          wsProfilesCreated.push(wsSolName)
+
+          expect(wsOpus.profile.id).not.toBe(teamOpus.profile.id)
+
+          // Workspace rule 1 (names wsOpusName — should still expand to Team's shadow Profile!).
+          const wsRule1 = yield* run(
+            withDb(db =>
+              createAgentRule(
+                db,
+                { workspaceId },
+                {
+                  match: { agent: parentId },
+                  set: {
+                    candidates: [
+                      wsOpusName,
+                      wsSolName,
+                      { harness: 'pi', model: 'inline-no-effort' },
+                      { harness: 'pi', model: 'inline-with-effort', effort: 'xhigh' }
+                    ]
+                  },
+                  userId
+                }
+              )
+            )
+          )
+
+          wsRulesCreated.push(wsRule1.id)
+
+          // Team rule sets effort to 'high' — fills candidates without effort, NEVER overrides 'low' or 'xhigh'.
+          const teamRule1 = yield* run(
+            withDb(db =>
+              createAgentRule(
+                db,
+                { workspaceId, teamId },
+                {
+                  match: { agent: parentId, role: 'implementer' },
+                  set: { effort: 'high' },
+                  userId
+                }
+              )
+            )
+          )
+
+          teamRulesCreated.push(teamRule1.id)
+
+          const stepAttemptId = yield* startStep(admitted.id, childId, { role: 'implementer' })
+          const row = yield* attemptOf(stepAttemptId)
+          const record = yield* decodeRecord(row?.choiceRecordJson)
+
+          expect(record.rules).toEqual([
+            { ruleId: wsRule1.id, revision: wsRule1.revision, owner: { workspaceId }, fields: ['candidates'] },
+            {
+              ruleId: teamRule1.id,
+              revision: teamRule1.revision,
+              owner: { workspaceId, teamId },
+              fields: ['effort']
+            }
+          ])
+          expect(record.profiles).toEqual([
+            {
+              name: wsOpusName,
+              profileId: teamOpus.profile.id,
+              revision: teamOpus.profile.revision,
+              owner: { workspaceId, teamId }
+            },
+            {
+              name: wsSolName,
+              profileId: wsSol.profile.id,
+              revision: wsSol.profile.revision,
+              owner: { workspaceId }
+            }
+          ])
+          expect(record.candidates).toEqual([
+            {
+              harness: 'claude',
+              model: 'claude-opus-team',
+              effort: 'high',
+              source: { kind: 'profile', profileId: teamOpus.profile.id, revision: teamOpus.profile.revision }
+            },
+            {
+              harness: 'codex',
+              model: 'gpt-6.2-sol',
+              effort: 'low',
+              source: { kind: 'profile', profileId: wsSol.profile.id, revision: wsSol.profile.revision }
+            },
+            {
+              harness: 'pi',
+              model: 'inline-no-effort',
+              effort: 'high',
+              source: { kind: 'agent_rule', ruleId: wsRule1.id, revision: wsRule1.revision }
+            },
+            {
+              harness: 'pi',
+              model: 'inline-with-effort',
+              effort: 'xhigh',
+              source: { kind: 'agent_rule', ruleId: wsRule1.id, revision: wsRule1.revision }
+            }
+          ])
+
+          // Verify explanation includes "Rules and Profiles".
+          const explanation = explainChoiceRecord({ record })
+          const rulesSection = explanation.sections.find(section => section.kind === 'rules_and_profiles')
+
+          expect(rulesSection?.title).toBe('Rules and Profiles')
+          expect(rulesSection?.items.length).toBe(4)
+
+          // Verify send-back round preserves rules and profiles via freshChoiceRecord.
+          const claimed = yield* run(claimStepOf(admitted.id, { harnesses: ['claude', 'codex', 'pi'] }))
+
+          expect(claimed.attempt.id).toBe(stepAttemptId)
+          yield* run(
+            withDb(db =>
+              db
+                .update(stepAttempts)
+                .set({ submittedOutputJson: { ok: true } })
+                .where(eq(stepAttempts.id, claimed.attempt.id))
+            )
+          )
+          yield* run(withStore(store => store.completeAgentStep(stepLease(claimed), { status: 'completed' })))
+
+          const round2Id = yield* startStep(admitted.id, childId, {
+            step: 'build',
+            deferredName: 'agent_work/build#2',
+            role: 'implementer'
+          })
+
+          const round2Record = yield* decodeRecord((yield* attemptOf(round2Id))?.choiceRecordJson)
+
+          expect(round2Record.rules).toEqual(record.rules)
+          expect(round2Record.profiles).toEqual(record.profiles)
+          expect(round2Record.candidates).toEqual(record.candidates)
+          expect('claim' in round2Record).toBe(false)
+        }).pipe(Effect.ensuring(cleanup))
+      })
+  )
+
+  it.live(
+    'KIT-809: effort-only rule fills Kit own choice and fallbacks without effort, never overriding fallback effort',
+    () =>
+      Effect.gen(function* () {
+        const userId = `${id}-effort-author`
+        const createdRules: string[] = []
+
+        const cleanup = run(
+          withDb(db =>
+            Effect.forEach(createdRules, ruleId =>
+              deleteAgentRule(db, { workspaceId }, ruleId, { userId }).pipe(Effect.ignore)
+            )
+          )
+        )
+
+        yield* Effect.gen(function* () {
+          const admitted = yield* run(admit())
+          const agentId = `agent-${createId()}`
+
+          yield* declareAgents(admitted.id, {
+            [agentId]: {
+              harness: 'claude',
+              model: 'opus',
+              effort: 'medium',
+              fallbacks: [{ harness: 'codex', model: 'gpt-6.3-astra', effort: 'low' }, { harness: 'pi' }]
+            }
+          })
+
+          const rule = yield* run(
+            withDb(db =>
+              createAgentRule(
+                db,
+                { workspaceId },
+                {
+                  match: { agent: agentId },
+                  set: { effort: 'xhigh' },
+                  userId
+                }
+              )
+            )
+          )
+
+          createdRules.push(rule.id)
+
+          const stepAttemptId = yield* startStep(admitted.id, agentId)
+          const record = yield* decodeRecord((yield* attemptOf(stepAttemptId))?.choiceRecordJson)
+
+          expect(record.rules).toEqual([
+            { ruleId: rule.id, revision: rule.revision, owner: { workspaceId }, fields: ['effort'] }
+          ])
+          expect('profiles' in record).toBe(false)
+          expect(record.candidates).toEqual([
+            {
+              harness: 'claude',
+              model: 'opus',
+              effort: 'xhigh',
+              source: {
+                kind: 'kit_agent',
+                kit: (yield* kitInfoOf(admitted.id))?.kitName ?? '',
+                agent: agentId,
+                fields: { harness: agentId, model: agentId }
+              }
+            },
+            {
+              harness: 'codex',
+              model: 'gpt-6.3-astra',
+              effort: 'low',
+              source: {
+                kind: 'kit_fallback',
+                kit: (yield* kitInfoOf(admitted.id))?.kitName ?? '',
+                agent: agentId,
+                index: 0
+              }
+            },
+            {
+              harness: 'pi',
+              effort: 'xhigh',
+              source: {
+                kind: 'kit_fallback',
+                kit: (yield* kitInfoOf(admitted.id))?.kitName ?? '',
+                agent: agentId,
+                index: 1
+              }
+            }
+          ])
+        }).pipe(Effect.ensuring(cleanup))
+      })
+  )
+
+  it.live('KIT-809: filters unaccepted data-training providers out of rule candidates (ADR-0117 consent gate)', () =>
+    Effect.gen(function* () {
+      const userId = `${id}-consent-author`
+      const createdRules: string[] = []
+
+      const cleanup = run(
+        withDb(db =>
+          Effect.gen(function* () {
+            for (const ruleId of createdRules)
+              yield* deleteAgentRule(db, { workspaceId }, ruleId, { userId }).pipe(Effect.ignore)
+            yield* db.update(organizations).set({ metadata: null }).where(eq(organizations.id, workspaceId))
+          })
+        )
+      )
+
+      yield* Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const agentId = `agent-${createId()}`
+
+        yield* declareAgents(admitted.id, {
+          [agentId]: {
+            harness: 'claude',
+            model: 'sonnet'
+          }
+        })
+
+        const rule = yield* run(
+          withDb(db =>
+            createAgentRule(
+              db,
+              { workspaceId },
+              {
+                match: { agent: agentId },
+                set: {
+                  candidates: [
+                    { harness: 'opencode', model: 'google-ai-plan/gemini-3-pro' },
+                    { harness: 'claude', model: 'opus' }
+                  ]
+                },
+                userId
+              }
+            )
+          )
+        )
+
+        createdRules.push(rule.id)
+
+        const stepAttemptId = yield* startStep(admitted.id, agentId)
+        const record = yield* decodeRecord((yield* attemptOf(stepAttemptId))?.choiceRecordJson)
+
+        expect(record.candidates).toEqual([
+          {
+            harness: 'claude',
+            model: 'opus',
+            source: { kind: 'agent_rule', ruleId: rule.id, revision: rule.revision }
+          }
+        ])
+      }).pipe(Effect.ensuring(cleanup))
     })
   )
 })

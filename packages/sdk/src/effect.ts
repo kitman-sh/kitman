@@ -3906,14 +3906,14 @@ export class KitmanEffectClient {
     )
   }
 
-  /** Each Agent as it resolves, merged with what it extends. */
+  /** Each Agent as it resolves, merged with what it extends and patched by matching Agent Rules. */
   listProgramAgents(
     workspaceId: string,
-    options: LoopScopeOptions = {}
+    options: ProgramAgentListOptions = {}
   ): Effect.Effect<ProgramAgentList, KitmanClientError> {
     return this.request(
       'listProgramAgents',
-      `/workspaces/${segment(workspaceId)}/program-agents${scopeQuery(options)}`,
+      `/workspaces/${segment(workspaceId)}/program-agents${programAgentListQuery(options)}`,
       {
         headers: this.headers()
       }
@@ -5600,6 +5600,20 @@ export type RunWaitOptions = { readonly until?: RunWaitUntil; readonly timeoutSe
 export type InboxListOptions = { readonly filter?: InboxFilter }
 
 export type LoopScopeOptions = { readonly teamId?: string }
+
+export type ProgramAgentListOptions = { readonly teamId?: string; readonly loop?: string }
+
+function programAgentListQuery(options: ProgramAgentListOptions): string {
+  const params = new URLSearchParams()
+
+  if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+  if (options.loop !== undefined) params.set('loop', options.loop)
+
+  const query = params.toString()
+
+  return query === '' ? '' : `?${query}`
+}
 
 export type AgentReportOptions = {
   readonly teamId?: string

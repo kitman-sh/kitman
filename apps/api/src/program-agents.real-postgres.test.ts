@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { KitmanDb, KitStore, type KitActor } from '@kitman/application'
+import { KitmanDb, KitStore, createAgentRule, createModelProfile, type KitActor } from '@kitman/application'
 import { createId, type KitDeployRequest } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -85,7 +85,7 @@ const asAda = new KitmanEffectClient({
 
 const owner: KitActor = { actorType: 'human', actorId: ada, userId: ada, workspaceRole: 'owner' }
 
-const deployAgents = (name: string, agents: KitDeployRequest['declarations']['agents'], teamId?: string) =>
+const deployKit = (name: string, declarations: KitDeployRequest['declarations'], teamId?: string) =>
   inApp(
     KitStore.use(store =>
       Effect.gen(function* () {
@@ -97,7 +97,7 @@ const deployAgents = (name: string, agents: KitDeployRequest['declarations']['ag
           workspaceId,
           name,
           digest,
-          declarations: { loops: [], agents },
+          declarations,
           protocolVersion: 1,
           provenance: { repository: 'git@example.com:a/b.git', commit: 'abc', clean: true },
           expectedVersion: null,
@@ -107,6 +107,9 @@ const deployAgents = (name: string, agents: KitDeployRequest['declarations']['ag
       })
     )
   )
+
+const deployAgents = (name: string, agents: KitDeployRequest['declarations']['agents'], teamId?: string) =>
+  deployKit(name, { loops: [], agents }, teamId)
 
 contract("A Team's Agents over the API", () => {
   beforeAll(() =>
@@ -155,5 +158,133 @@ contract("A Team's Agents over the API", () => {
         status: 404
       })
     })
+  )
+
+  it.live(
+    'resolves unscoped rules without loop, lists scoped rules in scopedRules, and resolves loop roles with --loop',
+    () =>
+      Effect.gen(function* () {
+        const team = yield* asAda.createTeam(workspaceId, { name: 'Rules', key: 'RULES' })
+
+        yield* deployKit('rules-kit', {
+          loops: [
+            {
+              id: 'build',
+              title: 'Build',
+              input: {},
+              output: {},
+              agents: { coder: 'rule-implementer', reviewer: 'rule-reviewer' },
+              checkout: 'write',
+              when: [],
+              offers: [],
+              capabilities: []
+            }
+          ],
+          agents: {
+            'rule-implementer': { harness: 'pi', effort: 'medium' },
+            'rule-reviewer': { harness: 'claude', model: 'sonnet', effort: 'medium' }
+          }
+        })
+
+        const wsProfile = yield* inApp(
+          KitmanDb.use(db =>
+            createModelProfile(
+              db,
+              { workspaceId },
+              { name: 'opus', harness: 'claude', model: 'claude-opus-ws', userId: ada }
+            )
+          )
+        )
+
+        const teamProfile = yield* inApp(
+          KitmanDb.use(db =>
+            createModelProfile(
+              db,
+              { workspaceId, teamId: team.id },
+              { name: 'opus', harness: 'claude', model: 'claude-opus-team', userId: ada }
+            )
+          )
+        )
+
+        const unscopedRule = yield* inApp(
+          KitmanDb.use(db =>
+            createAgentRule(
+              db,
+              { workspaceId },
+              { match: { agent: 'rule-implementer' }, set: { candidates: ['opus'] }, userId: ada }
+            )
+          )
+        )
+
+        const scopedRule = yield* inApp(
+          KitmanDb.use(db =>
+            createAgentRule(
+              db,
+              { workspaceId, teamId: team.id },
+              {
+                match: { agent: 'rule-implementer', loop: 'build', role: 'coder' },
+                set: { effort: 'xhigh' },
+                userId: ada
+              }
+            )
+          )
+        )
+
+        // Without loop: applies unscoped rule (Team shadows Workspace Profile), lists scoped rule.
+        const listed = yield* asAda.listProgramAgents(workspaceId, { teamId: team.id })
+        const impl = listed.items.find(agent => agent.id === 'rule-implementer')
+
+        expect(impl).toMatchObject({
+          id: 'rule-implementer',
+          harness: 'claude',
+          model: 'claude-opus-team',
+          effort: 'medium',
+          rules: [{ ruleId: unscopedRule.id, revision: 1, owner: { workspaceId }, fields: ['candidates'] }],
+          profiles: [
+            { name: 'opus', profileId: teamProfile.profile.id, revision: 1, owner: { workspaceId, teamId: team.id } }
+          ],
+          scopedRules: [
+            {
+              ruleId: scopedRule.id,
+              revision: 1,
+              owner: { workspaceId, teamId: team.id },
+              loop: 'build',
+              role: 'coder',
+              fields: ['effort']
+            }
+          ]
+        })
+        expect(wsProfile.profile.id).not.toBe(teamProfile.profile.id)
+
+        // With loop: resolves each role with every rule matching that loop and role.
+        const inLoop = yield* asAda.listProgramAgents(workspaceId, { teamId: team.id, loop: 'build' })
+        const coder = inLoop.items.find(agent => agent.role === 'coder')
+        const reviewer = inLoop.items.find(agent => agent.role === 'reviewer')
+
+        expect(coder).toMatchObject({
+          role: 'coder',
+          loop: 'build',
+          id: 'rule-implementer',
+          harness: 'claude',
+          model: 'claude-opus-team',
+          effort: 'xhigh',
+          rules: [
+            { ruleId: unscopedRule.id, revision: 1, owner: { workspaceId }, fields: ['candidates'] },
+            { ruleId: scopedRule.id, revision: 1, owner: { workspaceId, teamId: team.id }, fields: ['effort'] }
+          ]
+        })
+        expect(reviewer).toMatchObject({
+          role: 'reviewer',
+          loop: 'build',
+          id: 'rule-reviewer',
+          harness: 'claude',
+          model: 'sonnet',
+          effort: 'medium'
+        })
+
+        expect(yield* Effect.flip(asAda.listProgramAgents(workspaceId, { loop: 'nonexistent' }))).toMatchObject({
+          status: 404
+        })
+      })
   )
 })

@@ -3,6 +3,7 @@ import * as SchemaTransformation from 'effect/SchemaTransformation'
 import { Timestamp } from './common'
 import { SkippedChoice } from './loop'
 import { AgentEfforts } from './loop-layers'
+import { ModelProfileName, ModelProfileOwner } from './model-profile'
 import { RoutingPosture, RoutingRole, StepRoutingSource, WorkDomain } from './model-routing'
 
 /** Which Agent in the extends chain set each launch field of a Kit-declared candidate. */
@@ -50,6 +51,24 @@ export const RunOverrideChoiceSource = Schema.Struct({
 
 export type RunOverrideChoiceSource = (typeof RunOverrideChoiceSource)['Type']
 
+/** Provenance for an inline candidate declared by an Agent Rule. */
+export const AgentRuleChoiceSource = Schema.Struct({
+  kind: Schema.Literal('agent_rule'),
+  ruleId: Schema.String,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+export type AgentRuleChoiceSource = (typeof AgentRuleChoiceSource)['Type']
+
+/** Provenance for a candidate expanded from a Model Profile. */
+export const ProfileChoiceSource = Schema.Struct({
+  kind: Schema.Literal('profile'),
+  profileId: Schema.String,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+export type ProfileChoiceSource = (typeof ProfileChoiceSource)['Type']
+
 /** Forward-compatible placeholder for a Source kind unknown to this decoder version. */
 export const UnknownChoiceSource = Schema.Struct({
   kind: Schema.Literal('unknown')
@@ -57,13 +76,23 @@ export const UnknownChoiceSource = Schema.Struct({
 
 export type UnknownChoiceSource = (typeof UnknownChoiceSource)['Type']
 
-const KnownChoiceSourceKinds = new Set(['kit_agent', 'kit_fallback', 'model_routing', 'run_override', 'unknown'])
+const KnownChoiceSourceKinds = new Set([
+  'kit_agent',
+  'kit_fallback',
+  'model_routing',
+  'run_override',
+  'agent_rule',
+  'profile',
+  'unknown'
+])
 
 const KnownChoiceSource = Schema.Union([
   KitAgentChoiceSource,
   KitFallbackChoiceSource,
   ModelRoutingChoiceSource,
   RunOverrideChoiceSource,
+  AgentRuleChoiceSource,
+  ProfileChoiceSource,
   UnknownChoiceSource
 ])
 
@@ -127,15 +156,41 @@ export const ChoiceRecordClaim = Schema.Struct({
 
 export type ChoiceRecordClaim = (typeof ChoiceRecordClaim)['Type']
 
+export const ChoiceRecordRuleField = Schema.Literals(['candidates', 'effort'])
+
+export type ChoiceRecordRuleField = (typeof ChoiceRecordRuleField)['Type']
+
+/** An Agent Rule revision that matched and applied when building a Step's candidates. */
+export const ChoiceRecordRule = Schema.Struct({
+  ruleId: Schema.String,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  owner: ModelProfileOwner,
+  fields: Schema.Array(ChoiceRecordRuleField)
+})
+
+export type ChoiceRecordRule = (typeof ChoiceRecordRule)['Type']
+
+/** A Model Profile revision expanded into concrete candidates at Step start. */
+export const ChoiceRecordProfile = Schema.Struct({
+  name: ModelProfileName,
+  profileId: Schema.String,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  owner: ModelProfileOwner
+})
+
+export type ChoiceRecordProfile = (typeof ChoiceRecordProfile)['Type']
+
 /**
  * Immutable receipt stored on an agent StepAttempt recording the resolved Agent,
- * ordered launch candidates, and (once claimed) what was chosen and skipped.
- * Reported/ran models stay on the attempt and are never written here.
+ * ordered launch candidates, applied rules and Profiles, and (once claimed) what was
+ * chosen and skipped. Reported/ran models stay on the attempt and are never written here.
  */
 export const ChoiceRecord = Schema.Struct({
   version: Schema.Literal(1),
   agent: ChoiceRecordAgent,
   candidates: Schema.Array(ChoiceRecordCandidate),
+  rules: Schema.optionalKey(Schema.Array(ChoiceRecordRule)),
+  profiles: Schema.optionalKey(Schema.Array(ChoiceRecordProfile)),
   claim: Schema.optionalKey(ChoiceRecordClaim)
 })
 

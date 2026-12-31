@@ -2078,9 +2078,53 @@ export const AgentFallback = Schema.Struct({
 
 export type AgentFallback = (typeof AgentFallback)['Type']
 
+/** Owner of an Agent Rule or Model Profile: the Workspace, or one of its Teams. */
+const ProgramAgentOwner = Schema.Struct({
+  workspaceId: Id,
+  teamId: Schema.optionalKey(Id)
+})
+
+const ProgramAgentRuleField = Schema.Literals(['candidates', 'effort'])
+
+/** A rule applied to a resolved Agent shown by `kitman agent list`. */
+export const ProgramAgentRule = Schema.Struct({
+  ruleId: Schema.String,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  owner: ProgramAgentOwner,
+  fields: Schema.Array(ProgramAgentRuleField)
+})
+
+export type ProgramAgentRule = (typeof ProgramAgentRule)['Type']
+
+/** A Model Profile expanded for a resolved Agent shown by `kitman agent list`. */
+export const ProgramAgentProfile = Schema.Struct({
+  name: Schema.String,
+  profileId: Schema.String,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  owner: ProgramAgentOwner
+})
+
+export type ProgramAgentProfile = (typeof ProgramAgentProfile)['Type']
+
+/** A rule scoped to a Loop or role that also matches an Agent (shown by `kitman agent list` without `--loop`). */
+export const ProgramAgentScopedRule = Schema.Struct({
+  ruleId: Schema.String,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  owner: ProgramAgentOwner,
+  loop: Schema.optionalKey(Schema.String),
+  role: Schema.optionalKey(Schema.String),
+  fields: Schema.Array(ProgramAgentRuleField)
+})
+
+export type ProgramAgentScopedRule = (typeof ProgramAgentScopedRule)['Type']
+
 /** An Agent as it resolves where it was asked about, merged with what it extends. */
 export const ProgramAgent = Schema.Struct({
   id: Schema.String,
+  /** Role in the Loop when listed with `--loop`. */
+  role: Schema.optionalKey(Schema.String),
+  /** Loop requested when listed with `--loop`. */
+  loop: Schema.optionalKey(Schema.String),
   layer: Schema.Literals(['team', 'workspace']),
   /** The Kit that declares it. */
   kit: Schema.String,
@@ -2113,7 +2157,13 @@ export const ProgramAgent = Schema.Struct({
       sandbox: Schema.optionalKey(Schema.Literals(LoopLayers)),
       webSearch: Schema.optionalKey(Schema.Literals(LoopLayers))
     })
-  )
+  ),
+  /** Agent Rules that matched and applied to this resolved Agent. */
+  rules: Schema.optionalKey(Schema.Array(ProgramAgentRule)),
+  /** Model Profiles expanded for this resolved Agent by matching Agent Rules. */
+  profiles: Schema.optionalKey(Schema.Array(ProgramAgentProfile)),
+  /** Loop- or role-scoped rules matching this Agent (shown when listing without `--loop`). */
+  scopedRules: Schema.optionalKey(Schema.Array(ProgramAgentScopedRule))
 })
 
 export type ProgramAgent = (typeof ProgramAgent)['Type']

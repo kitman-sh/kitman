@@ -2409,7 +2409,10 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', ['options', false]],
     namespacePath: ['agents', 'listPrograms'],
     tags: ['agents'],
-    summary: 'Each Agent as it resolves in the Workspace or `teamId`, merged with the Agent it extends.'
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Each Agent as it resolves in the Workspace or `teamId` (or each role of `loop`), merged with the Agent it extends and patched by matching Agent Rules.'
   },
   {
     name: 'reportAgents',

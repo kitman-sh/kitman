@@ -35175,6 +35175,56 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"agent_rule"
+]
+},
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"kind",
+"ruleId",
+"revision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"profile"
+]
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"kind",
+"profileId",
+"revision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "unknown"
 ]
 }
@@ -35201,6 +35251,102 @@ true
 },
 "required": [
 "source"
+],
+"additionalProperties": false
+}
+},
+"rules": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"fields": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"candidates",
+"effort"
+]
+}
+}
+},
+"required": [
+"ruleId",
+"revision",
+"owner",
+"fields"
+],
+"additionalProperties": false
+}
+},
+"profiles": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"name",
+"profileId",
+"revision",
+"owner"
 ],
 "additionalProperties": false
 }
@@ -70863,6 +71009,9 @@ false
 "properties": {
 "teamId": {
 "type": "string"
+},
+"loop": {
+"type": "string"
 }
 }
 }
@@ -70877,6 +71026,12 @@ false
 "type": "object",
 "properties": {
 "id": {
+"type": "string"
+},
+"role": {
+"type": "string"
+},
+"loop": {
 "type": "string"
 },
 "layer": {
@@ -71068,6 +71223,155 @@ false
 }
 },
 "additionalProperties": false
+},
+"rules": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"fields": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"candidates",
+"effort"
+]
+}
+}
+},
+"required": [
+"ruleId",
+"revision",
+"owner",
+"fields"
+],
+"additionalProperties": false
+}
+},
+"profiles": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"name": {
+"type": "string"
+},
+"profileId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"name",
+"profileId",
+"revision",
+"owner"
+],
+"additionalProperties": false
+}
+},
+"scopedRules": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"ruleId": {
+"type": "string"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"loop": {
+"type": "string"
+},
+"role": {
+"type": "string"
+},
+"fields": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"candidates",
+"effort"
+]
+}
+}
+},
+"required": [
+"ruleId",
+"revision",
+"owner",
+"fields"
+],
+"additionalProperties": false
+}
 }
 },
 "required": [

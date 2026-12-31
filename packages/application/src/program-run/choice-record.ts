@@ -5,8 +5,11 @@ import {
   type ChoiceRecord,
   type ChoiceRecordCandidate,
   type ChoiceRecordClaim,
+  type ChoiceRecordProfile,
+  type ChoiceRecordRule,
   type KitAgentChoiceFields,
   type ResolvedAgentWithProvenance,
+  type ResolvedRuleCandidate,
   type SkippedChoice,
   type StepRoutingProvenance
 } from '@kitman/core'
@@ -84,6 +87,14 @@ export interface BuildChoiceRecordInput {
   readonly routing?: StepRoutingProvenance | undefined
   /** True when `run.triggerJson.metadata.{harness,model}Override` rewrote `choices[0]`. */
   readonly hasRunOverride?: boolean
+  /** Applied Agent Rules in order, when any matched. */
+  readonly rules?: readonly ChoiceRecordRule[] | undefined
+  /** Model Profiles expanded into the Step's final candidates. */
+  readonly profiles?: readonly ChoiceRecordProfile[] | undefined
+  /** Parallel rule/Profile candidate provenance when an Agent Rule's `candidates` won. */
+  readonly ruleCandidates?: readonly ResolvedRuleCandidate[] | undefined
+  /** True when an Agent Rule set `effort` (without replacing `candidates`). */
+  readonly ruleEffortApplied?: boolean
 }
 
 /**
@@ -112,6 +123,16 @@ export const buildChoiceRecord = (input: BuildChoiceRecordInput): ChoiceRecord =
         ...choiceFieldsOf(choice),
         source: { kind: 'run_override' }
       }))
+
+    if (input.ruleCandidates !== undefined)
+      return input.choices.map((choice, index) => {
+        const matched = input.ruleCandidates?.[index]
+
+        return {
+          ...choiceFieldsOf(choice),
+          source: matched === undefined ? { kind: 'unknown' } : matched.source
+        }
+      })
 
     if (input.routing !== undefined && input.routing.source !== 'kit-pin') {
       const source = {
@@ -148,7 +169,21 @@ export const buildChoiceRecord = (input: BuildChoiceRecordInput): ChoiceRecord =
       if (matchedIndex !== -1) {
         const [matched] = remaining.splice(matchedIndex, 1)
 
-        if (matched !== undefined) return matched
+        if (matched !== undefined) {
+          if (input.ruleEffortApplied === true && matched.source.kind === 'kit_agent') {
+            const { effort: _effort, ...fieldsWithoutEffort } = matched.source.fields
+
+            return {
+              ...matched,
+              source: {
+                ...matched.source,
+                fields: fieldsWithoutEffort
+              }
+            }
+          }
+
+          return matched
+        }
       }
 
       // Fallback when routing added or transformed a choice that does not match a declared Kit entry verbatim.
@@ -173,15 +208,24 @@ export const buildChoiceRecord = (input: BuildChoiceRecordInput): ChoiceRecord =
     })
   }
 
+  const rules = input.rules !== undefined && input.rules.length > 0 ? [...input.rules] : undefined
+
+  const profiles =
+    input.hasRunOverride !== true && input.profiles !== undefined && input.profiles.length > 0
+      ? [...input.profiles]
+      : undefined
+
   return {
     version: 1,
     agent,
-    candidates: buildCandidates()
+    candidates: buildCandidates(),
+    ...(rules === undefined ? undefined : { rules }),
+    ...(profiles === undefined ? undefined : { profiles })
   }
 }
 
 /**
- * Strips any prior `claim` while keeping the Step's `agent` and `candidates` intact,
+ * Strips any prior `claim` while keeping the Step's `agent`, `candidates`, `rules`, and `profiles` intact,
  * for retry and send-back attempts. Returns `null` for pre-KIT-799 attempts with no record.
  */
 export const freshChoiceRecord = (record: ChoiceRecord | null): ChoiceRecord | null => {
@@ -190,7 +234,9 @@ export const freshChoiceRecord = (record: ChoiceRecord | null): ChoiceRecord | n
   return {
     version: record.version,
     agent: record.agent,
-    candidates: record.candidates
+    candidates: record.candidates,
+    ...(record.rules === undefined ? undefined : { rules: record.rules }),
+    ...(record.profiles === undefined ? undefined : { profiles: record.profiles })
   }
 }
 
