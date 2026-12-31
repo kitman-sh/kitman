@@ -10923,6 +10923,10 @@ false
 "type": "string",
 "minLength": 1
 },
+"rootRunId": {
+"type": "string",
+"minLength": 1
+},
 "task": {
 "type": "object",
 "properties": {
@@ -35881,6 +35885,20 @@ true
 "minItems": 1,
 "maxItems": 5,
 "uniqueItems": true
+},
+"filter": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"excludeRootRunId": {
+"type": "string",
+"minLength": 1
+}
+},
+"additionalProperties": false
 },
 "limit": {
 "type": "integer",

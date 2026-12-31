@@ -217,6 +217,8 @@ export {
   BlockersInBaseStep,
   similar,
   SimilarStep,
+  findingFates,
+  FindingFatesStep,
   DeliveredBlocker,
   liveBranches,
   LiveBranches,
@@ -619,6 +621,11 @@ export { DeployedByRelease } from '@kitman/core/deploy'
 export { CallableLoop, LoopEnd } from '@kitman/core/kit-declarations'
 
 export {
+  FindingFate,
+  FindingFateEntry,
+  FindingFatesRequest,
+  FindingFatesResult,
+  SimilarFilter,
   SimilarInput,
   SimilarItem,
   SimilarKind,

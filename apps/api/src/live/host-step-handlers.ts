@@ -20,6 +20,7 @@ import {
   ProposalStep,
   ReadEventsStep,
   SimilarStep,
+  FindingFatesStep,
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,
@@ -267,6 +268,10 @@ export const hostStepHandlersFor = ({
     similar: (request, { lease, step, options }) =>
       Effect.flatMap(checked(SimilarStep.request, request), input =>
         journal(options.clientId, lease, store => store.similar(lease, { step, input }))
+      ),
+    findingFates: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(FindingFatesStep.request, request), input =>
+        journal(options.clientId, lease, store => store.findingFates(lease, { step, input }))
       ),
     branchPipeline: (request, { lease, options }) =>
       withHostEffects(options, lease, effects => effects.branchPipeline(lease, request)),

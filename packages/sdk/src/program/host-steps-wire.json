@@ -8568,6 +8568,20 @@
             "maxItems": 5,
             "uniqueItems": true
           },
+          "filter": {
+            "type": "object",
+            "properties": {
+              "repoBindingId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "excludeRootRunId": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": true
+          },
           "limit": {
             "type": "integer",
             "minimum": 1,
@@ -8835,6 +8849,57 @@
             "additionalProperties": true
           }
         ]
+      },
+      "definitions": {}
+    }
+  },
+  "findingFates": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            }
+          }
+        },
+        "required": ["refs"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "fates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240
+                },
+                "fate": {
+                  "type": "string",
+                  "enum": ["dismissed", "fixed", "open", "unknown", "not-found"]
+                }
+              },
+              "required": ["ref", "fate"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["fates"],
+        "additionalProperties": true
       },
       "definitions": {}
     }

@@ -2,7 +2,7 @@ import { decodeJournalExit, SimilarInput, SimilarResult, type SimilarItem } from
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { runJournalActivities, runs } from '@kitman/db'
 import { TeamReader } from '@kitman/db/team-reader'
-import { and, desc, eq } from 'drizzle-orm'
+import { and, desc, eq, like } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
@@ -50,6 +50,19 @@ export const readJournaledSimilarRefs = (
   stepName: string
 ): Effect.Effect<readonly SimilarItem[], Error> =>
   readJournaledSimilarResult(db, runId, stepName).pipe(Effect.map(result => result?.items ?? []))
+
+const similarJournalPrefix = 'similar/'
+
+/** Reads the distinct step names of all journaled `similar` steps for `runId`. */
+export const readJournaledSimilarStepNames = (
+  db: KitmanDbValue | Transaction,
+  runId: string
+): Effect.Effect<readonly string[], Error> =>
+  db
+    .select({ name: runJournalActivities.name })
+    .from(runJournalActivities)
+    .where(and(eq(runJournalActivities.runId, runId), like(runJournalActivities.name, `${similarJournalPrefix}%`)))
+    .pipe(Effect.map(rows => [...new Set(rows.map(row => row.name.slice(similarJournalPrefix.length)))]))
 
 /**
  * Internal reader returning the ranked references a named `similar()` step of `runId` journaled.
