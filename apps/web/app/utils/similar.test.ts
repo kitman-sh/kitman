@@ -2,8 +2,10 @@ import type { SimilarItem, SimilarResult } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import { similarResultRow } from './command-palette'
 import {
+  decodeHashId,
   dedupeRelatedItems,
   hasSearchWords,
+  isSafeInternalLink,
   mergeSimilarPages,
   RelatedWorkGroupLabel,
   similarOwnerLabel
@@ -42,12 +44,33 @@ const decisionItem: SimilarItem = {
 }
 
 describe('similar helpers', () => {
-  test('detects whether a query has words', () => {
+  test('detects whether a query has words and skips bare Task keys', () => {
     expect(hasSearchWords('')).toBe(false)
     expect(hasSearchWords('   ')).toBe(false)
     expect(hasSearchWords('... --- !?')).toBe(false)
-    expect(hasSearchWords('PLA-142')).toBe(true)
+    expect(hasSearchWords('PLA-142')).toBe(false)
+    expect(hasSearchWords('KIT-123')).toBe(false)
+    expect(hasSearchWords('  kit-123  ')).toBe(false)
+    expect(hasSearchWords('pla-142')).toBe(false)
+    expect(hasSearchWords('KIT-123 timeout retry')).toBe(true)
     expect(hasSearchWords('retry webhooks')).toBe(true)
+  })
+
+  test('safely decodes route hash ids without throwing on malformed encoding', () => {
+    expect(decodeHashId('#memory-mem-1', '#memory-')).toBe('mem-1')
+    expect(decodeHashId('#decision-dec%201', '#decision-')).toBe('dec 1')
+    expect(decodeHashId('#other-1', '#memory-')).toBeUndefined()
+    expect(decodeHashId('#memory-%E0%A4%A', '#memory-')).toBeUndefined()
+  })
+
+  test('accepts only safe relative internal links', () => {
+    expect(isSafeInternalLink('/work/tasks/PLA-142')).toBe(true)
+    expect(isSafeInternalLink('/knowledge?tab=memory#memory-1')).toBe(true)
+    expect(isSafeInternalLink('//evil.test/path')).toBe(false)
+    expect(isSafeInternalLink('/\\evil.test/path')).toBe(false)
+    expect(isSafeInternalLink('https://evil.test/path')).toBe(false)
+    expect(isSafeInternalLink('javascript:alert(1)')).toBe(false)
+    expect(isSafeInternalLink('work/tasks/PLA-142')).toBe(false)
   })
 
   test('labels owners using Team names or Workspace', () => {
@@ -101,7 +124,9 @@ describe('similar helpers', () => {
       keys: [],
       run: { kind: 'go', to: '/work/tasks/PLA-142' }
     })
-    expect(similarResultRow(memoryItem, teams).detail).toBe('Memory · Workspace')
-    expect(similarResultRow(decisionItem, teams).detail).toBe('Decision · Team')
+    expect(similarResultRow(memoryItem, teams)?.detail).toBe('Memory · Workspace')
+    expect(similarResultRow(decisionItem, teams)?.detail).toBe('Decision · Team')
+    expect(similarResultRow({ ...taskItem, link: '//evil.test/x' }, teams)).toBeUndefined()
+    expect(similarResultRow({ ...taskItem, link: 'https://evil.test/x' }, teams)).toBeUndefined()
   })
 })

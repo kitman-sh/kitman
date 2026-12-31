@@ -3,6 +3,7 @@ import { useAtomValue } from '@effect/atom-vue'
 import type { SimilarKind } from '@kitman/core'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import {
+  isSafeInternalLink,
   RelatedWorkLexicalNotice,
   similarKindIcons,
   similarKindLabels,
@@ -30,6 +31,10 @@ const loadedTeams = useAtomValue(() => teamsAtom(props.teams === undefined ? pro
 const teamList = computed(() => props.teams ?? readValue(readView(loadedTeams.value))?.items ?? [])
 
 const view = computed(() => readView(similar.value))
+
+const safeItems = computed(() =>
+  view.value.state === 'ready' ? view.value.value.items.filter(item => isSafeInternalLink(item.link)) : []
+)
 </script>
 
 <template>
@@ -50,11 +55,11 @@ const view = computed(() => readView(similar.value))
     <p v-else-if="view.state === 'failed'" class="text-xs text-muted" role="status">
       Related work could not be loaded.
     </p>
-    <p v-else-if="view.value.items.length === 0" class="text-xs text-muted" role="status">
+    <p v-else-if="safeItems.length === 0" class="text-xs text-muted" role="status">
       No related work yet.
     </p>
     <ul v-else class="space-y-1 text-sm">
-      <li v-for="item in view.value.items" :key="`${item.kind}:${item.id}`">
+      <li v-for="item in safeItems" :key="`${item.kind}:${item.id}`">
         <NuxtLink
           :to="item.link"
           class="flex min-h-8 min-w-0 items-center gap-2 rounded-md px-2 py-1 hover:bg-elevated"

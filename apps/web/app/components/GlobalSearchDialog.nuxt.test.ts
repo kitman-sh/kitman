@@ -40,7 +40,7 @@ type CapturedCall = {
 }
 
 const mountPalette = async (
-  responder: (call: CapturedCall) => Response,
+  responder: (call: CapturedCall) => Response | Promise<Response>,
   props: { readonly scopeTeamId?: string } = {}
 ) => {
   const calls: CapturedCall[] = []
@@ -321,8 +321,20 @@ describe('GlobalSearchDialog Related work', () => {
 
     expect(calls.filter(call => call.path.endsWith('/similar'))).toHaveLength(0)
 
-    await wrapper.get('#global-search-input').setValue('retry policy')
+    await wrapper.get('#global-search-input').setValue('PLA-142')
     await settle()
+
+    expect(calls.filter(call => call.path.endsWith('/similar'))).toHaveLength(0)
+
+    await wrapper.get('#global-search-input').setValue('  kit-883 ')
+    await settle()
+
+    expect(calls.filter(call => call.path.endsWith('/similar'))).toHaveLength(0)
+
+    await wrapper.get('#global-search-input').setValue('KIT-883 retry policy')
+    await settle()
+
+    expect(calls.filter(call => call.path.endsWith('/similar'))).toHaveLength(1)
 
     const relatedGroup = groupOf(wrapper, 'Related work')
 
@@ -330,5 +342,108 @@ describe('GlobalSearchDialog Related work', () => {
     expect(relatedGroup?.text()).toContain('Found by words only')
     expect(relatedGroup?.text()).toContain('Retry policy notes')
     expect(relatedGroup?.text()).toContain('Memory · Platform')
+  })
+
+  test('ignores stale continuation responses after an A -> B -> A query flip', async () => {
+    let resolveStalePage2: ((response: Response) => void) | undefined
+
+    const { wrapper, calls } = await mountPalette(call => {
+      if (call.path.endsWith('/global-search')) {
+        return Response.json(globalSearchPage(new URLSearchParams(call.search).get('query') ?? '', []))
+      }
+
+      if (call.path.endsWith('/similar')) {
+        if (call.body?.cursor === 'cursor-alpha-1') {
+          return new Promise<Response>(resolve => {
+            resolveStalePage2 = resolve
+          })
+        }
+
+        const text = call.body && 'text' in call.body.to ? call.body.to.text : ''
+
+        if (text === 'alpha') {
+          const result: SimilarResult = {
+            items: [
+              {
+                kind: 'memory',
+                id: 'mem-alpha-1',
+                title: 'Alpha page 1 memory',
+                owner: { kind: 'workspace' },
+                link: '/knowledge?tab=memory#memory-mem-alpha-1',
+                matchedBy: 'vector',
+                rank: 1
+              }
+            ],
+            mode: 'hybrid',
+            pageInfo: { limit: 24, hasNextPage: true, nextCursor: 'cursor-alpha-1' }
+          }
+
+          return Response.json(result)
+        }
+
+        return Response.json({
+          items: [
+            {
+              kind: 'memory',
+              id: 'mem-beta-1',
+              title: 'Beta page 1 memory',
+              owner: { kind: 'workspace' },
+              link: '/knowledge?tab=memory#memory-mem-beta-1',
+              matchedBy: 'vector',
+              rank: 1
+            }
+          ],
+          mode: 'hybrid',
+          pageInfo: { limit: 24, hasNextPage: false }
+        } satisfies SimilarResult)
+      }
+
+      return Response.json({ items: [] })
+    })
+
+    const input = wrapper.get('#global-search-input')
+
+    await input.setValue('alpha')
+    await settle()
+
+    const loadMore = wrapper.findAll('button').find(button => button.text().includes('Load more related work'))
+
+    expect(loadMore).toBeDefined()
+    await loadMore?.trigger('click')
+    await flushPromises()
+    expect(resolveStalePage2).toBeDefined()
+
+    // Flip A -> B -> A while page 2 of A is still in flight.
+    await input.setValue('beta')
+    await settle()
+    await input.setValue('alpha')
+    await settle()
+
+    resolveStalePage2?.(
+      Response.json({
+        items: [
+          {
+            kind: 'decision',
+            id: 'dec-stale',
+            title: 'Stale alpha page 2 decision',
+            owner: { kind: 'workspace' },
+            link: '/knowledge?tab=decisions#decision-dec-stale',
+            matchedBy: 'vector',
+            rank: 2
+          }
+        ],
+        mode: 'hybrid',
+        pageInfo: { limit: 24, hasNextPage: false }
+      } satisfies SimilarResult)
+    )
+    await flushPromises()
+
+    const relatedGroup = groupOf(wrapper, 'Related work')
+
+    expect(relatedGroup?.text()).toContain('Alpha page 1 memory')
+    expect(relatedGroup?.text()).not.toContain('Stale alpha page 2 decision')
+    expect(calls.filter(call => call.path.endsWith('/similar') && call.body?.cursor === 'cursor-alpha-1')).toHaveLength(
+      1
+    )
   })
 })

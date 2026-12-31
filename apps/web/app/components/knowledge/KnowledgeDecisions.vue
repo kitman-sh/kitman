@@ -4,6 +4,7 @@ import { decisionsAtom } from '~/utils/knowledge'
 import { readView } from '~/utils/kitman-atoms'
 import { ownerMoveAtom } from '~/utils/owner-atoms'
 import { routeTeamKey, routeTeamQuery } from '~/utils/route-team'
+import { decodeHashId } from '~/utils/similar'
 import RelatedWork from '~/components/RelatedWork.vue'
 
 const props = defineProps<{ workspaceId: string; teamId?: string | undefined }>()
@@ -18,13 +19,10 @@ const route = useRoute()
 
 const openDecisions = ref<ReadonlySet<string>>(new Set())
 
-const hashDecisionId = (hash: string) =>
-  hash.startsWith('#decision-') ? decodeURIComponent(hash.slice('#decision-'.length)) : undefined
-
 watch(
   () => route.hash,
   hash => {
-    const id = hashDecisionId(hash)
+    const id = decodeHashId(hash, '#decision-')
 
     if (id && !openDecisions.value.has(id)) openDecisions.value = new Set([...openDecisions.value, id])
   },

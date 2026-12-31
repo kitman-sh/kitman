@@ -22,12 +22,35 @@ export const similarKindIcons = {
   review_finding: 'i-lucide-message-square-warning'
 } satisfies Record<SimilarKind, string>
 
+// Mirrors `TaskKeyPattern` in packages/core/src/task-key.ts (case-insensitive for palette input).
+const TaskKeyPattern = /^[A-Z][A-Z0-9]{1,11}-[1-9][0-9]*$/i
+
 export function normalizeSimilarQuery(value: string): string {
   return value.trim().replace(/\s+/g, ' ')
 }
 
 export function hasSearchWords(value: string): boolean {
-  return /[\p{L}\p{N}]/u.test(value)
+  const trimmed = value.trim()
+
+  if (TaskKeyPattern.test(trimmed)) return false
+
+  return /[\p{L}\p{N}]/u.test(trimmed)
+}
+
+/** Extracts and URI-decodes the id after `prefix` in a route hash, returning undefined on mismatch or malformed encoding. */
+export function decodeHashId(hash: string, prefix: string): string | undefined {
+  if (!hash.startsWith(prefix)) return undefined
+
+  try {
+    return decodeURIComponent(hash.slice(prefix.length))
+  } catch {
+    return undefined
+  }
+}
+
+/** Allows only relative in-app paths (rejects absolute URLs and protocol-relative `//` or `/\` links). */
+export function isSafeInternalLink(link: string): boolean {
+  return link.startsWith('/') && !link.startsWith('//') && !link.startsWith('/\\')
 }
 
 export function similarOwnerLabel(

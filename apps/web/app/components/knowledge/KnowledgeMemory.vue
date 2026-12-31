@@ -13,6 +13,7 @@ import { readValue, readView } from '~/utils/kitman-atoms'
 import { ownerMoveAtom } from '~/utils/owner-atoms'
 import { repositoriesAtom } from '~/utils/task-atoms'
 import { teamsAtom } from '~/utils/team-atoms'
+import { decodeHashId } from '~/utils/similar'
 import RelatedWork from '~/components/RelatedWork.vue'
 
 const props = defineProps<{ workspaceId: string }>()
@@ -21,12 +22,10 @@ const route = useRoute()
 
 const openRelated = ref<ReadonlySet<string>>(new Set())
 
-const hashMemoryId = (hash: string) => (hash.startsWith('#memory-') ? decodeURIComponent(hash.slice('#memory-'.length)) : undefined)
-
 watch(
   () => route.hash,
   hash => {
-    const id = hashMemoryId(hash)
+    const id = decodeHashId(hash, '#memory-')
 
     if (id && !openRelated.value.has(id)) openRelated.value = new Set([...openRelated.value, id])
   },

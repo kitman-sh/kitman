@@ -120,7 +120,11 @@ const relatedRows = computed<readonly SearchRow[]>(() => {
     [...commands.value, ...searchRows.value].flatMap(row => (row.run.kind === 'go' ? [row.run.to] : []))
   )
 
-  return dedupeRelatedItems(items, navTaskIds, navTos).map(item => similarResultRow(item, props.teams))
+  return dedupeRelatedItems(items, navTaskIds, navTos).flatMap(item => {
+    const row = similarResultRow(item, props.teams)
+
+    return row === undefined ? [] : [row]
+  })
 })
 
 const rows = computed(() =>
@@ -419,20 +423,6 @@ function onKeydown(event: KeyboardEvent) {
           </div>
         </div>
       </div>
-      <div v-if="similarSearch.loadMoreError.value && hasRelatedWords" class="px-3 py-2 text-sm text-error" role="alert">
-        More related work could not be loaded.
-        <UButton color="neutral" variant="link" size="sm" @click="similarSearch.fetchNextPage()">Try again</UButton>
-      </div>
-      <div v-else-if="similarSearch.hasNextPage.value && hasRelatedWords" class="px-2 py-1">
-        <UButton
-          color="neutral"
-          variant="ghost"
-          size="xs"
-          :loading="similarSearch.isFetchingNextPage.value"
-          label="Load more related work"
-          @click="similarSearch.fetchNextPage()"
-        />
-      </div>
       <div v-if="globalSearch.isPending.value || similarSearch.isPending.value" class="space-y-2 p-2" aria-hidden="true">
         <USkeleton v-for="item in 2" :key="item" class="h-8" />
       </div>
@@ -446,6 +436,25 @@ function onKeydown(event: KeyboardEvent) {
       <div v-else-if="globalSearch.hasNextPage.value" ref="more" class="space-y-2 p-2" aria-hidden="true">
         <USkeleton class="h-8" />
       </div>
+    </div>
+
+    <div
+      v-if="similarSearch.loadMoreError.value && hasRelatedWords"
+      class="border-t border-muted px-3 py-2 text-sm text-error"
+      role="alert"
+    >
+      More related work could not be loaded.
+      <UButton color="neutral" variant="link" size="sm" @click="similarSearch.fetchNextPage()">Try again</UButton>
+    </div>
+    <div v-else-if="similarSearch.hasNextPage.value && hasRelatedWords" class="border-t border-muted px-2 py-1">
+      <UButton
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        :loading="similarSearch.isFetchingNextPage.value"
+        label="Load more related work"
+        @click="similarSearch.fetchNextPage()"
+      />
     </div>
 
     <footer class="kitman-palette-foot" aria-hidden="true">

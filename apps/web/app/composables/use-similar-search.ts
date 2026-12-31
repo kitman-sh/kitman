@@ -1,11 +1,16 @@
 import type { SimilarInput, SimilarResult } from '@kitman/core'
-import type { Ref } from 'vue'
+import { onScopeDispose, type Ref } from 'vue'
 import { browserFetchJson } from '../utils/browser-request'
 import { hasSearchWords, mergeSimilarPages, normalizeSimilarQuery, similarPaletteKinds } from '../utils/similar'
 
 const SimilarSearchPageSize = 24
 
+const scopeKeyOf = (scopeTeamId: string | undefined) =>
+  scopeTeamId && scopeTeamId.length > 0 ? scopeTeamId : 'workspace'
+
 type SimilarPageEntry = {
+  readonly workspaceId: string
+  readonly scopeTeamId: string
   readonly query: string
   readonly page: SimilarResult
 }
@@ -15,9 +20,13 @@ export function similarSearchQueryKey(input: {
   readonly scopeTeamId?: string | undefined
   readonly query: string
 }) {
-  const scopeKey = input.scopeTeamId && input.scopeTeamId.length > 0 ? input.scopeTeamId : 'workspace'
-
-  return ['kitman', 'similar-search', input.workspaceId, scopeKey, normalizeSimilarQuery(input.query)] as const
+  return [
+    'kitman',
+    'similar-search',
+    input.workspaceId,
+    scopeKeyOf(input.scopeTeamId),
+    normalizeSimilarQuery(input.query)
+  ] as const
 }
 
 export function similarSearchRequest(input: {
@@ -45,6 +54,8 @@ export function useSimilarSearchQuery(
   const pages = shallowRef<SimilarResult[]>([])
   const isFetchingNextPage = ref(false)
   const loadMoreError = shallowRef<Error>()
+  let requestGeneration = 0
+  let nextPageController: AbortController | undefined
   const normalizedQuery = computed(() => normalizeSimilarQuery(debouncedQuery.value))
   const hasWords = computed(() => hasSearchWords(normalizedQuery.value))
 
@@ -60,24 +71,34 @@ export function useSimilarSearchQuery(
     queryKey,
     enabled: useHydratedQueryEnabled(() => (enabled?.value ?? true) && workspaceId.value.length > 0 && hasWords.value),
     queryFn: async ({ signal }) => {
+      const requestedWorkspaceId = workspaceId.value
+      const requestedScopeTeamId = scopeTeamId.value
+      const requestedScopeKey = scopeKeyOf(requestedScopeTeamId)
       const requestedQuery = normalizedQuery.value
 
       const page = await fetchSimilarPage(
         'similarSearch',
         config.public.kitmanApiBaseUrl,
-        workspaceId.value,
-        similarSearchRequest({ query: requestedQuery, scopeTeamId: scopeTeamId.value }),
+        requestedWorkspaceId,
+        similarSearchRequest({ query: requestedQuery, scopeTeamId: requestedScopeTeamId }),
         signal
       )
 
-      return { query: requestedQuery, page }
+      return { workspaceId: requestedWorkspaceId, scopeTeamId: requestedScopeKey, query: requestedQuery, page }
     },
     retry: false
   })
 
+  const cancelPendingNextPage = () => {
+    requestGeneration += 1
+    nextPageController?.abort()
+    nextPageController = undefined
+  }
+
   watch(
     queryKey,
     () => {
+      cancelPendingNextPage()
       pages.value = []
       isFetchingNextPage.value = false
       loadMoreError.value = undefined
@@ -85,18 +106,34 @@ export function useSimilarSearchQuery(
     { flush: 'sync' }
   )
 
+  onScopeDispose(cancelPendingNextPage)
+
   watch(
     firstPage.data,
     entry => {
-      if (entry !== undefined && entry.query === normalizedQuery.value) pages.value = [entry.page]
+      if (
+        entry !== undefined &&
+        entry.workspaceId === workspaceId.value &&
+        entry.scopeTeamId === scopeKeyOf(scopeTeamId.value) &&
+        entry.query === normalizedQuery.value
+      )
+        pages.value = [entry.page]
     },
     { immediate: true }
   )
 
   const data = computed<SimilarResult | undefined>(() => {
     const currentQuery = normalizeSimilarQuery(query.value)
+    const entry = firstPage.data.value
 
-    if (!hasSearchWords(currentQuery) || firstPage.data.value?.query !== currentQuery) return undefined
+    if (
+      !hasSearchWords(currentQuery) ||
+      entry === undefined ||
+      entry.workspaceId !== workspaceId.value ||
+      entry.scopeTeamId !== scopeKeyOf(scopeTeamId.value) ||
+      entry.query !== currentQuery
+    )
+      return undefined
 
     return mergeSimilarPages(pages.value)
   })
@@ -113,8 +150,10 @@ export function useSimilarSearchQuery(
     const requestedQuery = normalizedQuery.value
     const requestedWorkspaceId = workspaceId.value
     const requestedScopeTeamId = scopeTeamId.value
-    const requestedKey = JSON.stringify(queryKey.value)
+    const generation = requestGeneration
+    const controller = new AbortController()
 
+    nextPageController = controller
     isFetchingNextPage.value = true
     loadMoreError.value = undefined
 
@@ -123,16 +162,20 @@ export function useSimilarSearchQuery(
         'similarSearchContinuation',
         config.public.kitmanApiBaseUrl,
         requestedWorkspaceId,
-        similarSearchRequest({ query: requestedQuery, scopeTeamId: requestedScopeTeamId, cursor })
+        similarSearchRequest({ query: requestedQuery, scopeTeamId: requestedScopeTeamId, cursor }),
+        controller.signal
       )
 
-      if (requestedKey !== JSON.stringify(queryKey.value)) return
+      if (generation !== requestGeneration) return
       pages.value = [...pages.value, page]
     } catch (error) {
-      if (requestedKey !== JSON.stringify(queryKey.value)) return
+      if (generation !== requestGeneration || controller.signal.aborted) return
       loadMoreError.value = error instanceof Error ? error : new Error(String(error))
     } finally {
-      if (requestedKey === JSON.stringify(queryKey.value)) isFetchingNextPage.value = false
+      if (generation === requestGeneration) {
+        if (nextPageController === controller) nextPageController = undefined
+        isFetchingNextPage.value = false
+      }
     }
   }
 
@@ -141,7 +184,13 @@ export function useSimilarSearchQuery(
     data,
     mode,
     hasNextPage,
-    isPending: computed(() => hasSearchWords(normalizeSimilarQuery(query.value)) && firstPage.isPending.value),
+    isPending: computed(
+      () =>
+        (enabled?.value ?? true) &&
+        workspaceId.value.length > 0 &&
+        hasSearchWords(normalizeSimilarQuery(query.value)) &&
+        firstPage.isPending.value
+    ),
     isFetchingNextPage,
     loadMoreError,
     fetchNextPage

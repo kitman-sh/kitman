@@ -9,7 +9,13 @@ import {
 import type { GlobalSearchKind, GlobalSearchResult } from '~~/shared/types/global-search'
 import { searchResultTo } from './route-team'
 import { goShortcuts } from './shortcut-keys'
-import { RelatedWorkGroupLabel, similarKindIcons, similarKindLabels, similarOwnerLabel } from './similar'
+import {
+  isSafeInternalLink,
+  RelatedWorkGroupLabel,
+  similarKindIcons,
+  similarKindLabels,
+  similarOwnerLabel
+} from './similar'
 import { taskStateIcons } from './task-view'
 
 export type TaskAction = 'assignee' | 'loop' | 'state' | 'priority' | 'labels' | 'project' | 'copy-link'
@@ -227,7 +233,9 @@ export function searchResultRow(result: GlobalSearchResult, searchTeamKey: strin
 export function similarResultRow(
   item: SimilarItem,
   teams: readonly { readonly id?: string; readonly name: string }[]
-): SearchRow {
+): SearchRow | undefined {
+  if (!isSafeInternalLink(item.link)) return undefined
+
   return {
     id: `similar:${item.kind}:${item.id}`,
     group: RelatedWorkGroupLabel,

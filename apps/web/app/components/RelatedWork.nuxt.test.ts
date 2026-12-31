@@ -247,4 +247,50 @@ describe('Related section on Task, Memory, and Decision pages', () => {
     expect(section.text()).toContain('Platform')
     expect(section.find('a').attributes('href')).toBe('/knowledge?tab=decisions#decision-dec-2')
   })
+
+  test('drops unsafe external links and tolerates malformed route hashes', async () => {
+    const { provide } = makeRegistry({
+      items: [
+        {
+          kind: 'memory',
+          id: 'mem-safe',
+          title: 'Safe internal link',
+          owner: { kind: 'workspace' },
+          link: '/knowledge?tab=memory#memory-mem-safe',
+          matchedBy: 'vector',
+          rank: 1
+        },
+        {
+          kind: 'memory',
+          id: 'mem-evil',
+          title: 'Unsafe external link',
+          owner: { kind: 'workspace' },
+          link: 'https://evil.test/phish',
+          matchedBy: 'vector',
+          rank: 2
+        }
+      ],
+      mode: 'hybrid',
+      pageInfo: { limit: 24, hasNextPage: false }
+    })
+
+    const memoryWrapper = await mountSuspended(KnowledgeMemory, {
+      props: { workspaceId: 'ws-1' },
+      route: '/knowledge?tab=memory#memory-%E0%A4%A',
+      global: { provide }
+    })
+
+    await flushPromises()
+    expect(memoryWrapper.find('#memory-mem-1').exists()).toBe(true)
+
+    const taskWrapper = await mountSuspended(TaskPage, {
+      props: { workspaceId: 'ws-1', routeKey: 'PLA-1' },
+      global: { provide }
+    })
+
+    await flushPromises()
+    const links = taskWrapper.get('section[aria-labelledby="related-task-task-1"]').findAll('a')
+
+    expect(links.map(link => link.attributes('href'))).toEqual(['/knowledge?tab=memory#memory-mem-safe'])
+  })
 })
