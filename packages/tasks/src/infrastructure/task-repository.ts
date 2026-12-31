@@ -18,7 +18,7 @@ import { cursorInstantOf, isCursorInstant } from '@kitman/db/cursor-instant'
 import {
   enqueueEmbeddingSourceIn,
   enqueueParentMovedOutEmbeddingSourcesIn,
-  isTeamEmbeddingOptedOutIn,
+  lockTeamsForShareIn,
   retargetParentEmbeddingSourcesIn
 } from '@kitman/db/embeddings'
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, lte, ne, notInArray, or, sql } from 'drizzle-orm'
@@ -952,7 +952,12 @@ export const TaskEventSinkLive = Layer.effect(
             })
 
             if (event._tag === 'TaskMovedTeam' && event.fromTeamId !== event.task.teamId) {
-              const wasOptedOut = yield* isTeamEmbeddingOptedOutIn(db, event.task.workspaceId, event.fromTeamId)
+              const optedOutTeams = yield* lockTeamsForShareIn(db, event.task.workspaceId, [
+                event.fromTeamId,
+                event.task.teamId
+              ])
+
+              const wasOptedOut = optedOutTeams.has(event.fromTeamId)
 
               yield* retargetParentEmbeddingSourcesIn(db, {
                 workspaceId: event.task.workspaceId,

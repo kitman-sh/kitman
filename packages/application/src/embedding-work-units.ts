@@ -467,8 +467,25 @@ const claimWorkspaceIndexIn = (
           }
 
           // Self-heal owner_team_id drift (e.g. a concurrent parent move and enqueue under READ COMMITTED).
-          // Scoped to this embedderId to avoid cross-embedder AB-BA deadlocks; skips leasing to the stale Team.
+          // Uses non-blocking FOR SHARE SKIP LOCKED on the target Team to preserve deadlock freedom while holding embedding_sources.
           if (!sameTeam(readResult.effectiveTeamId, candidate.source.ownerTeamId)) {
+            const targetTeamState = yield* lockTeamForEmbeddingIn(tx, workspaceId, readResult.effectiveTeamId)
+
+            if (targetTeamState === 'locked') continue
+
+            if (targetTeamState === 'missing' || targetTeamState === 'opted_out') {
+              yield* deleteSourceIn(
+                tx,
+                {
+                  workspaceId: candidate.source.workspaceId,
+                  sourceType: candidate.source.sourceType,
+                  sourceId: candidate.source.sourceId
+                },
+                candidate.source.embedderId
+              )
+              continue
+            }
+
             yield* retargetEmbeddingSourceIn(
               tx,
               {
@@ -478,7 +495,8 @@ const claimWorkspaceIndexIn = (
               },
               readResult.effectiveTeamId,
               candidate.source.embedderId,
-              now
+              now,
+              { targetTeamOptedOut: false }
             )
             continue
           }
@@ -954,7 +972,41 @@ export const completeEmbeddingIn = (
         }
 
         // Defense-in-depth: retarget and skip without writing stale-team vectors if owner_team_id drifted.
+        // Uses non-blocking FOR SHARE SKIP LOCKED on the target Team to preserve deadlock freedom while holding work_units/embedding_sources.
         if (!sameTeam(currentSource.effectiveTeamId, current.ownerTeamId)) {
+          const targetTeamState = yield* lockTeamForEmbeddingIn(tx, unit.workspaceId, currentSource.effectiveTeamId)
+
+          if (targetTeamState === 'locked') {
+            if (current.leaseWorkUnitId === unit.id) {
+              yield* tx
+                .update(embeddingSources)
+                .set({ leaseWorkUnitId: null })
+                .where(
+                  and(
+                    eq(embeddingSources.embedderId, embedder.id),
+                    eq(embeddingSources.sourceType, claimedSource.sourceType),
+                    eq(embeddingSources.sourceId, claimedSource.sourceId),
+                    eq(embeddingSources.leaseWorkUnitId, unit.id)
+                  )
+                )
+            }
+
+            continue
+          }
+
+          if (targetTeamState === 'missing' || targetTeamState === 'opted_out') {
+            yield* deleteSourceIn(
+              tx,
+              {
+                workspaceId: unit.workspaceId,
+                sourceType: claimedSource.sourceType,
+                sourceId: claimedSource.sourceId
+              },
+              embedder.id
+            )
+            continue
+          }
+
           yield* retargetEmbeddingSourceIn(
             tx,
             {
@@ -964,7 +1016,8 @@ export const completeEmbeddingIn = (
             },
             currentSource.effectiveTeamId,
             embedder.id,
-            now
+            now,
+            { targetTeamOptedOut: false }
           )
           continue
         }
@@ -1119,10 +1172,13 @@ export const completeEmbeddingIn = (
       usage: input.usage
     })
 
-    yield* tx
+    const [completed] = yield* tx
       .update(workUnits)
       .set({ ...noLease, status: 'completed', settledAt: now, updatedAt: now })
-      .where(eq(workUnits.id, unit.id))
+      .where(and(eq(workUnits.id, unit.id), eq(workUnits.status, 'active')))
+      .returning({ id: workUnits.id })
+
+    if (completed === undefined) return { settled: false }
 
     return { settled: true, status: 'completed' }
   })

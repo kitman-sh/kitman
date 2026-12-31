@@ -59,6 +59,9 @@ import { createApp } from '../app'
 import { AppConfig, AppConfigLive } from '../infra/config'
 import { Db } from '../infra/db'
 import { AppLayer } from '../layer'
+import { listAuditEvents } from './audit.service'
+import { setTeamEmbedderForActor, teamEmbedderForActor } from './workspace.service'
+import { WorkspaceAccessService } from './workspace-access.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -123,7 +126,7 @@ const startApp = () =>
     })
   )
 
-const run = <A, E>(effect: Effect.Effect<A, E, Db | Owners | TaskCommands | TeamCommands>) =>
+const run = <A, E>(effect: Effect.Effect<A, E, Db | Owners | TaskCommands | TeamCommands | WorkspaceAccessService>) =>
   Effect.promise(() => runtime.runPromise(effect))
 
 const apiJson = (userId: string, path: string, init?: { readonly method?: 'GET' | 'PUT'; readonly body?: JsonValue }) =>
@@ -465,9 +468,75 @@ contract('KIT-876 team embedder disclosure and Private Team opt-out (real Postgr
           'ws-all-runner'
         ])
 
-        // Non-member (even Workspace owner!) gets 404 on Private Team embedder route
+        // Non-member (even Workspace owner!) gets 404 on Private Team embedder route (GET and PUT)
         const hiddenRes = yield* apiJson(ownerId, `/v1/workspaces/${workspaceId}/teams/${privateTeamId}/embedder`)
         expect(hiddenRes.status).toBe(404)
+
+        const hiddenPutRes = yield* apiJson(ownerId, `/v1/workspaces/${workspaceId}/teams/${privateTeamId}/embedder`, {
+          method: 'PUT',
+          body: { optedOut: true }
+        })
+
+        expect(hiddenPutRes.status).toBe(404)
+
+        // Shared Runner holding an active Work Unit in the Private Team sees canChangeOptOut: false and gets 403 on PUT
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const workspaceAccess = yield* WorkspaceAccessService
+            const now = yield* currentDate
+            const heldUnitId = createId()
+            const sharedRunnerId = `${id}-ws-all`
+
+            yield* db.insert(workUnits).values({
+              id: heldUnitId,
+              workspaceId,
+              teamId: privateTeamId,
+              runId: null,
+              kind: 'embedding',
+              resourceClass: 'io',
+              status: 'active',
+              leaseOwnerId: sharedRunnerId,
+              payloadJson: { purpose: 'index', embedderId, spaceKey, sources: [] },
+              capacitySlot: null,
+              createdAt: now,
+              updatedAt: now
+            })
+
+            const runnerActor = {
+              actorType: 'agent' as const,
+              actorId: `${sharedRunnerId}-agent`,
+              agentId: `${sharedRunnerId}-agent`,
+              runnerId: sharedRunnerId,
+              workspaceId
+            }
+
+            const deps = {
+              db,
+              sourceKinds: registry.kinds(),
+              requireWorkspaceMember: workspaceAccess.requireWorkspaceMember
+            }
+
+            const runnerView = yield* teamEmbedderForActor(deps, runnerActor, workspaceId, privateTeamId)
+            expect(runnerView.canChangeOptOut).toBe(false)
+
+            const runnerPutExit = yield* Effect.exit(
+              setTeamEmbedderForActor(deps, runnerActor, workspaceId, privateTeamId, { optedOut: true })
+            )
+
+            expect(runnerPutExit._tag).toBe('Failure')
+
+            const [teamAfter] = yield* db
+              .select({ embeddingOptedOut: teams.embeddingOptedOut })
+              .from(teams)
+              .where(eq(teams.id, privateTeamId))
+
+            expect(teamAfter?.embeddingOptedOut).toBe(false)
+
+            // Clean up synthetic unit so subsequent claim/opt-out assertions start fresh
+            yield* db.delete(workUnits).where(eq(workUnits.id, heldUnitId))
+          })
+        )
 
         // Open Team view includes other non-role runners eligible for Open Team (excludes other-team-runner & build-only-runner)
         const openRes = yield* apiJson(ownerId, `/v1/workspaces/${workspaceId}/teams/${openTeamId}/embedder`)
@@ -733,6 +802,27 @@ contract('KIT-876 team embedder disclosure and Private Team opt-out (real Postgr
               .where(and(eq(auditEvents.workspaceId, workspaceId), eq(auditEvents.entityId, privateTeamId)))
 
             expect(audits.some(event => event.action === 'team_embedder_opted_out')).toBe(true)
+
+            // Audit log filters team_embedder events by readableTeam: non-member Workspace owner cannot see them, member can
+            const ownerAudit = yield* listAuditEvents(db, {
+              workspaceId,
+              entityType: 'team_embedder',
+              reader: { person: ownerId }
+            })
+
+            expect(ownerAudit.items.some(event => event.entityId === privateTeamId)).toBe(false)
+
+            const memberAudit = yield* listAuditEvents(db, {
+              workspaceId,
+              entityType: 'team_embedder',
+              reader: { person: memberId }
+            })
+
+            expect(
+              memberAudit.items.some(
+                event => event.entityId === privateTeamId && event.action === 'team_embedder_opted_out'
+              )
+            ).toBe(true)
           })
         )
 
@@ -1025,5 +1115,234 @@ contract('KIT-876 team embedder disclosure and Private Team opt-out (real Postgr
           })
         )
       })
+  )
+
+  it.effect('serializes concurrent opt-out against moves IN/OUT without leaking rows or dropping sources', () =>
+    Effect.gen(function* () {
+      const now = yield* currentDate
+
+      // Seed a private team, a task starting inside openTeamId (to move INTO racePrivId),
+      // and a standalone accepted memory starting inside racePrivId (to move OUT to openTeamId)
+      const { racePrivId, intoTaskId, outMemoryId } = yield* run(
+        Effect.gen(function* () {
+          const db = yield* Db
+          const taskCommands = yield* TaskCommands
+          const teamCommands = yield* TeamCommands
+
+          const racePriv = yield* teamCommands.create({
+            workspaceId,
+            name: 'Race Private Team',
+            creator: UserId.make(ownerId),
+            actor: humanActor(ownerId)
+          })
+
+          yield* teamCommands.setVisibility({
+            workspaceId,
+            teamId: TeamId.make(racePriv.id),
+            visibility: 'private',
+            actor: humanActor(ownerId)
+          })
+
+          const intoTask = yield* taskCommands.create({
+            workspaceId,
+            teamId: TeamId.make(openTeamId),
+            title: 'Race into opted-out team',
+            origin: { kind: 'manual' },
+            actor: humanActor(ownerId)
+          })
+
+          const outMemoryId = createId()
+          yield* db.insert(memories).values({
+            id: outMemoryId,
+            workspaceId,
+            scopeType: 'team',
+            scopeId: racePriv.id,
+            content: 'Race out memory',
+            status: 'accepted',
+            createdByActorType: 'human',
+            createdByActorId: ownerId,
+            approvedByUserId: ownerId,
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(embeddingSources).values({
+            workspaceId,
+            embedderId,
+            sourceType: 'memory',
+            sourceId: outMemoryId,
+            parentType: 'memory',
+            parentId: outMemoryId,
+            ownerTeamId: racePriv.id,
+            status: 'pending',
+            generation: 1n,
+            enqueuedAt: now
+          })
+
+          return { racePrivId: racePriv.id, intoTaskId: intoTask.id, outMemoryId }
+        })
+      )
+
+      // Fire opt-out, move INTO, and move OUT concurrently against real Postgres
+      const [optOutRes] = yield* Effect.all(
+        [
+          apiJson(ownerId, `/v1/workspaces/${workspaceId}/teams/${racePrivId}/embedder`, {
+            method: 'PUT',
+            body: { optedOut: true }
+          }),
+          run(
+            Effect.gen(function* () {
+              const taskCommands = yield* TaskCommands
+              yield* taskCommands.moveToTeam({
+                workspaceId,
+                taskId: intoTaskId,
+                teamId: TeamId.make(racePrivId),
+                actor: humanActor(ownerId)
+              })
+            })
+          ),
+          run(
+            Effect.gen(function* () {
+              const owners = yield* Owners
+              yield* owners.move({
+                workspaceId,
+                ref: { kind: 'memory', id: outMemoryId },
+                team: openTeamId,
+                actor: { actorType: 'human', actorId: ownerId, userId: ownerId, workspaceRole: 'owner' }
+              })
+            })
+          )
+        ],
+        { concurrency: 'unbounded' }
+      )
+
+      expect(optOutRes.status).toBe(200)
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* Db
+
+          // Invariant 1: NEVER leave any embedding_sources or context_embeddings under the opted-out Private Team
+          const leakedSources = yield* db
+            .select()
+            .from(embeddingSources)
+            .where(and(eq(embeddingSources.workspaceId, workspaceId), eq(embeddingSources.ownerTeamId, racePrivId)))
+
+          expect(leakedSources).toEqual([])
+
+          const leakedVectors = yield* db
+            .select()
+            .from(contextEmbeddings)
+            .where(and(eq(contextEmbeddings.workspaceId, workspaceId), eq(contextEmbeddings.ownerTeamId, racePrivId)))
+
+          expect(leakedVectors).toEqual([])
+
+          // Invariant 2: Moved-out accepted Memory MUST remain queued under openTeamId (never silently dropped)
+          const outSources = yield* db
+            .select()
+            .from(embeddingSources)
+            .where(
+              and(
+                eq(embeddingSources.workspaceId, workspaceId),
+                eq(embeddingSources.sourceType, 'memory'),
+                eq(embeddingSources.sourceId, outMemoryId)
+              )
+            )
+
+          expect(outSources.length).toBe(1)
+          expect(outSources[0]?.ownerTeamId).toBe(openTeamId)
+        })
+      )
+    })
+  )
+
+  it.effect('completeEmbeddingIn does not overwrite canceled status when unit is canceled mid-settlement', () =>
+    Effect.gen(function* () {
+      const now = yield* currentDate
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* Db
+          const taskCommands = yield* TaskCommands
+
+          const task = yield* taskCommands.create({
+            workspaceId,
+            teamId: TeamId.make(openTeamId),
+            title: 'Mid-settlement cancel check',
+            origin: { kind: 'manual' },
+            actor: humanActor(ownerId)
+          })
+
+          const claimed = yield* db.transaction(tx =>
+            claimEmbeddingIn(
+              tx,
+              {
+                workspaceId,
+                runnerId: `${id}-ws-all`,
+                runnerReplicaId: `${id}-ws-all-replica`,
+                spaceKeys: [spaceKey],
+                maxInputs: 4,
+                wholeWorkspace: true,
+                everyTeam: true,
+                teamIds: [],
+                now
+              },
+              registry
+            )
+          )
+
+          const unit = claimed.workUnit
+          expect(unit).toBeDefined()
+
+          if (unit === undefined) return
+
+          // Wrap registry so handler.read cancels unit.id inside the settlement transaction
+          const cancelingRegistry = makeEmbeddingSourceRegistry([
+            {
+              ...taskEmbeddingSource,
+              read: (tx, sourceId) =>
+                Effect.gen(function* () {
+                  yield* tx.update(workUnits).set({ status: 'canceled' }).where(eq(workUnits.id, unit.id))
+
+                  return yield* taskEmbeddingSource.read(tx, sourceId)
+                })
+            },
+            memoryEmbeddingSource,
+            decisionEmbeddingSource
+          ])
+
+          const result = yield* db.transaction(tx =>
+            completeEmbeddingIn(
+              tx,
+              {
+                unitId: unit.id,
+                fencingToken: unit.fencingToken,
+                runnerId: `${id}-ws-all`,
+                results: [
+                  {
+                    sourceType: 'task',
+                    sourceId: task.id,
+                    sliceId: 'title',
+                    vector: [0.1, 0.2, 0.3]
+                  }
+                ],
+                refused: [],
+                usage: { inputTokens: 5 },
+                now
+              },
+              cancelingRegistry
+            )
+          )
+
+          expect(result.settled).toBe(false)
+
+          const [unitAfter] = yield* db
+            .select({ status: workUnits.status })
+            .from(workUnits)
+            .where(eq(workUnits.id, unit.id))
+
+          expect(unitAfter?.status).toBe('canceled')
+        })
+      )
+    })
   )
 })

@@ -4,7 +4,7 @@ import { auditEvents, decisions, memories, repoBindings, secrets, teamMembers, t
 import {
   enqueueEmbeddingSourceIn,
   enqueueParentMovedOutEmbeddingSourcesIn,
-  isTeamEmbeddingOptedOutIn,
+  lockTeamsForShareIn,
   retargetEmbeddingSourceIn,
   retargetParentEmbeddingSourcesIn
 } from '@kitman/db/embeddings'
@@ -143,7 +143,8 @@ export const OwnersLive = Layer.effect(
             yield* tx.update(repoBindings).set({ teamId: team, updatedAt: movedAt }).where(eq(repoBindings.id, ref.id))
 
             if (row.teamId !== team) {
-              const wasOptedOut = row.teamId !== null && (yield* isTeamEmbeddingOptedOutIn(tx, workspaceId, row.teamId))
+              const optedOutTeams = yield* lockTeamsForShareIn(tx, workspaceId, [row.teamId, team])
+              const wasOptedOut = row.teamId !== null && optedOutTeams.has(row.teamId)
 
               yield* retargetParentEmbeddingSourcesIn(tx, {
                 workspaceId,
@@ -193,14 +194,16 @@ export const OwnersLive = Layer.effect(
               .where(eq(memories.id, ref.id))
 
             if (from !== team) {
-              const wasOptedOut = from !== null && (yield* isTeamEmbeddingOptedOutIn(tx, workspaceId, from))
+              const optedOutTeams = yield* lockTeamsForShareIn(tx, workspaceId, [from, team])
+              const wasOptedOut = from !== null && optedOutTeams.has(from)
 
               yield* retargetEmbeddingSourceIn(
                 tx,
                 { workspaceId, sourceType: 'memory', sourceId: ref.id },
                 team,
                 undefined,
-                movedAt
+                movedAt,
+                { targetTeamOptedOut: team !== null && optedOutTeams.has(team) }
               )
 
               if (wasOptedOut && row?.status === 'accepted') {
@@ -238,14 +241,16 @@ export const OwnersLive = Layer.effect(
               .where(eq(decisions.id, ref.id))
 
             if (from !== team) {
-              const wasOptedOut = from !== null && (yield* isTeamEmbeddingOptedOutIn(tx, workspaceId, from))
+              const optedOutTeams = yield* lockTeamsForShareIn(tx, workspaceId, [from, team])
+              const wasOptedOut = from !== null && optedOutTeams.has(from)
 
               yield* retargetEmbeddingSourceIn(
                 tx,
                 { workspaceId, sourceType: 'decision', sourceId: ref.id },
                 team,
                 undefined,
-                movedAt
+                movedAt,
+                { targetTeamOptedOut: team !== null && optedOutTeams.has(team) }
               )
 
               if (wasOptedOut) {

@@ -9,6 +9,7 @@ import { goneMemorySubjectForAdmin, readableMemorySubject } from '@kitman/db/mem
 import {
   missionExists,
   readableMission,
+  readableTeam,
   readableVision,
   visionExists,
   type TeamReaderValue
@@ -335,6 +336,9 @@ export function listAuditEvents(database: Pick<DbValue, 'select'>, input: AuditL
         ? undefined
         : or(eq(metadataText('risk'), input.risk), eq(metadataText('riskLevel'), input.risk)),
       after === undefined ? undefined : gte(auditEvents.createdAt, after),
+      input.reader === undefined
+        ? undefined
+        : or(ne(auditEvents.entityType, 'team_embedder'), readableTeam(auditEvents.entityId, input.reader)),
       input.reader === undefined
         ? undefined
         : or(

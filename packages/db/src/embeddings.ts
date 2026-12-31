@@ -113,6 +113,45 @@ export const isTeamEmbeddingOptedOutIn = (
 export type TeamEmbeddingLockState = 'allowed' | 'opted_out' | 'locked' | 'missing'
 
 /**
+ * Locks the specified non-null `teams` rows `FOR SHARE` in `teams.id` order to serialize writes against
+ * `optOutTeamEmbeddingIn` and `setVisibility` (`FOR UPDATE`).
+ * Returns the set of Team IDs that are opted out (private with `embedding_opted_out = true`) or missing / in another Workspace.
+ * Callers must acquire this BEFORE locking `work_units`, `embedding_sources`, or `context_embeddings`.
+ */
+export const lockTeamsForShareIn = (
+  db: EmbeddingDb,
+  workspaceId: string,
+  teamIds: readonly (string | null | undefined)[]
+): Effect.Effect<ReadonlySet<string>, Error> => {
+  const uniqueIds = [...new Set(teamIds.filter((id): id is string => id != null))].sort()
+
+  if (uniqueIds.length === 0) return Effect.succeed(new Set())
+
+  return db
+    .select({ id: teams.id, visibility: teams.visibility, embeddingOptedOut: teams.embeddingOptedOut })
+    .from(teams)
+    .where(and(eq(teams.organizationId, workspaceId), inArray(teams.id, uniqueIds)))
+    .orderBy(asc(teams.id))
+    .for('share')
+    .pipe(
+      Effect.map(rows => {
+        const byId = new Map(rows.map(row => [row.id, row]))
+        const optedOut = new Set<string>()
+
+        for (const id of uniqueIds) {
+          const row = byId.get(id)
+
+          if (row === undefined || (row.visibility === 'private' && row.embeddingOptedOut)) {
+            optedOut.add(id)
+          }
+        }
+
+        return optedOut
+      })
+    )
+}
+
+/**
  * Checks whether a Team allows embedding while holding a non-blocking `FOR SHARE SKIP LOCKED` lock on its `teams` row.
  * Used by claim admission and completion settlement to avoid AB-BA deadlocks with `optOutTeamEmbeddingIn`
  * (`teams` -> `work_units` -> `embedding_sources` -> `context_embeddings`).
@@ -154,24 +193,26 @@ const filterOptedOutInputsIn = (db: EmbeddingDb, inputs: readonly EnqueueEmbeddi
 
     const workspaceIds = [...new Set(inputs.map(input => input.workspaceId))]
 
-    const optedOutRows = yield* db
-      .select({ id: teams.id, workspaceId: teams.organizationId })
+    const teamRows = yield* db
+      .select({
+        id: teams.id,
+        workspaceId: teams.organizationId,
+        visibility: teams.visibility,
+        embeddingOptedOut: teams.embeddingOptedOut
+      })
       .from(teams)
-      .where(
-        and(
-          inArray(teams.id, teamIds),
-          inArray(teams.organizationId, workspaceIds),
-          eq(teams.visibility, 'private'),
-          eq(teams.embeddingOptedOut, true)
-        )
-      )
+      .where(and(inArray(teams.id, teamIds), inArray(teams.organizationId, workspaceIds)))
+      .orderBy(asc(teams.id))
+      .for('share')
 
-    if (optedOutRows.length === 0) return inputs
-
-    const optedOut = new Set(optedOutRows.map(row => `${row.workspaceId}\0${row.id}`))
+    const allowed = new Set(
+      teamRows
+        .filter(row => !(row.visibility === 'private' && row.embeddingOptedOut))
+        .map(row => `${row.workspaceId}\0${row.id}`)
+    )
 
     return inputs.filter(
-      input => input.ownerTeamId === null || !optedOut.has(`${input.workspaceId}\0${input.ownerTeamId}`)
+      input => input.ownerTeamId === null || allowed.has(`${input.workspaceId}\0${input.ownerTeamId}`)
     )
   })
 
@@ -233,8 +274,10 @@ export const upsertEmbeddingSourcesForEmbedderIn = (
  */
 export const enqueueEmbeddingSourceIn = (db: EmbeddingDb, input: EnqueueEmbeddingSourceInput) =>
   Effect.gen(function* () {
-    if (input.ownerTeamId !== null && (yield* isTeamEmbeddingOptedOutIn(db, input.workspaceId, input.ownerTeamId))) {
-      return
+    if (input.ownerTeamId !== null) {
+      const optedOut = yield* lockTeamsForShareIn(db, input.workspaceId, [input.ownerTeamId])
+
+      if (optedOut.has(input.ownerTeamId)) return
     }
 
     const activeEmbedders = yield* db
@@ -278,21 +321,23 @@ export const enqueueEmbeddingSourceIn = (db: EmbeddingDb, input: EnqueueEmbeddin
 export const cancelEmbeddingWorkUnitsByIdsIn = (
   db: EmbeddingDb,
   unitIds: readonly string[],
-  now: Date
+  now: Date,
+  options?: { readonly skipLocked?: boolean }
 ): Effect.Effect<number, Error> =>
   Effect.gen(function* () {
     const uniqueIds = [...new Set(unitIds)].sort()
 
     if (uniqueIds.length === 0) return 0
 
-    const activeUnits = yield* db
+    const query = db
       .select({ id: workUnits.id, payloadJson: workUnits.payloadJson })
       .from(workUnits)
       .where(
         and(inArray(workUnits.id, uniqueIds), sql`${workUnits.kind} = 'embedding'`, eq(workUnits.status, 'active'))
       )
       .orderBy(asc(workUnits.id))
-      .for('update')
+
+    const activeUnits = yield* options?.skipLocked ? query.for('update', { skipLocked: true }) : query.for('update')
 
     if (activeUnits.length === 0) return 0
 
@@ -404,7 +449,9 @@ export const enqueueTeamEmbeddingSourcesIn = (
   now?: Date
 ): Effect.Effect<number, Error> =>
   Effect.gen(function* () {
-    if (yield* isTeamEmbeddingOptedOutIn(db, workspaceId, teamId)) return 0
+    const optedOut = yield* lockTeamsForShareIn(db, workspaceId, [teamId])
+
+    if (optedOut.has(teamId)) return 0
 
     const activeEmbedders = yield* db
       .select({ id: embedders.id })
@@ -505,8 +552,10 @@ export const enqueueParentMovedOutEmbeddingSourcesIn = (
   input: RetargetParentInput & { readonly now?: Date | undefined }
 ): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
-    if (input.ownerTeamId !== null && (yield* isTeamEmbeddingOptedOutIn(db, input.workspaceId, input.ownerTeamId))) {
-      return
+    if (input.ownerTeamId !== null) {
+      const optedOut = yield* lockTeamsForShareIn(db, input.workspaceId, [input.ownerTeamId])
+
+      if (optedOut.has(input.ownerTeamId)) return
     }
 
     const activeEmbedders = yield* db
@@ -841,7 +890,12 @@ const deleteAndCancelSourcesIn = (
       row.leaseWorkUnitId !== null && !leasedIds.includes(row.leaseWorkUnitId) ? [row.leaseWorkUnitId] : []
     )
 
-    if (racingIds.length > 0) yield* cancelEmbeddingWorkUnitsByIdsIn(db, racingIds, cancelAt)
+    if (racingIds.length > 0) {
+      // Use SKIP LOCKED so we never acquire a blocking work_units lock after holding embedding_sources DELETE locks,
+      // preventing AB-BA deadlocks with completeEmbeddingIn (work_units -> embedding_sources).
+      // Any skipped unit is already inside completeEmbeddingIn, which sees the deleted source and writes zero vectors.
+      yield* cancelEmbeddingWorkUnitsByIdsIn(db, racingIds, cancelAt, { skipLocked: true })
+    }
 
     yield* db.delete(contextEmbeddings).where(vectorFilter)
   })
@@ -859,7 +913,8 @@ export const retargetEmbeddingSourceIn = (
   source: EmbeddingSourceRef,
   ownerTeamId: string | null,
   embedderId?: string,
-  now?: Date
+  now?: Date,
+  options?: { readonly targetTeamOptedOut?: boolean }
 ) =>
   Effect.gen(function* () {
     const sourceFilter = and(
@@ -876,7 +931,14 @@ export const retargetEmbeddingSourceIn = (
       embedderId === undefined ? undefined : eq(contextEmbeddings.embedderId, embedderId)
     )
 
-    if (ownerTeamId !== null && (yield* isTeamEmbeddingOptedOutIn(db, source.workspaceId, ownerTeamId))) {
+    const targetOptedOut =
+      ownerTeamId === null
+        ? false
+        : options?.targetTeamOptedOut !== undefined
+          ? options.targetTeamOptedOut
+          : (yield* lockTeamsForShareIn(db, source.workspaceId, [ownerTeamId])).has(ownerTeamId)
+
+    if (targetOptedOut) {
       yield* deleteAndCancelSourcesIn(db, sourceFilter, vectorFilter, now)
 
       return
@@ -939,7 +1001,12 @@ export const retargetParentEmbeddingSourcesIn = (db: EmbeddingDb, input: Retarge
       scopeMatch(contextEmbeddings.sourceType, contextEmbeddings.sourceId)
     )
 
-    if (input.ownerTeamId !== null && (yield* isTeamEmbeddingOptedOutIn(db, input.workspaceId, input.ownerTeamId))) {
+    const targetOptedOut =
+      input.ownerTeamId === null
+        ? false
+        : (yield* lockTeamsForShareIn(db, input.workspaceId, [input.ownerTeamId])).has(input.ownerTeamId)
+
+    if (targetOptedOut) {
       yield* deleteAndCancelSourcesIn(db, sourceFilter, vectorFilter, input.now)
 
       return

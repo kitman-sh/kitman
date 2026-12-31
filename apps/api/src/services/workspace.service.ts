@@ -765,7 +765,7 @@ export const readTeamEmbedderIn = (
   workspaceId: string,
   teamId: string,
   now: Date,
-  options: { readonly sourceKinds: readonly string[]; readonly reader: TeamReaderValue }
+  options: { readonly sourceKinds: readonly string[]; readonly reader: TeamReaderValue; readonly humanUserId?: string }
 ) =>
   Effect.gen(function* () {
     const [team] = yield* db
@@ -785,6 +785,16 @@ export const readTeamEmbedderIn = (
       .limit(1)
 
     if (team === undefined) return yield* new NotFoundError('Team not found')
+
+    const teamMemberRows =
+      team.visibility !== 'private'
+        ? []
+        : yield* db.select({ userId: teamMembers.userId }).from(teamMembers).where(eq(teamMembers.teamId, teamId))
+
+    const teamMemberIds = new Set(teamMemberRows.map(row => row.userId))
+
+    const canChangeOptOut =
+      team.visibility === 'private' && options.humanUserId !== undefined && teamMemberIds.has(options.humanUserId)
 
     const selectionRows = yield* db
       .select({
@@ -818,7 +828,7 @@ export const readTeamEmbedderIn = (
         teamId: team.id,
         visibility: team.visibility,
         optedOut,
-        canChangeOptOut: team.visibility === 'private',
+        canChangeOptOut,
         selected: null,
         disclosure: buildDisclosure({ sourceKinds: options.sourceKinds, searchQueriesSent: false, runners: [] })
       } satisfies TeamEmbedder
@@ -885,13 +895,6 @@ export const readTeamEmbedderIn = (
             )
 
     const grantedRunnerIds = new Set(grantedRows.map(row => row.runnerId))
-
-    const teamMemberRows =
-      team.visibility !== 'private'
-        ? []
-        : yield* db.select({ userId: teamMembers.userId }).from(teamMembers).where(eq(teamMembers.teamId, teamId))
-
-    const teamMemberIds = new Set(teamMemberRows.map(row => row.userId))
 
     const byRunner = new Map<
       string,
@@ -968,7 +971,7 @@ export const readTeamEmbedderIn = (
       teamId: team.id,
       visibility: team.visibility,
       optedOut,
-      canChangeOptOut: team.visibility === 'private',
+      canChangeOptOut,
       selected,
       disclosure: buildDisclosure({
         sourceKinds: options.sourceKinds,
@@ -1007,7 +1010,8 @@ export function teamEmbedderForActor(
 
     return yield* readTeamEmbedderIn(deps.db, workspaceId, teamId, now, {
       sourceKinds: deps.sourceKinds,
-      reader: teamReaderOf(actor)
+      reader: teamReaderOf(actor),
+      ...(actor.actorType === 'human' ? { humanUserId: actor.userId } : undefined)
     })
   })
 }
@@ -1022,23 +1026,47 @@ export function setTeamEmbedderForActor(
   return Effect.gen(function* () {
     yield* deps.requireWorkspaceMember(actor, workspaceId)
     const reader = teamReaderOf(actor)
+    const humanUserId = actor.actorType === 'human' ? actor.userId : undefined
     const now = yield* currentDate
 
     yield* deps.db
       .transaction(tx =>
         Effect.gen(function* () {
-          const [visible] = yield* tx
+          const [locked] = yield* tx
             .select({ id: teamRows.id, visibility: teamRows.visibility, embeddingOptedOut: teamRows.embeddingOptedOut })
             .from(teamRows)
-            .where(
-              and(eq(teamRows.id, teamId), eq(teamRows.organizationId, workspaceId), readableTeam(teamRows.id, reader))
-            )
+            .where(and(eq(teamRows.id, teamId), eq(teamRows.organizationId, workspaceId)))
+            .for('update')
             .limit(1)
 
-          if (visible === undefined) return yield* new NotFoundError('Team not found')
+          if (locked === undefined) return yield* new NotFoundError('Team not found')
+
+          const isHumanMember =
+            humanUserId !== undefined &&
+            (yield* tx
+              .select({ id: teamMembers.id })
+              .from(teamMembers)
+              .where(and(eq(teamMembers.teamId, locked.id), eq(teamMembers.userId, humanUserId)))
+              .limit(1)).length > 0
+
+          if (locked.visibility === 'private' && !isHumanMember) {
+            const [readable] = yield* tx
+              .select({ id: teamRows.id })
+              .from(teamRows)
+              .where(and(eq(teamRows.id, locked.id), readableTeam(teamRows.id, reader)))
+              .limit(1)
+
+            if (readable === undefined) return yield* new NotFoundError('Team not found')
+
+            return yield* new ForbiddenError('Only a human member of the Team can change its embedder setting')
+          }
+
+          if (!isHumanMember) {
+            return yield* new ForbiddenError('Only a human member of the Team can change its embedder setting')
+          }
 
           if (input.optedOut) {
-            const result = yield* optOutTeamEmbeddingIn(tx, workspaceId, teamId, now)
+            const result = yield* optOutTeamEmbeddingIn(tx, workspaceId, locked.id, now)
 
             if (result.status === 'not_found') return yield* new NotFoundError('Team not found')
 
@@ -1051,22 +1079,13 @@ export function setTeamEmbedderForActor(
                 workspaceId,
                 action: 'team_embedder_opted_out',
                 entityType: 'team_embedder',
-                entityId: teamId,
+                entityId: locked.id,
                 metadata: { canceledUnits: result.canceledUnits }
               })
             }
 
             return
           }
-
-          const [locked] = yield* tx
-            .select({ id: teamRows.id, visibility: teamRows.visibility, embeddingOptedOut: teamRows.embeddingOptedOut })
-            .from(teamRows)
-            .where(and(eq(teamRows.id, teamId), eq(teamRows.organizationId, workspaceId)))
-            .for('update')
-            .limit(1)
-
-          if (locked === undefined) return yield* new NotFoundError('Team not found')
 
           if (locked.visibility === 'private' && locked.embeddingOptedOut) {
             yield* tx
@@ -1091,7 +1110,8 @@ export function setTeamEmbedderForActor(
 
     return yield* readTeamEmbedderIn(deps.db, workspaceId, teamId, now, {
       sourceKinds: deps.sourceKinds,
-      reader
+      reader,
+      ...(humanUserId === undefined ? undefined : { humanUserId })
     })
   })
 }
