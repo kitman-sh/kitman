@@ -1,5 +1,9 @@
 import {
+  agentRuleClassifierNames,
+  agentRuleMatches,
   choiceNeedsAcceptance,
+  classify,
+  classifierResultToFactValue,
   claudeSubscriptionVariable,
   HarnessesInVm,
   HarnessKeyVariables,
@@ -21,6 +25,9 @@ import {
   projectPlatformsOf,
   withStepAttemptFact,
   type AgentChoice,
+  type ChoiceRecordClassifier,
+  type FactSnapshot,
+  type FactValue,
   type PolicyLevel,
   type ProjectPlatform,
   type RunnerAppliedChange,
@@ -95,6 +102,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import { listAgentRules } from '../agent-rule'
+import { listClassifiers } from '../classifier'
 import { stepFacts } from '../facts'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { heldLeaseWhere, holdsLease } from '../lease'
@@ -1019,7 +1027,21 @@ export const agentStepsStore = ({
         const earlierLaunch = earlier !== undefined && earlier.launchJson !== null ? earlier.launchJson : undefined
         const loopRound = earlierLaunch?.loopRound ?? launch.round
 
-        const ruleResolution =
+        const stepAttemptId = createId()
+        const attemptNumber = (earlier?.attempt ?? 0) + 1
+
+        const baseFacts = yield* stepFacts(tx, {
+          id: stepAttemptId,
+          runId: run.id,
+          stepKey: launch.step,
+          attempt: attemptNumber,
+          agentId: launch.agentId,
+          role: launch.role,
+          loopRound,
+          existingFacts: earlierLaunch?.facts
+        })
+
+        const ruleEvaluation =
           earlierLaunch !== undefined
             ? undefined
             : yield* Effect.gen(function* () {
@@ -1031,6 +1053,66 @@ export const agentStepsStore = ({
                     : (yield* listAgentRules(tx, { workspaceId: run.workspaceId, teamId: run.teamId })).items
 
                 if (workspaceRules.length === 0 && teamRules.length === 0) return undefined
+
+                const target = {
+                  agent: {
+                    id: launch.agentId,
+                    extendsChain: resolvedAgent?.extendsChain ?? [launch.agentId]
+                  },
+                  role: launch.role,
+                  loop: run.loopId
+                }
+
+                // Only run `classify` for Classifiers referenced by conditional rules considered for this Step.
+                const referencedClassifiers = new Set<string>()
+
+                for (const rule of [...workspaceRules, ...teamRules]) {
+                  if (rule.match.facts === undefined) continue
+
+                  if (!agentRuleMatches(rule.match, target)) continue
+
+                  for (const name of agentRuleClassifierNames(rule.match)) referencedClassifiers.add(name)
+                }
+
+                const classifiedFacts: Record<string, FactValue> = {}
+                const classifierRecords: ChoiceRecordClassifier[] = []
+
+                if (referencedClassifiers.size > 0) {
+                  const available = (yield* listClassifiers(tx, {
+                    workspaceId: run.workspaceId,
+                    ...(run.teamId === null ? undefined : { teamId: run.teamId })
+                  })).items
+
+                  const labelsEntry = baseFacts['task.labels']
+
+                  const taskInput =
+                    labelsEntry !== undefined && labelsEntry.status === 'known' && Array.isArray(labelsEntry.value)
+                      ? { labels: labelsEntry.value }
+                      : undefined
+
+                  for (const classifier of available) {
+                    if (!referencedClassifiers.has(classifier.name)) continue
+
+                    const result = classify(classifier, baseFacts, taskInput)
+
+                    classifiedFacts[`tag.${classifier.name}`] = classifierResultToFactValue(result)
+                    classifierRecords.push({
+                      classifierId: classifier.id,
+                      revision: classifier.revision,
+                      ...(result.stage === undefined ? undefined : { stage: result.stage }),
+                      tags:
+                        result.value.status === 'unknown'
+                          ? ('unknown' as const)
+                          : Array.isArray(result.value.value)
+                            ? [...result.value.value]
+                            : [result.value.value],
+                      reasons: result.reasons.map(reason => ({ ...reason }))
+                    })
+                  }
+                }
+
+                const evalFacts: FactSnapshot =
+                  Object.keys(classifiedFacts).length === 0 ? baseFacts : { ...baseFacts, ...classifiedFacts }
 
                 const profiles = (yield* listModelProfiles(tx, {
                   workspaceId: run.workspaceId,
@@ -1049,25 +1131,29 @@ export const agentStepsStore = ({
                   : undefined
 
                 const applied = resolveAgentRules({
-                  target: {
-                    agent: {
-                      id: launch.agentId,
-                      extendsChain: resolvedAgent?.extendsChain ?? [launch.agentId]
-                    },
-                    role: launch.role,
-                    loop: run.loopId
-                  },
+                  target,
                   workspaceRules,
                   teamRules,
                   profiles,
+                  facts: evalFacts,
                   baseEffort: agent?.effort,
                   baseSkills: agent?.skills,
                   baseInstructions: agent?.instructions,
                   ...(providedSkills === undefined ? undefined : { providedSkills })
                 })
 
-                return applied.rules.length === 0 ? undefined : applied
+                if (applied.rules.length === 0 && !applied.hasConditionalRules) return undefined
+
+                return {
+                  applied,
+                  facts: evalFacts,
+                  classifiers: classifierRecords
+                }
               })
+
+        const ruleResolution = ruleEvaluation?.applied
+        const facts = ruleEvaluation?.facts ?? baseFacts
+        const classifierRecords = ruleEvaluation?.classifiers ?? []
 
         if (ruleResolution !== undefined && ruleResolution.missingProfiles.length > 0)
           return yield* new ApplicationError(
@@ -1182,7 +1268,7 @@ export const agentStepsStore = ({
                       domain: ruleResult.provenance.domain,
                       routing: ruleResult.provenance,
                       ruleCandidates: runnableCandidates,
-                      rules: ruleResolution.rules,
+                      rules: ruleResolution.hasConditionalRules ? ruleResolution.evaluatedRules : ruleResolution.rules,
                       profiles: ruleResolution.profiles.filter(profile => usedProfileIds.has(profile.profileId))
                     }
                   }
@@ -1203,17 +1289,24 @@ export const agentStepsStore = ({
 
                 const result = yield* routedThatCanRun(launch.agentId, { ...routed, leftOut: mergedLeftOut }, {})
 
-                const rules =
+                const baseRules =
                   ruleResolution === undefined
                     ? undefined
+                    : ruleResolution.hasConditionalRules
+                      ? ruleResolution.evaluatedRules
+                      : ruleResolution.rules
+
+                const rules =
+                  ruleResolution === undefined || baseRules === undefined
+                    ? undefined
                     : ruleResolution.candidates !== undefined && ruleLeftOut.length > 0
-                      ? ruleResolution.rules.map(rule =>
+                      ? baseRules.map(rule =>
                           rule.ruleId === ruleResolution.candidatesRule?.ruleId &&
                           rule.revision === ruleResolution.candidatesRule.revision
                             ? { ...rule, candidatesDropped: true as const }
                             : rule
                         )
-                      : ruleResolution.rules
+                      : baseRules
 
                 return {
                   choices: result.choices,
@@ -1300,22 +1393,13 @@ export const agentStepsStore = ({
                 ruleCandidates: hasOverride ? undefined : resolved.ruleCandidates,
                 rules: hasOverride ? undefined : resolved.rules,
                 profiles: hasOverride ? undefined : resolved.profiles,
+                facts:
+                  hasOverride || ruleResolution === undefined || !ruleResolution.hasConditionalRules
+                    ? undefined
+                    : ruleResolution.readFacts,
+                classifiers: hasOverride || classifierRecords.length === 0 ? undefined : classifierRecords,
                 ruleEffortApplied: hasOverride ? false : ruleEffortApplied
               })
-
-        const stepAttemptId = createId()
-        const attemptNumber = (earlier?.attempt ?? 0) + 1
-
-        const facts = yield* stepFacts(tx, {
-          id: stepAttemptId,
-          runId: run.id,
-          stepKey: launch.step,
-          attempt: attemptNumber,
-          agentId: launch.agentId,
-          role: launch.role,
-          loopRound,
-          existingFacts: earlierLaunch?.facts
-        })
 
         yield* createAgentStepAttempt(
           tx,

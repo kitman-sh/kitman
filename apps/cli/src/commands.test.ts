@@ -4981,6 +4981,238 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live(
+    'agent set --all-agents --when supports inline JSON and @file, rules displays predicates, and unset matches them',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-agent-when-' })
+          const predFile = `${dir}/backend.json`
+
+          yield* fs.writeFileString(predFile, '{"fact":"tag.area","in":["backend","systems","devops"]}')
+
+          const decodeRuleBody = Schema.decodeUnknownOption(
+            Schema.fromJsonString(
+              Schema.Struct({
+                match: Schema.optionalKey(
+                  Schema.Struct({
+                    agent: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+                    role: Schema.optionalKey(Schema.String),
+                    loop: Schema.optionalKey(Schema.String),
+                    facts: Schema.optionalKey(Schema.Unknown)
+                  })
+                ),
+                set: Schema.Struct({
+                  candidates: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String)))
+                })
+              })
+            )
+          )
+
+          type StoredRule = {
+            id: string
+            owner: { workspaceId: string }
+            match: {
+              agent?: string | readonly string[]
+              role?: string
+              loop?: string
+              facts?: unknown
+            }
+            set: { candidates?: readonly string[] }
+            position: number
+            revision: number
+            flags: readonly []
+            createdBy: string
+            createdAt: string
+          }
+
+          const rules: StoredRule[] = []
+
+          const fetch = fakeFetch((input, init) => {
+            const url = new URL(input.toString())
+            const method = init?.method ?? 'GET'
+            const body = RuntimeType.isString(init?.body) ? Option.getOrUndefined(decodeRuleBody(init.body)) : undefined
+
+            if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'GET')
+              return Response.json({ workspaceId: 'ws-2', items: rules })
+
+            if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'POST') {
+              if (body === undefined) return new Response(null, { status: 400 })
+
+              const created: StoredRule = {
+                id: `rule-${rules.length + 1}`,
+                owner: { workspaceId: 'ws-2' },
+                match: body.match ?? {},
+                set:
+                  body.set.candidates === undefined || body.set.candidates === null
+                    ? {}
+                    : { candidates: body.set.candidates },
+                position: rules.length,
+                revision: 1,
+                flags: [],
+                createdBy: 'u-1',
+                createdAt: '2026-12-31T12:00:00.000Z'
+              }
+
+              rules.push(created)
+
+              return Response.json(created)
+            }
+
+            const matchRule = /^\/v1\/workspaces\/ws-2\/agent-rules\/([^/]+)$/.exec(url.pathname)
+
+            if (matchRule !== null && method === 'DELETE') {
+              const index = rules.findIndex(r => r.id === matchRule[1])
+
+              if (index === -1) return new Response(null, { status: 404 })
+              const [removed] = rules.splice(index, 1)
+
+              if (removed === undefined) return new Response(null, { status: 404 })
+
+              return Response.json({
+                id: removed.id,
+                owner: removed.owner,
+                revision: removed.revision + 1,
+                deleted: true,
+                createdBy: 'u-1',
+                createdAt: '2026-12-31T12:05:00.000Z'
+              })
+            }
+
+            return new Response(null, { status: 404 })
+          })
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          // 1. Inline JSON predicate with --all-agents
+          yield* run(
+            [
+              'agent',
+              'set',
+              '--all-agents',
+              '--when',
+              '{"fact":"tag.area","in":["frontend","design"]}',
+              '--profile',
+              'opus',
+              '--api-url',
+              'https://api.kitman.test'
+            ],
+            fetch
+          )
+
+          expect(rules[0]?.match).toEqual({
+            facts: { fact: 'tag.area', in: ['frontend', 'design'] }
+          })
+          expect(rules[0]?.set).toEqual({ candidates: ['opus'] })
+
+          // 2. @file predicate with --all-agents
+          yield* run(
+            [
+              'agent',
+              'set',
+              '--all-agents',
+              '--when',
+              `@${predFile}`,
+              '--profile',
+              'neon',
+              '--api-url',
+              'https://api.kitman.test'
+            ],
+            fetch
+          )
+
+          expect(rules[1]?.match).toEqual({
+            facts: { fact: 'tag.area', in: ['backend', 'systems', 'devops'] }
+          })
+
+          // 3. agent rules shows predicates
+          yield* run(['agent', 'rules', '--api-url', 'https://api.kitman.test'], fetch)
+
+          // 4. unset matches predicate regardless of JSON key order
+          yield* run(
+            [
+              'agent',
+              'unset',
+              '--all-agents',
+              '--when',
+              '{"in":["frontend","design"],"fact":"tag.area"}',
+              '--api-url',
+              'https://api.kitman.test'
+            ],
+            fetch
+          )
+
+          expect(rules).toHaveLength(1)
+          expect(rules[0]?.id).toBe('rule-2')
+
+          // 5. Reject passing both agent id and --all-agents
+          const both = yield* Effect.flip(run(['agent', 'set', 'code-reviewer', '--all-agents'], fetch))
+
+          expect(both.message).toMatch(/Cannot pass both/i)
+
+          // 6. Reject invalid --when predicate
+          const badWhen = yield* Effect.flip(
+            run(['agent', 'set', '--all-agents', '--when', '{"fact":"tag.area","lt":5}'], fetch)
+          )
+
+          expect(badWhen.message).toMatch(/Invalid --when predicate/i)
+
+          const textOut = (yield* loggedLines).join('\n')
+
+          expect(textOut).toContain('when {"fact":"tag.area","in":["frontend","design"]}')
+          expect(textOut).toContain('when {"fact":"tag.area","in":["backend","systems","devops"]}')
+        })
+      )
+  )
+
+  it.live('classifier delete reports rules that now read the Workspace Classifier', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          if (url.pathname === '/v1/workspaces/ws-2/teams' && method === 'GET')
+            return Response.json({
+              items: [{ id: 'team-1', name: 'Core', key: 'CORE', workspaceId: 'ws-2', visibility: 'open' }]
+            })
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area' && method === 'DELETE')
+            return Response.json({
+              id: 'clf-team',
+              owner: { workspaceId: 'ws-2', teamId: 'team-1' },
+              name: 'area',
+              revision: 2,
+              deleted: true,
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T12:00:00.000Z',
+              shadowedRules: [
+                {
+                  id: 'rule-9',
+                  owner: { workspaceId: 'ws-2', teamId: 'team-1' },
+                  summary: 'when {"fact":"tag.area","in":["frontend"]}'
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['classifier', 'delete', 'area', '--team', 'CORE', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('Deleted area (rev 2, team:team-1)')
+        expect(textOut).toContain('Now reading Workspace Classifier: rule rule-9 (team team-1,')
+      })
+    )
+  )
+
   it.live('runner models supports --team, --harness, and --json', () =>
     cliTest(() =>
       Effect.gen(function* () {

@@ -156,6 +156,7 @@ import {
   alignCheckLogColumns,
   baseBranchLayerWords,
   AgentEfforts,
+  AgentRuleFactPredicate,
   ClassifierCreate,
   canonicalAgentRuleMatch,
   describeEmbedderRoute,
@@ -588,6 +589,8 @@ export type CommandFlags = {
   role?: RunnerRole
   /** `agent set`/`agent unset`: the Loop's own name for the Agent (the Step's role). */
   agentRole?: string
+  /** `agent set`/`agent unset`: match every Agent in every Loop (omit `match.agent`). */
+  allAgents?: boolean
   /** `agent set`: fields to remove from an existing rule (`candidates`, `effort`, `skills`, `instructions`). */
   clearFields?: string[]
   /** `agent set`: skill names to add to the rule's `skills.add`. */
@@ -991,6 +994,13 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (arg === '--instructions-section') flags.instructionsSection = value
       else flags.instructionsFile = value
+    } else if (group === 'agent' && (action === 'set' || action === 'unset') && arg === '--all-agents') {
+      flags.allAgents = true
+    } else if (group === 'agent' && (action === 'set' || action === 'unset') && arg === '--when') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--when requires a JSON predicate or @file')
+      flags.when = value
     } else if (group === 'agent' && action === 'set' && (arg === '--append' || arg === '--replace')) {
       const mode = arg === '--append' ? 'append' : 'replace'
 
@@ -2430,8 +2440,18 @@ function formatClassifier(classifier: Classifier) {
 
 function formatClassifierDeleted(deleted: ClassifierDeleted) {
   const owner = deleted.owner.teamId === undefined ? 'workspace' : `team:${deleted.owner.teamId}`
+  const base = `Deleted ${deleted.name} (rev ${deleted.revision}, ${owner}) by ${deleted.createdBy} at ${deleted.createdAt}`
 
-  return `Deleted ${deleted.name} (rev ${deleted.revision}, ${owner}) by ${deleted.createdBy} at ${deleted.createdAt}`
+  if (deleted.shadowedRules === undefined || deleted.shadowedRules.length === 0) return base
+
+  const rules = deleted.shadowedRules
+    .map(
+      ref =>
+        `rule ${ref.id} (${ref.owner.teamId === undefined ? 'workspace' : `team ${ref.owner.teamId}`}, ${ref.summary})`
+    )
+    .join('; ')
+
+  return `${base}\nNow reading Workspace Classifier: ${rules}`
 }
 
 const ClassifierFileSchema = Schema.fromJsonString(
@@ -8843,6 +8863,8 @@ const agentListOptions = new Set(['--team', '--loop', '--json', '--api-url', '--
 const agentRulesOptions = new Set(['--team', '--json', '--api-url', '--workspace'])
 
 const agentSetOptions = new Set([
+  '--all-agents',
+  '--when',
   '--profile',
   '--effort',
   '--add-skill',
@@ -8860,7 +8882,43 @@ const agentSetOptions = new Set([
   '--workspace'
 ])
 
-const agentUnsetOptions = new Set(['--loop', '--role', '--team', '--json', '--api-url', '--workspace'])
+const agentUnsetOptions = new Set([
+  '--all-agents',
+  '--when',
+  '--loop',
+  '--role',
+  '--team',
+  '--json',
+  '--api-url',
+  '--workspace'
+])
+
+const decodeAgentRuleWhen = Schema.decodeUnknownEffect(Schema.fromJsonString(AgentRuleFactPredicate))
+
+const readAgentRuleWhenFlag = (raw: string | undefined) =>
+  Effect.gen(function* () {
+    if (raw === undefined) return undefined
+
+    const jsonText = raw.startsWith('@')
+      ? yield* (yield* FileSystem.FileSystem).readFileString(raw.slice(1)).pipe(
+          Effect.mapError(
+            error =>
+              new CliError({
+                message: `Cannot read --when file "${raw.slice(1)}": ${error.message}`
+              })
+          )
+        )
+      : raw
+
+    return yield* decodeAgentRuleWhen(jsonText).pipe(
+      Effect.mapError(
+        error =>
+          new CliError({
+            message: `Invalid --when predicate: ${error.message}`
+          })
+      )
+    )
+  })
 
 const agentReportOptions = new Set([
   '--exact',
@@ -9204,27 +9262,37 @@ function agentCommand(args: readonly string[]): CliEffect {
 
     if (command.action === 'set') {
       const takes =
-        'it takes <agent>[,<agent>...] [--profile <p>[,<p>...]] [--effort <e>] [--add-skill <s>] [--remove-skill <s>] [--instructions-section "<heading>" --instructions-file <path> [--append|--replace]] [--loop <loop>] [--role <role>] [--clear candidates|effort|skills|instructions] [--team <team>] [--json]'
+        'it takes <agent[,<agent>...]|--all-agents> [--when <predicate JSON or @file>] [--profile <p>[,<p>...]] [--effort <e>] [--add-skill <s>] [--remove-skill <s>] [--instructions-section "<heading>" --instructions-file <path> [--append|--replace]] [--loop <loop>] [--role <role>] [--clear candidates|effort|skills|instructions] [--team <team>] [--json]'
 
       const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentSetOptions.has(arg))
 
       if (refusedOption !== undefined)
         return yield* new CliError({ message: `kitman agent set does not take ${refusedOption}; ${takes}` })
 
+      const allAgents = command.flags.allAgents === true
       const agentArg = command.args[0]
 
-      if (agentArg === undefined || command.args.length > 1)
+      if (allAgents && command.args.length > 0)
+        return yield* new CliError({ message: 'Cannot pass both an Agent id and --all-agents.' })
+
+      if ((!allAgents && agentArg === undefined) || command.args.length > 1)
         return yield* new CliError({ message: `Usage: kitman agent set ${takes.slice('it takes '.length)}` })
 
-      const agentIds = agentArg
-        .split(',')
-        .map(part => part.trim())
-        .filter(part => part !== '')
+      const agentIds = allAgents
+        ? []
+        : (agentArg ?? '')
+            .split(',')
+            .map(part => part.trim())
+            .filter(part => part !== '')
 
       const firstAgent = agentIds[0]
 
-      if (firstAgent === undefined)
-        return yield* new CliError({ message: `kitman agent set requires at least one Agent id; ${takes}` })
+      if (!allAgents && firstAgent === undefined)
+        return yield* new CliError({
+          message: `kitman agent set requires at least one Agent id or --all-agents; ${takes}`
+        })
+
+      const whenPredicate = yield* readAgentRuleWhenFlag(command.flags.when)
 
       const profiles =
         command.flags.profile === undefined
@@ -9303,9 +9371,12 @@ function agentCommand(args: readonly string[]): CliEffect {
             )
 
       const targetMatch: AgentRuleMatch = {
-        agent: agentIds.length === 1 ? firstAgent : agentIds,
+        ...(allAgents || firstAgent === undefined
+          ? undefined
+          : { agent: agentIds.length === 1 ? firstAgent : agentIds }),
         ...(command.flags.agentRole === undefined ? undefined : { role: command.flags.agentRole }),
-        ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop })
+        ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop }),
+        ...(whenPredicate === undefined ? undefined : { facts: whenPredicate })
       }
 
       const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
@@ -9415,31 +9486,46 @@ function agentCommand(args: readonly string[]): CliEffect {
     }
 
     if (command.action === 'unset') {
-      const takes = 'it takes <agent>[,<agent>...] [--loop <loop>] [--role <role>] [--team <team>] [--json]'
+      const takes =
+        'it takes <agent[,<agent>...]|--all-agents> [--when <predicate JSON or @file>] [--loop <loop>] [--role <role>] [--team <team>] [--json]'
+
       const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentUnsetOptions.has(arg))
 
       if (refusedOption !== undefined)
         return yield* new CliError({ message: `kitman agent unset does not take ${refusedOption}; ${takes}` })
 
+      const allAgents = command.flags.allAgents === true
       const agentArg = command.args[0]
 
-      if (agentArg === undefined || command.args.length > 1)
+      if (allAgents && command.args.length > 0)
+        return yield* new CliError({ message: 'Cannot pass both an Agent id and --all-agents.' })
+
+      if ((!allAgents && agentArg === undefined) || command.args.length > 1)
         return yield* new CliError({ message: `Usage: kitman agent unset ${takes.slice('it takes '.length)}` })
 
-      const agentIds = agentArg
-        .split(',')
-        .map(part => part.trim())
-        .filter(part => part !== '')
+      const agentIds = allAgents
+        ? []
+        : (agentArg ?? '')
+            .split(',')
+            .map(part => part.trim())
+            .filter(part => part !== '')
 
       const firstAgent = agentIds[0]
 
-      if (firstAgent === undefined)
-        return yield* new CliError({ message: `kitman agent unset requires at least one Agent id; ${takes}` })
+      if (!allAgents && firstAgent === undefined)
+        return yield* new CliError({
+          message: `kitman agent unset requires at least one Agent id or --all-agents; ${takes}`
+        })
+
+      const whenPredicate = yield* readAgentRuleWhenFlag(command.flags.when)
 
       const targetMatch: AgentRuleMatch = {
-        agent: agentIds.length === 1 ? firstAgent : agentIds,
+        ...(allAgents || firstAgent === undefined
+          ? undefined
+          : { agent: agentIds.length === 1 ? firstAgent : agentIds }),
         ...(command.flags.agentRole === undefined ? undefined : { role: command.flags.agentRole }),
-        ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop })
+        ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop }),
+        ...(whenPredicate === undefined ? undefined : { facts: whenPredicate })
       }
 
       const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)

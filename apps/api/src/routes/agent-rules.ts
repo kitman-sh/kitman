@@ -147,7 +147,7 @@ export const AgentRuleRoutes = new Elysia({ tags: ['Agent rules'] })
       response: { 200: standardResponse(AgentRule) },
       detail: {
         description:
-          'Creates an unconditional Agent Rule at the end of the Owner list, checks referenced Model Profiles against the Owner (or Workspace for Team rules), and writes revision 1.'
+          'Creates an Agent Rule at the end of the Owner list, checks referenced Model Profiles and Classifiers against the Owner (or Workspace for Team rules), and writes revision 1.'
       }
     }
   )
@@ -246,7 +246,7 @@ export const AgentRuleRoutes = new Elysia({ tags: ['Agent rules'] })
       response: { 200: standardResponse(AgentRule) },
       detail: {
         description:
-          'Updates an active Agent Rule and writes a new immutable revision. Omitted set fields stay unchanged; pass null to clear candidates, effort, skills, or instructions.'
+          'Updates an active Agent Rule and writes a new immutable revision, validating referenced Model Profiles and Classifiers. Omitted set fields stay unchanged; pass null to clear candidates, effort, skills, or instructions.'
       }
     }
   )

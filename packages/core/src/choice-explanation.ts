@@ -1,5 +1,5 @@
 import * as Schema from 'effect/Schema'
-import { ChoiceRecord, type ChoiceSource } from './choice-record'
+import { ChoiceRecord, type ChoiceRecordClassifierReason, type ChoiceSource } from './choice-record'
 import { isWorkPathFact, type FactSnapshot } from './facts'
 import type { StepRoutingSource } from './model-routing'
 import { skippedReasonWords } from './step-fallback'
@@ -8,6 +8,8 @@ export const ChoiceExplanationSectionKinds = [
   'launched',
   'candidates',
   'rules_and_profiles',
+  'conditional_rules',
+  'classifiers',
   'skipped',
   'facts',
   'no_record'
@@ -139,10 +141,45 @@ const buildFactsSection = (
   }
 }
 
+const classifierReasonWords = (reason: ChoiceRecordClassifierReason): string => {
+  switch (reason.code) {
+    case 'label_matched':
+      return `human label matched${reason.labels === undefined || reason.labels.length === 0 ? '' : `: ${reason.labels.join(', ')}`}`
+    case 'conflicting_labels':
+      return `human conflicting labels${reason.labels === undefined || reason.labels.length === 0 ? '' : `: ${reason.labels.join(', ')}`}`
+    case 'no_valid_labels':
+      return reason.ignoredLabels === undefined || reason.ignoredLabels.length === 0
+        ? 'human: no valid labels'
+        : `human: ignored labels ${reason.ignoredLabels.join(', ')}`
+    case 'no_task':
+      return 'human: no task'
+    case 'entry_matched': {
+      const idx = reason.entryIndex === undefined ? '' : ` #${reason.entryIndex + 1}`
+      const facts = reason.facts === undefined || reason.facts.length === 0 ? '' : ` from ${reason.facts.join(', ')}`
+
+      return `static entry${idx} matched${facts}`
+    }
+
+    case 'no_match':
+      return 'static: no match'
+    default:
+      return `${reason.stage}: ${reason.code}`
+  }
+}
+
 /** Builds the ordered, human-readable explanation sections for a StepAttempt's Choice Record. */
 export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExplanation => {
   const { record, reportedModel } = input
-  const factsSection = buildFactsSection(input.facts, input.canReadPaths === true)
+
+  const mergedFacts: FactSnapshot | undefined =
+    input.facts === undefined && record?.facts === undefined
+      ? undefined
+      : {
+          ...input.facts,
+          ...record?.facts
+        }
+
+  const factsSection = buildFactsSection(mergedFacts, input.canReadPaths === true)
 
   if (record === null)
     return {
@@ -193,7 +230,9 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
     }))
   })
 
-  const appliedRules = record.rules ?? []
+  const allRules = record.rules ?? []
+  const appliedRules = allRules.filter(rule => rule.matched !== false)
+  const conditionalRules = allRules.filter(rule => rule.matched !== undefined)
   const appliedProfiles = record.profiles ?? []
 
   if (appliedRules.length > 0 || appliedProfiles.length > 0)
@@ -210,6 +249,42 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
           detail: profile.owner.teamId === undefined ? 'Workspace' : `Team ${profile.owner.teamId}`
         }))
       ]
+    })
+
+  if (conditionalRules.length > 0)
+    sections.push({
+      kind: 'conditional_rules',
+      title: 'Conditional rules',
+      items: conditionalRules.map(rule => ({
+        label: `Rule ${rule.ruleId} (rev ${rule.revision})`,
+        detail: `${rule.owner.teamId === undefined ? 'Workspace' : `Team ${rule.owner.teamId}`} · ${rule.matched === true ? 'matched' : 'did not match'}${rule.matched === true && rule.fields.length > 0 ? ` · set ${rule.fields.join(', ')}` : ''}${rule.candidatesDropped === true ? ' (candidates dropped: provider terms not accepted)' : ''}${rule.skippedSkills === undefined || rule.skippedSkills.length === 0 ? '' : ` (skipped missing skills: ${rule.skippedSkills.join(', ')})`}`
+      }))
+    })
+
+  const classifiers = record.classifiers ?? []
+
+  if (classifiers.length > 0)
+    sections.push({
+      kind: 'classifiers',
+      title: 'Classifiers',
+      items: classifiers.map(classifier => {
+        const tagText =
+          classifier.tags === 'unknown'
+            ? 'unknown'
+            : classifier.tags.length === 0
+              ? '(none)'
+              : classifier.tags.join(', ')
+
+        const stageText = classifier.stage === undefined ? '' : ` via ${classifier.stage}`
+
+        const reasonText =
+          classifier.reasons.length === 0 ? '' : ` (${classifier.reasons.map(classifierReasonWords).join('; ')})`
+
+        return {
+          label: `${classifier.classifierId} (rev ${classifier.revision})`,
+          detail: `${tagText}${stageText}${reasonText}`
+        }
+      })
     })
 
   if (record.claim !== undefined && record.claim.skipped.length > 0)

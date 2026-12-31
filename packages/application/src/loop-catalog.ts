@@ -917,10 +917,13 @@ export const resolvedAgent = (
     }
 
     const unscopedWorkspaceRules = workspaceRules.filter(
-      rule => rule.match.loop === undefined && rule.match.role === undefined
+      rule => rule.match.loop === undefined && rule.match.role === undefined && rule.match.facts === undefined
     )
 
-    const unscopedTeamRules = teamRules.filter(rule => rule.match.loop === undefined && rule.match.role === undefined)
+    const unscopedTeamRules = teamRules.filter(
+      rule => rule.match.loop === undefined && rule.match.role === undefined && rule.match.facts === undefined
+    )
+
     const allRules = [...workspaceRules, ...teamRules]
 
     const ruleResolution = resolveAgentRules({
@@ -1002,10 +1005,13 @@ export const programAgents = (db: Reader, scope: LoopScope & { readonly loop?: s
     }
 
     const unscopedWorkspaceRules = workspaceRules.filter(
-      rule => rule.match.loop === undefined && rule.match.role === undefined
+      rule => rule.match.loop === undefined && rule.match.role === undefined && rule.match.facts === undefined
     )
 
-    const unscopedTeamRules = teamRules.filter(rule => rule.match.loop === undefined && rule.match.role === undefined)
+    const unscopedTeamRules = teamRules.filter(
+      rule => rule.match.loop === undefined && rule.match.role === undefined && rule.match.facts === undefined
+    )
+
     const allRules = [...workspaceRules, ...teamRules]
     const ids = [...new Set(LoopLayers.flatMap(layer => listings[layer].map(agent => agent.id)))].sort()
 

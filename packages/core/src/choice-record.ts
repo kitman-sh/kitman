@@ -1,6 +1,8 @@
 import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
+import { ClassifierStageKind } from './classifier'
 import { Timestamp } from './common'
+import { FactSnapshot } from './facts'
 import { SkippedChoice } from './loop'
 import { AgentEfforts } from './loop-layers'
 import { ModelProfileName, ModelProfileOwner } from './model-profile'
@@ -160,12 +162,14 @@ export const ChoiceRecordRuleField = Schema.Literals(['candidates', 'effort', 's
 
 export type ChoiceRecordRuleField = (typeof ChoiceRecordRuleField)['Type']
 
-/** An Agent Rule revision that matched and applied when building a Step's candidates. */
+/** An Agent Rule revision that matched and applied (or was evaluated conditionally) when building a Step's candidates. */
 export const ChoiceRecordRule = Schema.Struct({
   ruleId: Schema.String,
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   owner: ModelProfileOwner,
   fields: Schema.Array(ChoiceRecordRuleField),
+  /** Present on conditional rules considered at Step start: whether the Fact predicate matched. */
+  matched: Schema.optionalKey(Schema.Boolean),
   /** True when all candidates declared by this rule were dropped for data-terms consent (ADR-0117). */
   candidatesDropped: Schema.optionalKey(Schema.Literal(true)),
   /** Skills named by this rule that were skipped because no Kit provides them. */
@@ -173,6 +177,31 @@ export const ChoiceRecordRule = Schema.Struct({
 })
 
 export type ChoiceRecordRule = (typeof ChoiceRecordRule)['Type']
+
+/** Provenance reason recorded when a Classifier stage ran for a conditional rule. */
+export const ChoiceRecordClassifierReason = Schema.Struct({
+  stage: ClassifierStageKind,
+  code: Schema.String,
+  labels: Schema.optionalKey(Schema.Array(Schema.String)),
+  ignoredLabels: Schema.optionalKey(Schema.Array(Schema.String)),
+  entryIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  tags: Schema.optionalKey(Schema.Array(Schema.String)),
+  facts: Schema.optionalKey(Schema.Array(Schema.String)),
+  repoBinding: Schema.optionalKey(Schema.String)
+})
+
+export type ChoiceRecordClassifierReason = (typeof ChoiceRecordClassifierReason)['Type']
+
+/** Provenance for a Classifier evaluated at Step start because a considered rule referenced its `tag.*` Fact. */
+export const ChoiceRecordClassifier = Schema.Struct({
+  classifierId: Schema.String,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  stage: Schema.optionalKey(ClassifierStageKind),
+  tags: Schema.Union([Schema.Literal('unknown'), Schema.Array(Schema.String)]),
+  reasons: Schema.Array(ChoiceRecordClassifierReason)
+})
+
+export type ChoiceRecordClassifier = (typeof ChoiceRecordClassifier)['Type']
 
 /** A Model Profile revision expanded into concrete candidates at Step start. */
 export const ChoiceRecordProfile = Schema.Struct({
@@ -186,8 +215,9 @@ export type ChoiceRecordProfile = (typeof ChoiceRecordProfile)['Type']
 
 /**
  * Immutable receipt stored on an agent StepAttempt recording the resolved Agent,
- * ordered launch candidates, applied rules and Profiles, and (once claimed) what was
- * chosen and skipped. Reported/ran models stay on the attempt and are never written here.
+ * ordered launch candidates, applied/evaluated rules, Profiles, Facts read by rule predicates,
+ * Classifier provenance, and (once claimed) what was chosen and skipped.
+ * Reported/ran models stay on the attempt and are never written here.
  */
 export const ChoiceRecord = Schema.Struct({
   version: Schema.Literal(1),
@@ -195,6 +225,8 @@ export const ChoiceRecord = Schema.Struct({
   candidates: Schema.Array(ChoiceRecordCandidate),
   rules: Schema.optionalKey(Schema.Array(ChoiceRecordRule)),
   profiles: Schema.optionalKey(Schema.Array(ChoiceRecordProfile)),
+  facts: Schema.optionalKey(FactSnapshot),
+  classifiers: Schema.optionalKey(Schema.Array(ChoiceRecordClassifier)),
   claim: Schema.optionalKey(ChoiceRecordClaim)
 })
 

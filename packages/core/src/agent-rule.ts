@@ -1,6 +1,25 @@
+import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import * as SchemaIssue from 'effect/SchemaIssue'
 import * as RuntimeType from './runtime-type'
 import { Id, Timestamp } from './common'
+import {
+  ClassifierFactCatalogue,
+  classifierFactDefinition,
+  collectPredicateFactNames,
+  type Classifier
+} from './classifier'
+import {
+  createFactCatalogue,
+  evaluate,
+  readFact,
+  validateFactPredicate,
+  WorkFactCatalogue,
+  type FactCatalogue,
+  type FactDefinition,
+  type FactPredicate,
+  type FactSnapshot
+} from './facts'
 import {
   AgentEfforts,
   applyInstructionSectionPatch,
@@ -34,15 +53,145 @@ export const AgentRuleAgentMatch = Schema.Union([
 
 export type AgentRuleAgentMatch = (typeof AgentRuleAgentMatch)['Type']
 
+const TagFactNamePattern = /^tag\.([a-z0-9]+(?:-[a-z0-9]+)*)$/u
+
+const isPlainJsonObject = (value: unknown): value is RuntimeType.JsonObject =>
+  RuntimeType.isObject(value) && value !== null && !Array.isArray(value)
+
+const validateAgentRuleTagLeaf = (
+  factName: string,
+  operator: string,
+  value: RuntimeType.JsonValue | undefined
+): string | undefined => {
+  const match = TagFactNamePattern.exec(factName)
+
+  if (match === null)
+    return `Invalid tag Fact "${factName}"; expected "tag.<classifier-slug>" using lowercase letters, digits, and hyphens`
+
+  const classifierName = match[1] ?? ''
+
+  if (classifierName.length > 80)
+    return `Invalid tag Fact "${factName}"; Classifier name must be 80 characters or fewer`
+
+  switch (operator) {
+    case 'unknown':
+      return value === true ? undefined : `Operator "unknown" on Fact "${factName}" requires literal true`
+    case 'is':
+    case 'has':
+      return RuntimeType.isString(value) ? undefined : `Operator "${operator}" on Fact "${factName}" requires a string`
+    case 'in':
+    case 'hasAny':
+      return Array.isArray(value) && value.every(item => RuntimeType.isString(item))
+        ? undefined
+        : `Operator "${operator}" on Fact "${factName}" requires an array of strings`
+    default:
+      return `Operator "${operator}" is not supported for tag Fact "${factName}"`
+  }
+}
+
 /**
- * Unconditional Agent Rule match (ADR-0145).
+ * Validates a JSON value as a closed `FactPredicate` for an Agent Rule (platform Facts, `work.*`,
+ * and syntactically valid `tag.<classifier-slug>` references). Semantic validation of `tag.*`
+ * against actual Classifiers and their cardinality/closed tag sets happens at edit time in the
+ * application layer via `validateAgentRuleFactsAgainstClassifiers`.
+ */
+export const validateAgentRuleFactPredicate = (value: RuntimeType.JsonValue | undefined): string | undefined => {
+  if (!RuntimeType.isJsonObject(value)) return 'FactPredicate must be an object'
+
+  const keys = Object.keys(value)
+
+  if (keys.length === 0) return 'FactPredicate must not be empty'
+
+  if (Object.hasOwn(value, 'all')) {
+    if (keys.length !== 1) return `Combinator "all" cannot be combined with other keys: ${keys.join(', ')}`
+    const items = value['all']
+
+    if (!Array.isArray(items)) return 'Combinator "all" must be an array of predicates'
+
+    for (const [index, item] of items.entries()) {
+      const error = validateAgentRuleFactPredicate(item)
+
+      if (error !== undefined) return `In "all"[${index}]: ${error}`
+    }
+
+    return undefined
+  }
+
+  if (Object.hasOwn(value, 'any')) {
+    if (keys.length !== 1) return `Combinator "any" cannot be combined with other keys: ${keys.join(', ')}`
+    const items = value['any']
+
+    if (!Array.isArray(items)) return 'Combinator "any" must be an array of predicates'
+
+    for (const [index, item] of items.entries()) {
+      const error = validateAgentRuleFactPredicate(item)
+
+      if (error !== undefined) return `In "any"[${index}]: ${error}`
+    }
+
+    return undefined
+  }
+
+  if (Object.hasOwn(value, 'not')) {
+    if (keys.length !== 1) return `Combinator "not" cannot be combined with other keys: ${keys.join(', ')}`
+    const error = validateAgentRuleFactPredicate(value['not'])
+
+    return error === undefined ? undefined : `In "not": ${error}`
+  }
+
+  if (!Object.hasOwn(value, 'fact')) return `Unknown predicate shape with keys: ${keys.join(', ')}`
+
+  const factName = value['fact']
+
+  if (!RuntimeType.isString(factName) || factName.length === 0) return 'Predicate "fact" must be a non-empty string'
+
+  if (factName.startsWith('tag.')) {
+    const operatorKeys = keys.filter(key => key !== 'fact')
+
+    if (operatorKeys.length !== 1)
+      return `Predicate for Fact "${factName}" must specify exactly one operator; got: ${operatorKeys.length === 0 ? '(none)' : operatorKeys.join(', ')}`
+
+    const operator = operatorKeys[0]
+
+    if (operator === undefined) return `Predicate for Fact "${factName}" must specify an operator`
+
+    return validateAgentRuleTagLeaf(factName, operator, value[operator])
+  }
+
+  return validateFactPredicate(value, ClassifierFactCatalogue)
+}
+
+/** Effect Schema for a `FactPredicate` in `AgentRule.match.facts`. */
+export const AgentRuleFactPredicate: Schema.Codec<FactPredicate> = Schema.declareConstructor<FactPredicate>()(
+  [],
+  () => (value, _self, options) => {
+    const error = isPlainJsonObject(value) ? validateAgentRuleFactPredicate(value) : 'FactPredicate must be an object'
+
+    if (error !== undefined) return Effect.fail(new SchemaIssue.InvalidValue({ message: error }, value, options))
+
+    // SAFETY: validateAgentRuleFactPredicate verified the runtime structure matches FactPredicate.
+    return Effect.succeed(value as FactPredicate)
+  },
+  {
+    expected: 'AgentRuleFactPredicate',
+    toJsonSchema: () => ({
+      type: 'object',
+      description: 'Closed typed FactPredicate over platform, work.*, and tag.* Facts.'
+    })
+  }
+)
+
+/**
+ * Agent Rule match (ADR-0145).
  * A match with no `agent` key applies to every Agent in every Loop.
+ * A match with no `facts` key is unconditional; with `facts` it is conditional.
  * `role` is the Loop's own name for the Agent (the Step's role).
  */
 export const AgentRuleMatch = Schema.Struct({
   agent: Schema.optionalKey(AgentRuleAgentMatch),
   role: Schema.optionalKey(AgentRuleIdentifier),
-  loop: Schema.optionalKey(AgentRuleIdentifier)
+  loop: Schema.optionalKey(AgentRuleIdentifier),
+  facts: Schema.optionalKey(AgentRuleFactPredicate)
 })
 
 export type AgentRuleMatch = (typeof AgentRuleMatch)['Type']
@@ -195,6 +344,123 @@ export const AgentRuleRevision = Schema.Struct({
 
 export type AgentRuleRevision = (typeof AgentRuleRevision)['Type']
 
+/** Minimal Classifier fields needed to build an Owner's Agent Rule Fact catalogue. */
+export type AgentRuleClassifierRef = Pick<Classifier, 'name' | 'description' | 'cardinality' | 'tags'>
+
+/** Builds the typed Fact catalogue available to an Agent Rule's `match.facts` given the Owner's effective Classifiers. */
+export const buildAgentRuleFactCatalogue = (classifiers: readonly AgentRuleClassifierRef[]): FactCatalogue => {
+  const extensions = new Map<string, FactDefinition>(Object.entries(WorkFactCatalogue))
+
+  for (const classifier of classifiers) {
+    extensions.set(`tag.${classifier.name}`, classifierFactDefinition(classifier))
+  }
+
+  return createFactCatalogue(Object.fromEntries(extensions))
+}
+
+/** Returns the unique sorted Classifier names referenced via `tag.*` Facts in `match.facts`. */
+export const agentRuleClassifierNames = (match: AgentRuleMatch): string[] => {
+  if (match.facts === undefined) return []
+
+  const names = new Set<string>()
+
+  // SAFETY: FactPredicate is a closed JSON object structure.
+  for (const factName of collectPredicateFactNames(match.facts as RuntimeType.JsonObject)) {
+    if (factName.startsWith('tag.')) names.add(factName.slice('tag.'.length))
+  }
+
+  return [...names].sort((left, right) => left.localeCompare(right))
+}
+
+/** Returns true when `rule` or `match` carries a Fact predicate (conditional rule). */
+export const isConditionalAgentRule = (input: { readonly match: AgentRuleMatch } | AgentRuleMatch): boolean =>
+  'match' in input ? input.match.facts !== undefined : input.facts !== undefined
+
+const validateManyTagValues = (
+  predicate: FactPredicate,
+  manyClassifiers: ReadonlyMap<string, ReadonlySet<string>>
+): string | undefined => {
+  if ('all' in predicate) {
+    for (const child of predicate.all) {
+      const error = validateManyTagValues(child, manyClassifiers)
+
+      if (error !== undefined) return error
+    }
+
+    return undefined
+  }
+
+  if ('any' in predicate) {
+    for (const child of predicate.any) {
+      const error = validateManyTagValues(child, manyClassifiers)
+
+      if (error !== undefined) return error
+    }
+
+    return undefined
+  }
+
+  if ('not' in predicate) return validateManyTagValues(predicate.not, manyClassifiers)
+
+  if (!predicate.fact.startsWith('tag.')) return undefined
+
+  const classifierName = predicate.fact.slice('tag.'.length)
+  const allowed = manyClassifiers.get(classifierName)
+
+  if (allowed === undefined) return undefined
+
+  if ('has' in predicate && !allowed.has(predicate.has))
+    return `Operator "has" on Fact "${predicate.fact}" references unknown tag "${predicate.has}"; expected one of: ${[...allowed].join(', ')}`
+
+  if ('hasAny' in predicate) {
+    for (const tag of predicate.hasAny) {
+      if (!allowed.has(tag))
+        return `Operator "hasAny" on Fact "${predicate.fact}" references unknown tag "${tag}"; expected one of: ${[...allowed].join(', ')}`
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Validates an Agent Rule's `match.facts` predicate against the Owner's effective Classifiers:
+ * checks Fact existence, operator compatibility with Classifier cardinality, and closed tag membership.
+ */
+export const validateAgentRuleFactsAgainstClassifiers = (
+  predicate: FactPredicate,
+  classifiers: readonly AgentRuleClassifierRef[]
+): string | undefined => {
+  const catalogue = buildAgentRuleFactCatalogue(classifiers)
+  // SAFETY: FactPredicate is a closed JSON object structure.
+  const error = validateFactPredicate(predicate as RuntimeType.JsonObject, catalogue)
+
+  if (error !== undefined) return error
+
+  const manyClassifiers = new Map<string, ReadonlySet<string>>()
+
+  for (const classifier of classifiers) {
+    if (classifier.cardinality === 'many') {
+      manyClassifiers.set(classifier.name, new Set(classifier.tags.map(tag => tag.name)))
+    }
+  }
+
+  return manyClassifiers.size === 0 ? undefined : validateManyTagValues(predicate, manyClassifiers)
+}
+
+const stableJson = (value: RuntimeType.JsonValue | undefined): string => {
+  if (Array.isArray(value)) return `[${value.map(item => stableJson(item)).join(',')}]`
+
+  if (RuntimeType.isJsonObject(value)) {
+    const entries = Object.keys(value)
+      .sort((left, right) => left.localeCompare(right))
+      .map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`)
+
+    return `{${entries.join(',')}}`
+  }
+
+  return JSON.stringify(value)
+}
+
 /** Normalizes `match.agent`: deduplicates and sorts arrays; collapses a 1-element array to a string. */
 export const normalizeAgentRuleMatch = (match: AgentRuleMatch): AgentRuleMatch => {
   const agents =
@@ -207,22 +473,27 @@ export const normalizeAgentRuleMatch = (match: AgentRuleMatch): AgentRuleMatch =
   return {
     ...(agents === undefined ? undefined : { agent: agents.length === 1 ? agents[0] : agents }),
     ...(match.role === undefined ? undefined : { role: match.role }),
-    ...(match.loop === undefined ? undefined : { loop: match.loop })
+    ...(match.loop === undefined ? undefined : { loop: match.loop }),
+    ...(match.facts === undefined ? undefined : { facts: match.facts })
   }
 }
 
-/** Canonical string key for exact-match comparison (handles single string vs 1-element array and array ordering). */
+/** Canonical string key for exact-match comparison (handles single string vs 1-element array, array ordering, and predicate key order). */
 export const canonicalAgentRuleMatch = (match: AgentRuleMatch): string => {
   const normalized = normalizeAgentRuleMatch(match)
 
   const agents =
     normalized.agent === undefined ? undefined : Array.isArray(normalized.agent) ? normalized.agent : [normalized.agent]
 
-  return JSON.stringify({
+  const base = {
     ...(agents === undefined ? undefined : { agent: agents }),
     ...(normalized.role === undefined ? undefined : { role: normalized.role }),
-    ...(normalized.loop === undefined ? undefined : { loop: normalized.loop })
-  })
+    ...(normalized.loop === undefined ? undefined : { loop: normalized.loop }),
+    // SAFETY: FactPredicate is a closed JSON object structure.
+    ...(normalized.facts === undefined ? undefined : { facts: normalized.facts as RuntimeType.JsonObject })
+  }
+
+  return stableJson(base)
 }
 
 /** Short human-readable summary of an Agent Rule's match (for warnings, errors, and CLI output). */
@@ -238,6 +509,11 @@ export const formatAgentRuleMatch = (match: AgentRuleMatch): string => {
   if (normalized.role !== undefined) parts.push(`role=${normalized.role}`)
 
   if (normalized.loop !== undefined) parts.push(`loop=${normalized.loop}`)
+
+  if (normalized.facts !== undefined) {
+    // SAFETY: FactPredicate is a closed JSON object structure.
+    parts.push(`when ${stableJson(normalized.facts as RuntimeType.JsonObject)}`)
+  }
 
   return parts.length === 0 ? 'all agents' : parts.join(' ')
 }
@@ -396,13 +672,15 @@ export const AgentRuleSetFields = ['candidates', 'effort', 'skills', 'instructio
 /** Fields an unconditional Agent Rule can set on an Agent. */
 export type AgentRuleSetField = (typeof AgentRuleSetFields)[number]
 
-/** Summary of an applied Agent Rule recorded on a Choice Record or `agent list`. */
+/** Summary of an applied (or evaluated conditional) Agent Rule recorded on a Choice Record or `agent list`. */
 export interface AppliedAgentRuleRef {
   readonly ruleId: string
   readonly revision: number
   readonly owner: AgentRuleOwner
   readonly fields: readonly AgentRuleSetField[]
   readonly skippedSkills?: readonly string[]
+  /** Present on conditional rules considered at Step start: whether the Fact predicate matched. */
+  readonly matched?: boolean
 }
 
 /** Summary of an expanded Model Profile recorded on a Choice Record or `agent list`. */
@@ -424,8 +702,17 @@ export interface ResolvedRuleCandidate {
 }
 
 export interface AgentRuleResolution {
-  /** Matching rules in application order (Workspace position order, then Team position order). */
+  /** Applied rules in resolution order (Workspace unconditional, Workspace conditional, Team unconditional, Team conditional). */
   readonly rules: readonly AppliedAgentRuleRef[]
+  /**
+   * Every rule recorded for the Choice Record in resolution order: applied unconditional rules plus
+   * every conditional rule considered (with `matched: true | false`).
+   */
+  readonly evaluatedRules: readonly AppliedAgentRuleRef[]
+  /** Every Fact read by a considered conditional rule's predicate, with its value or `unknown`. */
+  readonly readFacts: FactSnapshot
+  /** True when at least one conditional rule was considered (matched or not). */
+  readonly hasConditionalRules: boolean
   /** Winning `candidates` rule, if any matching rule set `candidates`. */
   readonly candidatesRule?: AppliedAgentRuleRef
   /** Expanded candidates from the winning `candidates` rule with effective effort filling entries without effort. */
@@ -445,8 +732,14 @@ export interface AgentRuleResolution {
 }
 
 /**
- * Applies unconditional Agent Rules in declared order: Workspace rules in position order,
- * then Team rules in position order. Every matching rule applies and a later field wins.
+ * Applies Agent Rules in declared ADR-0145 order:
+ * 1. Workspace unconditional rules (in position order)
+ * 2. Workspace conditional rules (in position order)
+ * 3. Team unconditional rules (in position order)
+ * 4. Team conditional rules (in position order)
+ *
+ * Every matching rule applies and a later field wins. Conditional rules are skipped when no
+ * `facts` snapshot is supplied.
  * `effort` fills candidates that do not name an effort; it never overrides a candidate's own effort.
  * `skills` and `instructions` apply in resolution order (rule order, then patch list order)
  * and appear in `rules[].fields` only when the rule changed them.
@@ -460,6 +753,7 @@ export const resolveAgentRules = (input: {
   readonly workspaceRules: readonly AgentRule[]
   readonly teamRules: readonly AgentRule[]
   readonly profiles: readonly ModelProfile[]
+  readonly facts?: FactSnapshot | undefined
   readonly baseEffort?: AgentEffort | undefined
   readonly baseSkills?: readonly string[] | undefined
   readonly baseInstructions?: string | undefined
@@ -467,6 +761,9 @@ export const resolveAgentRules = (input: {
   readonly providedSkills?: ReadonlySet<string> | undefined
 }): AgentRuleResolution => {
   const appliedRules: AppliedAgentRuleRef[] = []
+  const evaluatedRules: AppliedAgentRuleRef[] = []
+  const readFactsMap = new Map<string, FactSnapshot[string]>()
+  let hasConditionalRules = false
   let winningCandidates: readonly AgentRuleCandidate[] | undefined
   let candidatesRule: AppliedAgentRuleRef | undefined
   let winningEffort: AgentEffort | undefined
@@ -476,8 +773,41 @@ export const resolveAgentRules = (input: {
   let currentInstructions: string | undefined = input.baseInstructions
   let instructionsChanged = false
 
-  for (const rule of [...input.workspaceRules, ...input.teamRules]) {
+  const orderedRules = [
+    ...input.workspaceRules.filter(rule => rule.match.facts === undefined),
+    ...input.workspaceRules.filter(rule => rule.match.facts !== undefined),
+    ...input.teamRules.filter(rule => rule.match.facts === undefined),
+    ...input.teamRules.filter(rule => rule.match.facts !== undefined)
+  ]
+
+  for (const rule of orderedRules) {
     if (!agentRuleMatches(rule.match, input.target)) continue
+
+    let matched: boolean | undefined
+
+    if (rule.match.facts !== undefined) {
+      if (input.facts === undefined) continue
+
+      hasConditionalRules = true
+      const evaluation = evaluate(rule.match.facts, input.facts)
+
+      for (const factName of evaluation.facts) {
+        if (!readFactsMap.has(factName)) readFactsMap.set(factName, readFact(input.facts, factName))
+      }
+
+      matched = evaluation.result
+
+      if (!matched) {
+        evaluatedRules.push({
+          ruleId: rule.id,
+          revision: rule.revision,
+          owner: rule.owner,
+          fields: [],
+          matched: false
+        })
+        continue
+      }
+    }
 
     const fields: AgentRuleSetField[] = []
     const skippedSkills: string[] = []
@@ -531,17 +861,31 @@ export const resolveAgentRules = (input: {
       }
     }
 
-    if (fields.length === 0 && skippedSkills.length === 0) continue
+    if (fields.length === 0 && skippedSkills.length === 0) {
+      if (matched === true) {
+        evaluatedRules.push({
+          ruleId: rule.id,
+          revision: rule.revision,
+          owner: rule.owner,
+          fields: [],
+          matched: true
+        })
+      }
+
+      continue
+    }
 
     const ref: AppliedAgentRuleRef = {
       ruleId: rule.id,
       revision: rule.revision,
       owner: rule.owner,
       fields,
-      ...(skippedSkills.length === 0 ? undefined : { skippedSkills })
+      ...(skippedSkills.length === 0 ? undefined : { skippedSkills }),
+      ...(matched === undefined ? undefined : { matched })
     }
 
     appliedRules.push(ref)
+    evaluatedRules.push(ref)
 
     if (rule.set.candidates !== undefined) {
       winningCandidates = rule.set.candidates
@@ -554,6 +898,10 @@ export const resolveAgentRules = (input: {
     }
   }
 
+  const readFacts: FactSnapshot = Object.fromEntries(
+    [...readFactsMap.entries()].sort(([left], [right]) => left.localeCompare(right))
+  )
+
   const extra = {
     ...(skillsChanged && currentSkills !== undefined ? { skills: currentSkills } : undefined),
     ...(instructionsChanged && currentInstructions !== undefined ? { instructions: currentInstructions } : undefined)
@@ -564,6 +912,9 @@ export const resolveAgentRules = (input: {
   if (winningCandidates === undefined || candidatesRule === undefined)
     return {
       rules: appliedRules,
+      evaluatedRules,
+      readFacts,
+      hasConditionalRules,
       ...(winningEffort === undefined ? undefined : { effort: winningEffort }),
       ...(effortRule === undefined ? undefined : { effortRule }),
       profiles: [],
@@ -652,6 +1003,9 @@ export const resolveAgentRules = (input: {
 
   return {
     rules: appliedRules,
+    evaluatedRules,
+    readFacts,
+    hasConditionalRules,
     candidatesRule,
     candidates,
     ...(winningEffort === undefined ? undefined : { effort: winningEffort }),

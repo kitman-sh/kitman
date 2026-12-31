@@ -547,4 +547,125 @@ describe('explainChoiceRecord', () => {
       { label: 'work.paths.planned', detail: 'unknown' }
     ])
   })
+
+  test('renders Conditional rules, Classifiers, and Facts sections from Choice Record', () => {
+    const record = Schema.decodeSync(ChoiceRecord)({
+      version: 1,
+      agent: baseRecord.agent,
+      candidates: [
+        {
+          harness: 'claude',
+          model: 'opus',
+          source: { kind: 'profile', profileId: 'prof-opus', revision: 2 }
+        }
+      ],
+      rules: [
+        {
+          ruleId: 'rule-uncond',
+          revision: 1,
+          owner: { workspaceId: 'ws-1' },
+          fields: ['effort']
+        },
+        {
+          ruleId: 'rule-fe',
+          revision: 3,
+          owner: { workspaceId: 'ws-1' },
+          fields: ['candidates'],
+          matched: true
+        },
+        {
+          ruleId: 'rule-be',
+          revision: 2,
+          owner: { workspaceId: 'ws-1', teamId: 'team-1' },
+          fields: [],
+          matched: false
+        }
+      ],
+      profiles: [
+        {
+          name: 'opus',
+          profileId: 'prof-opus',
+          revision: 2,
+          owner: { workspaceId: 'ws-1' }
+        }
+      ],
+      facts: {
+        'tag.area': knownStringFact('frontend'),
+        'work.paths.planned': knownPathSetFact(['apps/web/app/a.vue'])
+      },
+      classifiers: [
+        {
+          classifierId: 'clf-area',
+          revision: 4,
+          stage: 'static',
+          tags: ['frontend'],
+          reasons: [
+            {
+              stage: 'static',
+              code: 'entry_matched',
+              entryIndex: 0,
+              tags: ['frontend'],
+              facts: ['work.paths.planned']
+            }
+          ]
+        },
+        {
+          classifierId: 'clf-risk',
+          revision: 1,
+          tags: 'unknown',
+          reasons: [{ stage: 'static', code: 'no_match' }]
+        }
+      ]
+    })
+
+    const explanation = explainChoiceRecord({ record, canReadPaths: false })
+
+    expect(explanation.sections.map(section => section.kind)).toEqual([
+      'candidates',
+      'rules_and_profiles',
+      'conditional_rules',
+      'classifiers',
+      'facts'
+    ])
+
+    // Non-matching conditional rule is omitted from Rules and Profiles.
+    expect(explanation.sections[1]?.items.map(item => item.label)).toEqual([
+      'Rule rule-uncond (rev 1)',
+      'Rule rule-fe (rev 3)',
+      'Profile opus (prof-opus, rev 2)'
+    ])
+
+    expect(explanation.sections[2]).toEqual({
+      kind: 'conditional_rules',
+      title: 'Conditional rules',
+      items: [
+        { label: 'Rule rule-fe (rev 3)', detail: 'Workspace · matched · set candidates' },
+        { label: 'Rule rule-be (rev 2)', detail: 'Team team-1 · did not match' }
+      ]
+    })
+
+    expect(explanation.sections[3]).toEqual({
+      kind: 'classifiers',
+      title: 'Classifiers',
+      items: [
+        {
+          label: 'clf-area (rev 4)',
+          detail: 'frontend via static (static entry #1 matched from work.paths.planned)'
+        },
+        {
+          label: 'clf-risk (rev 1)',
+          detail: 'unknown (static: no match)'
+        }
+      ]
+    })
+
+    expect(explanation.sections[4]).toEqual({
+      kind: 'facts',
+      title: 'Facts',
+      items: [
+        { label: 'tag.area', detail: 'frontend' },
+        { label: 'work.paths.planned', detail: '1 (paths hidden)' }
+      ]
+    })
+  })
 })

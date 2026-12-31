@@ -247,7 +247,8 @@ export const ClassifierRoutes = new Elysia({ tags: ['Classifiers'] })
       query: standard(ClassifierQuery),
       response: { 200: standardResponse(ClassifierDeleted) },
       detail: {
-        description: 'Deletes a Classifier by writing a deleted revision. Its revision history remains readable.'
+        description:
+          'Deletes a Classifier by writing a deleted revision. Refused while referenced by an active Agent Rule; deleting a Team Classifier that shadows a Workspace Classifier succeeds and returns shadowedRules naming the Team rules that now read the Workspace Classifier. Prior revisions remain readable.'
       }
     }
   )

@@ -14,12 +14,14 @@ import {
   stepAttempts,
   workUnits
 } from '@kitman/db'
+import { seedTask } from '@kitman/db/test-tasks'
 import { JudgeLauncher } from '@kitman/oversight'
 import { Notifications } from '@kitman/tasks/application'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { createAgentRule, deleteAgentRule } from './agent-rule'
+import { createClassifier, deleteClassifier } from './classifier'
 import { createModelProfile, deleteModelProfile } from './model-profile'
 import { judgeLauncherOn } from './oversight'
 import { buildChoiceRecord, recordChoiceClaim, updateChoiceCandidates } from './program-run/choice-record'
@@ -1457,6 +1459,226 @@ contract('Choice Record on StepAttempt against Postgres', () => {
               fields: ['effort', 'skills'],
               skippedSkills: ['removed-skill']
             }
+          ])
+        }).pipe(Effect.ensuring(cleanup))
+      })
+  )
+
+  it.live(
+    'KIT-821 worked case: routes Step via area Classifier over work.paths.planned, skips unreferenced Classifiers, and records facts/classifiers/rules',
+    () =>
+      Effect.gen(function* () {
+        const userId = `u-${createId()}`
+        const opusName = `opus-${createId().slice(0, 6).toLowerCase()}`
+        const neonName = `neon-${createId().slice(0, 6).toLowerCase()}`
+        const areaName = `area-${createId().slice(0, 6).toLowerCase()}`
+        const unusedName = `unused-${createId().slice(0, 6).toLowerCase()}`
+        const createdRuleIds: string[] = []
+        const createdClassifierNames: string[] = []
+        const createdProfileNames: string[] = []
+
+        const cleanup = Effect.gen(function* () {
+          for (const ruleId of createdRuleIds) {
+            yield* run(withDb(db => deleteAgentRule(db, { workspaceId }, ruleId, { userId }))).pipe(Effect.ignore)
+          }
+
+          for (const name of createdClassifierNames) {
+            yield* run(withDb(db => deleteClassifier(db, { workspaceId }, name, { userId }))).pipe(Effect.ignore)
+          }
+
+          for (const name of createdProfileNames) {
+            yield* run(withDb(db => deleteModelProfile(db, { workspaceId }, name, { userId }))).pipe(Effect.ignore)
+          }
+        })
+
+        yield* Effect.gen(function* () {
+          const admitted = yield* run(admit())
+          const taskId = `task-${createId()}`
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* seedTask(db, {
+                  id: taskId,
+                  workspaceId,
+                  teamId,
+                  key: 'CR',
+                  number: 821,
+                  title: 'Frontend layout tweak',
+                  plannedPaths: ['apps/web/app/pages/index.vue']
+                })
+                yield* db.update(runs).set({ taskId }).where(eq(runs.id, admitted.id))
+              })
+            )
+          )
+
+          const agentId = `agent-${createId()}`
+
+          yield* declareAgents(admitted.id, {
+            [agentId]: { harness: 'pi', effort: 'medium' }
+          })
+
+          const opus = (yield* run(
+            withDb(db =>
+              createModelProfile(db, { workspaceId }, { name: opusName, harness: 'claude', model: 'opus', userId })
+            )
+          )).profile
+
+          createdProfileNames.push(opusName)
+
+          yield* run(
+            withDb(db =>
+              createModelProfile(
+                db,
+                { workspaceId },
+                { name: neonName, harness: 'antigravity', model: 'gemini-4-neon', userId }
+              )
+            )
+          )
+          createdProfileNames.push(neonName)
+
+          const area = yield* run(
+            withDb(db =>
+              createClassifier(
+                db,
+                { workspaceId },
+                {
+                  name: areaName,
+                  description: 'Area of the repository',
+                  cardinality: 'one',
+                  tags: [
+                    { name: 'frontend', description: 'UI' },
+                    { name: 'design', description: 'Design system' },
+                    { name: 'backend', description: 'API' },
+                    { name: 'systems', description: 'Runtime' },
+                    { name: 'devops', description: 'Infra' }
+                  ],
+                  stages: [
+                    { kind: 'human' },
+                    {
+                      kind: 'static',
+                      entries: [
+                        { when: { fact: 'work.paths.planned', matchesAny: ['apps/web/**'] }, tags: ['frontend'] },
+                        { when: { fact: 'work.paths.planned', matchesAny: ['apps/api/**'] }, tags: ['backend'] }
+                      ]
+                    }
+                  ],
+                  userId
+                }
+              )
+            )
+          )
+
+          createdClassifierNames.push(areaName)
+
+          // Unrelated Classifier that NO considered rule references — must NOT run or appear in ChoiceRecord.classifiers.
+          yield* run(
+            withDb(db =>
+              createClassifier(
+                db,
+                { workspaceId },
+                {
+                  name: unusedName,
+                  description: 'Unreferenced classifier',
+                  cardinality: 'one',
+                  tags: [{ name: 'misc', description: 'Misc' }],
+                  stages: [{ kind: 'human' }, { kind: 'static', entries: [] }],
+                  userId
+                }
+              )
+            )
+          )
+          createdClassifierNames.push(unusedName)
+
+          // Two Workspace rules with NO `agent` key.
+          const ruleFe = yield* run(
+            withDb(db =>
+              createAgentRule(
+                db,
+                { workspaceId },
+                {
+                  match: { facts: { fact: `tag.${areaName}`, in: ['frontend', 'design'] } },
+                  set: { candidates: [opusName] },
+                  userId
+                }
+              )
+            )
+          )
+
+          createdRuleIds.push(ruleFe.id)
+
+          const ruleBe = yield* run(
+            withDb(db =>
+              createAgentRule(
+                db,
+                { workspaceId },
+                {
+                  match: { facts: { fact: `tag.${areaName}`, in: ['backend', 'systems', 'devops'] } },
+                  set: { candidates: [neonName] },
+                  userId
+                }
+              )
+            )
+          )
+
+          createdRuleIds.push(ruleBe.id)
+
+          const stepAttemptId = yield* startStep(admitted.id, agentId, {
+            step: 'worked-case',
+            deferredName: 'agent_work/worked-case'
+          })
+
+          const row = yield* attemptOf(stepAttemptId)
+          const record = yield* decodeRecord(row?.choiceRecordJson)
+
+          expect(record.candidates).toEqual([
+            {
+              harness: 'claude',
+              model: 'opus',
+              effort: 'medium',
+              source: { kind: 'profile', profileId: opus.id, revision: opus.revision }
+            }
+          ])
+          expect(record.facts).toEqual({
+            [`tag.${areaName}`]: { status: 'known', value: 'frontend' }
+          })
+          expect(record.classifiers).toEqual([
+            {
+              classifierId: area.id,
+              revision: area.revision,
+              stage: 'static',
+              tags: ['frontend'],
+              reasons: [
+                { stage: 'human', code: 'no_valid_labels', ignoredLabels: [] },
+                {
+                  stage: 'static',
+                  code: 'entry_matched',
+                  entryIndex: 0,
+                  tags: ['frontend'],
+                  facts: ['work.paths.planned']
+                }
+              ]
+            }
+          ])
+          expect(record.rules).toEqual([
+            {
+              ruleId: ruleFe.id,
+              revision: ruleFe.revision,
+              owner: { workspaceId },
+              fields: ['candidates'],
+              matched: true
+            },
+            { ruleId: ruleBe.id, revision: ruleBe.revision, owner: { workspaceId }, fields: [], matched: false }
+          ])
+
+          const explanation = explainChoiceRecord({ record, canReadPaths: true })
+
+          expect(explanation.sections.map(s => s.kind)).toEqual([
+            'candidates',
+            'rules_and_profiles',
+            'conditional_rules',
+            'classifiers',
+            'facts'
           ])
         }).pipe(Effect.ensuring(cleanup))
       })
