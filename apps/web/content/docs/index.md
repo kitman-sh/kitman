@@ -65,3 +65,4 @@ description: Short guides first, then every detail.
 - [Loop Operations Guide](/docs/loop-operations): Agent guide for Loop catalog, Run inspection, and forking a Loop.
 - [Kits Guide](/docs/kits): Deploying, installing, publishing and syncing Kits.
 - [Runner Operations Guide](/docs/runner-operations): Operator guide for runner setup, health, leases, capabilities, and recovery.
+- [Finding related work](/docs/finding-related-work): Runner-local embedders, Workspace selection, privacy routes, Private Team opt-out, `similar()`, and duplicate suggestions.

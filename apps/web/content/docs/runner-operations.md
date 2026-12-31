@@ -449,6 +449,12 @@ Browser state should expose summaries and safe diagnostics only. Do not surface 
 
 An owner may see a bounded Herdr interaction status/reference for a foreground run. Runner-management views show health, ownership, effective Team access, and safe diagnostics only; they never show herdr-core sessions, terminal identifiers, transcripts, terminal output, worktree paths, or connection details.
 
+### Embedders
+
+Runners compute embeddings locally or through their own OpenAI-compatible `/v1/embeddings` endpoint. Set `KITMAN_RUNNER_EMBEDDERS_FILE` to a JSON file listing your embedder entries (with `label`, `endpoint`, `model`, `revision`, `maxInputs`, and optional `apiKeyEnv`). Set `KITMAN_RUNNER_EMBEDDING_CONCURRENCY` to control how many embedding units run at once (default `1`). Embedding Work Units take no Run capacity slot (`io`, `compute`, or `exclusive`).
+
+Inspect each replica's reported embedders, routes, dimensions, and availability with `kitman runner embedders <runner>` or under **Embedders** on the Runner's page. See [Finding related work](/docs/finding-related-work) for configuration examples, privacy routes, blue/green switching, failures, and offline behavior.
+
 ## Flight deck admission evidence
 
 The Flight Deck separates runner **readiness** from WorkUnit **claimability**. A healthy heartbeat or accepting replica is not enough to claim work: the runner also needs a current signed profile, artifact/certification evidence, canonical preflight acceptance, environment snapshot, and current lease fence.
