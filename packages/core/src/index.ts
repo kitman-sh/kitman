@@ -102,6 +102,8 @@ export * from './global-search'
 
 export * from './similar'
 
+export * from './relation-suggestions'
+
 export * from './change-delivery'
 
 export * from './change-request'

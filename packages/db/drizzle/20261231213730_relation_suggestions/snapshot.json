@@ -1,0 +1,682 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "99f3c632-100f-4cac-b525-15ae8342b875",
+  "prevIds": [
+    "6a2dc04b-e548-4b15-bd0f-4b731031cd20"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "relation_suggestions"
+      ],
+      "writes": [
+        "s|tbl|public.relation_suggestions",
+        "n|tbl|public.relation_suggestions",
+        "e|tbl|public.relation_suggestions",
+        "n|rel|public.relation_suggestions",
+        "n|type|public.relation_suggestions",
+        "n|rel|public.relation_suggestions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relation_suggestions",
+        "relation_suggestions_task_candidate_uidx"
+      ],
+      "writes": [
+        "s|idx|public.relation_suggestions_task_candidate_uidx",
+        "n|idx|public.relation_suggestions_task_candidate_uidx",
+        "e|idx|public.relation_suggestions_task_candidate_uidx",
+        "n|rel|public.relation_suggestions_task_candidate_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.relation_suggestions",
+        "n|sch|public",
+        "n|col|public.relation_suggestions.task_id",
+        "n|col|public.relation_suggestions.candidate_task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relation_suggestions",
+        "relation_suggestions_task_state_idx"
+      ],
+      "writes": [
+        "s|idx|public.relation_suggestions_task_state_idx",
+        "n|idx|public.relation_suggestions_task_state_idx",
+        "e|idx|public.relation_suggestions_task_state_idx",
+        "n|rel|public.relation_suggestions_task_state_idx"
+      ],
+      "reads": [
+        "n|tbl|public.relation_suggestions",
+        "n|sch|public",
+        "n|col|public.relation_suggestions.task_id",
+        "n|col|public.relation_suggestions.state"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relation_suggestions",
+        "relation_suggestions_candidate_idx"
+      ],
+      "writes": [
+        "s|idx|public.relation_suggestions_candidate_idx",
+        "n|idx|public.relation_suggestions_candidate_idx",
+        "e|idx|public.relation_suggestions_candidate_idx",
+        "n|rel|public.relation_suggestions_candidate_idx"
+      ],
+      "reads": [
+        "n|tbl|public.relation_suggestions",
+        "n|sch|public",
+        "n|col|public.relation_suggestions.candidate_task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relation_suggestions",
+        "relation_suggestions_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.relation_suggestions_workspace_idx",
+        "n|idx|public.relation_suggestions_workspace_idx",
+        "e|idx|public.relation_suggestions_workspace_idx",
+        "n|rel|public.relation_suggestions_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.relation_suggestions",
+        "n|sch|public",
+        "n|col|public.relation_suggestions.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "relation_suggestions"
+      ],
+      "writes": [
+        "s|fk|public.relation_suggestions.relation_suggestions_workspace_id_organizations_id_fkey",
+        "n|fk|public.relation_suggestions.relation_suggestions_workspace_id_organizations_id_fkey",
+        "e|fk|public.relation_suggestions.relation_suggestions_workspace_id_organizations_id_fkey",
+        "n|con|public.relation_suggestions.relation_suggestions_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.relation_suggestions",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.relation_suggestions.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "relation_suggestions"
+      ],
+      "writes": [
+        "s|fk|public.relation_suggestions.relation_suggestions_task_id_tasks_id_fkey",
+        "n|fk|public.relation_suggestions.relation_suggestions_task_id_tasks_id_fkey",
+        "e|fk|public.relation_suggestions.relation_suggestions_task_id_tasks_id_fkey",
+        "n|con|public.relation_suggestions.relation_suggestions_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.relation_suggestions",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.relation_suggestions.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "relation_suggestions"
+      ],
+      "writes": [
+        "s|fk|public.relation_suggestions.relation_suggestions_candidate_task_id_tasks_id_fkey",
+        "n|fk|public.relation_suggestions.relation_suggestions_candidate_task_id_tasks_id_fkey",
+        "e|fk|public.relation_suggestions.relation_suggestions_candidate_task_id_tasks_id_fkey",
+        "n|con|public.relation_suggestions.relation_suggestions_candidate_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.relation_suggestions",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.relation_suggestions.candidate_task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "relation_suggestions"
+      ],
+      "writes": [
+        "s|fk|public.relation_suggestions.relation_suggestions_run_id_runs_id_fkey",
+        "n|fk|public.relation_suggestions.relation_suggestions_run_id_runs_id_fkey",
+        "e|fk|public.relation_suggestions.relation_suggestions_run_id_runs_id_fkey",
+        "n|con|public.relation_suggestions.relation_suggestions_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.relation_suggestions",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.relation_suggestions.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "relation_suggestions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "candidate_task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "step",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "verdict",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "state",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'open'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "decided_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "decided_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_task_candidate_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "candidate_task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_task_state_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "state",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_candidate_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "candidate_task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_candidate_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "candidate_task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_not_self_check",
+        "value": "\"task_id\" <> \"candidate_task_id\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_source_check",
+        "value": "\"source\" IN ('similar', 'run')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_verdict_check",
+        "value": "\"verdict\" IS NULL OR \"verdict\" IN ('duplicate_of', 'related', 'distinct')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relation_suggestions",
+        "name": "relation_suggestions_state_check",
+        "value": "\"state\" IN ('open', 'accepted', 'dismissed')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { missionCopy } from '~~/shared/types/mission-copy'
-import { useAtomValue } from '@effect/atom-vue'
-import type { TeamTask } from '@kitman-sh/sdk/effect'
-import { readValue, readView } from '~/utils/kitman-atoms'
+import { AsyncResult, Atom, useAtomValue } from '@effect/atom-vue'
+import type { SimilarResult } from '@kitman/core'
+import type { KitmanClientError, TeamTask } from '@kitman-sh/sdk/effect'
+import { innerFamily } from '~/utils/inner-family'
+import { buildCreateTaskSimilarText } from '~/utils/relation-suggestions'
+import { isSafeInternalLink, RelatedWorkLexicalNotice } from '~/utils/similar'
+import { kitmanRuntime, readValue, readView, withApi } from '~/utils/kitman-atoms'
 import { labelsAtom } from '~/utils/labels'
 import { firstTeam } from '~/utils/new-run'
 import { applyTemplate, editField, newTaskForm, newTaskSubmission, type NewTaskForm } from '~/utils/new-task-form'
@@ -73,6 +77,78 @@ const title = field('title')
 const body = field('body')
 
 const chosenTeamId = field('teamId')
+
+const similarText = computed(() => buildCreateTaskSimilarText(title.value, body.value))
+
+const debouncedSimilar = shallowRef<{ readonly teamId: string; readonly text: string }>()
+
+let similarTimer: ReturnType<typeof setTimeout> | undefined
+
+watch(
+  [open, chosenTeamId, similarText],
+  ([isOpen, teamId, text]) => {
+    if (similarTimer !== undefined) {
+      clearTimeout(similarTimer)
+      similarTimer = undefined
+    }
+
+    if (!isOpen || teamId.length === 0 || text.length === 0) {
+      debouncedSimilar.value = undefined
+
+      return
+    }
+
+    similarTimer = setTimeout(() => {
+      debouncedSimilar.value = { teamId, text }
+    }, 250)
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(() => {
+  if (similarTimer !== undefined) clearTimeout(similarTimer)
+})
+
+const createSimilarAtom = Atom.family((workspaceId: string) =>
+  innerFamily((key: string) => {
+    const sep = key.indexOf('\0')
+    const teamId = sep === -1 ? '' : key.slice(0, sep)
+    const text = sep === -1 ? '' : key.slice(sep + 1)
+
+    return kitmanRuntime.atom(
+      withApi(api =>
+        api.findSimilar(workspaceId, {
+          scope: { teamId },
+          to: { text },
+          kinds: ['task'],
+          limit: 5
+        })
+      )
+    )
+  })
+)
+
+const emptySimilar = Atom.make(AsyncResult.initial<SimilarResult, KitmanClientError>(true))
+
+const similarCandidates = useAtomValue(() => {
+  const query = debouncedSimilar.value
+
+  if (query === undefined) return emptySimilar
+
+  return createSimilarAtom(props.workspaceId)(`${query.teamId}\0${query.text}`)
+})
+
+const similarView = computed(() => {
+  if (debouncedSimilar.value === undefined) return undefined
+
+  return readView(similarCandidates.value)
+})
+
+const similarItems = computed(() =>
+  similarView.value?.state === 'ready'
+    ? similarView.value.value.items.filter(item => item.kind === 'task' && isSafeInternalLink(item.link))
+    : []
+)
 
 const handOff = field('handOff')
 
@@ -350,6 +426,35 @@ const retry = async () => {
         <UFormField label="Description" name="task-description" hint="Markdown">
           <UTextarea v-model="body" :rows="3" autoresize class="w-full" placeholder="Describe the work." />
         </UFormField>
+        <section
+          v-if="similarItems.length > 0"
+          aria-labelledby="create-task-similar-heading"
+          class="space-y-2 rounded-md border border-default p-3"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 id="create-task-similar-heading" class="text-xs font-semibold">Possibly the same work</h3>
+            <UBadge
+              v-if="similarView?.state === 'ready' && similarView.value.mode === 'lexical_only'"
+              color="neutral"
+              variant="soft"
+              size="xs"
+              :label="RelatedWorkLexicalNotice"
+            />
+          </div>
+          <ul class="space-y-1 text-sm">
+            <li v-for="item in similarItems" :key="item.id">
+              <NuxtLink
+                :to="item.link"
+                target="_blank"
+                rel="noopener"
+                class="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 hover:bg-elevated"
+              >
+                <UIcon name="i-lucide-circle-dot" class="size-4 shrink-0 text-muted" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate">{{ item.title }}</span>
+              </NuxtLink>
+            </li>
+          </ul>
+        </section>
         <UAlert
           v-if="goesToTriage"
           color="info"

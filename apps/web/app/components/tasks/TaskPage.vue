@@ -29,6 +29,7 @@ import TaskPresence from './TaskPresence.vue'
 import TaskPromise from './TaskPromise.vue'
 import TaskProperties from './TaskProperties.vue'
 import TaskRelations from './TaskRelations.vue'
+import TaskRelationSuggestions from './TaskRelationSuggestions.vue'
 import TaskRunsPanel from './TaskRunsPanel.vue'
 import TaskStartRun from './TaskStartRun.vue'
 import TaskSubTasks from './TaskSubTasks.vue'
@@ -411,6 +412,7 @@ onBeforeUnmount(() => {
         <TaskAcceptanceCriteria :task="view.value" :change="changeFrom" />
         <TaskOutOfScope :task="view.value" :change="changeFrom" />
         <TaskSubTasks :workspace-id="workspaceId" :task="view.value" />
+        <TaskRelationSuggestions :workspace-id="workspaceId" :task="view.value" />
         <RelatedWork :workspace-id="workspaceId" kind="task" :id="view.value.id" />
       </div>
       <details class="kitman-task-side" :open="(wide && !inPane) || undefined">

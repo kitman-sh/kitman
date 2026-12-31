@@ -1569,6 +1569,31 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: "Remove one of a Task's Relations, recording it on both Tasks."
   },
   {
+    name: 'listTaskRelationSuggestions',
+    parameters: ['workspaceId', 'taskId', ['options', false]],
+    namespacePath: ['teamTasks', 'suggestions', 'list'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      'List "Possibly the same work" candidates for a Task, combining similar Tasks and open judge suggestions (excluding accepted/dismissed rows), re-reading both Tasks under the caller.'
+  },
+  {
+    name: 'acceptTaskRelationSuggestion',
+    parameters: ['workspaceId', 'taskId', 'candidateTaskId', 'input'],
+    namespacePath: ['teamTasks', 'suggestions', 'accept'],
+    tags: ['tasks'],
+    summary:
+      'Accept a relation suggestion by adding a `duplicate` or `related` Relation without changing either Task state, and mark the suggestion accepted. Autonomous Steps are refused.'
+  },
+  {
+    name: 'dismissTaskRelationSuggestion',
+    parameters: ['workspaceId', 'taskId', 'candidateTaskId', ['input', false]],
+    namespacePath: ['teamTasks', 'suggestions', 'dismiss'],
+    tags: ['tasks'],
+    summary:
+      'Dismiss a relation suggestion so it is not shown again and judge reruns leave it dismissed. Autonomous Steps are refused.'
+  },
+  {
     name: 'listSavedViews',
     parameters: ['workspaceId'],
     namespacePath: ['savedViews', 'list'],

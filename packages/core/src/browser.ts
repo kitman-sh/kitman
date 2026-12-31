@@ -113,6 +113,8 @@ export { formatBytes, maxRunFileRetentionDays, runFileStorageWords, storageLimit
 
 export { alignCheckLogColumns } from './check-log'
 
+export { SimilarMaxTextLength } from './similar'
+
 export {
   isRunFileRefusalReason,
   RunFileSearchModes,
