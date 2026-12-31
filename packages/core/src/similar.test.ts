@@ -17,7 +17,7 @@ import {
 
 describe('similar contract', () => {
   it('fixes default limit, max limit, RRF k, and candidate depth', () => {
-    expect(SimilarKinds).toEqual(['task', 'memory', 'decision', 'run_output', 'review_finding'])
+    expect(SimilarKinds).toEqual(['task', 'memory', 'decision', 'run_output', 'review_finding', 'kitman_feedback'])
     expect(SimilarDefaultLimit).toBe(24)
     expect(SimilarMaxLimit).toBe(50)
     expect(SimilarRrfK).toBe(60)

@@ -419,6 +419,7 @@ import type {
   FeedbackSend,
   FeedbackResolve,
   FeedbackResolution,
+  TaskFeedbackRef,
   FeedbackBlock,
   FeedbackBlocker,
   FeedbackDraft,
@@ -1328,6 +1329,12 @@ export class KitmanEffectClient {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
+    })
+  }
+
+  getTaskFeedback(taskId: string): Effect.Effect<TaskFeedbackRef, KitmanClientError> {
+    return this.request('getTaskFeedback', `/tasks/${segment(taskId)}/feedback`, {
+      headers: this.headers()
     })
   }
 

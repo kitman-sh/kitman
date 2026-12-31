@@ -29,6 +29,8 @@ import {
   ScheduleHostLive,
   StorageDisposerLive,
   decisionEmbeddingSource,
+  feedbackDestinationConfig,
+  makeKitmanFeedbackEmbeddingSource,
   memoryEmbeddingSource,
   reviewFindingEmbeddingSource,
   runOutputEmbeddingSource,
@@ -119,19 +121,26 @@ export const WorkerObjectStorageLive = Layer.effect(
   })
 ).pipe(Layer.provide([FetchHttpClient.layer, BunServices.layer]))
 
+const WorkerEmbeddingSourceRegistryLive = Layer.unwrap(
+  Effect.map(feedbackDestinationConfig, destination =>
+    EmbeddingSourceRegistryLive([
+      taskEmbeddingSource,
+      memoryEmbeddingSource,
+      decisionEmbeddingSource,
+      runOutputEmbeddingSource,
+      reviewFindingEmbeddingSource,
+      makeKitmanFeedbackEmbeddingSource({ destination: Option.getOrUndefined(destination) })
+    ])
+  )
+)
+
 /**
  * The worker fires Schedules and durable clocks, retries refused pickups, prunes Kit bundles, disposes of objects, sends
  * push notifications and forwards Kitman Feedback to the public intake; Runs execute only on Runners.
  */
 export const WorkerServicesLive = Layer.mergeAll(
   EmbedderIndexLive.pipe(Layer.provide(PgClientLive)),
-  EmbeddingSourceRegistryLive([
-    taskEmbeddingSource,
-    memoryEmbeddingSource,
-    decisionEmbeddingSource,
-    runOutputEmbeddingSource,
-    reviewFindingEmbeddingSource
-  ]),
+  WorkerEmbeddingSourceRegistryLive,
   StorageDisposerLive.pipe(Layer.provide(Layer.merge(WorkerDatabaseLive, WorkerObjectStorageLive))),
   WorkerDatabaseLive,
   KitStoreLive.pipe(Layer.provide(WorkerDatabaseLive)),

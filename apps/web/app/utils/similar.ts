@@ -11,7 +11,8 @@ export const similarKindLabels = {
   memory: 'Memory',
   decision: 'Decision',
   run_output: 'Run output',
-  review_finding: 'Review finding'
+  review_finding: 'Review finding',
+  kitman_feedback: 'Feedback'
 } satisfies Record<SimilarKind, string>
 
 export const similarKindIcons = {
@@ -19,7 +20,8 @@ export const similarKindIcons = {
   memory: 'i-lucide-brain',
   decision: 'i-lucide-book-open',
   run_output: 'i-lucide-terminal',
-  review_finding: 'i-lucide-message-square-warning'
+  review_finding: 'i-lucide-message-square-warning',
+  kitman_feedback: 'i-lucide-message-square'
 } satisfies Record<SimilarKind, string>
 
 // Mirrors `TaskKeyPattern` in packages/core/src/task-key.ts (case-insensitive for palette input).
