@@ -1152,6 +1152,34 @@
                 },
                 "required": ["kind", "from", "to", "surfaces"],
                 "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["deleted"]
+                  },
+                  "from": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "to": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "maxItems": 500
+                  }
+                },
+                "required": ["kind", "from", "to", "files"],
+                "additionalProperties": true
               }
             ]
           },
@@ -4537,32 +4565,68 @@
             "type": "string"
           },
           "surface": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["address"]
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "repoBindingId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "baseCommit": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "definitionDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 2048
+                  }
+                },
+                "required": ["kind", "name", "repoBindingId", "baseCommit", "definitionDigest", "url"],
+                "additionalProperties": true
               },
-              "repoBindingId": {
-                "type": "string",
-                "minLength": 1
-              },
-              "baseCommit": {
-                "type": "string",
-                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
-              },
-              "definitionDigest": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "commit": {
-                "type": "string",
-                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "repoBindingId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "baseCommit": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "definitionDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "commit": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  }
+                },
+                "required": ["name", "repoBindingId", "baseCommit", "definitionDigest", "commit"],
+                "additionalProperties": true
               }
-            },
-            "required": ["name", "repoBindingId", "baseCommit", "definitionDigest", "commit"],
-            "additionalProperties": true
+            ]
           },
           "targets": {
             "type": "array",

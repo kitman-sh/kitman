@@ -1,5 +1,4 @@
 import {
-  action,
   type DiagnosisGrounds,
   diagnosisGrounds,
   Lesson,
@@ -13,13 +12,14 @@ import {
   SteerText,
   stopIdleRun
 } from '@kitman-sh/sdk/loop'
-import type { PmFact } from '@kitman/core'
+import type { PmCause, PmFact } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { pm } from './agents'
 import build from './build'
 import { decisionTable } from './decision-table'
+import { action, refusedCause } from './pm-action'
 import { pmAsk, PmQuestionKind } from './pm-ask'
 import { type AskedKitmanBugs, fileKitmanFault, reportKitmanBug } from './pm-kitman-fault'
 import { clipped, Reason, reasonChars } from './pm-reason'
@@ -151,15 +151,21 @@ export const settledStatuses: ReadonlySet<string> = new Set(['completed', 'faile
 
 const taskOf = ({ needed }: Stuck) => ({ type: 'task' as const, id: needed.taskId })
 
-export const journal = (stuck: Stuck, kind: string, reason: string, fact?: PmFact) =>
-  action(`${kind}:${stuck.key}`, {
-    v: 1,
-    at: stuck.at,
-    kind,
-    subject: taskOf(stuck),
-    ...(fact === undefined ? undefined : { fact }),
-    reason: clipped(reason)
-  })
+export const journal = (stuck: Stuck, fact: PmFact, kind: string = fact.kind) =>
+  action(`${kind}:${stuck.key}`, { v: 1, at: stuck.at, kind, subject: taskOf(stuck), fact })
+
+/** Journals that the PM leaves the Task as it is; `detail` is Kitman's message for it. */
+export const leave = (stuck: Stuck, cause: PmCause, detail?: string) =>
+  journal(
+    stuck,
+    {
+      kind: 'task_left',
+      taskId: stuck.needed.taskId,
+      cause,
+      ...(detail === undefined ? undefined : { detail: clipped(detail) })
+    },
+    'not_needed'
+  )
 
 const substantive = (criteria: readonly string[]) =>
   criteria.flatMap(criterion => (criterion.trim() === '' ? [] : [criterion.trim()]))
@@ -235,15 +241,17 @@ const buildable = ({ keep, dropped, splitOff }: Narrowing) =>
 /** Parks the Task, and succeeds with Kitman's refusal when the Task is still open and not parked. */
 export const park = (stuck: Stuck, note: string) =>
   Effect.gen(function* () {
-    const refused = yield* parkTask(`park:${stuck.key}`, stuck.needed.taskId, stuck.missionId, clipped(note)).pipe(
+    const { taskId } = stuck.needed
+    const detail = clipped(note)
+
+    const refused = yield* parkTask(`park:${stuck.key}`, taskId, stuck.missionId, detail).pipe(
       Effect.as<StepFailed | undefined>(undefined),
       Effect.catchTag('StepFailed', Effect.succeed)
     )
 
-    if (refused === undefined)
-      yield* journal(stuck, 'parked', `Moved it to Backlog with the "Parked by PM" Label: ${note}`)
-    else if (refused.code === 'task_closed') yield* journal(stuck, 'not_needed', `Not parked: ${refused.reason}`)
-    else yield* journal(stuck, 'not_parked', `Not parked: Kitman refused it: ${refused.reason}: ${note}`)
+    if (refused === undefined) yield* journal(stuck, { kind: 'parked', taskId, detail })
+    else if (refused.code === 'task_closed') yield* leave(stuck, { kind: 'task-closed' }, refused.reason)
+    else yield* journal(stuck, { kind: 'not_parked', taskId, cause: refusedCause(refused), detail })
 
     return refused?.code === 'task_closed' ? undefined : refused
   })
@@ -259,7 +267,7 @@ const refusedStart = (stuck: Stuck, what: string, refused: StepFailed) =>
     if (refused.code !== 'task_run_unsettled')
       return yield* park(stuck, withCause(stuck, `Kitman refused its ${what.toLowerCase()}: ${refused.reason}`))
 
-    yield* journal(stuck, 'not_needed', withCause(stuck, `${what} not started: ${refused.reason}`))
+    yield* leave(stuck, { kind: 'superseded' }, withCause(stuck, `${what} not started: ${refused.reason}`))
 
     return undefined
   })
@@ -308,18 +316,16 @@ export const rebuildNarrowed = (
 
     if ('unparked' in started) return started.unparked
 
-    yield* journal(
-      stuck,
-      'narrowed',
-      [
-        `Started Build ${started.runId} of it, once`,
-        narrowed.splitOff === undefined ? undefined : `moved its other criteria to ${narrowed.splitOff.taskKey}`,
-        dropped.length === 0 ? undefined : `dropped ${quoted(dropped)} as a person approved`,
-        steer ?? stuck.cause
-      ]
-        .filter(part => part !== undefined)
-        .join('; ')
-    )
+    const detail = steer ?? stuck.cause
+
+    yield* journal(stuck, {
+      kind: 'narrowed',
+      taskId,
+      startedRunId: started.runId,
+      ...(narrowed.splitOff === undefined ? undefined : { splitOffTaskId: narrowed.splitOff.taskId }),
+      ...(dropped.length === 0 ? undefined : { dropped }),
+      ...(detail === undefined ? undefined : { detail: clipped(detail) })
+    })
 
     return undefined
   })
@@ -336,7 +342,15 @@ export const takeOver = (stuck: Stuck, { steer, because }: Extract<Outcome, { _t
     { purpose: pmTakeoverPurpose, ...(steer === undefined ? undefined : { steer }) }
   ).pipe(
     Effect.flatMap(child =>
-      Effect.as(journal(stuck, 'took_over', `Took it over in Child Run ${child.runId}, once: ${because}`), undefined)
+      Effect.as(
+        journal(stuck, {
+          kind: 'took_over',
+          taskId: stuck.needed.taskId,
+          startedRunId: child.runId,
+          detail: clipped(because)
+        }),
+        undefined
+      )
     ),
     Effect.catchTag('StepFailed', refused => refusedStart(stuck, 'Take-over', refused))
   )
@@ -367,7 +381,7 @@ const idleRunStopped = (stuck: Stuck) =>
       }
 
       if (stopped.outcome === 'moving') {
-        yield* journal(stuck, 'not_needed', `Nothing to do: Run ${stuck.runId} moves again`)
+        yield* leave(stuck, { kind: 'run-moving', runId: stuck.runId })
 
         return false
       }
@@ -419,14 +433,14 @@ const openTask = (reported: Stuck) =>
     const { task, narrowed, takeover, runs } = read.grounds
     const withheld = task.withheld === true || runs.some(run => run.id === runId && run.withheld === true)
     const stuck = withheld ? { ...reported, why: withheldWhy } : reported
-    const notNeeded = (reason: string) => Effect.as(journal(stuck, 'not_needed', `Nothing to do: ${reason}`), undefined)
+    const notNeeded = (cause: PmCause) => Effect.as(leave(stuck, cause), undefined)
 
-    if (task.closed) return yield* notNeeded('its Task is closed')
+    if (task.closed) return yield* notNeeded({ kind: 'task-closed' })
 
-    if (task.parked) return yield* notNeeded('the PM parked its Task')
+    if (task.parked) return yield* notNeeded({ kind: 'task-parked' })
 
     if (narrowed !== undefined && narrowed.runId !== runId && !settledStatuses.has(narrowed.status))
-      return yield* notNeeded(`its narrowed rebuild ${narrowed.runId} works on it`)
+      return yield* notNeeded({ kind: 'superseded', byRunId: narrowed.runId })
 
     if (takeover === undefined) return { stuck, grounds: read.grounds, withheld }
 
@@ -434,7 +448,7 @@ const openTask = (reported: Stuck) =>
     const later = at !== -1 && at < runs.findIndex(run => run.id === takeover.runId)
     const going = !settledStatuses.has(takeover.status) || (takeover.status === 'completed' && !later)
 
-    if (takeover.runId !== runId && going) return yield* notNeeded(`the PM took its Task over in Run ${takeover.runId}`)
+    if (takeover.runId !== runId && going) return yield* notNeeded({ kind: 'superseded', byRunId: takeover.runId })
 
     yield* carryOut(stuck, {
       _tag: 'Park',
@@ -598,7 +612,7 @@ const ask = (stuck: Stuck, { task }: DiagnosisGrounds, asking: Asking, asked: As
     const reason = clipped(asking.reason)
     const taskLabel = task.withheld === true ? `Task ${task.id}` : `${task.key} ${task.title}`
 
-    const refused = yield* pmAsk(`ask_diagnosis:${key}`, {
+    const opened = yield* pmAsk(`ask_diagnosis:${key}`, {
       kind,
       question: `${taskLabel} does not converge: Run ${runId}: ${why}. How should its work go on?\n\n${asking.reason}`,
       body: [
@@ -628,18 +642,31 @@ const ask = (stuck: Stuck, { task }: DiagnosisGrounds, asking: Asking, asked: As
       Effect.tap(opened =>
         Effect.sync(() => asked.set(opened.questionId, { stuck, narrowing, steer: narrowing.steer ?? asking.reason }))
       ),
-      Effect.as<string | undefined>(undefined),
+      Effect.map(({ questionId }) => ({ questionId })),
       Effect.catchTags({
-        StepFailed: failed => Effect.succeed(failed.reason),
-        PmQuestionRefused: failed => Effect.succeed(failed.message)
+        StepFailed: failed => Effect.succeed({ refused: failed.reason }),
+        PmQuestionRefused: failed => Effect.succeed({ refused: failed.message })
       })
     )
 
-    if (refused === undefined)
-      return yield* journal(stuck, 'asked', `Asked the lead (${kind}), recommending "${recommendation}": ${reason}`)
+    const { taskId } = stuck.needed
 
-    yield* journal(stuck, 'not_asked', `Not asked: Kitman refused its Question: ${refused}`)
-    yield* carryOut(stuck, { _tag: 'Park', note: `The PM could not ask how it goes on: ${refused}. ${reason}` })
+    if ('questionId' in opened)
+      return yield* journal(
+        stuck,
+        {
+          kind: 'diagnosis_asked',
+          taskId,
+          questionId: opened.questionId,
+          decision: kind,
+          recommendation,
+          detail: reason
+        },
+        'asked'
+      )
+
+    yield* journal(stuck, { kind: 'diagnosis_not_asked', taskId, detail: clipped(opened.refused) }, 'not_asked')
+    yield* carryOut(stuck, { _tag: 'Park', note: `The PM could not ask how it goes on: ${opened.refused}. ${reason}` })
   })
 
 const proposedAs = (step: string, missionId: string, lesson: Lesson) =>
@@ -663,23 +690,19 @@ const propose = (stuck: Stuck, lesson: Lesson) =>
       ? yield* proposedAs(`lesson_mission:${key}`, missionId, { ...lesson, about: 'mission' })
       : first
 
-    const about = narrower || lesson.about === 'mission' ? `Mission ${missionId}` : `the Vision of Mission ${missionId}`
+    const subject = { missionId, about: narrower ? ('mission' as const) : lesson.about }
 
     switch (proposed.status) {
       case 'proposed':
-        return yield* journal(
-          stuck,
-          'lesson_proposed',
-          `Proposed a lesson about ${about} as Memory ${proposed.memoryId}, for its reviewers`
-        )
+        return yield* journal(stuck, { kind: 'lesson_proposed', ...subject, memoryId: proposed.memoryId })
       case 'already_proposed':
-        return yield* journal(
-          stuck,
-          'lesson_already_proposed',
-          `Proposed nothing: the same lesson about ${about} already waits for its reviewers`
-        )
+        return yield* journal(stuck, { kind: 'lesson_already_proposed', ...subject })
       case 'refused':
-        return yield* journal(stuck, 'lesson_not_proposed', `Kitman refused the lesson about ${about}: ${proposed.why}`)
+        return yield* journal(stuck, {
+          kind: 'lesson_not_proposed',
+          ...subject,
+          cause: refusedCause({ reason: proposed.why })
+        })
     }
   })
 

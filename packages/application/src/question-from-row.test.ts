@@ -82,6 +82,8 @@ const row: typeof questions.$inferSelect = {
   confirmsFeedbackPayload: null,
   pmMissionId: null,
   status: 'open',
+  pendingAnswerJson: null,
+  pendingAnswerSettlesAt: null,
   answerJson: null,
   pmTargetDate: null,
   resolutionOutcome: null,
@@ -98,6 +100,32 @@ test('masks a credential in a Question where it stands, and leaves the rest of i
   expect(question.prompt).not.toContain('abc123')
   expect(question.options?.[0]).not.toContain('glpat-abcdefghijklmnop')
   expect(question.options?.[1]).toBe('Replace it')
+})
+
+test('shows a pending answer only to the person who submitted it while the Question is open', () => {
+  const pending = {
+    value: 'Replace it',
+    answeredByUserId: 'user-ada',
+    answeredAt: at.toISOString(),
+    settlesAt: toDate(5_000).toISOString(),
+    idempotencyKey: 'pending-1'
+  }
+
+  const withPending: typeof questions.$inferSelect = {
+    ...row,
+    pendingAnswerJson: pending,
+    pendingAnswerSettlesAt: toDate(5_000)
+  }
+
+  expect(questionFromRow(withPending, 'user-ada').pendingAnswer).toEqual(pending)
+  expect(questionFromRow(withPending, 'user-ada').status).toBe('open')
+  expect(questionFromRow(withPending, 'user-bea').pendingAnswer).toBeUndefined()
+  expect(questionFromRow(withPending, 'user-bea').status).toBe('open')
+  expect(questionFromRow(withPending).pendingAnswer).toBeUndefined()
+  expect(
+    questionFromRow({ ...withPending, status: 'no_longer_needed', closedBecause: 'withdrawn' }, 'user-ada')
+      .pendingAnswer
+  ).toBeUndefined()
 })
 
 test('gives the recommendation and option descriptions, masking credentials in them too', () => {

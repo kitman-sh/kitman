@@ -1120,6 +1120,232 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "off_track"
 ]
 },
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
+},
 "teams": {
 "type": "array",
 "items": {
@@ -1206,6 +1432,7 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "status",
 "milestones",
 "progress",
+"projectedStatus",
 "teams",
 "removedVisionLinks",
 "visibility",
@@ -3648,13 +3875,240 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "at_risk",
 "off_track"
 ]
+},
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
 }
 },
 "required": [
 "id",
 "name",
 "status",
-"progress"
+"progress",
+"projectedStatus"
 ],
 "additionalProperties": true
 }
@@ -4416,6 +4870,9 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "type": "string",
 "minLength": 1,
 "maxLength": 240
+},
+"undoable": {
+"type": "boolean"
 }
 },
 "required": [
@@ -6108,6 +6565,41 @@ true
 "run_replaced",
 "withdrawn"
 ]
+},
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
 },
 "answer": {
 "type": "object",
@@ -7954,6 +8446,41 @@ true
 "run_replaced",
 "withdrawn"
 ]
+},
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
 },
 "answer": {
 "type": "object",
@@ -15343,6 +15870,49 @@ true
 "type": "object",
 "properties": {
 "surface": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"address"
+]
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"baseCommit": {
+"type": "string",
+"pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+},
+"definitionDigest": {
+"type": "string",
+"pattern": "^[0-9a-f]{64}$"
+},
+"url": {
+"type": "string",
+"maxLength": 2048
+}
+},
+"required": [
+"kind",
+"name",
+"repoBindingId",
+"baseCommit",
+"definitionDigest",
+"url"
+],
+"additionalProperties": false
+},
+{
 "type": "object",
 "properties": {
 "name": {
@@ -15375,6 +15945,8 @@ true
 "commit"
 ],
 "additionalProperties": false
+}
+]
 },
 "targets": {
 "type": "array",
@@ -16023,6 +16595,41 @@ true
 "from",
 "to",
 "surfaces"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deleted"
+]
+},
+"from": {
+"type": "string",
+"pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+},
+"to": {
+"type": "string",
+"pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+},
+"files": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+},
+"maxItems": 500
+}
+},
+"required": [
+"kind",
+"from",
+"to",
+"files"
 ],
 "additionalProperties": false
 }
@@ -18006,6 +18613,31 @@ true
 "required": [
 "kind",
 "surfaces"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deleted"
+]
+},
+"files": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+},
+"maxItems": 500
+}
+},
+"required": [
+"kind",
+"files"
 ],
 "additionalProperties": false
 }
@@ -22863,6 +23495,31 @@ true
 "surfaces"
 ],
 "additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deleted"
+]
+},
+"files": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+},
+"maxItems": 500
+}
+},
+"required": [
+"kind",
+"files"
+],
+"additionalProperties": false
 }
 ]
 },
@@ -25276,6 +25933,232 @@ false
 "off_track"
 ]
 },
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
+},
 "teams": {
 "type": "array",
 "items": {
@@ -25362,6 +26245,7 @@ false
 "status",
 "milestones",
 "progress",
+"projectedStatus",
 "teams",
 "removedVisionLinks",
 "visibility",
@@ -25536,6 +26420,232 @@ false
 "off_track"
 ]
 },
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
+},
 "teams": {
 "type": "array",
 "items": {
@@ -25622,6 +26732,7 @@ false
 "status",
 "milestones",
 "progress",
+"projectedStatus",
 "teams",
 "removedVisionLinks",
 "visibility",
@@ -32889,13 +34000,240 @@ true
 "at_risk",
 "off_track"
 ]
+},
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
 }
 },
 "required": [
 "id",
 "name",
 "status",
-"progress"
+"progress",
+"projectedStatus"
 ],
 "additionalProperties": true
 }
@@ -34701,6 +36039,232 @@ false
 "off_track"
 ]
 },
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
+},
 "teams": {
 "type": "array",
 "items": {
@@ -34787,6 +36351,7 @@ false
 "status",
 "milestones",
 "progress",
+"projectedStatus",
 "teams",
 "removedVisionLinks",
 "visibility",
@@ -34928,6 +36493,232 @@ false
 "off_track"
 ]
 },
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
+},
 "teams": {
 "type": "array",
 "items": {
@@ -35014,6 +36805,7 @@ false
 "status",
 "milestones",
 "progress",
+"projectedStatus",
 "teams",
 "removedVisionLinks",
 "visibility",
@@ -36627,13 +38419,240 @@ true
 "at_risk",
 "off_track"
 ]
+},
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
 }
 },
 "required": [
 "id",
 "name",
 "status",
-"progress"
+"progress",
+"projectedStatus"
 ],
 "additionalProperties": true
 }
@@ -43417,6 +45436,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -43566,6 +45586,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",
@@ -43833,6 +45854,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -43982,6 +46004,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",
@@ -45374,6 +47397,232 @@ true
 "off_track"
 ]
 },
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
+},
 "teams": {
 "type": "array",
 "items": {
@@ -46112,6 +48361,7 @@ true
 "status",
 "milestones",
 "progress",
+"projectedStatus",
 "teams",
 "removedVisionLinks",
 "visibility",
@@ -47221,6 +49471,25 @@ null
 },
 "required": [
 "targetBranch"
+],
+"additionalProperties": false
+},
+"getMyPreferences.input": {
+"type": "object",
+"additionalProperties": false,
+"properties": {}
+},
+"getMyPreferences.output": {
+"type": "object",
+"properties": {
+"undoWindow": {
+"type": "integer",
+"minimum": 0,
+"maximum": 300
+}
+},
+"required": [
+"undoWindow"
 ],
 "additionalProperties": false
 },
@@ -62596,13 +64865,240 @@ true
 "at_risk",
 "off_track"
 ]
+},
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
 }
 },
 "required": [
 "id",
 "name",
 "status",
-"progress"
+"progress",
+"projectedStatus"
 ],
 "additionalProperties": true
 }
@@ -68254,13 +70750,240 @@ true
 "at_risk",
 "off_track"
 ]
+},
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
 }
 },
 "required": [
 "id",
 "name",
 "status",
-"progress"
+"progress",
+"projectedStatus"
 ],
 "additionalProperties": true
 }
@@ -70046,6 +72769,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -70195,6 +72919,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",
@@ -70462,6 +73187,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -70611,6 +73337,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",
@@ -73236,6 +75963,438 @@ true
 },
 "required": [
 "retries"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": false
+},
+"task": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"task"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"triage",
+"backlog",
+"unstarted",
+"started",
+"completed",
+"canceled",
+"duplicate",
+"needs-you"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": false
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"openQuestions": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"openQuestions"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": false
+},
+"runner": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"runner"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"online",
+"slowed",
+"needs-attention",
+"offline"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": false
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"openProblems": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"otherProcessesCpuPercent": {
+"type": "integer",
+"minimum": 0,
+"maximum": 100
+},
+"availableMemoryPercent": {
+"type": "integer",
+"minimum": 0,
+"maximum": 100
+}
+},
+"required": [
+"openProblems"
 ],
 "additionalProperties": false
 }
@@ -77923,6 +81082,232 @@ false
 "off_track"
 ]
 },
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
+},
 "teams": {
 "type": "array",
 "items": {
@@ -78009,6 +81394,7 @@ false
 "status",
 "milestones",
 "progress",
+"projectedStatus",
 "teams",
 "removedVisionLinks",
 "visibility",
@@ -84054,6 +87440,41 @@ true
 "run_replaced",
 "withdrawn"
 ]
+},
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
 },
 "answer": {
 "type": "object",
@@ -98445,6 +101866,41 @@ true
 "withdrawn"
 ]
 },
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
+},
 "answer": {
 "type": "object",
 "properties": {
@@ -105732,13 +109188,240 @@ true
 "at_risk",
 "off_track"
 ]
+},
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
 }
 },
 "required": [
 "id",
 "name",
 "status",
-"progress"
+"progress",
+"projectedStatus"
 ],
 "additionalProperties": true
 }
@@ -112548,6 +116231,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -112697,6 +116381,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",
@@ -113035,6 +116720,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -113184,6 +116870,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",
@@ -117844,6 +121531,41 @@ true
 "run_replaced",
 "withdrawn"
 ]
+},
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
 },
 "answer": {
 "type": "object",
@@ -125933,6 +129655,232 @@ true
 "off_track"
 ]
 },
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
+},
 "teams": {
 "type": "array",
 "items": {
@@ -126019,6 +129967,7 @@ true
 "status",
 "milestones",
 "progress",
+"projectedStatus",
 "teams",
 "removedVisionLinks",
 "visibility",
@@ -128296,13 +132245,240 @@ true
 "at_risk",
 "off_track"
 ]
+},
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
 }
 },
 "required": [
 "id",
 "name",
 "status",
-"progress"
+"progress",
+"projectedStatus"
 ],
 "additionalProperties": true
 }
@@ -128569,6 +132745,232 @@ true
 "off_track"
 ]
 },
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
+},
 "teams": {
 "type": "array",
 "items": {
@@ -128655,6 +133057,7 @@ true
 "status",
 "milestones",
 "progress",
+"projectedStatus",
 "teams",
 "removedVisionLinks",
 "visibility",
@@ -151368,7 +155771,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -151480,6 +155892,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -151493,6 +155924,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -151614,7 +156169,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -151726,6 +156290,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -151739,6 +156322,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -151854,7 +156561,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -151966,6 +156682,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -151979,6 +156714,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -152094,7 +156953,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -152206,6 +157074,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -152219,6 +157106,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -152394,7 +157405,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -152506,6 +157526,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -152519,6 +157558,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -152693,7 +157856,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -152805,6 +157977,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -152818,6 +158009,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -152983,6 +158298,83 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"left_to_release"
+]
+},
+"runId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"ended": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"failed"
+]
+},
+"errorClass": {
+"type": "string"
+},
+"step": {
+"type": "string"
+},
+"childErrorClass": {
+"type": "string"
+},
+"childRunId": {
+"type": "string"
+},
+"summary": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"errorClass"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"partial"
+]
+},
+"summary": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"summary"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"runId",
+"ended"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "not_needed"
 ]
 },
@@ -153076,7 +158468,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -153188,6 +158589,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -153201,6 +158621,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -153270,7 +158814,398 @@ true
 "required": [
 "kind",
 "runId",
-"ended",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_needed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
 "cause"
 ],
 "additionalProperties": true
@@ -153374,7 +159309,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -153486,6 +159430,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -153499,6 +159462,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -153568,7 +159655,398 @@ true
 "required": [
 "kind",
 "runId",
-"ended",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retried"
+]
+},
+"missionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
 "cause"
 ],
 "additionalProperties": true
@@ -153672,7 +160150,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -153784,6 +160271,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -153797,6 +160303,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -153866,7 +160496,6 @@ true
 "required": [
 "kind",
 "runId",
-"ended",
 "cause"
 ],
 "additionalProperties": true
@@ -153877,7 +160506,7 @@ true
 "kind": {
 "type": "string",
 "enum": [
-"not_followed"
+"not_retried"
 ]
 },
 "missionId": {
@@ -153913,7 +160542,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -154025,6 +160663,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -154038,6 +160695,1140 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"recovered"
+]
+},
+"runId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_recovered"
+]
+},
+"runId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"runId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host_asked"
+]
+},
+"runnerId": {
+"type": "string"
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"unnamedRuns": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string"
+},
+"count": {
+"type": "integer",
+"minimum": -9007199254740991,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"missionId",
+"count"
+],
+"additionalProperties": true
+}
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runnerId",
+"hostCause",
+"runIds",
+"unnamedRuns",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host_not_asked"
+]
+},
+"runnerId": {
+"type": "string"
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"unnamedRuns": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string"
+},
+"count": {
+"type": "integer",
+"minimum": -9007199254740991,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"missionId",
+"count"
+],
+"additionalProperties": true
+}
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runnerId",
+"hostCause",
+"runIds",
+"unnamedRuns",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host_joined"
+]
+},
+"questionId": {
+"type": "string"
+},
+"runnerId": {
+"type": "string"
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId",
+"runnerId",
+"hostCause",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host_joined"
+]
+},
+"questionId": {
+"type": "string"
+},
+"runnerId": {
+"type": "string"
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"missionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId",
+"runnerId",
+"hostCause",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_followed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -154219,7 +162010,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -154331,6 +162131,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -154344,6 +162163,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -154413,10 +162356,405 @@ true
 "required": [
 "kind",
 "runId",
-"ended",
 "startedRunId",
 "loop",
 "cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+},
+"loop": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"cause",
+"loop"
 ],
 "additionalProperties": true
 },
@@ -154536,7 +162874,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -154648,6 +162995,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -154661,6 +163027,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -154852,7 +163342,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -154964,6 +163463,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -154977,6 +163495,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -155093,7 +163735,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -155205,6 +163856,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -155218,6 +163888,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -155333,7 +164127,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -155445,6 +164248,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -155458,6 +164280,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -155570,7 +164516,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -155682,6 +164637,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -155695,6 +164669,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -155801,13 +164899,75 @@ true
 "kind": {
 "type": "string",
 "enum": [
-"child_started"
+"release_asked"
 ]
 },
-"missionId": {
+"runId": {
 "type": "string"
 },
-"childRunId": {
+"tag": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"recommendation": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"questionId",
+"recommendation"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release_not_asked"
+]
+},
+"runId": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release_left"
+]
+},
+"runId": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+},
+"questionId": {
 "type": "string"
 },
 "cause": {
@@ -155840,7 +165000,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -155952,6 +165121,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -155965,6 +165153,6873 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"runId",
+"questionId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release_retried"
+]
+},
+"runId": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"runId",
+"startedRunId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"plan_failed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"failure": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-a-plan"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-ended"
+]
+},
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"status"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-gone"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-gate"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-tasks"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"activation-refused"
+]
+},
+"runId": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"proposal-unread"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"start-refused"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"failure"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"plan_not_asked"
+]
+},
+"missionId": {
+"type": "string"
+},
+"failure": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-a-plan"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-ended"
+]
+},
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"status"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-gone"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-gate"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-tasks"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"activation-refused"
+]
+},
+"runId": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"proposal-unread"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"start-refused"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+}
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"failure",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"planned_again"
+]
+},
+"missionId": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"failure": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-a-plan"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-ended"
+]
+},
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"status"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-gone"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-gate"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-tasks"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"activation-refused"
+]
+},
+"runId": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"proposal-unread"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"start-refused"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+}
+]
+},
+"goesOn": {
+"type": "boolean",
+"enum": [
+true
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"startedRunId",
+"failure"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"mission_activated"
+]
+},
+"missionId": {
+"type": "string"
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"revision": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"startedRunId",
+"revision",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release_not_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"revision": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"revision",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_caught_up"
+]
+},
+"missionId": {
+"type": "string"
+},
+"failedRuns": {
+"type": "integer",
+"minimum": -9007199254740991,
+"maximum": 9007199254740991
+},
+"openQuestions": {
+"type": "integer",
+"minimum": -9007199254740991,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"kind",
+"missionId",
+"failedRuns",
+"openQuestions"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"land_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"branch": {
+"type": "string"
+},
+"repoBindingId": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"withoutRelease": {
+"type": "boolean",
+"enum": [
+true
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"branch",
+"repoBindingId",
+"startedRunId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"land_not_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"branch": {
+"type": "string"
+},
+"repoBindingId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"branch",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deadline_asked"
+]
+},
+"missionId": {
+"type": "string"
+},
+"targetDate": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"recommendation": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"targetDate",
+"questionId",
+"recommendation",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deadline_not_asked"
+]
+},
+"missionId": {
+"type": "string"
+},
+"targetDate": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"targetDate",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deadline_answered"
+]
+},
+"missionId": {
+"type": "string"
+},
+"targetDate": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"answer": {
+"type": "string",
+"enum": [
+"cut-scope",
+"keep-going"
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"targetDate",
+"questionId",
+"answer"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"target_date_moved"
+]
+},
+"missionId": {
+"type": "string"
+},
+"targetDate": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"targetDate",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"target_date_not_moved"
+]
+},
+"missionId": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"questionId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"task_left"
+]
+},
+"taskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"diagnosis_asked"
+]
+},
+"taskId": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"decision": {
+"type": "string"
+},
+"recommendation": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"questionId",
+"decision",
+"recommendation",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"diagnosis_not_asked"
+]
+},
+"taskId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"parked"
+]
+},
+"taskId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_parked"
+]
+},
+"taskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"cause",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"narrowed"
+]
+},
+"taskId": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"splitOffTaskId": {
+"type": "string"
+},
+"dropped": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"startedRunId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"waiting"
+]
+},
+"taskId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"took_over"
+]
+},
+"taskId": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"startedRunId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"lesson_proposed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"about": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"memoryId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"about",
+"memoryId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"lesson_already_proposed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"about": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"about"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"lesson_not_proposed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"about": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"about",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"blocker_filed"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"errorClass": {
+"type": "string"
+},
+"created": {
+"type": "boolean"
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"taskId",
+"errorClass",
+"created"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"blocker_not_filed"
+]
+},
+"taskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"taskId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"kitman_bug_asked"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"errorClass": {
+"type": "string"
+},
+"recommendation": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"questionId",
+"errorClass",
+"recommendation"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"kitman_bug_not_asked"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"feedback_sent"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"feedbackId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"feedbackId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"feedback_not_sent"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"feedback_not_linked"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"feedbackId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"feedbackId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"unparked"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"toStateId": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"taskId",
+"toStateId",
+"tag"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_unparked"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"tag",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"update_drafted"
+]
+},
+"missionId": {
+"type": "string"
+},
+"health": {
+"type": "string",
+"enum": [
+"on_track",
+"at_risk",
+"off_track"
+]
+},
+"detail": {
+"type": "string"
+},
+"updateId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"health",
+"detail",
+"updateId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"update_not_drafted"
+]
+},
+"missionId": {
+"type": "string"
+},
+"health": {
+"type": "string",
+"enum": [
+"on_track",
+"at_risk",
+"off_track"
+]
+},
+"detail": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"detail",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"childRunId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -156084,7 +172139,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -156196,6 +172260,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -156209,6 +172292,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -156328,7 +172535,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -156440,6 +172656,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -156453,6 +172688,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -156572,7 +172931,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -156684,6 +173052,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -156697,6 +173084,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -156777,19 +173288,24 @@ true
 "kind": {
 "type": "string",
 "enum": [
-"loop_moved"
+"child_failed"
 ]
+},
+"missionId": {
+"type": "string"
 },
 "runId": {
 "type": "string"
 },
-"version": {
+"detail": {
 "type": "string"
 }
 },
 "required": [
 "kind",
-"runId"
+"missionId",
+"runId",
+"detail"
 ],
 "additionalProperties": true
 },
@@ -156799,10 +173315,63 @@ true
 "kind": {
 "type": "string",
 "enum": [
-"proposals_skipped"
+"child_given_up"
 ]
 },
-"visionId": {
+"missionId": {
+"type": "string"
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child_not_asked"
+]
+},
+"missionId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child_not_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"version": {
 "type": "string"
 },
 "cause": {
@@ -156835,7 +173404,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -156947,6 +173525,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -156960,6 +173557,545 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"version",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"loop_moved"
+]
+},
+"runId": {
+"type": "string"
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"proposals_skipped"
+]
+},
+"visionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -157075,7 +174211,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -157187,6 +174332,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -157200,6 +174364,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -157410,7 +174698,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -157522,6 +174819,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -157535,6 +174851,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -161206,6 +178646,41 @@ true
 "withdrawn"
 ]
 },
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
+},
 "answer": {
 "type": "object",
 "properties": {
@@ -164662,6 +182137,41 @@ true
 "run_replaced",
 "withdrawn"
 ]
+},
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
 },
 "answer": {
 "type": "object",
@@ -168120,6 +185630,41 @@ true
 "withdrawn"
 ]
 },
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
+},
 "answer": {
 "type": "object",
 "properties": {
@@ -171577,6 +189122,41 @@ true
 "withdrawn"
 ]
 },
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
+},
 "answer": {
 "type": "object",
 "properties": {
@@ -173105,6 +190685,708 @@ true
 },
 "title": {
 "type": "string"
+},
+"subject": {
+"type": "object",
+"properties": {
+"run": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"run"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"queued",
+"running",
+"paused",
+"needs_you",
+"blocked",
+"failed",
+"stopped",
+"succeeded",
+"partial"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": false
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"retries": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"queuePlace": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ahead": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"loop": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"title": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"title"
+],
+"additionalProperties": false
+},
+"runs": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"loop",
+"runs"
+],
+"additionalProperties": false
+}
+},
+"unseenWork": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"missing": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"retries"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": false
+},
+"task": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"task"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"triage",
+"backlog",
+"unstarted",
+"started",
+"completed",
+"canceled",
+"duplicate",
+"needs-you"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": false
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"openQuestions": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"openQuestions"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": false
+},
+"runner": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"runner"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"online",
+"slowed",
+"needs-attention",
+"offline"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": false
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"openProblems": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"otherProcessesCpuPercent": {
+"type": "integer",
+"minimum": 0,
+"maximum": 100
+},
+"availableMemoryPercent": {
+"type": "integer",
+"minimum": 0,
+"maximum": 100
+}
+},
+"required": [
+"openProblems"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": false
+}
+},
+"additionalProperties": false
 },
 "task": {
 "type": "object",
@@ -174883,6 +193165,41 @@ true
 "withdrawn"
 ]
 },
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
+},
 "answer": {
 "type": "object",
 "properties": {
@@ -175156,6 +193473,7 @@ true
 "key",
 "kind",
 "title",
+"subject",
 "askedBy",
 "askedAt"
 ],
@@ -179474,6 +197792,41 @@ true
 "withdrawn"
 ]
 },
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
+},
 "answer": {
 "type": "object",
 "properties": {
@@ -181314,6 +199667,41 @@ true
 "withdrawn"
 ]
 },
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
+},
 "answer": {
 "type": "object",
 "properties": {
@@ -183142,7 +201530,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -183254,6 +201651,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -183267,6 +201683,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -183388,7 +201928,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -183500,6 +202049,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -183513,6 +202081,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -183628,7 +202320,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -183740,6 +202441,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -183753,6 +202473,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -183868,7 +202712,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -183980,6 +202833,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -183993,6 +202865,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -184168,7 +203164,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -184280,6 +203285,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -184293,6 +203317,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -184467,7 +203615,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -184579,6 +203736,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -184592,6 +203768,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -184757,6 +204057,83 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"left_to_release"
+]
+},
+"runId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"ended": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"failed"
+]
+},
+"errorClass": {
+"type": "string"
+},
+"step": {
+"type": "string"
+},
+"childErrorClass": {
+"type": "string"
+},
+"childRunId": {
+"type": "string"
+},
+"summary": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"errorClass"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"partial"
+]
+},
+"summary": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"summary"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"runId",
+"ended"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "not_needed"
 ]
 },
@@ -184850,7 +204227,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -184962,6 +204348,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -184975,6 +204380,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -185044,7 +204573,398 @@ true
 "required": [
 "kind",
 "runId",
-"ended",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_needed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
 "cause"
 ],
 "additionalProperties": true
@@ -185148,7 +205068,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -185260,6 +205189,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -185273,6 +205221,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -185342,7 +205414,398 @@ true
 "required": [
 "kind",
 "runId",
-"ended",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retried"
+]
+},
+"missionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
 "cause"
 ],
 "additionalProperties": true
@@ -185446,7 +205909,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -185558,6 +206030,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -185571,6 +206062,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -185640,7 +206255,6 @@ true
 "required": [
 "kind",
 "runId",
-"ended",
 "cause"
 ],
 "additionalProperties": true
@@ -185651,7 +206265,7 @@ true
 "kind": {
 "type": "string",
 "enum": [
-"not_followed"
+"not_retried"
 ]
 },
 "missionId": {
@@ -185687,7 +206301,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -185799,6 +206422,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -185812,6 +206454,1140 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"recovered"
+]
+},
+"runId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_recovered"
+]
+},
+"runId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"runId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host_asked"
+]
+},
+"runnerId": {
+"type": "string"
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"unnamedRuns": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string"
+},
+"count": {
+"type": "integer",
+"minimum": -9007199254740991,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"missionId",
+"count"
+],
+"additionalProperties": true
+}
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runnerId",
+"hostCause",
+"runIds",
+"unnamedRuns",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host_not_asked"
+]
+},
+"runnerId": {
+"type": "string"
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"unnamedRuns": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string"
+},
+"count": {
+"type": "integer",
+"minimum": -9007199254740991,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"missionId",
+"count"
+],
+"additionalProperties": true
+}
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runnerId",
+"hostCause",
+"runIds",
+"unnamedRuns",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host_joined"
+]
+},
+"questionId": {
+"type": "string"
+},
+"runnerId": {
+"type": "string"
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId",
+"runnerId",
+"hostCause",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host_joined"
+]
+},
+"questionId": {
+"type": "string"
+},
+"runnerId": {
+"type": "string"
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"missionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId",
+"runnerId",
+"hostCause",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_followed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -185993,7 +207769,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -186105,6 +207890,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -186118,6 +207922,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -186187,10 +208115,405 @@ true
 "required": [
 "kind",
 "runId",
-"ended",
 "startedRunId",
 "loop",
 "cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+},
+"loop": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"cause",
+"loop"
 ],
 "additionalProperties": true
 },
@@ -186310,7 +208633,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -186422,6 +208754,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -186435,6 +208786,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -186626,7 +209101,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -186738,6 +209222,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -186751,6 +209254,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -186867,7 +209494,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -186979,6 +209615,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -186992,6 +209647,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -187107,7 +209886,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -187219,6 +210007,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -187232,6 +210039,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -187344,7 +210275,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -187456,6 +210396,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -187469,6 +210428,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -187575,13 +210658,75 @@ true
 "kind": {
 "type": "string",
 "enum": [
-"child_started"
+"release_asked"
 ]
 },
-"missionId": {
+"runId": {
 "type": "string"
 },
-"childRunId": {
+"tag": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"recommendation": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"questionId",
+"recommendation"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release_not_asked"
+]
+},
+"runId": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release_left"
+]
+},
+"runId": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+},
+"questionId": {
 "type": "string"
 },
 "cause": {
@@ -187614,7 +210759,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -187726,6 +210880,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -187739,6 +210912,6873 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"runId",
+"questionId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release_retried"
+]
+},
+"runId": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"runId",
+"startedRunId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"plan_failed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"failure": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-a-plan"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-ended"
+]
+},
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"status"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-gone"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-gate"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-tasks"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"activation-refused"
+]
+},
+"runId": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"proposal-unread"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"start-refused"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"failure"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"plan_not_asked"
+]
+},
+"missionId": {
+"type": "string"
+},
+"failure": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-a-plan"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-ended"
+]
+},
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"status"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-gone"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-gate"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-tasks"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"activation-refused"
+]
+},
+"runId": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"proposal-unread"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"start-refused"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+}
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"failure",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"planned_again"
+]
+},
+"missionId": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"failure": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-a-plan"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-ended"
+]
+},
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"status"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-gone"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-gate"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"no-tasks"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"activation-refused"
+]
+},
+"runId": {
+"type": "string"
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"proposal-unread"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"start-refused"
+]
+},
+"code": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+}
+]
+},
+"goesOn": {
+"type": "boolean",
+"enum": [
+true
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"startedRunId",
+"failure"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"mission_activated"
+]
+},
+"missionId": {
+"type": "string"
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"revision": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"startedRunId",
+"revision",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release_not_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"revision": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"revision",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_caught_up"
+]
+},
+"missionId": {
+"type": "string"
+},
+"failedRuns": {
+"type": "integer",
+"minimum": -9007199254740991,
+"maximum": 9007199254740991
+},
+"openQuestions": {
+"type": "integer",
+"minimum": -9007199254740991,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"kind",
+"missionId",
+"failedRuns",
+"openQuestions"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"land_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"branch": {
+"type": "string"
+},
+"repoBindingId": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"withoutRelease": {
+"type": "boolean",
+"enum": [
+true
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"branch",
+"repoBindingId",
+"startedRunId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"land_not_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"branch": {
+"type": "string"
+},
+"repoBindingId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"branch",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deadline_asked"
+]
+},
+"missionId": {
+"type": "string"
+},
+"targetDate": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"recommendation": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"targetDate",
+"questionId",
+"recommendation",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deadline_not_asked"
+]
+},
+"missionId": {
+"type": "string"
+},
+"targetDate": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"targetDate",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deadline_answered"
+]
+},
+"missionId": {
+"type": "string"
+},
+"targetDate": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"answer": {
+"type": "string",
+"enum": [
+"cut-scope",
+"keep-going"
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"targetDate",
+"questionId",
+"answer"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"target_date_moved"
+]
+},
+"missionId": {
+"type": "string"
+},
+"targetDate": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"targetDate",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"target_date_not_moved"
+]
+},
+"missionId": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"questionId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"task_left"
+]
+},
+"taskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"diagnosis_asked"
+]
+},
+"taskId": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"decision": {
+"type": "string"
+},
+"recommendation": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"questionId",
+"decision",
+"recommendation",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"diagnosis_not_asked"
+]
+},
+"taskId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"parked"
+]
+},
+"taskId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_parked"
+]
+},
+"taskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"cause",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"narrowed"
+]
+},
+"taskId": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"splitOffTaskId": {
+"type": "string"
+},
+"dropped": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"startedRunId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"waiting"
+]
+},
+"taskId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"took_over"
+]
+},
+"taskId": {
+"type": "string"
+},
+"startedRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"taskId",
+"startedRunId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"lesson_proposed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"about": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"memoryId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"about",
+"memoryId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"lesson_already_proposed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"about": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"about"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"lesson_not_proposed"
+]
+},
+"missionId": {
+"type": "string"
+},
+"about": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"about",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"blocker_filed"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"errorClass": {
+"type": "string"
+},
+"created": {
+"type": "boolean"
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"taskId",
+"errorClass",
+"created"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"blocker_not_filed"
+]
+},
+"taskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"taskId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"kitman_bug_asked"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"questionId": {
+"type": "string"
+},
+"errorClass": {
+"type": "string"
+},
+"recommendation": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"questionId",
+"errorClass",
+"recommendation"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"kitman_bug_not_asked"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"feedback_sent"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"feedbackId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"feedbackId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"feedback_not_sent"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"feedback_not_linked"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"feedbackId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"feedbackId",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"unparked"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"toStateId": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"taskId",
+"toStateId",
+"tag"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not_unparked"
+]
+},
+"blockerTaskId": {
+"type": "string"
+},
+"taskId": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"blockerTaskId",
+"tag",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"update_drafted"
+]
+},
+"missionId": {
+"type": "string"
+},
+"health": {
+"type": "string",
+"enum": [
+"on_track",
+"at_risk",
+"off_track"
+]
+},
+"detail": {
+"type": "string"
+},
+"updateId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"health",
+"detail",
+"updateId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"update_not_drafted"
+]
+},
+"missionId": {
+"type": "string"
+},
+"health": {
+"type": "string",
+"enum": [
+"on_track",
+"at_risk",
+"off_track"
+]
+},
+"detail": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"detail",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"childRunId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -187858,7 +217898,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -187970,6 +218019,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -187983,6 +218051,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -188102,7 +218294,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -188214,6 +218415,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -188227,6 +218447,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -188346,7 +218690,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -188458,6 +218811,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -188471,6 +218843,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -188551,19 +219047,24 @@ true
 "kind": {
 "type": "string",
 "enum": [
-"loop_moved"
+"child_failed"
 ]
+},
+"missionId": {
+"type": "string"
 },
 "runId": {
 "type": "string"
 },
-"version": {
+"detail": {
 "type": "string"
 }
 },
 "required": [
 "kind",
-"runId"
+"missionId",
+"runId",
+"detail"
 ],
 "additionalProperties": true
 },
@@ -188573,10 +219074,63 @@ true
 "kind": {
 "type": "string",
 "enum": [
-"proposals_skipped"
+"child_given_up"
 ]
 },
-"visionId": {
+"missionId": {
+"type": "string"
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child_not_asked"
+]
+},
+"missionId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"missionId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child_not_started"
+]
+},
+"missionId": {
+"type": "string"
+},
+"version": {
 "type": "string"
 },
 "cause": {
@@ -188609,7 +219163,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -188721,6 +219284,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -188734,6 +219316,545 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"refused"
+]
+},
+"detail": {
+"type": "string"
+},
+"rule": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-carried-out"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"step-failed"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+}
+]
+}
+},
+"required": [
+"kind",
+"missionId",
+"version",
+"cause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"loop_moved"
+]
+},
+"runId": {
+"type": "string"
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"proposals_skipped"
+]
+},
+"visionId": {
+"type": "string"
+},
+"cause": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"nothing-blocks",
+"gate-ready",
+"failed",
+"infrastructure",
+"again",
+"conductor-failed",
+"person-only",
+"not-automatic",
+"no-change-request",
+"needs-approval",
+"task-done",
+"task-canceled",
+"before-version",
+"nothing-needed",
+"no-measures",
+"mission-active",
+"mission-joined",
+"mission-resumed",
+"mission-paused",
+"mission-canceled",
+"mission-left",
+"vision-canceled",
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"event"
+]
+},
+"eventType": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"eventType"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+},
+"questionId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"questionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"superseded"
+]
+},
+"byRunId": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"child-failed"
+]
+},
+"runId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"newer-version"
+]
+},
+"version": {
+"type": "string"
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"deploy-failed"
+]
+},
+"deployIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
+}
+},
+"required": [
+"kind",
+"deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -188849,7 +219970,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -188961,6 +220091,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -188974,6 +220123,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -189184,7 +220457,16 @@ true
 "mission-canceled",
 "mission-left",
 "vision-canceled",
-"release-failed"
+"release-failed",
+"taken-up",
+"task-closed",
+"task-parked",
+"no-pickup-state",
+"no-repository",
+"no-evidence",
+"feedback-off",
+"question-canceled",
+"declined"
 ]
 }
 },
@@ -189296,6 +220578,25 @@ true
 "kind": {
 "type": "string",
 "enum": [
+"run-moving"
+]
+},
+"runId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"runId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "deploy-failed"
 ]
 },
@@ -189309,6 +220610,130 @@ true
 "required": [
 "kind",
 "deployIds"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-failed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"host-not-fixed"
+]
+},
+"hostCause": {
+"type": "string",
+"enum": [
+"disk_full",
+"docker",
+"sandbox",
+"credentials"
+]
+},
+"runnerId": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"hostCause"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"not-retryable"
+]
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"detail"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"already-delivered"
+]
+},
+"byRunId": {
+"type": "string"
+},
+"detail": {
+"type": "string"
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": true
 },
@@ -196370,6 +227795,1861 @@ true
 ],
 "additionalProperties": false
 },
+"undoAnswer.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"questionId"
+],
+"properties": {
+"questionId": {
+"type": "string"
+}
+}
+},
+"undoAnswer.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"taskId": {
+"type": "string",
+"minLength": 1
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"stepKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"waitId": {
+"type": "string",
+"minLength": 1
+},
+"taskThreadEntryId": {
+"type": "string",
+"minLength": 1
+},
+"prompt": {
+"type": "string"
+},
+"options": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"freeText": {
+"type": "boolean"
+},
+"answerSchema": {
+"type": "object"
+},
+"optionDescriptions": {
+"type": "object",
+"additionalProperties": {
+"type": "string"
+}
+},
+"recommended": {
+"type": "string"
+},
+"recommendationReason": {
+"type": "string"
+},
+"informationOnly": {
+"type": "boolean"
+},
+"split": {
+"type": "object",
+"properties": {
+"taskId": {
+"type": "string",
+"minLength": 1
+},
+"entries": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"title": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"promise": {
+"type": "string"
+},
+"criteria": {
+"type": "array",
+"items": {
+"type": "string"
+},
+"minItems": 1
+}
+},
+"required": [
+"title",
+"promise",
+"criteria"
+],
+"additionalProperties": false
+},
+"minItems": 1
+}
+},
+"required": [
+"taskId",
+"entries"
+],
+"additionalProperties": false
+},
+"deployFiles": {
+"type": "object",
+"properties": {
+"target": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+},
+"scriptTag": {
+"type": "string"
+},
+"approvedTag": {
+"type": "string"
+},
+"files": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"path": {
+"type": "string"
+},
+"approved": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"tag": {
+"type": "string"
+},
+"status": {
+"type": "string",
+"enum": [
+"read"
+]
+},
+"hash": {
+"type": "string"
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"tag",
+"status",
+"hash"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tag": {
+"type": "string"
+},
+"status": {
+"type": "string",
+"enum": [
+"absent"
+]
+}
+},
+"required": [
+"tag",
+"status"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tag": {
+"type": "string"
+},
+"status": {
+"type": "string",
+"enum": [
+"unread"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"tag",
+"status",
+"reason"
+],
+"additionalProperties": false
+}
+]
+},
+"asked": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"tag": {
+"type": "string"
+},
+"status": {
+"type": "string",
+"enum": [
+"read"
+]
+},
+"hash": {
+"type": "string"
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"tag",
+"status",
+"hash"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tag": {
+"type": "string"
+},
+"status": {
+"type": "string",
+"enum": [
+"absent"
+]
+}
+},
+"required": [
+"tag",
+"status"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tag": {
+"type": "string"
+},
+"status": {
+"type": "string",
+"enum": [
+"unread"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"tag",
+"status",
+"reason"
+],
+"additionalProperties": false
+}
+]
+}
+},
+"required": [
+"path"
+],
+"additionalProperties": false
+}
+},
+"adminsReadIt": {
+"type": "boolean"
+}
+},
+"required": [
+"target",
+"tag",
+"scriptTag",
+"files",
+"adminsReadIt"
+],
+"additionalProperties": false
+},
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
+"humanOnly": {
+"type": "boolean"
+},
+"refusedOperation": {
+"type": "string"
+},
+"default": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"defaultAt": {
+"type": "string",
+"format": "date-time"
+},
+"responderPolicy": {
+"type": "object",
+"properties": {
+"eligibleMemberIds": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+},
+"maxItems": 100,
+"uniqueItems": true
+},
+"allowWorkspaceAdmins": {
+"type": "boolean"
+}
+},
+"required": [
+"eligibleMemberIds",
+"allowWorkspaceAdmins"
+],
+"additionalProperties": false
+},
+"pm": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"recommendation": {
+"type": "string"
+},
+"reason": {
+"type": "string"
+},
+"askedByRunId": {
+"type": "string",
+"minLength": 1
+},
+"handedOnByRunId": {
+"type": "string",
+"minLength": 1
+},
+"mine": {
+"type": "boolean"
+}
+},
+"required": [
+"kind",
+"recommendation",
+"reason"
+],
+"additionalProperties": false
+},
+"askedByPm": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"mine": {
+"type": "boolean"
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
+"pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
+"ended"
+]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
+},
+"pmAnswer": {
+"type": "object",
+"properties": {
+"answeredByRunId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
+}
+},
+"required": [
+"answeredByRunId",
+"reason"
+],
+"additionalProperties": false
+},
+"pmPassed": {
+"type": "object",
+"properties": {
+"reason": {
+"type": "string"
+},
+"lapsedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"reason"
+],
+"additionalProperties": false
+},
+"changeRequestId": {
+"type": "string",
+"minLength": 1
+},
+"decision": {
+"type": "object",
+"properties": {
+"options": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+},
+"label": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"consequence": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+},
+"preview": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"image"
+]
+},
+"runFileId": {
+"type": "string",
+"minLength": 1
+},
+"caption": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"kind",
+"runFileId",
+"caption"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"table"
+]
+},
+"columns": {
+"type": "array",
+"items": {
+"type": "string",
+"maxLength": 1000
+},
+"minItems": 1
+},
+"rows": {
+"type": "array",
+"items": {
+"type": "array",
+"items": {
+"type": "string",
+"maxLength": 1000
+}
+}
+}
+},
+"required": [
+"kind",
+"columns",
+"rows"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"chart"
+]
+},
+"type": {
+"type": "string",
+"enum": [
+"bar",
+"line"
+]
+},
+"unit": {
+"type": "string",
+"maxLength": 40
+},
+"series": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"points": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"x": {
+"anyOf": [
+{
+"type": "string"
+},
+{
+"type": "number"
+}
+]
+},
+"y": {
+"type": "number"
+}
+},
+"required": [
+"x",
+"y"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"name",
+"points"
+],
+"additionalProperties": false
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"type",
+"unit",
+"series"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"before-after"
+]
+},
+"pairs": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"target": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"variant": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"before": {
+"type": "string",
+"minLength": 1
+},
+"after": {
+"type": "string",
+"minLength": 1
+},
+"note": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"target",
+"variant"
+],
+"additionalProperties": false
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"pairs"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"diff"
+]
+},
+"changeRequestId": {
+"type": "string",
+"minLength": 1
+},
+"paths": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"changeRequestId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"artifact"
+]
+},
+"runFileId": {
+"type": "string",
+"minLength": 1
+},
+"title": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"kind",
+"runFileId",
+"title"
+],
+"additionalProperties": false
+}
+]
+},
+"action": {
+"type": "string",
+"minLength": 1,
+"maxLength": 60
+},
+"drafted": {
+"type": "object",
+"properties": {
+"fromMessageId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"fromMessageId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"id",
+"label",
+"consequence"
+],
+"additionalProperties": false
+}
+},
+"recommendation": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"option": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+},
+"why": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"option",
+"why"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"value": {},
+"why": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"value",
+"why"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"informationOnly": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"why": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"informationOnly",
+"why"
+],
+"additionalProperties": false
+}
+]
+},
+"blocks": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"image"
+]
+},
+"runFileId": {
+"type": "string",
+"minLength": 1
+},
+"caption": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"kind",
+"runFileId",
+"caption"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"table"
+]
+},
+"columns": {
+"type": "array",
+"items": {
+"type": "string",
+"maxLength": 1000
+},
+"minItems": 1
+},
+"rows": {
+"type": "array",
+"items": {
+"type": "array",
+"items": {
+"type": "string",
+"maxLength": 1000
+}
+}
+}
+},
+"required": [
+"kind",
+"columns",
+"rows"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"chart"
+]
+},
+"type": {
+"type": "string",
+"enum": [
+"bar",
+"line"
+]
+},
+"unit": {
+"type": "string",
+"maxLength": 40
+},
+"series": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"points": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"x": {
+"anyOf": [
+{
+"type": "string"
+},
+{
+"type": "number"
+}
+]
+},
+"y": {
+"type": "number"
+}
+},
+"required": [
+"x",
+"y"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"name",
+"points"
+],
+"additionalProperties": false
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"type",
+"unit",
+"series"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"before-after"
+]
+},
+"pairs": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"target": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"variant": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"before": {
+"type": "string",
+"minLength": 1
+},
+"after": {
+"type": "string",
+"minLength": 1
+},
+"note": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"target",
+"variant"
+],
+"additionalProperties": false
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"pairs"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"diff"
+]
+},
+"changeRequestId": {
+"type": "string",
+"minLength": 1
+},
+"paths": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"changeRequestId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"artifact"
+]
+},
+"runFileId": {
+"type": "string",
+"minLength": 1
+},
+"title": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"kind",
+"runFileId",
+"title"
+],
+"additionalProperties": false
+}
+]
+}
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"auto": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+},
+"unattendedAuto": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+},
+"unanswered": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"waits": {
+"type": "boolean",
+"enum": [
+true
+]
+}
+},
+"required": [
+"waits"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"applies": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+},
+"on": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"applies",
+"on"
+],
+"additionalProperties": false
+}
+]
+},
+"holds": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+},
+"uniqueItems": true
+},
+"drafts": {
+"type": "object",
+"properties": {
+"schema": {
+"type": "object"
+}
+},
+"required": [
+"schema"
+],
+"additionalProperties": false
+},
+"replyAgent": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"recommendation"
+],
+"additionalProperties": false
+},
+"draftedOptions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+},
+"label": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"consequence": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+},
+"preview": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"image"
+]
+},
+"runFileId": {
+"type": "string",
+"minLength": 1
+},
+"caption": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"kind",
+"runFileId",
+"caption"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"table"
+]
+},
+"columns": {
+"type": "array",
+"items": {
+"type": "string",
+"maxLength": 1000
+},
+"minItems": 1
+},
+"rows": {
+"type": "array",
+"items": {
+"type": "array",
+"items": {
+"type": "string",
+"maxLength": 1000
+}
+}
+}
+},
+"required": [
+"kind",
+"columns",
+"rows"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"chart"
+]
+},
+"type": {
+"type": "string",
+"enum": [
+"bar",
+"line"
+]
+},
+"unit": {
+"type": "string",
+"maxLength": 40
+},
+"series": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"points": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"x": {
+"anyOf": [
+{
+"type": "string"
+},
+{
+"type": "number"
+}
+]
+},
+"y": {
+"type": "number"
+}
+},
+"required": [
+"x",
+"y"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"name",
+"points"
+],
+"additionalProperties": false
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"type",
+"unit",
+"series"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"before-after"
+]
+},
+"pairs": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"target": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"variant": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"before": {
+"type": "string",
+"minLength": 1
+},
+"after": {
+"type": "string",
+"minLength": 1
+},
+"note": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"target",
+"variant"
+],
+"additionalProperties": false
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"pairs"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"diff"
+]
+},
+"changeRequestId": {
+"type": "string",
+"minLength": 1
+},
+"paths": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"changeRequestId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"artifact"
+]
+},
+"runFileId": {
+"type": "string",
+"minLength": 1
+},
+"title": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"kind",
+"runFileId",
+"title"
+],
+"additionalProperties": false
+}
+]
+},
+"action": {
+"type": "string",
+"minLength": 1,
+"maxLength": 60
+},
+"drafted": {
+"type": "object",
+"properties": {
+"fromMessageId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"fromMessageId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"id",
+"label",
+"consequence",
+"drafted"
+],
+"additionalProperties": false
+}
+},
+"acceptsDrafts": {
+"type": "boolean"
+},
+"askerWriting": {
+"type": "boolean"
+},
+"feedbackConfirm": {
+"type": "object",
+"properties": {
+"draftId": {
+"type": "string",
+"minLength": 1
+},
+"payload": {}
+},
+"required": [
+"draftId",
+"payload"
+],
+"additionalProperties": false
+},
+"status": {
+"type": "string",
+"enum": [
+"open",
+"answered",
+"resume_requested",
+"resumed",
+"resume_failed",
+"expired",
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
+]
+},
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
+},
+"answer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"drafted": {
+"type": "object",
+"properties": {
+"optionId": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+},
+"label": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"consequence": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"optionId",
+"label",
+"consequence"
+],
+"additionalProperties": false
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"byDefault": {
+"type": "boolean"
+},
+"byAuto": {
+"type": "boolean"
+},
+"settledBy": {
+"type": "string",
+"enum": [
+"unanswered"
+]
+},
+"answeredByAgent": {
+"type": "string"
+},
+"evidence": {
+"type": "object",
+"properties": {
+"review": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"head": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"additionalProperties": false
+},
+"feedbackId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredAt",
+"idempotencyKey"
+],
+"additionalProperties": false
+},
+"resolutionOutcome": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"updatedAt": {
+"type": "string",
+"format": "date-time"
+},
+"resolvedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"workspaceId",
+"runId",
+"stepKey",
+"waitId",
+"prompt",
+"responderPolicy",
+"acceptsDrafts",
+"askerWriting",
+"status",
+"createdAt",
+"updatedAt"
+],
+"additionalProperties": false
+},
 "unfollowWork.input": {
 "type": "object",
 "additionalProperties": false,
@@ -196558,13 +229838,240 @@ true
 "at_risk",
 "off_track"
 ]
+},
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
 }
 },
 "required": [
 "id",
 "name",
 "status",
-"progress"
+"progress",
+"projectedStatus"
 ],
 "additionalProperties": true
 }
@@ -198320,6 +231827,232 @@ true
 "off_track"
 ]
 },
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
+},
 "teams": {
 "type": "array",
 "items": {
@@ -198406,6 +232139,7 @@ true
 "status",
 "milestones",
 "progress",
+"projectedStatus",
 "teams",
 "removedVisionLinks",
 "visibility",
@@ -198606,6 +232340,232 @@ true
 "off_track"
 ]
 },
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
+},
 "teams": {
 "type": "array",
 "items": {
@@ -198692,6 +232652,7 @@ true
 "status",
 "milestones",
 "progress",
+"projectedStatus",
 "teams",
 "removedVisionLinks",
 "visibility",
@@ -198699,6 +232660,40 @@ true
 "revision"
 ],
 "additionalProperties": true
+},
+"updateMyPreferences.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"input"
+],
+"properties": {
+"input": {
+"type": "object",
+"properties": {
+"undoWindow": {
+"type": "integer",
+"minimum": 0,
+"maximum": 300
+}
+},
+"additionalProperties": false
+}
+}
+},
+"updateMyPreferences.output": {
+"type": "object",
+"properties": {
+"undoWindow": {
+"type": "integer",
+"minimum": 0,
+"maximum": 300
+}
+},
+"required": [
+"undoWindow"
+],
+"additionalProperties": false
 },
 "updateRunner.input": {
 "type": "object",
@@ -205956,13 +239951,240 @@ null
 "at_risk",
 "off_track"
 ]
+},
+"projectedStatus": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"mission"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"planned",
+"on-track",
+"at-risk",
+"off-track",
+"no-update",
+"ready-to-complete",
+"empty",
+"paused",
+"canceled",
+"completed"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": true
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": true
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": true
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"tasksDone": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"tasksTotal": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"waitingForRelease": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"tasksDone",
+"tasksTotal"
+],
+"additionalProperties": true
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": true
 }
 },
 "required": [
 "id",
 "name",
 "status",
-"progress"
+"progress",
+"projectedStatus"
 ],
 "additionalProperties": true
 }
@@ -210374,6 +244596,41 @@ true
 "run_replaced",
 "withdrawn"
 ]
+},
+"pendingAnswer": {
+"type": "object",
+"properties": {
+"value": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+},
+"answeredByUserId": {
+"type": "string",
+"minLength": 1
+},
+"answeredAt": {
+"type": "string",
+"format": "date-time"
+},
+"settlesAt": {
+"type": "string",
+"format": "date-time"
+},
+"idempotencyKey": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"value",
+"answeredByUserId",
+"answeredAt",
+"settlesAt",
+"idempotencyKey"
+],
+"additionalProperties": false
 },
 "answer": {
 "type": "object",

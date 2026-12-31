@@ -264,6 +264,11 @@ export class TaskQueries extends Context.Service<
       readonly workspaceId: string
       readonly taskIds: readonly TaskId[]
     }) => Effect.Effect<readonly TaskView[]>
+    /** The projected status of each of the Workspace's Tasks with these ids the reader may see, by its id. */
+    readonly projectedStatuses: (input: {
+      readonly workspaceId: string
+      readonly taskIds: readonly TaskId[]
+    }) => Effect.Effect<ReadonlyMap<string, TaskProjectedStatus>>
     readonly list: (
       input: QueryInput & {
         readonly teamId: TeamId
@@ -383,11 +388,20 @@ export const taskViewFacts = Effect.gen(function* () {
     )
 })
 
+/** What a Task's status is projected from; only a Task in a pickup state waits on its blockers. */
+const standingOf = (team: Team, task: Task, waiting: TaskViewFacts['waiting']): TaskStanding => ({
+  id: task.id,
+  state: stateView(team, task),
+  categorySince: task.categorySince,
+  waitingOn: isPickupState(team, task.stateId) ? waiting.get(task.id) : undefined
+})
+
 export const taskView = (team: Team, task: Task, names: TaskViewNames, facts: TaskViewFacts): TaskView => {
   const state = stateView(team, task)
+  const standing = standingOf(team, task, facts.waiting)
+  const { waitingOn } = standing
   const delivery = facts.deliveries.get(task.id)
   const pickedUp = isPickupState(team, task.stateId)
-  const waitingOn = pickedUp ? facts.waiting.get(task.id) : undefined
   const cannotStart = pickedUp ? facts.cannotStart?.get(task.id) : undefined
   const startedAt = iso(task.startedAt)
   const completedAt = iso(task.completedAt)
@@ -410,7 +424,7 @@ export const taskView = (team: Team, task: Task, names: TaskViewNames, facts: Ta
     ...(task.domain === undefined ? undefined : { domain: task.domain }),
     type: typeOf(task, names.types),
     state,
-    projectedStatus: facts.statusOf({ id: task.id, state, categorySince: task.categorySince, waitingOn }),
+    projectedStatus: facts.statusOf(standing),
     priority: task.priority,
     ...(task.assigneeId === undefined ? undefined : { assigneeId: task.assigneeId }),
     creator: task.creator,
@@ -449,6 +463,7 @@ export const TaskQueriesLive = Layer.effect(
     const relationRepository = yield* TaskRelationRepository
     const notificationRepository = yield* NotificationRepository
     const directory = yield* TeamDirectory
+    const statuses = yield* TaskStatuses
     const viewFactsOf = yield* taskViewFacts
 
     /** The view facts with why a Task in a pickup state has not started. */
@@ -626,6 +641,27 @@ export const TaskQueriesLive = Layer.effect(
           teamsById,
           names
         )
+      }),
+      projectedStatuses: Effect.fn('TaskQueries.projectedStatuses')(function* (input) {
+        if (input.taskIds.length === 0) return new Map()
+
+        const [found, teamsById] = yield* Effect.all([tasks.findAll(input.taskIds), teamsIn(input.workspaceId)], {
+          concurrency: 'unbounded'
+        })
+
+        const placed = found.flatMap(task => {
+          const team = teamsById.get(task.teamId)
+
+          return team === undefined || task.workspaceId !== input.workspaceId ? [] : [{ task, team }]
+        })
+
+        const taskIds = placed.map(({ task }) => task.id)
+
+        const [waiting, statusOf] = yield* Effect.all([relationRepository.waitingOn(taskIds), statuses.of(taskIds)], {
+          concurrency: 'unbounded'
+        })
+
+        return new Map(placed.map(({ task, team }) => [task.id, statusOf(standingOf(team, task, waiting))]))
       }),
       list: Effect.fn('TaskQueries.list')(function* (input) {
         // The page is read with the Team; it is scoped to the Workspace, and dropped when the Team is not in it.

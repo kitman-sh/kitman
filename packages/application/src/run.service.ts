@@ -135,7 +135,7 @@ interface StepCredentialInput {
 export interface RunServiceValue {
   readonly get: (runId: string) => Effect.Effect<Run, Error>
   readonly getStepAttempt: (attemptId: string) => Effect.Effect<StepAttempt, Error>
-  readonly getQuestion: (questionId: string) => Effect.Effect<Question, Error>
+  readonly getQuestion: (questionId: string, viewerUserId?: string) => Effect.Effect<Question, Error>
   readonly listRunQuestions?: (runId: string) => Effect.Effect<readonly ReadQuestion[], Error>
   readonly listTaskQuestions: (taskId: string, limit: number) => Effect.Effect<readonly ReadQuestion[], Error>
   readonly listStepAttempts: (runId: string) => Effect.Effect<readonly StepAttempt[], Error>
@@ -348,9 +348,17 @@ export const questionRow = (question: QuestionAdvice) => {
   }
 }
 
-export function questionFromRow(row: typeof questions.$inferSelect): Question {
+export function questionFromRow(row: typeof questions.$inferSelect, viewerUserId?: string): Question {
   const decision = decisionFromRow(row)
   const draftedOptions = draftedOptionsFromRow(row)
+
+  const pendingAnswer =
+    row.status === 'open' &&
+    row.pendingAnswerJson !== null &&
+    viewerUserId !== undefined &&
+    row.pendingAnswerJson.answeredByUserId === viewerUserId
+      ? row.pendingAnswerJson
+      : undefined
 
   return {
     id: row.id,
@@ -476,6 +484,7 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
       : { feedbackConfirm: { draftId: row.confirmsFeedbackDraftId, payload: row.confirmsFeedbackPayload } }),
     status: row.status,
     ...(row.closedBecause === null ? undefined : { closedBecause: row.closedBecause }),
+    ...(pendingAnswer === undefined ? undefined : { pendingAnswer }),
     ...(row.defaultValue === null ? undefined : { default: row.defaultValue }),
     ...(row.defaultAt === null ? undefined : { defaultAt: row.defaultAt.toISOString() }),
     ...(row.answerJson === null ? undefined : { answer: row.answerJson }),
@@ -756,6 +765,8 @@ export const RunServiceLive = Layer.effect(
             .set({
               status: 'no_longer_needed',
               closedBecause: 'withdrawn',
+              pendingAnswerJson: null,
+              pendingAnswerSettlesAt: null,
               // A replacement that counts is the one interruption; otherwise the person asked stays counted.
               ...(interruptsForPm ? { askedByRunId: null } : undefined),
               ...endedPmTurnIfOpen(now),
@@ -884,6 +895,8 @@ export const RunServiceLive = Layer.effect(
                 .set({
                   status: 'no_longer_needed',
                   closedBecause: 'withdrawn',
+                  pendingAnswerJson: null,
+                  pendingAnswerSettlesAt: null,
                   ...endedPmTurnIfOpen(now),
                   resolvedAt: now,
                   updatedAt: now
@@ -988,13 +1001,13 @@ export const RunServiceLive = Layer.effect(
         ? Effect.fail(new ApplicationError('step_brief_missing', 'StepAttempt has no brief'))
         : Effect.succeed(row.briefJson)
 
-    const getQuestion = (questionId: string) =>
+    const getQuestion = (questionId: string, viewerUserId?: string) =>
       Effect.gen(function* () {
         const [row] = yield* db.select().from(questions).where(eq(questions.id, questionId)).limit(1)
 
         if (row === undefined) return yield* new ApplicationNotFoundError('Question not found')
 
-        return questionFromRow(row)
+        return questionFromRow(row, viewerUserId)
       })
 
     return RunService.of({
@@ -1003,16 +1016,24 @@ export const RunServiceLive = Layer.effect(
       getQuestion,
       listRunQuestions: runId =>
         Effect.gen(function* () {
+          const reader = yield* TeamReader
+
           const rows = yield* db
             .select()
             .from(questions)
             .where(eq(questions.runId, runId))
             .orderBy(desc(questions.updatedAt), desc(questions.id))
 
-          return yield* readQuestions(db, rows.map(questionFromRow), yield* TeamReader)
+          return yield* readQuestions(
+            db,
+            rows.map(row => questionFromRow(row, reader?.person)),
+            reader
+          )
         }),
       listTaskQuestions: (taskId, limit) =>
         Effect.gen(function* () {
+          const reader = yield* TeamReader
+
           const rows = yield* db
             .select()
             .from(questions)
@@ -1020,7 +1041,11 @@ export const RunServiceLive = Layer.effect(
             .orderBy(desc(questions.updatedAt), desc(questions.id))
             .limit(limit)
 
-          return yield* readQuestions(db, rows.map(questionFromRow), yield* TeamReader)
+          return yield* readQuestions(
+            db,
+            rows.map(row => questionFromRow(row, reader?.person)),
+            reader
+          )
         }),
       listStepAttempts: runId =>
         Effect.gen(function* () {
@@ -1281,6 +1306,8 @@ export const RunServiceLive = Layer.effect(
                 .set({
                   status: 'no_longer_needed',
                   closedBecause: 'withdrawn',
+                  pendingAnswerJson: null,
+                  pendingAnswerSettlesAt: null,
                   ...endedPmTurnIfOpen(now),
                   askerWriting: false,
                   replyTurnLeaseId: null,

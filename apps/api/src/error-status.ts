@@ -1,7 +1,7 @@
 import { DecisionRules } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { ApplicationError, StorageQuotaExceeded } from '@kitman/application'
-import { SurfaceRefusals } from '@kitman/core'
+import { surfaceAddressRefused, SurfaceRefusals } from '@kitman/core'
 import {
   TaskBatchFailed,
   type VisionChanged,
@@ -84,6 +84,9 @@ const ApplicationConflictCodes = new Set([
   'deferred_already_resolved',
   'activity_already_recorded',
   'question_not_open',
+  'question_answer_pending',
+  'AnswerSettled',
+  'no_pending_answer',
   'drafts_not_accepted',
   'too_many_network_host_questions',
   'question_name_required',
@@ -222,6 +225,8 @@ const ApplicationBadRequestCodes = new Set<string>([
   'loop_capability_missing',
   'when_clause_off',
   ...SurfaceRefusals,
+  'SurfaceSecretNotApproved',
+  surfaceAddressRefused,
   'question_addressee_refused',
   'deploy_runner_unknown',
   'deploy_runner_out_of_reach',
@@ -268,6 +273,7 @@ function applicationErrorStatus(error: ApplicationError) {
     error.code === 'forbidden' ||
     error.code === 'capability_denied' ||
     error.code === 'not_the_pm' ||
+    error.code === 'not_pending_answer_owner' ||
     error.code === 'question_rating_not_addressee' ||
     error.code === 'question_responder_refused' ||
     error.code === 'HumanOnly'

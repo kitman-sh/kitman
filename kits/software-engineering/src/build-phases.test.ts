@@ -171,7 +171,7 @@ const graphAt = (journal: LoopJournal, last: string) =>
 const secondReview = 'call/rallied/reviewed#2/review'
 
 describe("the phases of a Build's Run", () => {
-  it('reads as six Steps, with Review running a second time and Land waiting, in the second Review round', () =>
+  it('reads as its Steps, with Review running a second time and Look and Land still to come, in the second Review round', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* ran('bug')
@@ -196,8 +196,9 @@ describe("the phases of a Build's Run", () => {
             subline: { kind: 'agent', agent: 'implementer', filesChanged: 3 }
           },
           { title: 'Verify', state: 'done', attempts: 2, subline: { kind: 'checks', passed: 1, total: 1 } },
+          { title: 'Look', state: 'waiting', attempts: 0, subline: { kind: 'none' } },
           { title: 'Review', state: 'running', attempts: 2, subline: { kind: 'review', round: 2, maxRounds: 3 } },
-          { title: 'Land', state: 'waiting', attempts: 0, subline: { kind: 'none' } }
+          { title: 'Land', state: 'upcoming', attempts: 0, subline: { kind: 'none' } }
         ])
       })
     ))
@@ -211,7 +212,7 @@ describe("the phases of a Build's Run", () => {
 
         const titles = ((yield* graphAt(run.journal, secondReview)).steps ?? []).map(step => step.title)
 
-        expect(titles).toEqual(['Prepare', 'Implement', 'Verify', 'Review', 'Land'])
+        expect(titles).toEqual(['Prepare', 'Implement', 'Verify', 'Look', 'Review', 'Land'])
         expect(titles.filter(title => /[/#:]|\.ts/u.test(title))).toEqual([])
       })
     ))
@@ -228,6 +229,7 @@ describe("the phases of a Build's Run", () => {
           ['Prepare', 'done'],
           ['Implement', 'waiting'],
           ['Verify', 'upcoming'],
+          ['Look', 'upcoming'],
           ['Review', 'upcoming'],
           ['Land', 'upcoming']
         ])
@@ -235,6 +237,7 @@ describe("the phases of a Build's Run", () => {
           ['Prepare', 'done'],
           ['Implement', 'running'],
           ['Verify', 'waiting'],
+          ['Look', 'upcoming'],
           ['Review', 'upcoming'],
           ['Land', 'upcoming']
         ])
@@ -249,7 +252,7 @@ describe("the phases of a Build's Run", () => {
 
         expect(loopSteps(ofBuild ?? [])).toEqual({
           stepsSource: 'phases',
-          steps: ['Prepare', 'Reproduce', 'Implement', 'Verify', 'Review', 'Land'].map(title => ({ title }))
+          steps: ['Prepare', 'Reproduce', 'Implement', 'Verify', 'Look', 'Review', 'Land'].map(title => ({ title }))
         })
         expect(loopSteps(ofHillclimb ?? []).stepsSource).toBe('outline')
       })

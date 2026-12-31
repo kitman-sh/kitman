@@ -222,6 +222,7 @@ export const decisionFromRow = (
 /** The option an open Question's unanswered rule applies by `now`, if its time has passed. */
 export const dueUnansweredOption = (row: QuestionRow, now: Date) =>
   row.status === 'open' &&
+  row.pendingAnswerSettlesAt === null &&
   !row.humanOnly &&
   row.unansweredAt !== null &&
   row.unansweredAt <= now &&

@@ -395,6 +395,37 @@ contract('Runner Problems on real PostgreSQL', () => {
       })
   )
 
+  it.effect("gives a Runner Problem's Inbox row the Runner's current status, for those who may see the Runner", () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, carol, laptop } = yield* seedWorkspace
+
+      yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [sandboxMissing] })
+      yield* inApp(
+        Effect.flatMap(KitmanDb, db =>
+          db.insert(notifications).values({
+            id: createId(),
+            recipientUserId: carol,
+            workspaceId,
+            kind: 'runner_problem',
+            subjectKind: 'runner',
+            subjectId: laptop,
+            cause: 'sandbox_missing',
+            payloadJson: { runnerName: 'build-box' }
+          })
+        )
+      )
+
+      const subjectsOf = (userId: string) =>
+        Effect.map(as(userId).listInbox(workspaceId), inbox => inbox.items.map(({ subject }) => subject))
+
+      const projectedStatus = (yield* listed(ada, workspaceId, laptop))?.projectedStatus
+
+      expect(projectedStatus?.kind).toBe('needs-attention')
+      expect(yield* subjectsOf(ada)).toEqual([{ kind: 'runner', id: laptop, runner: projectedStatus }])
+      expect(yield* subjectsOf(carol)).toEqual([{ kind: 'runner', id: laptop }])
+    })
+  )
+
   it.effect(
     'a heartbeat under host pressure stores the measurement that opened the Problem, and keeps it while open',
     () =>

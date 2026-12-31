@@ -29,7 +29,6 @@ import pmMission, {
   diagnosisNeededOf,
   missionEventTypes,
   missionLandInput,
-  recoveryReason,
   retryRunReason
 } from './pm-mission'
 import land from './land'
@@ -149,7 +148,7 @@ const parking = { diagnosis: { _tag: 'Park', note: 'It waits on a licence.' } }
 const parkedTask = (id: string) => ({
   kind: 'parked',
   subject: { type: 'task' as const, id },
-  reason: 'Moved it to Backlog with the "Parked by PM" Label: It waits on a licence.'
+  fact: { kind: 'parked' as const, taskId: id, detail: 'It waits on a licence.' }
 })
 
 describe('pm-mission and a failed Build', () => {
@@ -545,7 +544,10 @@ describe('pm-mission and a failed Build', () => {
 
     expect(pmActions(ran)).toEqual([])
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['parked'])
-    expect(actions(ran.journal.activities)[0]?.reason).toContain('ForgeUnreachable')
+    expect(actions(ran.journal.activities)[0]?.fact).toMatchObject({
+      kind: 'parked',
+      detail: expect.stringContaining('ForgeUnreachable')
+    })
   })
 
   it('asks, recommending to start it again, about such a Conductor that works for no Task', async () => {
@@ -755,7 +757,12 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
       {
         kind: 'not_retried',
         subject: { type: 'run', id: 'build-1' },
-        reason: 'Not retried: it failed on Runner build-box, whose disk is full, until a person fixes it'
+        fact: {
+          kind: 'not_retried',
+          runId: 'build-1',
+          taskId: 'task-1',
+          cause: { kind: 'host-failed', hostCause: 'disk_full', runnerId: 'runner-1' }
+        }
       }
     ])
   })
@@ -768,8 +775,13 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
       ]
     })
 
-    expect(actions(ran.journal.activities).map(entry => entry.reason)).toEqual([
-      'Not retried: it failed on Runner build-box, whose docker daemon is unavailable, until a person fixes it'
+    expect(actions(ran.journal.activities).map(entry => entry.fact)).toEqual([
+      {
+        kind: 'not_retried',
+        runId: 'conductor-1',
+        taskId: 'task-1',
+        cause: { kind: 'host-failed', hostCause: 'docker', runnerId: 'runner-1' }
+      }
     ])
   })
 
@@ -797,29 +809,34 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
 
     expect(ran.steps.filter(step => step.kind === 'start_run')).toEqual([])
     expect(ran.openedDecisions).toEqual([])
-    expect(actions(ran.journal.activities).map(entry => entry.reason)).toEqual([
-      'Not retried: it ended partial on Runner build-box, whose disk is full, until a person fixes it'
-    ])
-  })
-
-  it.each([
-    ['run.failed', 'failed'],
-    ['run.partial', 'ended partial']
-  ])('records that a Run its Runner host stopped needs nothing once its Task is Done, on %s', async (type, ended) => {
-    const ran = await run({
-      recordedEvents: [{ ...buildFailed({ ...diskFull, runId: 'review-1', loop: 'review' }), type }, completed()],
-      hostSteps: { 'standing_host:review-1:1': { needed: false, why: 'task_done' } }
-    })
-
-    expect(ran.openedDecisions).toEqual([])
-    expect(actions(ran.journal.activities)).toEqual([
+    expect(actions(ran.journal.activities).map(entry => entry.fact)).toEqual([
       {
-        kind: 'not_needed',
-        subject: { type: 'run', id: 'review-1' },
-        reason: `Nothing to do: its Task is Done: it ${ended} on Runner build-box, whose disk is full`
+        kind: 'not_retried',
+        runId: 'land-1',
+        taskId: 'task-1',
+        cause: { kind: 'host-failed', hostCause: 'disk_full', runnerId: 'runner-1' }
       }
     ])
   })
+
+  it.each(['run.failed', 'run.partial'])(
+    'records that a Run its Runner host stopped needs nothing once its Task is Done, on %s',
+    async type => {
+      const ran = await run({
+        recordedEvents: [{ ...buildFailed({ ...diskFull, runId: 'review-1', loop: 'review' }), type }, completed()],
+        hostSteps: { 'standing_host:review-1:1': { needed: false, why: 'task_done' } }
+      })
+
+      expect(ran.openedDecisions).toEqual([])
+      expect(actions(ran.journal.activities)).toEqual([
+        {
+          kind: 'not_needed',
+          subject: { type: 'run', id: 'review-1' },
+          fact: { kind: 'not_needed', runId: 'review-1', taskId: 'task-1', cause: { kind: 'task-done' } }
+        }
+      ])
+    }
+  )
 
   it('records nothing more of a Run an earlier Loop version did not retry, once its Task is Done', async () => {
     const standing = 'standing_host:review-1:1'
@@ -883,8 +900,11 @@ describe('pm-mission and a Run that failed on its Runner host', () => {
       {
         kind: 'not_retried',
         subject: { type: 'mission', id: missionId },
-        reason:
-          'Not retried: a Run that not every reader here may open failed on Runner build-box, whose disk is full, until a person fixes it'
+        fact: {
+          kind: 'not_retried',
+          missionId,
+          cause: { kind: 'host-failed', hostCause: 'disk_full', runnerId: 'runner-1' }
+        }
       }
     ])
     expect(JSON.stringify(workActionsOf(ran.journal.activities))).not.toContain('build-1')
@@ -931,7 +951,11 @@ describe('pm-mission and an idle Run', () => {
     expect(ran.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
     expect(recoveries(ran)).toEqual([`recover:${first.sequence}`, `recover:${second.sequence}`])
     expect(actions(ran.journal.activities)).toEqual([
-      { kind: 'recovered', subject: { type: 'run', id: 'run-1' }, reason: recoveryReason }
+      {
+        kind: 'recovered',
+        subject: { type: 'run', id: 'run-1' },
+        fact: { kind: 'recovered', runId: 'run-1', taskId: 'task-of-run-1' }
+      }
     ])
     expect(agentSteps(ran)).toEqual([])
   })
@@ -953,7 +977,11 @@ describe('pm-mission and an idle Run', () => {
 
     expect(recoveries(ran)).toEqual([`recover:${first.sequence}`, `recover:${again.sequence}`])
     expect(actions(ran.journal.activities)).toEqual([
-      { kind: 'recovered', subject: { type: 'run', id: 'run-1' }, reason: recoveryReason },
+      {
+        kind: 'recovered',
+        subject: { type: 'run', id: 'run-1' },
+        fact: { kind: 'recovered', runId: 'run-1', taskId: 'task-of-run-1' }
+      },
       {
         kind: 'handed_on',
         subject: { type: 'task', id: diagnosisNeededOf({ taskId: 'task-of-run-1', runId: 'run-1' }).taskId },
@@ -1011,7 +1039,12 @@ describe('pm-mission and an idle Run', () => {
       {
         kind: 'not_recovered',
         subject: { type: 'run', id: 'run-1' },
-        reason: 'Not recovered: Kitman refused its recovery: Run run-1 of Mission mission-1 not found'
+        fact: {
+          kind: 'not_recovered',
+          runId: 'run-1',
+          taskId: 'task-of-run-1',
+          cause: { kind: 'refused', detail: 'Run run-1 of Mission mission-1 not found' }
+        }
       }
     ])
   })
@@ -1104,7 +1137,10 @@ describe('pm-mission and a partial Build', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(retries(ran)).toEqual([])
     expect(pmActions(ran)).toEqual(['start_run'])
-    expect(actions(ran.journal.activities).at(-1)?.reason).toContain('CI stalled again on platform:quality')
+    expect(actions(ran.journal.activities).at(-1)?.fact).toMatchObject({
+      kind: 'parked',
+      detail: expect.stringContaining('CI stalled again on platform:quality')
+    })
   })
 
   it('leaves a Task whose Run ended partial to the unsettled Run it has when Kitman refuses its Conductor', async () => {
@@ -1162,7 +1198,10 @@ describe('pm-mission and a partial Build', () => {
     })
 
     expect(pmActions(ran)).toEqual(['start_run'])
-    expect(actions(ran.journal.activities).at(-1)?.reason).toContain('ci-fix budget spent')
+    expect(actions(ran.journal.activities).at(-1)?.fact).toMatchObject({
+      kind: 'run_started',
+      ended: { summary: expect.stringContaining('ci-fix budget spent') }
+    })
   })
 
   it("asks nothing about the PM's own partial Conductor whose Task is Done, and recommends parking nothing", async () => {
@@ -1349,7 +1388,10 @@ describe('pm-mission and a partial Build', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(pmActions(ran)).toEqual([])
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['parked'])
-    expect(actions(ran.journal.activities).at(-1)?.reason).toContain('CiFixBudgetSpent')
+    expect(actions(ran.journal.activities).at(-1)?.fact).toMatchObject({
+      kind: 'parked',
+      detail: expect.stringContaining('CiFixBudgetSpent')
+    })
   })
 
   it("acts once, and goes on following its Mission, when the PM's Conductor is resumed and fails again", async () => {
@@ -1381,7 +1423,10 @@ describe('pm-mission and a partial Build', () => {
     })
 
     expect(pmActions(ran)).toEqual(['start_run'])
-    expect(actions(ran.journal.activities).at(-1)?.reason).toContain(partialReason)
+    expect(actions(ran.journal.activities).at(-1)?.fact).toMatchObject({
+      kind: 'run_started',
+      ended: { summary: expect.stringContaining(partialReason) }
+    })
   })
 
   it('parks the Task, saying why, when Kitman refuses its Conductor', async () => {
@@ -1393,7 +1438,10 @@ describe('pm-mission and a partial Build', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(pmActions(ran)).toEqual(['start_run'])
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['parked'])
-    expect(actions(ran.journal.activities)[0]?.reason).toContain('no such Loop')
+    expect(actions(ran.journal.activities)[0]?.fact).toMatchObject({
+      kind: 'parked',
+      detail: expect.stringContaining('no such Loop')
+    })
   })
 })
 
@@ -2493,7 +2541,13 @@ describe('pm-mission and a finished Mission on its own branch', () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(landsStarted(ran)).toHaveLength(1)
-    expect(actions(ran.journal.activities).some(action => action.reason?.includes(missionBranch) === true)).toBe(true)
+    expect(actions(ran.journal.activities).find(action => action.kind === 'land_started')?.fact).toEqual({
+      kind: 'land_started',
+      missionId,
+      branch: missionBranch,
+      repoBindingId: missionRepository,
+      startedRunId: landsStarted(ran)[0] ?? 'no Land started'
+    })
 
     const replayed = await run({ ...script, journal: ran.journal })
 
@@ -2525,31 +2579,24 @@ describe('pm-mission and a finished Mission on its own branch', () => {
     expect(actions(ran.journal.activities)).toContainEqual({
       kind: 'land_started',
       subject: { type: 'mission', id: missionId },
-      reason: `Started Land ${landsStarted(ran)[0]} of ${missionBranch}, as every Task of the Mission is done; it starts no Release, as the release trigger is manual`
+      fact: {
+        kind: 'land_started',
+        missionId,
+        branch: missionBranch,
+        repoBindingId: missionRepository,
+        startedRunId: landsStarted(ran)[0] ?? 'no Land started',
+        withoutRelease: true
+      }
     })
   })
 
   it.each([
-    {
-      ceiling: 'merge',
-      deployTargets: [],
-      releases: 'it starts no Release, as the release trigger is manual'
-    },
-    {
-      ceiling: 'tag',
-      deployTargets: [],
-      releases:
-        "it starts no Release itself, as the release trigger is manual; the PM starts one after a merge into the default branch, as the Mission's delivery grant goes up to tag"
-    },
-    {
-      ceiling: 'deploy',
-      deployTargets: ['staging'],
-      releases:
-        "it starts no Release itself, as the release trigger is manual; the PM starts one after a merge into the default branch, as the Mission's delivery grant goes up to deploy, to the Deploy Targets staging"
-    }
+    { ceiling: 'merge', deployTargets: [] },
+    { ceiling: 'tag', deployTargets: [] },
+    { ceiling: 'deploy', deployTargets: ['staging'] }
   ] as const)(
-    'says who releases the branch it lands under a $ceiling grant',
-    async ({ releases, ...deliveryGrant }) => {
+    'lands the branch with no Release under a $ceiling grant when the release trigger is manual',
+    async deliveryGrant => {
       const ran = await run({
         recordedEvents: [completed()],
         hostSteps: { mission: { ...onBranch(37), releaseTrigger: 'manual', deliveryGrant } }
@@ -2558,7 +2605,14 @@ describe('pm-mission and a finished Mission on its own branch', () => {
       expect(actions(ran.journal.activities)).toContainEqual({
         kind: 'land_started',
         subject: { type: 'mission', id: missionId },
-        reason: `Started Land ${landsStarted(ran)[0]} of ${missionBranch}, as every Task of the Mission is done; ${releases}`
+        fact: {
+          kind: 'land_started',
+          missionId,
+          branch: missionBranch,
+          repoBindingId: missionRepository,
+          startedRunId: landsStarted(ran)[0] ?? 'no Land started',
+          withoutRelease: true
+        }
       })
     }
   )
@@ -2683,7 +2737,13 @@ describe('pm-mission and a finished Mission on its own branch', () => {
     expect(actions(ran.journal.activities)).toContainEqual({
       kind: 'land_not_started',
       subject: { type: 'mission', id: missionId },
-      reason: `Not started a Land of ${missionBranch}: ${openDelivery} already delivers it`
+      fact: {
+        kind: 'land_not_started',
+        missionId,
+        branch: missionBranch,
+        repoBindingId: missionRepository,
+        cause: { kind: 'already-delivered', byRunId: 'run-by-hand' }
+      }
     })
   })
 
@@ -2701,7 +2761,7 @@ describe('pm-mission and a finished Mission on its own branch', () => {
     expect(
       actions(ran.journal.activities)
         .filter(action => action.kind === 'land_started')
-        .map(action => action.reason?.endsWith('as the release trigger is manual'))
+        .map(action => action.fact !== undefined && 'withoutRelease' in action.fact)
     ).toEqual([true, false])
   })
 
@@ -2822,7 +2882,13 @@ describe('pm-mission and a merge into the default branch under a manual release 
       {
         kind: 'release_started',
         subject: { type: 'mission', id: missionId },
-        reason: expect.stringContaining(mergeRevision)
+        fact: {
+          kind: 'release_started',
+          missionId,
+          startedRunId: expect.any(String),
+          revision: mergeRevision,
+          detail: expect.any(String)
+        }
       }
     ])
   })
@@ -2837,7 +2903,9 @@ describe('pm-mission and a merge into the default branch under a manual release 
     expect(releasesRequested(ran)).toMatchObject([
       { input: { revision: mergeRevision, repoBindingId: missionRepository, deploy: false } }
     ])
-    expect(releaseActions(ran)).toMatchObject([{ reason: expect.stringContaining('a person decides where') }])
+    expect(releaseActions(ran)).toMatchObject([
+      { fact: { kind: 'release_started', detail: expect.stringContaining('a person decides where') } }
+    ])
   })
 
   it.each([
@@ -2901,7 +2969,15 @@ describe('pm-mission and a merge into the default branch under a manual release 
     })
 
     expect(releaseActions(ran)).toMatchObject([
-      { kind: 'release_not_started', reason: expect.stringContaining('loop_capability_missing: refused') }
+      {
+        kind: 'release_not_started',
+        fact: {
+          kind: 'release_not_started',
+          missionId,
+          revision: mergeRevision,
+          cause: { kind: 'refused', detail: expect.stringContaining('loop_capability_missing: refused') }
+        }
+      }
     ])
   })
 
@@ -3512,31 +3588,41 @@ describe('pm-mission and a failed Release', () => {
     ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)
 
   it.each([
-    ['a DeployFailed', deployFailed, deployAgain, 'Deploy 1.2.3 again'],
-    ['a ReleaseFailed with no Deploys', releaseFailed, retryRelease, 'Retry the Release']
-  ])('asks the lead about %s, irreversible, with a recommendation and reason', async (_, failure, retry, label) => {
-    const { ran, key } = await failing(failure())
+    ['a DeployFailed', deployFailed, deployAgain, 'Deploy 1.2.3 again', { tag: '1.2.3' }],
+    ['a ReleaseFailed with no Deploys', releaseFailed, retryRelease, 'Retry the Release', {}]
+  ])(
+    'asks the lead about %s, irreversible, with a recommendation and reason',
+    async (_, failure, retry, label, published) => {
+      const { ran, key } = await failing(failure())
 
-    expect(workLaunchesOf(ran.agentLaunches).map(launch => launch.step)).toEqual([`judgeRelease:${key}`])
-    expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain('r-1')
-    expect(ran.openedDecisions).toHaveLength(1)
-    expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual([retry, handleIt])
-    expect(ran.openedDecisions[0]).toMatchObject({
-      decision: {
-        recommendation: { option: retry, why: 'It was transient.' },
-        unanswered: { waits: true }
-      },
-      pm: { kind: 'irreversible', recommendation: label, reason: 'It was transient.', missionId }
-    })
-    expect(releaseStarts(ran)).toEqual([])
-    expect(actions(ran.journal.activities).filter(action => action.kind === 'asked')).toEqual([
-      {
-        kind: 'asked',
-        subject: { type: 'release', id: 'r-1' },
-        reason: 'Asked the lead, recommending "' + retry + '": It was transient.'
-      }
-    ])
-  })
+      expect(workLaunchesOf(ran.agentLaunches).map(launch => launch.step)).toEqual([`judgeRelease:${key}`])
+      expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain('r-1')
+      expect(ran.openedDecisions).toHaveLength(1)
+      expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual([retry, handleIt])
+      expect(ran.openedDecisions[0]).toMatchObject({
+        decision: {
+          recommendation: { option: retry, why: 'It was transient.' },
+          unanswered: { waits: true }
+        },
+        pm: { kind: 'irreversible', recommendation: label, reason: 'It was transient.', missionId }
+      })
+      expect(releaseStarts(ran)).toEqual([])
+      expect(actions(ran.journal.activities).filter(action => action.kind === 'asked')).toEqual([
+        {
+          kind: 'asked',
+          subject: { type: 'release', id: 'r-1' },
+          fact: {
+            kind: 'release_asked',
+            runId: 'r-1',
+            ...published,
+            questionId: `test-question/ask_release:${key}`,
+            recommendation: retry
+          },
+          reason: 'It was transient.'
+        }
+      ])
+    }
+  )
 
   it("tells the lead in the Release's own words that the services did not start, whatever the PM's agent makes of it", async () => {
     const reason =
@@ -3768,15 +3854,21 @@ describe('pm-mission and a failed Release', () => {
     expect(actions(ran.journal.activities)).toContainEqual({
       kind: 'not_retried',
       subject: { type: 'release', id: 'r-1' },
-      reason: 'Not retried: Kitman refused to start it: Admissions are held'
+      fact: expect.objectContaining({
+        runId: 'r-1',
+        cause: { kind: 'refused', detail: 'Admissions are held' }
+      })
     })
     expect(retries(ran)).toEqual(['retry:build-1:1'])
   })
 
   it.each([
-    [{ needed: false, why: 'before_version' }, 'it failed before this PM moved'],
-    [{ needed: false, why: 'superseded', byRunId: 'r-2' }, 'a later Run r-2 took its work on']
-  ])('asks nobody about a failed Release that needs nothing now: %j', async (standing, words) => {
+    [{ needed: false, why: 'before_version' }, { kind: 'before-version' }],
+    [
+      { needed: false, why: 'superseded', byRunId: 'r-2' },
+      { kind: 'superseded', byRunId: 'r-2' }
+    ]
+  ])('asks nobody about a failed Release that needs nothing now: %j', async (standing, cause) => {
     const recorded = releaseFailed()
     const key = String(recorded.sequence)
 
@@ -3789,7 +3881,7 @@ describe('pm-mission and a failed Release', () => {
     expect(ran.openedDecisions).toEqual([])
     expect(actions(ran.journal.activities).at(-1)).toMatchObject({
       kind: 'not_needed',
-      reason: expect.stringContaining(words)
+      fact: { kind: 'not_needed', runId: 'r-1', cause }
     })
   })
 
@@ -3833,7 +3925,11 @@ describe('pm-mission and a failed Release', () => {
     expect(actions(ran.journal.activities)).toContainEqual({
       kind: 'handed_to_lead',
       subject: { type: 'release', id: 'r-1' },
-      reason: 'The lead answered "handle_it"'
+      fact: expect.objectContaining({
+        kind: 'release_left',
+        runId: 'r-1',
+        cause: expect.objectContaining({ kind: 'answer' })
+      })
     })
   })
 })

@@ -176,8 +176,15 @@ import { questionFromRow, runFromRow } from './run.service'
 import { sendOption } from './feedback-confirm-questions'
 import { sendSteer, steersOf, wakeSteeredWaits } from './steering'
 import { reviewRecipient, type ReviewRecipient } from './review-recipient'
-import { Notifications, TaskCommands, TaskKeys, TeamDirectory, type TaskCreate } from '@kitman/tasks/application'
-import { buildLoopId, TaskTypeId, TeamId, UserId, type Task, type TaskNotFound } from '@kitman/tasks/domain'
+import {
+  Notifications,
+  TaskCommands,
+  TaskKeys,
+  TaskQueries,
+  TeamDirectory,
+  type TaskCreate
+} from '@kitman/tasks/application'
+import { buildLoopId, TaskId, TaskTypeId, TeamId, UserId, type Task, type TaskNotFound } from '@kitman/tasks/domain'
 import { notifyIfNoRunner, resolveRun } from './notifications'
 
 type RunStatus = (typeof RunStatuses)[number]
@@ -1010,7 +1017,15 @@ const resumeRunIn = (
 
     const reopened = yield* tx
       .update(questions)
-      .set({ status: 'open', closedBecause: null, resolvedAt: null, reopenedAt: now, updatedAt: now })
+      .set({
+        status: 'open',
+        closedBecause: null,
+        pendingAnswerJson: null,
+        pendingAnswerSettlesAt: null,
+        resolvedAt: null,
+        reopenedAt: now,
+        updatedAt: now
+      })
       .where(
         and(
           eq(questions.runId, runId),
@@ -1663,6 +1678,7 @@ export const RunOperationsLive = Layer.effect(
     const store = yield* ProgramRunStore
     const taskCommands = yield* TaskCommands
     const taskKeys = yield* TaskKeys
+    const taskQueries = yield* TaskQueries
     const teams = yield* TeamDirectory
     const noticed = Effect.provideService(Notifications, yield* Notifications)
     const runChanges = yield* RunChangeSignal
@@ -2677,7 +2693,7 @@ export const RunOperationsLive = Layer.effect(
           const shown = {
             run: runFromRow(run),
             steps: stepsOf(attempts, stepFallback),
-            questions: asked.map(question => readQuestion(questionFromRow(question), held)),
+            questions: asked.map(question => readQuestion(questionFromRow(question, reader?.person), held)),
             children: children.map(child => ({
               runId: child.id,
               name: (child.deferredName ?? '').replace(/^call\//, ''),
@@ -2806,7 +2822,11 @@ export const RunOperationsLive = Layer.effect(
 
             const { run, waited } = yield* Effect.gen(function* () {
               const run = yield* runRow(input.runId)
-              const open = (yield* openQuestions(input.runId)).map(questionFromRow)
+              const reader = yield* TeamReader
+
+              const open = (yield* openQuestions(input.runId)).map(question =>
+                questionFromRow(question, reader?.person)
+              )
 
               const reason = ((): RunWaitResult['reason'] | undefined => {
                 if (input.until === 'attention' && open.length > 0) return 'question'
@@ -2931,7 +2951,7 @@ export const RunOperationsLive = Layer.effect(
         Effect.gen(function* () {
           const teamIds = yield* teams.teamsOf(input.workspaceId, UserId.make(input.userId))
 
-          return yield* readReviewQueue(db, {
+          return yield* readReviewQueue(db, store, {
             workspaceId: input.workspaceId,
             userId: input.userId,
             teamIds,
@@ -2942,7 +2962,12 @@ export const RunOperationsLive = Layer.effect(
               teams.peopleAmong(
                 input.workspaceId,
                 userIds.map(userId => UserId.make(userId))
-              )
+              ),
+            taskStatuses: taskIds =>
+              taskQueries.projectedStatuses({
+                workspaceId: input.workspaceId,
+                taskIds: taskIds.map(taskId => TaskId.make(taskId))
+              })
           })
         }),
       action: input =>

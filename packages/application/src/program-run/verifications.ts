@@ -160,7 +160,7 @@ import {
   runSandboxOf,
   unfetchedAgain
 } from './agent-steps'
-import { describedSurfaces } from './surfaces'
+import { surfacesResult } from './surfaces'
 import { recordLoss } from './lost-runners'
 import { outOfMemoryFailure } from './out-of-memory'
 import { lockMissionEventWaitsIn } from './questions'
@@ -1861,14 +1861,7 @@ export const verificationsStore = ({
         if (verification.surfacesJson !== null) {
           const read = outcome.evidence.surfaces
 
-          const result =
-            verification.surfacesJson.kind === 'changed'
-              ? read?.kind === 'changed'
-                ? [...read.surfaces]
-                : undefined
-              : read?.kind === 'described'
-                ? describedSurfaces(verification.repoBindingId, read)
-                : undefined
+          const result = surfacesResult(verification.surfacesJson, verification.repoBindingId, read)
 
           if (result === undefined)
             return yield* new ApplicationError('evidence_missing', 'A read of Surfaces came back without them')
@@ -2498,7 +2491,14 @@ const cancelHeldQuestion = (tx: Transaction, verificationId: string, now: Date) 
   Effect.gen(function* () {
     const canceled = yield* tx
       .update(questions)
-      .set({ status: 'no_longer_needed', closedBecause: 'run_ended', resolvedAt: now, updatedAt: now })
+      .set({
+        status: 'no_longer_needed',
+        closedBecause: 'run_ended',
+        pendingAnswerJson: null,
+        pendingAnswerSettlesAt: null,
+        resolvedAt: now,
+        updatedAt: now
+      })
       .where(and(eq(questions.heldVerificationId, verificationId), eq(questions.status, 'open')))
       .returning({ runId: questions.runId })
 

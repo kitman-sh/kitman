@@ -1,3 +1,4 @@
+import { shownMissionStatus } from '@kitman/core/mission-status.test-support'
 import type { Vision } from '@kitman-sh/sdk/effect'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import type { VueWrapper } from '@vue/test-utils'
@@ -73,7 +74,15 @@ describe('VisionCard', () => {
         vision: {
           ...growth,
           progress: { completed: 1, total: 2 },
-          projects: [{ id: 'launch', name: 'Launch', status: 'active', progress: { completed: 1, total: 2 } }]
+          projects: [
+            {
+              id: 'launch',
+              name: 'Launch',
+              status: 'active',
+              progress: { completed: 1, total: 2 },
+              projectedStatus: shownMissionStatus('active', { completed: 1, total: 2 })
+            }
+          ]
         },
         nameOf: () => undefined
       }

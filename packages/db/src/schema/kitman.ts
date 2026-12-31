@@ -289,14 +289,28 @@ const timestamps = {
     .notNull()
 }
 
-export const userAgentPreferences = pgTable('user_agent_preferences', {
-  userId: text('user_id').primaryKey(),
-  defaultHarness: text('default_harness'),
-  modelPreferencesJson: jsonb('model_preferences_json').$type<readonly AgentModelPreference[]>().default([]).notNull(),
-  providerAuthRefsJson: jsonb('provider_auth_refs_json').$type<readonly ProviderAuthRef[]>().default([]).notNull(),
-  uiJson: jsonb('ui_json').$type<PersistedJsonObject>().default({}).notNull(),
-  ...timestamps
-})
+export const userAgentPreferences = pgTable(
+  'user_agent_preferences',
+  {
+    userId: text('user_id').primaryKey(),
+    defaultHarness: text('default_harness'),
+    modelPreferencesJson: jsonb('model_preferences_json')
+      .$type<readonly AgentModelPreference[]>()
+      .default([])
+      .notNull(),
+    providerAuthRefsJson: jsonb('provider_auth_refs_json').$type<readonly ProviderAuthRef[]>().default([]).notNull(),
+    uiJson: jsonb('ui_json').$type<PersistedJsonObject>().default({}).notNull(),
+    /** Seconds to hold an undoable Inbox answer before it settles; 0 settles at once. */
+    undoWindowSeconds: integer('undo_window_seconds').default(5).notNull(),
+    ...timestamps
+  },
+  table => [
+    check(
+      'user_agent_preferences_undo_window_check',
+      sql`${table.undoWindowSeconds} >= 0 AND ${table.undoWindowSeconds} <= 300`
+    )
+  ]
+)
 
 export const repoBindings = pgTable(
   'repo_bindings',
@@ -782,6 +796,12 @@ export const missions = pgTable(
     description: text('description'),
     leadId: text('lead_id').references(() => users.id, { onDelete: 'set null' }),
     status: text('status').$type<'planned' | 'active' | 'paused' | 'completed' | 'canceled'>().notNull(),
+    /** When the Mission entered `status`; null when no change recorded it. */
+    statusSince: timestamp('status_since').defaultNow(),
+    /** Whether it held no Task, its done-when held, or neither, as a change to its Tasks last left it; null when unknown. */
+    workKind: text('work_kind').$type<'empty' | 'open' | 'done'>().default('empty'),
+    /** When its work entered `workKind`; null when unknown. */
+    workSince: timestamp('work_since').defaultNow(),
     targetDate: date('target_date', { mode: 'string' }),
     visibility: text('visibility').$type<'workspace' | 'private'>().default('workspace').notNull(),
     /** When Release runs for the Project's Tasks; null inherits the Team's. */
@@ -828,6 +848,7 @@ export const missions = pgTable(
       .where(sql`${table.proposalId} IS NOT NULL`),
     check('missions_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
     check('missions_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
+    check('missions_work_kind_check', sql`${table.workKind} IN ('empty', 'open', 'done')`),
     check('missions_drain_max_wait_check', sql`${table.drainMaxWaitMinutes} BETWEEN 1 AND 10080`),
     check(
       'missions_release_trigger_check',
@@ -3097,6 +3118,9 @@ export const questions = pgTable(
     pmTargetDate: date('pm_target_date', { mode: 'string' }),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     closedBecause: text('closed_because').$type<QuestionClosedReason>(),
+    /** Pending undoable answer held until `pending_answer_settles_at`; null when none is pending. */
+    pendingAnswerJson: jsonb('pending_answer_json').$type<NonNullable<Question['pendingAnswer']>>(),
+    pendingAnswerSettlesAt: timestamp('pending_answer_settles_at'),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),
     resolvedAt: timestamp('resolved_at'),
@@ -3111,6 +3135,9 @@ export const questions = pgTable(
     index('questions_open_unanswered_at_idx')
       .on(table.unansweredAt)
       .where(sql`${table.status} = 'open'`),
+    index('questions_open_pending_settles_at_idx')
+      .on(table.pendingAnswerSettlesAt)
+      .where(sql`${table.status} = 'open' AND ${table.pendingAnswerSettlesAt} IS NOT NULL`),
     index('questions_task_status_created_idx').on(table.taskId, table.status, table.createdAt, table.id),
     index('questions_run_status_created_idx').on(table.runId, table.status, table.createdAt),
     index('questions_team_status_updated_idx').on(table.teamId, table.status, table.updatedAt, table.id),

@@ -1,5 +1,6 @@
 import {
   SurfaceFailureClasses,
+  type AddressRef,
   type AgentStepWorkUnit,
   type CaptureWorkUnit,
   type RunnerExecutionBackend,
@@ -24,8 +25,9 @@ import { ForgeUnreachable, surfaceStateRoot, type RunCheckouts } from './agent-s
 import type { StartCheckPostgres } from './check-postgres'
 import { reservedSecretRefusal } from './reserved-secrets'
 import { surfaceProcessEnvironment, surfacesWorkUnitId, type WorkProcesses } from './step-processes'
-import { bringUpSurface, type RunningSurface } from './surface'
+import { bringUpSurface, type RunningSurface, type SurfaceAt } from './surface'
 import { surfaceReadyTimeoutVariable, type SurfaceLost } from './surface-errors'
+import { tempDirectoryScoped } from './temp-directory'
 import { setUpLocalCheckout } from './verification-executor'
 
 const isSurfaceFailureClass = Schema.is(Schema.Literals(SurfaceFailureClasses))
@@ -116,7 +118,7 @@ const prepareSecrets = <E extends Error>(
   })
 
 /** The failure of a Step whose Surface could not be used, under the class `error` names. */
-export const failedBringUp = (ref: SurfaceRef, error: Error) => {
+export const failedBringUp = (ref: Pick<SurfaceRef, 'name'>, error: Error) => {
   const failure = Predicate.hasProperty(error, 'code')
     ? error.code
     : Predicate.hasProperty(error, '_tag')
@@ -193,6 +195,19 @@ export const surfaceCheckout = (work: RepositoryStepWork, checkouts: RunCheckout
       notUpAt('checkout')
     )
 
+const setUpCheckout = (
+  input: StepSurfacesInput,
+  work: SurfaceStepWork,
+  definition: SurfaceDefinition,
+  checkout: string
+) =>
+  setUpLocalCheckout({
+    checkout,
+    setup: definition.setup,
+    workUnitId: surfacesWorkUnitId(work.id),
+    processes: input.processes
+  }).pipe(notUpAt('setup'))
+
 /**
  * Brings a Surface up on this Runner's host for the scope, from the worktree `checkedOut` gives once the Secrets
  * it is prepared with are there. Its processes are marked as the attempt's, so whatever its scope leaves is found when the
@@ -213,12 +228,7 @@ export const bringUpIn = <E, R>(
     const secrets = yield* prepareSecrets(ref, definition.secrets, input.prepareSecrets(work, ref, definition.secrets))
     const checkout = yield* checkedOut
 
-    yield* setUpLocalCheckout({
-      checkout,
-      setup: definition.setup,
-      workUnitId: surfacesWorkUnitId(work.id),
-      processes: input.processes
-    }).pipe(notUpAt('setup'))
+    yield* setUpCheckout(input, work, definition, checkout)
 
     return yield* bringUpSurface({
       surface: definition,
@@ -237,6 +247,38 @@ export const bringUpApproved = (
   checkouts: RunCheckouts,
   surface: { readonly ref: SurfaceRef; readonly definition: SurfaceDefinition; readonly index: number }
 ) => bringUpIn(input, work, surface, surfaceCheckout(work, checkouts, surface.ref.commit, surface.index))
+
+/**
+ * A Surface where it is deployed, for its capture hook alone: a checkout of the ref's `baseCommit` that `setup` prepared,
+ * and an empty state directory, both for the scope. It starts none of the Surface's other hooks or services.
+ */
+export const surfaceAtAddress = (
+  input: StepSurfacesInput,
+  work: RepositoryStepWork,
+  checkouts: RunCheckouts,
+  { ref, definition }: { readonly ref: AddressRef; readonly definition: SurfaceDefinition }
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const stateRoot = surfaceStateRoot(input.rootDir)
+    const checkout = yield* surfaceCheckout(work, checkouts, ref.baseCommit)
+
+    yield* setUpCheckout(input, work, definition, checkout)
+    yield* fs.makeDirectory(stateRoot, { recursive: true })
+    const stateDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-surface-', directory: stateRoot })
+
+    return {
+      surface: definition,
+      checkout,
+      address: ref.url,
+      stateDir,
+      variables: {
+        ...surfaceProcessEnvironment(work.lease.leaseOwnerId, work.id),
+        KITMAN_SURFACE_ADDRESS: ref.url,
+        KITMAN_SURFACE_STATE: stateDir
+      }
+    } satisfies SurfaceAt
+  })
 
 /** Brings each Surface up with the definition Kitman approved, never the one its checkout declares. */
 export const stepSurfaces =

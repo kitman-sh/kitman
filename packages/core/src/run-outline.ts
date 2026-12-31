@@ -1836,6 +1836,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     compare: ['compare'],
     surfaces: ['surfaces'],
     changed_surfaces: ['changedSurfaces'],
+    deleted_files: ['deletedFiles'],
     capture: ['capture', 'captureBaseline'],
     profile_change: ['profileChange'],
     train: ['buildTrain'],

@@ -909,6 +909,8 @@ const stopLaunchesIn = (
       .set({
         status: 'no_longer_needed',
         closedBecause: 'withdrawn',
+        pendingAnswerJson: null,
+        pendingAnswerSettlesAt: null,
         ...endedPmTurnIfOpen(now),
         resolvedAt: now,
         updatedAt: now

@@ -91,6 +91,7 @@ const runPmAsk = (name: string, question: PmAsk) =>
 
     const { subject: _subject, missionId: _missionId, deadline: _deadline, ...decision } = question
 
+    // Narrow so TypeScript resolves openQuestion's structured vs options overload.
     return yield* decision.answer !== undefined
       ? openQuestion(name, { ...decision, kind: question.kind, pm })
       : openQuestion(name, { ...decision, kind: question.kind, pm })

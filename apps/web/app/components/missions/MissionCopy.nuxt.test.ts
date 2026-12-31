@@ -1,3 +1,4 @@
+import { shownMissionStatus } from '@kitman/core/mission-status.test-support'
 import type { ProjectDetail, ProjectProgress } from '@kitman-sh/sdk/effect'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
@@ -9,6 +10,7 @@ const launch: ProjectDetail = {
   id: 'launch',
   name: 'Launch',
   status: 'active',
+  projectedStatus: shownMissionStatus('active', { completed: 0, total: 0 }),
   milestones: [],
   progress: { completed: 0, total: 0 },
   teams: [],

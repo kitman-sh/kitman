@@ -2,6 +2,8 @@ import { describe, expect, test } from 'vitest'
 import type { ReadQuestion } from './loop'
 import type { Memory } from './memory'
 import { buildReviewQueue, type ReviewQueueSnapshot } from './review-queue'
+import { shownRunStatus } from './run-status.test-support'
+import { shownTaskStatus } from './task-status.test-support'
 
 const question = (id: string, runId: string, createdAt: string, fields: Partial<ReadQuestion> = {}): ReadQuestion => ({
   id,
@@ -38,12 +40,17 @@ const memory = (id: string, createdAt: string, fields: Partial<Memory> = {}): Me
   ...fields
 })
 
+const buildStatus = shownRunStatus('needs_you')
+
+const taskStatus = shownTaskStatus({ name: 'In Progress', category: 'started' })
+
 const snapshot = (fields: Partial<ReviewQueueSnapshot>): ReviewQueueSnapshot => ({
   tasks: [{ id: 'task-1', key: 'ENG-1', title: 'Add the queue' }],
   runs: [
     { id: 'build-1', loopId: 'build', loopTitle: 'Build', taskId: 'task-1', requestedByUserId: 'ada' },
     { id: 'plan-1', loopId: 'plan', loopTitle: 'Plan', requestedByUserId: 'bob' }
   ],
+  statuses: { tasks: new Map([['task-1', taskStatus]]), runs: new Map([['build-1', buildStatus]]) },
   people: [
     { id: 'ada', name: 'Ada Lovelace' },
     { id: 'bob', name: 'Bob Smith' }
@@ -104,6 +111,7 @@ describe('buildReviewQueue', () => {
       key: 'change_request:cr-1',
       kind: 'change_request',
       title: 'KIT-1 Add the queue',
+      subject: { run: buildStatus, task: taskStatus },
       task: { id: 'task-1', key: 'ENG-1', title: 'Add the queue' },
       run: { id: 'build-1', loopId: 'build', loopTitle: 'Build' },
       askedBy: { kind: 'run', name: 'Build', onBehalfOf: 'Ada Lovelace' },
@@ -244,6 +252,41 @@ describe('buildReviewQueue', () => {
       ['memory:m-person', 'ENG-1', undefined, { kind: 'person', name: 'Bob Smith' }],
       ['memory:m-run', undefined, 'plan-1', { kind: 'run', name: 'Plan', onBehalfOf: 'Bob Smith' }],
       ['memory:m-agent', undefined, undefined, { kind: 'agent', name: 'An agent' }]
+    ])
+  })
+
+  test('gives each item the status of its Run and Task, and a Memory none', () => {
+    const queue = buildReviewQueue(
+      snapshot({
+        questions: [
+          question('q-build', 'build-1', '2026-11-20T07:00:00.000Z'),
+          question('q-unread', 'unread-run', '2026-11-20T08:00:00.000Z')
+        ],
+        changeRequests: [
+          {
+            taskId: 'task-1',
+            openedByUserId: 'bob',
+            askedAt: '2026-11-20T09:00:00.000Z',
+            changeRequest: { id: 'cr-1', title: 'Add the queue', url: 'https://forge.test/mr/1', status: 'open' },
+            reviews: []
+          }
+        ],
+        memories: [
+          memory('m-1', '2026-11-20T10:00:00.000Z', {
+            scopeType: 'task',
+            scopeId: 'task-1',
+            sourceType: 'run',
+            sourceId: 'build-1'
+          })
+        ]
+      })
+    )
+
+    expect(queue.items.map(item => [item.key, item.subject])).toEqual([
+      ['question:q-build', { run: buildStatus, task: taskStatus }],
+      ['question:q-unread', {}],
+      ['change_request:cr-1', { task: taskStatus }],
+      ['memory:m-1', {}]
     ])
   })
 

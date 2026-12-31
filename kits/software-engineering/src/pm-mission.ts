@@ -1,6 +1,4 @@
 import {
-  action,
-  type FailureStanding,
   type ActionSubjectType,
   capabilitiesOf,
   defineLoop,
@@ -35,6 +33,7 @@ import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { action, refusedCause } from './pm-action'
 import { applyMove, askAboutDeadline, type AskedDeadlines, followDeadlineAnswer } from './pm-deadline'
 import { clipDecisionText, decisionTable, maxDecisionActionLength } from './decision-table'
 import { hostFailureOf, recordHostFailure } from './pm-host-outage'
@@ -63,7 +62,7 @@ import {
   type ReleaseQuestion,
   releaseQuestionStep
 } from './pm-release-failure'
-import { settledWords, standingOf, taskClosed } from './pm-standing'
+import { settledCause, standingOf, taskClosed } from './pm-standing'
 import { earliest, type ReportCause, reportHealth, type Reporting, standingToReport, startReporting } from './pm-update'
 import conductor from './conductor'
 import release from './release'
@@ -101,7 +100,7 @@ export const missionEventTypes = [
 ] as const
 
 /** The reason the PM recovers an idle Run with; a Run whose record holds it was already recovered once. */
-export const recoveryReason = 'The PM recovered this Run: nothing was moving it'
+const recoveryReason = 'The PM recovered this Run: nothing was moving it'
 
 /** Failures only a person resolves, and why: a refused approval, a declined human-only Question, a conflicted branch. */
 const personOnly: ReadonlyMap<string, string> = new Map([
@@ -479,7 +478,7 @@ const followFailedRun = (
         at,
         kind: 'not_followed',
         subject: { type: 'release', id: runId },
-        reason: clipped(`Left to its release.finished, which asks the lead: ${why}`)
+        fact: { kind: 'left_to_release', ...aboutRun({ runId, taskId }), ended }
       })
 
     const standingAskedAs = (name: string, askedAs: string) =>
@@ -585,27 +584,6 @@ const followFailedRun = (
         }
       })
   })
-
-/** Why stalled work needs nothing of the PM any more. */
-const settledCause = ({ why, byRunId }: FailureStanding): PmCause => {
-  if (why === undefined) return { kind: 'nothing-needed' }
-
-  switch (why) {
-    case 'task_done':
-      return { kind: 'task-done' }
-    case 'task_canceled':
-      return { kind: 'task-canceled' }
-    case 'superseded':
-      return { kind: 'superseded', ...(byRunId === undefined ? undefined : { byRunId }) }
-    case 'before_version':
-      return { kind: 'before-version' }
-  }
-}
-
-const refusedCause = ({ reason }: { readonly reason: string }): PmCause => ({
-  kind: 'refused',
-  detail: clipped(reason)
-})
 
 const refusedAnswerCause = ({
   reason,
@@ -1438,7 +1416,7 @@ const recoverIdle = (missionId: string, event: RecordedEvent, asked: Asked) =>
           at,
           kind: 'not_recovered',
           subject: run,
-          reason: `Not recovered: Kitman refused its recovery: ${refused.reason}`
+          fact: { kind: 'not_recovered', ...aboutRun({ runId, taskId }), cause: refusedCause(refused) }
         }).pipe(Effect.as('refused' as const))
       )
     )
@@ -1449,7 +1427,7 @@ const recoverIdle = (missionId: string, event: RecordedEvent, asked: Asked) =>
         at,
         kind: 'recovered',
         subject: run,
-        reason: recoveryReason
+        fact: { kind: 'recovered', ...aboutRun({ runId, taskId }) }
       })
 
     if (outcome !== 'already_recovered') return
@@ -1737,11 +1715,12 @@ const branchRound = (mission: MissionWithPermissions): BranchRound =>
       ? { _tag: 'Done', round: `${mission.progress?.completed}/${mission.progress?.total}` }
       : { _tag: 'Open' }
 
-/** Who releases the branch a Land delivers under a `manual` release trigger, as the Land's journal entry says it. */
-const manualReleaseWords = ({ deliveryGrant }: MissionWithPermissions) =>
-  deliveryGrant === undefined || deliveryGrant.ceiling === 'merge'
-    ? '; it starts no Release, as the release trigger is manual'
-    : `; it starts no Release itself, as the release trigger is manual; the PM starts one after a merge into the default branch, as ${grantWords(deliveryGrant)}`
+/** Kitman names what already delivers the branch in words, such as `Land Run <id>`. */
+const deliveredCause = (openDelivery: string): PmCause => {
+  const byRunId = /^Land Run (\S+)$/u.exec(openDelivery)?.[1]
+
+  return { kind: 'already-delivered', ...(byRunId === undefined ? { detail: openDelivery } : { byRunId }) }
+}
 
 /** Lands the Mission's own branch once for each done round, and succeeds with the round it is in. */
 const landMissionBranch = (name: string, mission: MissionWithPermissions, landed: string | undefined, at?: string) =>
@@ -1753,25 +1732,29 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
 
     const subject = { type: 'mission' as const, id: mission.id }
 
-    const record = (key: string, kind: 'land_started' | 'land_not_started', reason: string) =>
-      action(`${kind}:${key}`, { v: 1, ...(at === undefined ? undefined : { at }), kind, subject, reason })
+    const record = (key: string, fact: Extract<PmFact, { kind: 'land_started' | 'land_not_started' }>) =>
+      action(`${fact.kind}:${key}`, {
+        v: 1,
+        ...(at === undefined ? undefined : { at }),
+        kind: fact.kind,
+        subject,
+        fact
+      })
+
+    const about = { missionId: mission.id, branch: source }
 
     const repositories = mission.branchRepositories ?? []
 
     if (repositories.length === 0)
-      yield* record(
-        name,
-        'land_not_started',
-        `Not started the Land of ${source}: every Task of the Mission is done, but Kitman knows no repository its Delivery Owner may see where their work merged into it and still has to be delivered`
-      )
+      yield* record(name, { kind: 'land_not_started', ...about, cause: { kind: 'no-repository' } })
 
     for (const { openDelivery, ...repository } of repositories) {
       const { repoBindingId, releaseTrigger = mission.releaseTrigger } = repository
       const key = `${name}:${repoBindingId}`
-      const releases = releaseTrigger === 'manual' ? manualReleaseWords(mission) : ''
+      const notStarted = (cause: PmCause) => record(key, { kind: 'land_not_started', ...about, repoBindingId, cause })
 
       if (openDelivery !== undefined) {
-        yield* record(key, 'land_not_started', `Not started a Land of ${source}: ${openDelivery} already delivers it`)
+        yield* notStarted(deliveredCause(openDelivery))
         continue
       }
 
@@ -1781,15 +1764,15 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
         scope: { missionId: mission.id }
       }).pipe(
         Effect.andThen(started =>
-          record(
-            key,
-            'land_started',
-            clipped(`Started Land ${started.runId} of ${source}, as every Task of the Mission is done${releases}`)
-          )
+          record(key, {
+            kind: 'land_started',
+            ...about,
+            repoBindingId,
+            startedRunId: started.runId,
+            ...(releaseTrigger === 'manual' ? { withoutRelease: true } : undefined)
+          })
         ),
-        Effect.catchTag('StepFailed', refused =>
-          record(key, 'land_not_started', `Not started the Land of ${source}: Kitman refused it: ${refused.reason}`)
-        )
+        Effect.catchTag('StepFailed', refused => notStarted(refusedCause(refused)))
       )
     }
 
@@ -2236,7 +2219,12 @@ export default defineLoop({
           v: 1,
           kind: 'not_caught_up',
           subject: { type: 'mission', id: missionId },
-          reason: `Not caught up on the oldest from before it started, too many to read at once: ${caughtUp.omitted.failedRuns} failed Runs and ${caughtUp.omitted.openQuestions} open Questions`
+          fact: {
+            kind: 'not_caught_up',
+            missionId,
+            failedRuns: caughtUp.omitted.failedRuns,
+            openQuestions: caughtUp.omitted.openQuestions
+          }
         })
 
       const settle = (
@@ -2278,7 +2266,7 @@ export default defineLoop({
               at: event.occurredAt,
               kind: 'not_needed',
               subject: { type: 'release', id: failedRelease.runId },
-              reason: `Nothing to do: ${settledWords(standing)}`
+              fact: { kind: 'not_needed', runId: failedRelease.runId, cause: settledCause(standing) }
             })
 
           const question = yield* askAboutFailedRelease(key, missionId, failedRelease, event.occurredAt)

@@ -41,7 +41,13 @@ import type { AskerWritingState, DecisionRef } from '@kitman/core/decision-ref'
 import { questionRepliedEvent } from '@kitman/core/event-reads'
 import { stepFailureMessage } from '@kitman/core/program-failure'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
-import type { CaptureRequest, SurfaceRef } from '@kitman/core/surface'
+import {
+  isAddressRef,
+  surfaceAddressRefused,
+  type CapturedRef,
+  type CaptureRequest,
+  type SurfaceRef
+} from '@kitman/core/surface'
 import { StepTime } from '@kitman/core/step-time'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import {
@@ -393,7 +399,7 @@ export type ResolveLaunch = { readonly revisions: readonly string[] }
 
 export type CompareLaunch = { readonly base: string; readonly head: string }
 
-/** What `surfaces` and `changedSurfaces` ask a Runner to read. */
+/** What `surfaces`, `changedSurfaces` and `deletedFiles` ask a Runner to read. */
 export type SurfacesLaunch =
   | { readonly kind: 'describe' }
   | {
@@ -402,6 +408,7 @@ export type SurfacesLaunch =
       readonly to: string
       readonly surfaces: readonly { readonly name: string; readonly paths: readonly string[] }[]
     }
+  | { readonly kind: 'deleted'; readonly from: string; readonly to: string; readonly files: readonly string[] }
 
 export type ProfileChangeLaunch = { readonly base: string; readonly head: string }
 
@@ -814,6 +821,16 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
 
     if (options.surfaces !== undefined && options.surfaces.length > 0 && !run.granted.has('surfaces'))
       return yield* new CapabilityDenied({ step, capability: 'surfaces' })
+
+    const given: readonly CapturedRef[] = options.surfaces ?? []
+    const address = given.find(isAddressRef)
+
+    if (address !== undefined)
+      return yield* new StepFailed({
+        step,
+        code: surfaceAddressRefused,
+        reason: `Surface ${address.name} at ${address.url} cannot be given to an agent: only capture takes an address. Give the agent a surface().`
+      })
 
     if (agentId === undefined)
       return yield* new StepFailed({ step, reason: `The Loop declares no agent "${options.agent}" in its agents` })

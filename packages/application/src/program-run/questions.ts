@@ -53,6 +53,7 @@ import { offerResume, resolveDeferred, type Transaction } from '../program-journ
 import { resolveReleaseTriggerIn } from '../release-trigger'
 import { recordRunDisplays } from '../run-display-record'
 import { questionFromRow, questionRow } from '../run.service'
+import { readUndoWindowSecondsIn } from '../user-preferences'
 import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questions'
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
@@ -138,6 +139,16 @@ export interface QuestionsStore {
     /** An agent acting for that person gave it, which a human-only Question refuses. */
     readonly byAgent?: true
     readonly idempotencyKey: string
+    /** Hold the answer for the person's undo window before settling it; only used from the Inbox. */
+    readonly undoable?: boolean
+  }) => Effect.Effect<Question, Error>
+  /**
+   * Cancels the person's pending undoable answer before its `settlesAt`. Refused with `AnswerSettled` once its undo
+   * window has passed or the answer has settled. If an unanswered rule fell due while pending, applies it at once.
+   */
+  readonly undoAnswer: (input: {
+    readonly questionId: string
+    readonly userId: string
   }) => Effect.Effect<Question, Error>
   /**
    * Withdraws a Question the Run opened with `openQuestion`, recording its `question.settled` as `no_longer_needed` with
@@ -647,6 +658,8 @@ type Answer = {
   readonly settledBy?: 'unanswered'
   readonly byAgent?: true
   readonly evidence?: QuestionEvidence
+  /** Internal: set only when the durable clock settles an already-recorded pending answer. */
+  readonly settlingPending?: true
 }
 
 const byDefault = (question: { readonly id: string; readonly defaultValue: string }): Answer => ({
@@ -850,6 +863,7 @@ const applyDueUnansweredRules = ({ db, noticed }: Pick<StoreContext, 'db' | 'not
       .where(
         and(
           sql`${questions.status} = 'open'`,
+          isNull(questions.pendingAnswerSettlesAt),
           eq(questions.humanOnly, false),
           lte(questions.unansweredAt, now),
           isNull(runs.latestClosureJson)
@@ -871,6 +885,63 @@ const applyDueUnansweredRules = ({ db, noticed }: Pick<StoreContext, 'db' | 'not
     )
 
     return applied.filter(Boolean).length
+  })
+
+/** Settles each open Question whose pending undoable answer is due by `now`; how many it settled. */
+const settleDuePendingAnswers = (storeContext: StoreContext, now: Date) =>
+  Effect.gen(function* () {
+    const { db, noticed, feedbackFiler } = storeContext
+
+    const due = yield* db
+      .select({ id: questions.id })
+      .from(questions)
+      .innerJoin(runs, eq(runs.id, questions.runId))
+      .where(
+        and(
+          sql`${questions.status} = 'open'`,
+          lte(questions.pendingAnswerSettlesAt, now),
+          isNull(runs.latestClosureJson)
+        )
+      )
+      .orderBy(asc(questions.pendingAnswerSettlesAt), asc(questions.id))
+      .limit(unansweredBatch)
+
+    let settled = 0
+
+    for (const { id } of due) {
+      const answered = yield* db
+        .transaction(tx => settlePendingAnswerIn(tx, id, now, feedbackFiler))
+        .pipe(
+          noticed,
+          Effect.catchIf(
+            error => error instanceof ApplicationError,
+            error =>
+              Effect.gen(function* () {
+                yield* Effect.logWarning('question_pending_answer_not_settled', { questionId: id, error })
+                yield* db
+                  .update(questions)
+                  .set({ pendingAnswerJson: null, pendingAnswerSettlesAt: null, updatedAt: now })
+                  .where(and(eq(questions.id, id), eq(questions.status, 'open')))
+
+                return undefined
+              })
+          ),
+          // Tried again on the next sweep; the other Questions still settle.
+          Effect.catch(error =>
+            Effect.as(Effect.logWarning('question_pending_answer_settle_failed', { questionId: id, error }), undefined)
+          )
+        )
+
+      if (answered === undefined) continue
+
+      yield* db.transaction(tx => announceQuestionApprovalIn(tx, answered)).pipe(noticed)
+
+      if (answered.split !== undefined) yield* planTasksStore(storeContext).fileApprovedSplit(answered.id)
+
+      settled++
+    }
+
+    return settled
   })
 
 export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: StoreContext): QuestionsStore => ({
@@ -1094,21 +1165,105 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
     ),
   answerQuestion: input =>
     Effect.gen(function* () {
-      const answered = yield* db
+      const answer: Answer = {
+        value: input.value,
+        answeredByUserId: input.answeredByUserId,
+        ...(input.byAgent === true ? { byAgent: true } : undefined),
+        idempotencyKey: input.idempotencyKey
+      }
+
+      const result = yield* db
         .transaction(tx =>
-          answerIn(
-            tx,
-            input.questionId,
-            {
-              value: input.value,
-              answeredByUserId: input.answeredByUserId,
-              ...(input.byAgent === true ? { byAgent: true } : undefined),
-              idempotencyKey: input.idempotencyKey
-            },
-            feedbackFiler
-          )
+          Effect.gen(function* () {
+            if (input.undoable === true && input.byAgent !== true) {
+              const locked = yield* lockToSettleIn(tx, input.questionId)
+
+              if (locked === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+              const { question, run } = locked
+
+              if (question.deferredName === null && question.stepAttemptId === null)
+                return yield* new ApplicationError('not_a_program_question', 'Question was not put by a program')
+
+              if (run !== undefined) yield* refuseClosed(run)
+
+              if (question.pendingAnswerJson !== null) {
+                if (
+                  question.pendingAnswerJson.idempotencyKey === input.idempotencyKey &&
+                  question.pendingAnswerJson.answeredByUserId === input.answeredByUserId
+                )
+                  return { question: questionFromRow(question, input.answeredByUserId), settled: false as const }
+
+                return yield* new ApplicationError(
+                  'question_answer_pending',
+                  'An answer to this Question is already pending and awaiting its undo window'
+                )
+              }
+
+              if (question.status !== 'open')
+                return {
+                  question: yield* settleLockedIn(tx, locked, answer, feedbackFiler),
+                  settled: true as const
+                }
+
+              yield* validateAnswerForQuestion(question, answer)
+
+              const undoWindowSeconds = yield* readUndoWindowSecondsIn(tx, input.answeredByUserId)
+
+              if (undoWindowSeconds > 0) {
+                const now = yield* currentDate
+                const settlesAt = toDate(now.getTime() + undoWindowSeconds * 1_000)
+
+                const pending = {
+                  value: input.value,
+                  answeredByUserId: input.answeredByUserId,
+                  answeredAt: now.toISOString(),
+                  settlesAt: settlesAt.toISOString(),
+                  idempotencyKey: input.idempotencyKey
+                }
+
+                const [held] = yield* tx
+                  .update(questions)
+                  .set({
+                    pendingAnswerJson: pending,
+                    pendingAnswerSettlesAt: settlesAt,
+                    updatedAt: now
+                  })
+                  .where(
+                    and(
+                      eq(questions.id, question.id),
+                      eq(questions.status, 'open'),
+                      isNull(questions.pendingAnswerSettlesAt)
+                    )
+                  )
+                  .returning()
+
+                if (held === undefined)
+                  return yield* new ApplicationError(
+                    'question_answer_pending',
+                    'An answer to this Question is already pending and awaiting its undo window'
+                  )
+
+                return { question: questionFromRow(held, input.answeredByUserId), settled: false as const }
+              }
+
+              return {
+                question: yield* settleLockedIn(tx, locked, answer, feedbackFiler),
+                settled: true as const
+              }
+            }
+
+            return {
+              question: yield* answerIn(tx, input.questionId, answer, feedbackFiler),
+              settled: true as const
+            }
+          })
         )
         .pipe(noticed)
+
+      if (!result.settled) return result.question
+
+      const answered = result.question
 
       // Its own transaction, after the answer's, in the order an Event's delivery takes its locks.
       yield* db.transaction(tx => announceQuestionApprovalIn(tx, answered)).pipe(noticed)
@@ -1119,6 +1274,69 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
       return answered
     }),
+  undoAnswer: ({ questionId, userId }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const locked = yield* lockToSettleIn(tx, questionId)
+
+          if (locked === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+          const { question } = locked
+          const now = yield* currentDate
+
+          if (question.pendingAnswerJson !== null && question.pendingAnswerSettlesAt !== null) {
+            if (question.pendingAnswerJson.answeredByUserId !== userId)
+              return yield* new ApplicationError(
+                'not_pending_answer_owner',
+                'Only the person who gave the pending answer may undo it'
+              )
+
+            if (now.getTime() >= question.pendingAnswerSettlesAt.getTime())
+              return yield* new ApplicationError(
+                'AnswerSettled',
+                'The undo window has passed and this answer has settled'
+              )
+
+            const [cleared] = yield* tx
+              .update(questions)
+              .set({
+                pendingAnswerJson: null,
+                pendingAnswerSettlesAt: null,
+                updatedAt: now
+              })
+              .where(and(eq(questions.id, question.id), eq(questions.status, 'open')))
+              .returning()
+
+            if (cleared === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+            // If an unanswered rule fell due while the answer was pending, apply it at once.
+            const dueOption = dueUnansweredOption(cleared, now)
+
+            if (dueOption !== undefined)
+              return yield* settleLockedIn(
+                tx,
+                { ...locked, question: cleared },
+                {
+                  value: dueOption,
+                  idempotencyKey: `unanswered:${cleared.id}`,
+                  settledBy: 'unanswered'
+                }
+              )
+
+            return questionFromRow(cleared, userId)
+          }
+
+          if (question.status === 'answered')
+            return yield* new ApplicationError('AnswerSettled', 'This answer has already settled and cannot be undone')
+
+          if (question.status !== 'open')
+            return yield* new ApplicationError('question_not_open', `Question is already settled (${question.status})`)
+
+          return yield* new ApplicationError('no_pending_answer', 'There is no pending answer to undo')
+        })
+      )
+      .pipe(noticed),
   pmAnswer: (lease, { questionId, value, reason, kind, precedent }) =>
     db
       .transaction(tx =>
@@ -1547,6 +1765,9 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
     Effect.gen(function* () {
       const now = candidateNow ?? (yield* currentDate)
 
+      // Pending answers due by `now` settle BEFORE unanswered rules or defaults, so a due rule waits for them.
+      const settledPending = yield* settleDuePendingAnswers({ db, noticed, feedbackFiler, ...context }, now)
+
       // Before the lapsed turns end, so nobody is told of a Question its rule is about to settle.
       const applied = yield* applyDueUnansweredRules({ db, noticed }, now)
 
@@ -1568,6 +1789,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
         .where(
           and(
             sql`${questions.status} = 'open'`,
+            isNull(questions.pendingAnswerSettlesAt),
             eq(questions.humanOnly, false),
             or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId)),
             isNotNull(questions.defaultValue),
@@ -1577,7 +1799,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
         .orderBy(asc(questions.defaultAt))
         .limit(100)
 
-      let answered = applied
+      let answered = settledPending + applied
 
       for (const question of due) {
         if (question.defaultValue === null) continue
@@ -1797,52 +2019,46 @@ const applyUnansweredRuleIn = (tx: Transaction, questionId: string, now: Date) =
     return true
   })
 
-const settleLockedIn = (
+/**
+ * Settles a Question's pending undoable answer once `now >= settlesAt`, while holding the Question's lock;
+ * undefined when it is already closed, undone, settled, or not yet due.
+ */
+const settlePendingAnswerIn = (
   tx: Transaction,
-  { question, run, stopsClockOf }: LockedToSettle,
-  answer: Answer,
+  questionId: string,
+  now: Date,
   feedbackFiler?: ConfirmedFeedbackFilerValue
 ) =>
   Effect.gen(function* () {
-    if (question.deferredName === null && question.stepAttemptId === null)
-      return yield* new ApplicationError('not_a_program_question', 'Question was not put by a program')
+    const locked = yield* lockToSettleIn(tx, questionId)
 
-    // Sending a confirmed bug again returns the Feedback it was sent as, and sends nothing more.
     if (
-      question.status !== 'open' &&
-      question.confirmsFeedbackDraftId !== null &&
-      answer.value === sendOption &&
-      question.answerJson?.value === sendOption &&
-      question.answerJson.answeredByUserId === answer.answeredByUserId
+      locked === undefined ||
+      locked.question.status !== 'open' ||
+      locked.question.pendingAnswerJson === null ||
+      locked.question.pendingAnswerSettlesAt === null ||
+      locked.question.pendingAnswerSettlesAt > now
     )
-      return questionFromRow(question)
+      return undefined
 
-    if (run !== undefined) yield* refuseClosed(run)
+    const pending = locked.question.pendingAnswerJson
 
-    if (question.status !== 'open') {
-      if (question.answerJson?.idempotencyKey === answer.idempotencyKey) return questionFromRow(question)
+    return yield* settleLockedIn(
+      tx,
+      locked,
+      {
+        value: pending.value,
+        answeredByUserId: pending.answeredByUserId,
+        idempotencyKey: pending.idempotencyKey,
+        settlingPending: true
+      },
+      feedbackFiler
+    )
+  })
 
-      if (question.answerJson?.byDefault === true)
-        return yield* new ApplicationError(
-          'question_not_open',
-          `The Run already took this Question's default, "${question.answerJson.value}", so this answer changes nothing`
-        )
-
-      if (question.answerJson?.byAuto === true)
-        return yield* new ApplicationError(
-          'question_not_open',
-          `Full auto already took this Question's answer, "${question.answerJson.value}", so this answer changes nothing`
-        )
-
-      if (question.answerJson?.settledBy === 'unanswered')
-        return yield* new ApplicationError(
-          'question_not_open',
-          `Nobody answered this decision in time, so its unanswered rule applied "${question.answerJson.value}", and this answer changes nothing`
-        )
-
-      return yield* new ApplicationError('question_not_open', 'Question is already answered')
-    }
-
+/** Validates an answer against an open Question's contract, options and schema; returns any drafted option. */
+const validateAnswerForQuestion = (question: QuestionRow, answer: Answer) =>
+  Effect.gen(function* () {
     if (question.humanOnly && (answer.byAgent === true || takenUnanswered(answer)))
       return yield* new ApplicationError(
         humanOnlyCode,
@@ -1905,6 +2121,70 @@ const settleLockedIn = (
 
     if (undecoded !== undefined) return yield* new ApplicationError('answer_not_accepted', undecoded)
 
+    return drafted
+  })
+
+const settleLockedIn = (
+  tx: Transaction,
+  { question, run, stopsClockOf }: LockedToSettle,
+  answer: Answer,
+  feedbackFiler?: ConfirmedFeedbackFilerValue
+) =>
+  Effect.gen(function* () {
+    if (question.deferredName === null && question.stepAttemptId === null)
+      return yield* new ApplicationError('not_a_program_question', 'Question was not put by a program')
+
+    // Sending a confirmed bug again returns the Feedback it was sent as, and sends nothing more.
+    if (
+      question.status !== 'open' &&
+      question.confirmsFeedbackDraftId !== null &&
+      answer.value === sendOption &&
+      question.answerJson?.value === sendOption &&
+      question.answerJson.answeredByUserId === answer.answeredByUserId
+    )
+      return questionFromRow(question)
+
+    if (run !== undefined) yield* refuseClosed(run)
+
+    if (question.status !== 'open') {
+      if (question.answerJson?.idempotencyKey === answer.idempotencyKey) return questionFromRow(question)
+
+      if (question.answerJson?.byDefault === true)
+        return yield* new ApplicationError(
+          'question_not_open',
+          `The Run already took this Question's default, "${question.answerJson.value}", so this answer changes nothing`
+        )
+
+      if (question.answerJson?.byAuto === true)
+        return yield* new ApplicationError(
+          'question_not_open',
+          `Full auto already took this Question's answer, "${question.answerJson.value}", so this answer changes nothing`
+        )
+
+      if (question.answerJson?.settledBy === 'unanswered')
+        return yield* new ApplicationError(
+          'question_not_open',
+          `Nobody answered this decision in time, so its unanswered rule applied "${question.answerJson.value}", and this answer changes nothing`
+        )
+
+      return yield* new ApplicationError('question_not_open', 'Question is already answered')
+    }
+
+    if (answer.settlingPending !== true && question.pendingAnswerJson !== null) {
+      if (
+        question.pendingAnswerJson.idempotencyKey === answer.idempotencyKey &&
+        question.pendingAnswerJson.answeredByUserId === answer.answeredByUserId
+      )
+        return questionFromRow(question, answer.answeredByUserId)
+
+      return yield* new ApplicationError(
+        'question_answer_pending',
+        'An answer to this Question is already pending and awaiting its undo window'
+      )
+    }
+
+    const drafted = yield* validateAnswerForQuestion(question, answer)
+
     const approves = question.approvesChangeRequestId
     const deploys = question.approvesDeployId
 
@@ -1960,6 +2240,8 @@ const settleLockedIn = (
       .update(questions)
       .set({
         status: 'answered',
+        pendingAnswerJson: null,
+        pendingAnswerSettlesAt: null,
         answerJson: {
           value: answer.value,
           ...(drafted === undefined ? undefined : { drafted }),

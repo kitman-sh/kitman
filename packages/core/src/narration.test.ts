@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { idsNamedIn, kitmanActorIds, type EntityRef } from './entity-ref'
-import { narrateEvents, narratePmFacts, narrateRunEvent, narrateTaskChange, pmFactDetails } from './narration'
+import {
+  narratedPmFactParts,
+  narrateEvents,
+  narratePmFacts,
+  narrateRunEvent,
+  narrateTaskChange,
+  pmFactDetails
+} from './narration'
+import type { PmFact } from './pm-fact'
 
 const task = (id: string, key: string, name: string): EntityRef => ({ id, kind: 'task', key, name })
 
@@ -221,6 +229,163 @@ describe('narrating PM facts', () => {
     expect(narratePmFacts([{ fact: { kind: 'legacy', text: 'raw words' }, refs: [fixLogin] }])).toBe(
       'PM acted on KIT-1 Fix login'
     )
+  })
+})
+
+describe('the PM telling of outages, Releases, planning, landing, deadlines and stuck work', () => {
+  const search: EntityRef = { id: 'm1', kind: 'mission', name: 'Search' }
+  const box: EntityRef = { id: 'runner-1', kind: 'runner', name: 'build-box' }
+  const plan: EntityRef = { id: 'plan-1', kind: 'run', name: 'Plan' }
+  const land: EntityRef = { id: 'land-1', kind: 'run', name: 'Land' }
+  const release: EntityRef = { id: 'release-1', kind: 'run', name: 'Release' }
+  const again: EntityRef = { id: 'release-2', kind: 'run', name: 'Release' }
+  const blocker = task('b1', 'KIT-9', 'Kitman bug: OutputInvalid')
+  const refs = [search, box, plan, land, release, again, blocker, fixLogin, build, ...states]
+
+  const host = { hostCause: 'disk_full', runnerId: 'runner-1' } as const
+  const refused = { kind: 'refused', detail: 'raw words' } as const
+  const outage = { ...host, runIds: ['run-1'], unnamedRuns: [{ missionId: 'm1', count: 2 }] }
+  const landing = { missionId: 'm1', branch: 'mission/search', repoBindingId: 'repo-1' }
+  const deadline = { missionId: 'm1', targetDate: '2026-12-20' }
+
+  const told: readonly (readonly [PmFact, string])[] = [
+    [
+      { kind: 'not_retried', runId: 'run-1', cause: { kind: 'host-failed', ...host } },
+      "PM did not retry the Build Run on KIT-1: build-box's disk is full"
+    ],
+    [
+      { kind: 'not_retried', missionId: 'm1', cause: { kind: 'host-failed', ...host } },
+      "PM did not retry a Run of the Mission Search: build-box's disk is full"
+    ],
+    [
+      { kind: 'host_asked', ...outage, questionId: 'q1' },
+      "PM asked a person to fix build-box, which stopped the Build Run on KIT-1 and 2 Runs of the Mission Search: build-box's disk is full"
+    ],
+    [
+      { kind: 'host_joined', questionId: 'q1', runnerId: 'runner-1', hostCause: 'docker', runId: 'run-1' },
+      "PM added the Build Run on KIT-1 to its question about build-box: build-box's docker daemon is unavailable"
+    ],
+    [
+      { kind: 'retried', runId: 'run-1', cause: { kind: 'host-fixed', ...host } },
+      "PM retried the Build Run on KIT-1: a person fixed build-box's host"
+    ],
+    [
+      { kind: 'release_asked', runId: 'release-1', tag: '1.2.3', questionId: 'q1', recommendation: 'Deploy again' },
+      'PM asked a person how the Release Run that published 1.2.3 goes on'
+    ],
+    [
+      {
+        kind: 'release_retried',
+        runId: 'release-1',
+        tag: '1.2.3',
+        startedRunId: 'release-2',
+        cause: { kind: 'answer', questionId: 'q1' }
+      },
+      'PM started the Release Run to deploy 1.2.3 again: a person asked for it'
+    ],
+    [{ kind: 'recovered', runId: 'run-1' }, 'PM recovered the Build Run on KIT-1: nothing was moving it'],
+    [
+      { kind: 'not_recovered', runId: 'run-1', cause: refused },
+      'PM could not recover the Build Run on KIT-1: Kitman refused its own attempt'
+    ],
+    [
+      { kind: 'task_left', taskId: 't1', cause: { kind: 'run-moving', runId: 'run-1' } },
+      'PM had nothing to do about KIT-1 Fix login: the Build Run on KIT-1 moves again'
+    ],
+    [
+      { kind: 'plan_failed', missionId: 'm1', failure: { kind: 'no-gate', runId: 'plan-1' } },
+      'PM could not get the Mission Search planned: the Plan Run filed no gate Task'
+    ],
+    [
+      { kind: 'plan_not_asked', missionId: 'm1', failure: { kind: 'start-refused' }, detail: 'raw words' },
+      'PM could not ask a person how to plan the Mission Search: Kitman refused to start its Plan Run'
+    ],
+    [
+      { kind: 'mission_activated', missionId: 'm1', runId: 'plan-1' },
+      'PM set the Mission Search active: the Plan Run filed its Tasks and gate Task'
+    ],
+    [
+      { kind: 'land_started', ...landing, startedRunId: 'land-1' },
+      'PM started the Land Run to land mission/search of the Mission Search: every Task of the Mission is done'
+    ],
+    [
+      { kind: 'land_not_started', ...landing, cause: { kind: 'already-delivered', byRunId: 'land-1' } },
+      'PM did not start landing mission/search of the Mission Search: the Land Run already delivers it'
+    ],
+    [
+      { kind: 'deadline_asked', ...deadline, questionId: 'q1', recommendation: 'Cut scope', detail: 'raw words' },
+      'PM asked a person about the target date 2026-12-20 of the Mission Search: it is at risk'
+    ],
+    [
+      { kind: 'target_date_moved', ...deadline, questionId: 'q1' },
+      'PM moved the target date of the Mission Search to 2026-12-20: a person asked for it'
+    ],
+    [{ kind: 'parked', taskId: 't1', detail: 'raw words' }, 'PM parked KIT-1 Fix login in Backlog'],
+    [
+      { kind: 'narrowed', taskId: 't1', startedRunId: 'run-1', splitOffTaskId: 'b1' },
+      'PM started the Build Run on KIT-1 to build KIT-1 Fix login once more, and moved some of its criteria to KIT-9 Kitman bug: OutputInvalid'
+    ],
+    [
+      { kind: 'lesson_proposed', missionId: 'm1', about: 'vision', memoryId: 'memory-1' },
+      'PM proposed a lesson about the Vision of the Mission Search for its reviewers'
+    ],
+    [
+      { kind: 'feedback_not_sent', blockerTaskId: 'b1', cause: { kind: 'declined' } },
+      'PM did not send KIT-9 Kitman bug: OutputInvalid as Kitman Feedback, so what it blocks waits for a person: a person chose not to'
+    ],
+    [
+      { kind: 'unparked', blockerTaskId: 'b1', taskId: 't1', toStateId: 'ready', tag: '0.168.0' },
+      'PM moved KIT-1 Fix login out of Backlog to Ready: Kitman 0.168.0 fixes KIT-9 Kitman bug: OutputInvalid'
+    ],
+    [
+      { kind: 'update_drafted', missionId: 'm1', updateId: 'u1', health: 'at_risk', detail: 'raw words' },
+      'PM drafted a Mission Update: the Mission Search is at risk'
+    ]
+  ]
+
+  it.each(told)('tells %j', (fact, sentence) => {
+    expect(narratePmFacts([{ fact, refs }])).toBe(sentence)
+  })
+
+  it('tells several of them in the plural', () => {
+    const left = { fact: { kind: 'recovered', runId: 'run-1' }, refs } as const
+
+    expect(narratePmFacts([left, left])).toBe('PM recovered 2 Runs: nothing was moving them')
+  })
+
+  it('gives the words of a sentence that name something, with what they name, for a surface to link', () => {
+    const activated = { kind: 'mission_activated', missionId: 'm1', runId: 'plan-1' } as const
+
+    expect(narratedPmFactParts({ fact: activated, refs })).toEqual([
+      'PM set ',
+      { ref: search, name: 'the Mission Search' },
+      ' active: ',
+      { ref: plan, name: 'the Plan Run' },
+      ' filed its Tasks and gate Task'
+    ])
+    expect(narratedPmFactParts({ fact: { kind: 'legacy', text: 'raw words' }, refs: [fixLogin] })).toEqual([
+      'PM acted on ',
+      { ref: fixLogin, name: 'KIT-1 Fix login' }
+    ])
+  })
+
+  it('keeps the codes, choices and raw words of them for the details', () => {
+    expect(
+      pmFactDetails({
+        kind: 'plan_failed',
+        missionId: 'm1',
+        failure: { kind: 'run-ended', runId: 'plan-1', status: 'failed', code: 'clone' }
+      })
+    ).toEqual(['Code: clone'])
+    expect(
+      pmFactDetails({
+        kind: 'deadline_asked',
+        ...deadline,
+        questionId: 'q1',
+        recommendation: 'Cut scope',
+        detail: 'raw words'
+      })
+    ).toEqual(expect.arrayContaining(['raw words', 'Recommended: Cut scope']))
   })
 })
 

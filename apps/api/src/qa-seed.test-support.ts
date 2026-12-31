@@ -133,3 +133,60 @@ export const clientOf = (app: App, headers: Record<string, string>) =>
   new KitmanEffectClient(connectionTo(app, headers))
 
 export const login = (app: App, email: string) => Effect.map(signIn(app, email), cookie => clientOf(app, { cookie }))
+
+const cliToken = 'qa-cli-token'
+
+/** `app` on a port of this machine, where `cliToken` stands for the signed-in `cookie`, as the CLI sends only a token. */
+export const served = (app: App, cookie: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.serve({
+        port: 0,
+        fetch: request => {
+          if (request.headers.get('authorization') !== `Bearer ${cliToken}`) return new Response(null, { status: 401 })
+
+          const { pathname, search } = new URL(request.url)
+
+          return app.handle(new Request(new URL(pathname + search, baseUrl), { headers: { cookie } }))
+        }
+      })
+    ),
+    server => Effect.promise(() => server.stop(true))
+  )
+
+/** Runs the `kitman` CLI of this checkout as a signed-in person with `teamId` active, and answers what it prints. */
+export const kitmanCli = (apiUrl: string, activeWorkspaceId: string, activeTeamId: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-qa-cli-' })
+
+    const store = (name: string, value: Parameters<typeof encodeJsonStringSync>[0]) =>
+      fs.writeFileString(`${home}/kitman/${name}`, encodeJsonStringSync(value))
+
+    yield* fs.makeDirectory(`${home}/kitman`)
+    yield* store('config.json', { apiUrl, activeWorkspaceId, activeTeamId })
+    yield* store('auth.json', { sessions: { [apiUrl]: { accessToken: cliToken } } })
+
+    return (...args: readonly string[]) =>
+      Effect.gen(function* () {
+        const child = yield* spawner.spawn(
+          ChildProcess.make('bun', [`${root}/apps/cli/src/index.ts`, ...args], {
+            cwd: home,
+            env: { HOME: home, XDG_CONFIG_HOME: home, KITMAN_API_URL: apiUrl },
+            extendEnv: true
+          })
+        )
+
+        const [status, stdout, stderr] = yield* Effect.all(
+          [
+            child.exitCode,
+            Stream.mkString(Stream.decodeText(child.stdout)),
+            Stream.mkString(Stream.decodeText(child.stderr))
+          ],
+          { concurrency: 3 }
+        )
+
+        return status === 0 ? stdout : yield* Effect.die(new Error(stdout + stderr))
+      }).pipe(Effect.scoped)
+  })

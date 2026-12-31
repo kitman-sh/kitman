@@ -12,6 +12,7 @@ import {
   scriptedFailure,
   type ScriptedCaptureHook,
   surface,
+  surfaceAddress,
   surfaces,
   testLoop,
   type TestLoopScript
@@ -334,6 +335,65 @@ describe('capture', () => {
 
       expect(run.captureLaunches).toEqual([])
       expect(String(run.result)).toContain('needs the "surfaces" capability')
+    })
+  )
+})
+
+describe('capture of a deployed address', () => {
+  const url = 'https://kitman.example/app'
+
+  const patrolling = defineLoop({
+    ...shooting(),
+    output: CaptureResult,
+    run: () =>
+      Effect.flatMap(surfaces('surfaces'), described =>
+        capture('shots', surfaceAddress(described, 'web', { url }), { targets, variants: ['phone'] })
+      )
+  })
+
+  it.effect(
+    'asks for the approved Surface at its url, pinned to the commit surfaces() read, in a Run with no Task',
+    () =>
+      Effect.gen(function* () {
+        const run = yield* testLoop(patrolling, script())
+        const { commit: _commit, ...approved } = ref
+        const address = { kind: 'address', ...approved, url }
+
+        expect(run.captureLaunches).toEqual([{ step: 'shots', surface: address, targets, variants: ['phone'] }])
+        expect(run.result).toMatchObject(
+          Exit.succeed({
+            request: { surface: address, targets, variants: ['phone'] },
+            surface: { status: 'up' },
+            captures: [{ status: 'captured' }, { status: 'captured' }]
+          })
+        )
+      })
+  )
+
+  it.effect('is refused by captureBaseline, naming the address', () =>
+    Effect.gen(function* () {
+      const comparing = defineLoop({
+        ...patrolling,
+        run: () =>
+          Effect.gen(function* () {
+            const described = yield* surfaces('surfaces')
+            const shots = yield* capture('shots', surfaceAddress(described, 'web', { url }), { targets })
+
+            return yield* captureBaseline('before', shots, { at: 'base', commit: base })
+          })
+      })
+
+      const run = yield* testLoop(comparing, script())
+
+      expect(run.captureLaunches.map(({ step }) => step)).toEqual(['shots'])
+      expect(run.steps.at(-1)).toMatchObject({
+        name: 'before',
+        status: 'failed',
+        error: {
+          code: 'SurfaceAddressRefused',
+          reason: expect.stringContaining(`Surface web at ${url} has no baseline`)
+        }
+      })
     })
   )
 })
