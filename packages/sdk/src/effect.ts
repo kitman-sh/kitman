@@ -228,6 +228,8 @@ import type {
   RunDriftDismiss,
   RunFileList,
   ReviewFindingList,
+  AgentReport,
+  AgentReportDimension,
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
@@ -3874,6 +3876,17 @@ export class KitmanEffectClient {
     )
   }
 
+  /** Per-Agent performance report over `[since, until]` grouped by `by`. */
+  reportAgents(workspaceId: string, options: AgentReportOptions): Effect.Effect<AgentReport, KitmanClientError> {
+    return this.request(
+      'reportAgents',
+      `/workspaces/${segment(workspaceId)}/agents/report${agentReportQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
   showRun(runId: string): Effect.Effect<RunShow, KitmanClientError> {
     return this.request('showRun', `/runs/${segment(runId)}/overview`, { headers: this.headers() })
   }
@@ -5341,6 +5354,34 @@ export type RunWaitOptions = { readonly until?: RunWaitUntil; readonly timeoutSe
 export type InboxListOptions = { readonly filter?: InboxFilter }
 
 export type LoopScopeOptions = { readonly teamId?: string }
+
+export type AgentReportOptions = {
+  readonly teamId?: string
+  readonly agent?: string
+  readonly exact?: boolean
+  readonly loop?: string
+  readonly since: string
+  readonly until?: string
+  readonly by?: readonly AgentReportDimension[]
+}
+
+function agentReportQuery(options: AgentReportOptions): string {
+  const params = new URLSearchParams({ since: options.since })
+
+  if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+  if (options.agent !== undefined) params.set('agent', options.agent)
+
+  if (options.exact !== undefined) params.set('exact', options.exact ? 'true' : 'false')
+
+  if (options.loop !== undefined) params.set('loop', options.loop)
+
+  if (options.until !== undefined) params.set('until', options.until)
+
+  if (options.by !== undefined) params.set('by', options.by.join(','))
+
+  return `?${params.toString()}`
+}
 
 /**
  * One repository's Releases, by its RepoBinding id, those of one tag, full versions only with `prereleases: false`,

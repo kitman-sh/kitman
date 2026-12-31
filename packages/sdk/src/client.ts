@@ -56,6 +56,7 @@ import {
   type MarketplaceListOptions,
   type InboxListOptions,
   type LoopScopeOptions,
+  type AgentReportOptions,
   type ReleaseListOptions,
   type DeployListOptions,
   type InputDefaultScopeOptions,
@@ -291,6 +292,7 @@ import type {
   RunDrift,
   RunFileList,
   ReviewFindingList,
+  AgentReport,
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
@@ -486,6 +488,7 @@ export type {
   MarketplaceListOptions,
   InboxListOptions,
   LoopScopeOptions,
+  AgentReportOptions,
   ReleaseListOptions,
   DeployListOptions,
   InputDefaultScopeOptions,
@@ -2065,6 +2068,10 @@ export class KitmanClient {
 
   listProgramAgents(workspaceId: string, options: LoopScopeOptions = {}): Promise<ProgramAgentList> {
     return this.run(this.effectClient.listProgramAgents(workspaceId, options))
+  }
+
+  reportAgents(workspaceId: string, options: AgentReportOptions): Promise<AgentReport> {
+    return this.run(this.effectClient.reportAgents(workspaceId, options))
   }
 
   showRun(runId: string): Promise<RunShow> {

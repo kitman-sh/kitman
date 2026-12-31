@@ -108859,6 +108859,322 @@ true
 ],
 "additionalProperties": true
 },
+"reportAgents.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"options"
+],
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"since"
+],
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"agent": {
+"type": "string",
+"minLength": 1
+},
+"exact": {
+"type": "string"
+},
+"loop": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"by": {
+"type": "string"
+}
+}
+}
+}
+},
+"reportAgents.output": {
+"type": "object",
+"properties": {
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"agent": {
+"type": "string",
+"minLength": 1
+},
+"exact": {
+"type": "boolean"
+},
+"loop": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"by": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"agent",
+"harness",
+"model",
+"effort"
+]
+}
+},
+"groups": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"key": {
+"type": "object",
+"properties": {
+"agent": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"effort": {
+"type": "string"
+}
+},
+"additionalProperties": false
+},
+"attempts": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"served": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"failed": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"failedByReason": {
+"type": "object",
+"additionalProperties": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"tokens": {
+"type": "object",
+"properties": {
+"input": {
+"type": "number"
+},
+"output": {
+"type": "number"
+},
+"cached": {
+"type": "number"
+},
+"reported": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"unknown": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"reported",
+"unknown"
+],
+"additionalProperties": false
+},
+"latency": {
+"type": "object",
+"properties": {
+"medianMs": {
+"type": "number"
+},
+"p90Ms": {
+"type": "number"
+},
+"reported": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"unknown": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"reported",
+"unknown"
+],
+"additionalProperties": false
+},
+"reportedModels": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"findingFates": {
+"type": "object",
+"additionalProperties": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+}
+},
+"required": [
+"key",
+"attempts",
+"served",
+"failed",
+"failedByReason",
+"tokens",
+"latency",
+"reportedModels",
+"findingFates"
+],
+"additionalProperties": false
+}
+},
+"steps": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"key": {
+"type": "object",
+"properties": {
+"agent": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"effort": {
+"type": "string"
+}
+},
+"additionalProperties": false
+},
+"steps": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"servedSteps": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"fallenBackSteps": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"fallbackUnknownSteps": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"fallbackRate": {
+"type": "number"
+},
+"attemptsToServe": {
+"type": "object",
+"properties": {
+"median": {
+"type": "number"
+},
+"p90": {
+"type": "number"
+},
+"mean": {
+"type": "number"
+},
+"reported": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"reported"
+],
+"additionalProperties": false
+},
+"skipsByReason": {
+"type": "object",
+"additionalProperties": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+}
+},
+"required": [
+"key",
+"steps",
+"servedSteps",
+"fallenBackSteps",
+"fallbackUnknownSteps",
+"attemptsToServe",
+"skipsByReason"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"since",
+"by",
+"groups",
+"steps"
+],
+"additionalProperties": false
+},
 "reportPairingProgress.input": {
 "type": "object",
 "additionalProperties": false,

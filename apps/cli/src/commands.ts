@@ -82,6 +82,8 @@ import type {
   ChoiceExplainResponse,
   KitList,
   KitSummary,
+  AgentReport,
+  AgentReportDimension,
   ProgramAgent,
   ProgramLoop,
   LoopDetail,
@@ -586,6 +588,8 @@ export type CommandFlags = {
   harnessVersions?: HarnessVersionChoices
   since?: string
   timeUntil?: string
+  exact?: boolean
+  by?: readonly string[]
   withoutPrereleases?: boolean
   regex?: boolean
   caseSensitive?: boolean
@@ -826,9 +830,16 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--since requires a tag')
       flags.since = value
+    } else if (arg === '--exact' && group === 'agent' && action === 'report') flags.exact = true
+    else if (arg === '--by' && group === 'agent' && action === 'report') {
+      const value = args[++index]
+
+      if (value === undefined) throw new Error('--by requires a comma-separated list of agent, harness, model, effort')
+      flags.by = value === '' ? [] : value.split(',').map(part => part.trim())
     } else if (
       ((group === 'run' && (action === 'file' || action === 'test-failures')) ||
-        (group === 'runner' && action === 'show')) &&
+        (group === 'runner' && action === 'show') ||
+        (group === 'agent' && action === 'report')) &&
       arg === '--since'
     ) {
       const value = args[++index]
@@ -836,7 +847,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (Number.isNaN(parsed)) throw new Error('--since requires an ISO timestamp, such as 2026-12-18T00:00:00Z')
       flags.since = toIso(parsed)
-    } else if (group === 'run' && (action === 'file' || action === 'test-failures') && arg === '--until') {
+    } else if (
+      ((group === 'run' && (action === 'file' || action === 'test-failures')) ||
+        (group === 'agent' && action === 'report')) &&
+      arg === '--until'
+    ) {
       const value = args[++index]
       const parsed = value === undefined ? Number.NaN : Date.parse(value)
 
@@ -7600,6 +7615,96 @@ function docsCommand(args: readonly string[]): CliEffect {
 
 const agentListOptions = new Set(['--team', '--json', '--api-url', '--workspace'])
 
+const agentReportOptions = new Set([
+  '--exact',
+  '--loop',
+  '--team',
+  '--since',
+  '--until',
+  '--by',
+  '--json',
+  '--api-url',
+  '--workspace'
+])
+
+const agentReportDimensionSet = new Set<string>(['agent', 'harness', 'model', 'effort'])
+
+const formatAgentReportCounts = (counts: Readonly<Record<string, number>>) =>
+  Object.entries(counts)
+    .map(([key, value]) => `${key}=${value}`)
+    .join(',')
+
+const formatAgentReportKey = (by: readonly string[], key: Readonly<Record<string, string | undefined>>) =>
+  by.length === 0 ? 'all' : by.map(dimension => `${dimension}=${key[dimension] ?? 'unknown'}`).join(' ')
+
+const agentReportLines = (report: AgentReport): readonly string[] => {
+  const header = `Agent report since ${report.since}${report.until === undefined ? '' : ` until ${report.until}`} (by ${report.by.join(', ') || 'all'})`
+
+  if (report.groups.length === 0 && report.steps.length === 0)
+    return [header, 'No attempts with Choice Records matched']
+
+  const groupLines = report.groups.map(group => {
+    const failedSuffix =
+      Object.keys(group.failedByReason).length === 0 ? '' : ` (${formatAgentReportCounts(group.failedByReason)})`
+
+    const tokensText =
+      group.tokens.reported === 0
+        ? 'tokens unknown'
+        : `tokens in=${group.tokens.input} out=${group.tokens.output} cached=${group.tokens.cached}${group.tokens.unknown > 0 ? ` (${group.tokens.unknown} unknown)` : ''}`
+
+    const latencyText =
+      group.latency.reported === 0
+        ? 'latency unknown'
+        : `latency p50=${group.latency.medianMs}ms p90=${group.latency.p90Ms}ms${group.latency.unknown > 0 ? ` (${group.latency.unknown} unknown)` : ''}`
+
+    return [
+      formatAgentReportKey(report.by, group.key),
+      `attempts ${group.attempts}`,
+      `served ${group.served}`,
+      `failed ${group.failed}${failedSuffix}`,
+      tokensText,
+      latencyText,
+      ...(group.reportedModels.length === 0 ? [] : [`reported ${group.reportedModels.join(',')}`]),
+      ...(Object.keys(group.findingFates).length === 0
+        ? []
+        : [`findings ${formatAgentReportCounts(group.findingFates)}`])
+    ].join('  ')
+  })
+
+  const stepLines =
+    report.steps.length === 0
+      ? []
+      : [
+          'Steps:',
+          ...report.steps.map(step => {
+            const knownFallback = step.servedSteps - step.fallbackUnknownSteps
+
+            const fallbackText =
+              step.fallbackRate === undefined
+                ? 'fallback unknown'
+                : `fallback ${Math.round(step.fallbackRate * 100)}% (${step.fallenBackSteps}/${knownFallback})`
+
+            const atsText =
+              step.attemptsToServe.reported === 0
+                ? 'attemptsToServe unknown'
+                : `attemptsToServe p50=${step.attemptsToServe.median} p90=${step.attemptsToServe.p90}`
+
+            return [
+              formatAgentReportKey(report.by, step.key),
+              `steps ${step.steps}`,
+              `served ${step.servedSteps}`,
+              fallbackText,
+              atsText,
+              ...(Object.keys(step.skipsByReason).length === 0
+                ? []
+                : [`skips ${formatAgentReportCounts(step.skipsByReason)}`])
+            ].join('  ')
+          })
+        ]
+
+  return [header, ...groupLines, ...stepLines]
+}
+
 function agentCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args)
@@ -7686,7 +7791,62 @@ function agentCommand(args: readonly string[]): CliEffect {
       })
     }
 
-    return yield* new CliError({ message: `Unknown agent command: ${command.action}. Use kitman agent list.` })
+    if (command.action === 'report') {
+      const takes =
+        'it takes [<agent>] [--exact] [--loop <loop>] [--team <team>] --since <time> [--until <time>] [--by agent,harness,model,effort] [--json]'
+
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentReportOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent report does not take ${refusedOption}; ${takes}` })
+
+      if (command.args.length > 1)
+        return yield* new CliError({ message: `kitman agent report takes at most one Agent id; ${takes}` })
+
+      if (command.flags.since === undefined)
+        return yield* new CliError({ message: `kitman agent report requires --since <time>; ${takes}` })
+
+      const by = command.flags.by
+
+      if (by !== undefined) {
+        const unknown = by.find(dimension => !agentReportDimensionSet.has(dimension))
+
+        if (unknown !== undefined)
+          return yield* new CliError({
+            message: `Unknown --by dimension "${unknown}". Use agent, harness, model, effort.`
+          })
+      }
+
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team
+      const agent = command.args[0]
+
+      const report = yield* client
+        .reportAgents(workspaceId, {
+          ...(teamRef === undefined ? undefined : { teamId: teamRef }),
+          ...(agent === undefined ? undefined : { agent }),
+          ...(command.flags.exact === undefined ? undefined : { exact: command.flags.exact }),
+          ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop }),
+          since: command.flags.since,
+          ...(command.flags.timeUntil === undefined ? undefined : { until: command.flags.timeUntil }),
+          // SAFETY: every element was validated against `agentReportDimensionSet` above.
+          ...(by === undefined ? undefined : { by: by as readonly AgentReportDimension[] })
+        })
+        .pipe(
+          Effect.catchIf(
+            error => teamRef !== undefined && error.status === 404,
+            () => Effect.fail(new CliError({ message: `No Team ${teamRef} in the Workspace` }))
+          )
+        )
+
+      if (command.flags.json) return yield* printJson(report)
+
+      return yield* Effect.forEach(agentReportLines(report), line => Console.log(line), { discard: true })
+    }
+
+    return yield* new CliError({
+      message: `Unknown agent command: ${command.action}. Use kitman agent list or report.`
+    })
   })
 }
 
