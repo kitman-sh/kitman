@@ -2389,6 +2389,8 @@ export const PmQuestionGroundsStep = defineStep({
     })
 })
 
+export { MissionScope, RecordedWriteBack, WriteBackItem }
+
 /** What the owning PM writes back a person's Decision from. */
 export const DecisionWriteBackGrounds = Schema.Struct({
   decision: Schema.Struct({

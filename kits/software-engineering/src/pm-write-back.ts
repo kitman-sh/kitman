@@ -2,10 +2,11 @@ import {
   applyDecisionWriteBacks,
   type DecisionWriteBackGrounds,
   decisionWriteBackGrounds,
-  type StepFailed
+  type RecordedWriteBack,
+  type StepFailed,
+  WriteBackItem
 } from '@kitman-sh/sdk/loop'
-import type { PmFact, RecordedWriteBack } from '@kitman/core'
-import { WriteBackItem } from '@kitman/core/decision'
+import type { PmFact } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'

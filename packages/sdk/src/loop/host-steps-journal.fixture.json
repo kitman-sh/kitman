@@ -466,6 +466,32 @@
           }
         }
       },
+      "decision_write_back_grounds/write-back-grounds/1": {
+        "_tag": "Success",
+        "value": {
+          "decision": {
+            "id": "decision",
+            "scopeType": "mission",
+            "scopeId": "mission",
+            "title": "decision",
+            "decision": "decision",
+            "rationale": "Answered by a person.",
+            "noPm": false
+          },
+          "tasteMemories": []
+        }
+      },
+      "apply_decision_write_backs/write-backs-applied/1": {
+        "_tag": "Success",
+        "value": [
+          {
+            "kind": "taste_memory_proposed",
+            "status": "applied",
+            "ids": [],
+            "at": "2026-12-31T00:00:00.000Z"
+          }
+        ]
+      },
       "mission_catch_up/caught-up/1": {
         "_tag": "Success",
         "value": {
@@ -1059,6 +1085,26 @@
         "name": "mission"
       }
     },
+    "writeBackGrounds": {
+      "decision": {
+        "id": "decision",
+        "scopeType": "mission",
+        "scopeId": "mission",
+        "title": "decision",
+        "decision": "decision",
+        "rationale": "Answered by a person.",
+        "noPm": false
+      },
+      "tasteMemories": []
+    },
+    "writeBacksApplied": [
+      {
+        "kind": "taste_memory_proposed",
+        "status": "applied",
+        "ids": [],
+        "at": "2026-12-31T00:00:00.000Z"
+      }
+    ],
     "caughtUp": {
       "failedRuns": [],
       "openQuestions": []
@@ -1514,6 +1560,14 @@
     {
       "name": "question-grounds",
       "kind": "pm_question_grounds"
+    },
+    {
+      "name": "write-back-grounds",
+      "kind": "decision_write_back_grounds"
+    },
+    {
+      "name": "write-backs-applied",
+      "kind": "apply_decision_write_backs"
     },
     {
       "name": "caught-up",

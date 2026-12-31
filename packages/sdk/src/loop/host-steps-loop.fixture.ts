@@ -38,6 +38,8 @@ import {
   claimMissionPm,
   retryRun,
   pmRunOf,
+  decisionWriteBackGrounds,
+  applyDecisionWriteBacks,
   pmAnswer,
   handOn,
   passTurn,
@@ -232,6 +234,11 @@ export const hostStepsLoop = defineLoop({
         }),
         passed: yield* passTurn('passed', 'question', 'Not mine to decide yet'),
         questionGrounds: yield* pmQuestionGrounds('question-grounds', 'question'),
+        writeBackGrounds: yield* decisionWriteBackGrounds('write-back-grounds', 'decision'),
+        writeBacksApplied: yield* applyDecisionWriteBacks('write-backs-applied', {
+          decisionId: 'decision',
+          items: [{ kind: 'taste_memory_proposed', content: 'Prefer flat borders.' }]
+        }),
         caughtUp: yield* missionCatchUp('caught-up', 'mission'),
         standing: yield* failureStanding('standing', {
           runId: 'build-run',

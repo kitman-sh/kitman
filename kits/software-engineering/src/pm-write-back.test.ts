@@ -3,11 +3,11 @@ import {
   actionsOfJournal,
   defineLoop,
   type DecisionWriteBackGrounds,
+  type RecordedWriteBack,
   scriptedFailure,
   testLoop,
   type RecordedEvent
 } from '@kitman-sh/sdk/loop'
-import type { RecordedWriteBack } from '@kitman/core/decision'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
