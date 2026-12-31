@@ -195,7 +195,7 @@ export interface LifecycleStore {
    * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas. A Run whose
    * orchestration leases ran out `maxUnrecordedLeases` times in a row with nothing recorded is failed instead, as died.
    */
-  readonly reofferExpiredLeases: (now?: Date) => Effect.Effect<number, Error>
+  readonly reofferExpiredLeases: (now?: Date, workspaceIds?: readonly string[]) => Effect.Effect<number, Error>
   /** Cancels the Run, its open Steps and Work Units, and its Child Runs. Idempotent. */
   /** `byUserId` is the person who stopped it, when one did. */
   readonly stop: (runId: string, reason?: string, byUserId?: string) => Effect.Effect<void, Error>
@@ -756,20 +756,25 @@ export const lifecycleStore = ({
       }),
     waiting: runId => Effect.map(waitingOf([runId]), waiting => waiting.get(runId) ?? []),
     waitingOf,
-    reofferExpiredLeases: candidateNow =>
+    reofferExpiredLeases: (candidateNow, workspaceIds) =>
       Effect.gen(function* () {
+        if (workspaceIds !== undefined && workspaceIds.length === 0) return 0
+
         const now = candidateNow ?? (yield* currentDate)
+        const inWorkspaces = workspaceIds === undefined ? undefined : inArray(workUnits.workspaceId, [...workspaceIds])
 
         // The status is a literal so a cached plan still reads the partial lease index, not every row.
         // Only a held lease expires: an unleased Work Unit has nothing to re-offer, and would be read every tick.
         const expiredUnit = and(
           sql`${workUnits.status} = 'active' AND ${workUnits.kind} <> 'embedding'`,
-          lapsedLease(now)
+          lapsedLease(now),
+          inWorkspaces
         )
 
         const expiredEmbeddingUnit = and(
           sql`${workUnits.status} = 'active' AND ${workUnits.kind} = 'embedding'`,
-          lapsedEmbeddingLease(now)
+          lapsedEmbeddingLease(now),
+          inWorkspaces
         )
 
         const expiredOrchestration = and(sql`${workUnits.kind} = 'orchestration'`, expiredUnit)
@@ -783,9 +788,9 @@ export const lifecycleStore = ({
         return yield* db
           .transaction(tx =>
             Effect.gen(function* () {
-              const attempts = yield* lockExpiredAgentSteps(tx, now)
-              const verifications = yield* lockExpiredVerifications(tx, now)
-              const embeddings = yield* lockExpiredEmbeddings(tx, now)
+              const attempts = yield* lockExpiredAgentSteps(tx, now, workspaceIds)
+              const verifications = yield* lockExpiredVerifications(tx, now, workspaceIds)
+              const embeddings = yield* lockExpiredEmbeddings(tx, now, workspaceIds)
 
               yield* Effect.forEach(attempts, attempt => retryIfAbandoned(tx, attempt, now), { discard: true })
               yield* Effect.forEach(verifications, verification => expireVerificationLease(tx, verification, now), {
