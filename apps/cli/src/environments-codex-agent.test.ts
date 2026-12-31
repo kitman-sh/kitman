@@ -24,6 +24,7 @@ import { kitmanMcpPreflight } from '@kitman/agent-runtime/kitman-mcp-preflight'
 import { runnerAuthority, runnerAuthorityDirectory } from '@kitman/agent-runtime/runner-authority'
 import { stepProcessesLayer } from '@kitman/agent-runtime/step-processes'
 import { Compression } from '@kitman/core/compression'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { mintStepCredential } from '@kitman/core/step-brief'
 import { RunnerRpcError } from '@kitman/live/rpc/runner'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
@@ -302,6 +303,16 @@ const codexStepsOn = Effect.gen(function* () {
   }
 
   const session = `kitman-test-${runnerId}`
+  const runIds: string[] = []
+
+  yield* Effect.addFinalizer(() =>
+    Effect.ignore(
+      environments.sweep(
+        () => Effect.succeed([]),
+        () => Effect.succeed(runIds)
+      )
+    )
+  )
 
   yield* Effect.addFinalizer(() =>
     Effect.ignore(runCommand('herdr-core', ['server', 'stop'], { env: { HC_SESSION: session, HC_SOCKET: '' } }))
@@ -319,6 +330,8 @@ const codexStepsOn = Effect.gen(function* () {
       readonly checkpoints?: ReturnType<typeof keptCheckpoints>['checkpoints']
     }
   ) {
+    if (!runIds.includes(work.runId)) runIds.push(work.runId)
+
     const stepCredential = mintStepCredential('secret-of-the-test', {
       stepAttemptId: work.id,
       leaseId: work.lease.leaseId,
@@ -407,6 +420,7 @@ const codexStepsOn = Effect.gen(function* () {
             launch: {
               brief: step.brief,
               stepCredential: step.stepCredential,
+              ...(step.policies === undefined ? undefined : { policies: step.policies }),
               apiUrl,
               kitmanMcp: { command: onThisMachine(mounted.kitman), args: ['mcp', 'run'] },
               preflight: mcp =>
@@ -436,6 +450,9 @@ const codexStepsOn = Effect.gen(function* () {
       entries,
       outputs: kitman.outputs,
       toolOutputs: model.outputs(),
+      toolNamesSeen: model.toolNamesSeen(),
+      toolTypesSeen: model.toolTypesSeen(),
+      toolsSeen: model.toolsSeen(),
       conversation: model.conversation(),
       authorizations: model.authorizations(),
       websocketUpgrades: model.websocketUpgrades()
@@ -574,6 +591,68 @@ realEngineTests(it => {
         expect(resumed.toolOutputs[0]).toContain('no-auth-json')
         expect(new Set(resumed.authorizations)).toEqual(new Set([`Bearer ${key}`]))
         expect(yield* origin.changed('worked')).toEqual(['A\tadded.txt'])
+      }).pipe(Effect.provide(BunServices.layer)),
+    { timeout: 900_000 }
+  )
+
+  it.effect(
+    'sends no web search tool when a policy blocks it for a Codex Step in an Environment, and sends it when unblocked',
+    ({ skip }) =>
+      Effect.gen(function* () {
+        skip(dockerObstacle !== undefined, dockerObstacle)
+
+        const { run } = yield* codexStepsOn
+        const origin = yield* checkedOrigin({ main: {}, feature: {} })
+
+        const hasWebSearch = (tools: readonly { readonly type?: string; readonly name?: string }[]) =>
+          tools.some(
+            tool =>
+              tool.type === 'web_search' ||
+              tool.type === 'web_search_preview' ||
+              tool.name === 'web_search' ||
+              tool.name === 'web_search_preview'
+          )
+
+        const codexUnit = (branch: string, policies?: ReturnType<typeof agentWork>['policies']) => {
+          const work = agentWork(origin, {
+            branch,
+            ...(policies === undefined ? undefined : { policies }),
+            brief: {
+              stepAttemptId: 'ignored',
+              harness: 'codex',
+              model: 'gpt-5',
+              prompt: 'Do the work.',
+              outputSchema: { type: 'object' }
+            }
+          })
+
+          return { ...work, brief: { ...work.brief, stepAttemptId: work.id } }
+        }
+
+        const unblocked = yield* run(
+          { ...codexUnit('unblocked'), runId: `run-codex-unblocked-${SecureRandom.uuidV4Unsafe().slice(0, 8)}` },
+          { calls: [codexSubmitOutput] }
+        )
+
+        expect(unblocked.outcome).toEqual(Exit.succeed(expect.objectContaining({ status: 'completed' })))
+        expect(
+          hasWebSearch(unblocked.toolsSeen),
+          `unblocked tools: ${encodeUnknownJsonStringSync(unblocked.toolsSeen)}`
+        ).toBe(true)
+
+        const blocked = yield* run(
+          {
+            ...codexUnit('blocked', { webSearch: { level: 'workspace' } }),
+            runId: `run-codex-blocked-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+          },
+          { calls: [codexSubmitOutput] }
+        )
+
+        expect(blocked.outcome).toEqual(Exit.succeed(expect.objectContaining({ status: 'completed' })))
+        expect(
+          hasWebSearch(blocked.toolsSeen),
+          `blocked tools: ${encodeUnknownJsonStringSync(blocked.toolsSeen)}`
+        ).toBe(false)
       }).pipe(Effect.provide(BunServices.layer)),
     { timeout: 900_000 }
   )

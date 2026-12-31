@@ -103,6 +103,8 @@ export const fakeCodexModel = Effect.fnUntraced(function* (
   let answered = 0
   const authorizations: (string | undefined)[] = []
   const toolNamesSeen: string[] = []
+  const toolTypesSeen: string[] = []
+  const toolsSeen: (typeof Tool.Type)[] = []
   const websocketUpgrades: string[] = []
 
   const answer = Effect.gen(function* () {
@@ -126,8 +128,13 @@ export const fakeCodexModel = Effect.fnUntraced(function* (
 
     const { input, tools = [] } = yield* HttpServerRequest.schemaBodyJson(ResponsesRequest)
 
-    for (const tool of tools)
+    for (const tool of tools) {
       if (tool.name !== undefined && !toolNamesSeen.includes(tool.name)) toolNamesSeen.push(tool.name)
+
+      if (tool.type !== undefined && !toolTypesSeen.includes(tool.type)) toolTypesSeen.push(tool.type)
+
+      if (!toolsSeen.some(seen => seen.type === tool.type && seen.name === tool.name)) toolsSeen.push(tool)
+    }
 
     const start =
       since === undefined
@@ -180,6 +187,8 @@ export const fakeCodexModel = Effect.fnUntraced(function* (
     conversation: () => conversation,
     authorizations: () => authorizations,
     toolNamesSeen: () => toolNamesSeen,
+    toolTypesSeen: () => toolTypesSeen,
+    toolsSeen: () => toolsSeen,
     websocketUpgrades: () => websocketUpgrades
   }
 })
