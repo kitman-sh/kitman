@@ -605,6 +605,12 @@ export interface RunnerServiceValue {
     runnerId: string,
     workspaceId: string
   ) => Effect.Effect<{ readonly runnerId: string; readonly userId: string }, Error>
+  /** Confirms a human may list, open, or close forwarded ports on `runnerId` for `workspaceId` (same rule as `authorizeTerminal`). */
+  readonly authorizePorts?: (
+    actor: ActorContext,
+    runnerId: string,
+    workspaceId: string
+  ) => Effect.Effect<{ readonly runnerId: string; readonly userId: string }, Error>
   /** Attaches a personal Runner to another Workspace its owner is a member of: its owner only. */
   readonly attachWorkspace?: (
     actor: ActorContext,
@@ -5026,6 +5032,34 @@ export const RunnerServiceLive = Layer.effect(
           if (!isWorkspaceOwnerOrAdminRole(snapshot.workspaceRole))
             return yield* new ForbiddenError(
               `Only a Workspace owner or admin may open a terminal on shared Runner ${runner.name}.`
+            )
+
+          return { runnerId: runner.id, userId }
+        }),
+      authorizePorts: (actor, runnerId, workspaceId) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+
+          if (actor.actorType !== 'human' || actor.userId === undefined || actor.converse !== undefined)
+            return yield* new ForbiddenError(`Only a person may access ports on ${runner.name}.`)
+
+          if (!(yield* servesWorkspace(runner, workspaceId)))
+            return yield* new ForbiddenError(`Runner ${runner.name} does not serve this Workspace.`)
+
+          const ownership = runnerOwnershipFromStorage(runner)
+
+          if (ownership.kind === 'personal') {
+            if (actor.userId !== ownership.ownerUserId)
+              return yield* new ForbiddenError(`Only ${runner.name}'s owner may access ports on it.`)
+
+            return { runnerId: runner.id, userId: actor.userId }
+          }
+
+          const { userId, snapshot } = yield* requireWorkspaceOperatorAccess(actor, runner.workspaceId)
+
+          if (!isWorkspaceOwnerOrAdminRole(snapshot.workspaceRole))
+            return yield* new ForbiddenError(
+              `Only a Workspace owner or admin may access ports on shared Runner ${runner.name}.`
             )
 
           return { runnerId: runner.id, userId }

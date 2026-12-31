@@ -103,6 +103,12 @@ export type EnvironmentSpec = {
   readonly env?: Readonly<Record<string, string>>
 }
 
+/** A TCP port forwarded from this machine's loopback (`127.0.0.1` / `::1`) to an Environment. */
+export type EnvironmentPort = {
+  readonly host: number
+  readonly guest: number
+}
+
 /** `stopped` is an Environment whose VM ended without being asked to. */
 export type EnvironmentState = 'created' | 'running' | 'paused' | 'stopped'
 
@@ -115,6 +121,8 @@ export type Environment = {
   readonly memoryMib?: number
   /** Left out when it has none. */
   readonly mounts?: readonly EnvironmentMount[]
+  /** TCP ports forwarded from this machine's loopback to the Environment; left out when it has none. */
+  readonly ports?: readonly EnvironmentPort[]
 }
 
 /** The labels an Environment must all have; an absent one matches any. */
@@ -316,6 +324,11 @@ export type EngineValue = {
   ) => Effect.Effect<EnvironmentLoss | undefined, EngineUnavailable | EngineRefused>
   /** Holds an Environment to another `network` from its next connection on; its open ones to what that blocks are closed. */
   readonly setNetwork: (environment: string, network: EnvironmentNetwork) => Effect.Effect<void, EngineError>
+  /**
+   * Replaces an Environment's TCP ports forwarded on this machine's loopback (`127.0.0.1` / `::1`) without changing
+   * what the Environment may reach.
+   */
+  readonly setPorts?: (environment: string, ports: readonly EnvironmentPort[]) => Effect.Effect<void, EngineError>
   /**
    * Has Egress swap these references, and no others, in what an Environment sends, from its next request on. They are
    * the Environment's alone, and end with it. It must `trust` its Runner's certificate first.

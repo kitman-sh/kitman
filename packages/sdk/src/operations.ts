@@ -2671,6 +2671,14 @@ const operationSpecs: readonly OperationSpec[] = [
       "Read the Run's open converse Step, as the person who started the Run: its prompt, Agent with its skills, Output schema, and whether a session holds a live lease. Anyone else is refused; a Run waiting on none is `no_open_conversation`."
   },
   {
+    name: 'authorizeRunPorts',
+    parameters: ['runId', 'input'],
+    namespacePath: ['runs', 'ports'],
+    tags: ['runs'],
+    summary:
+      "Authorize and audit listing, opening, or closing a loopback-forwarded TCP port in a Run's Environment on its Runner's machine. Only the personal Runner's owner, or a Workspace owner or admin for a shared Runner, is allowed."
+  },
+  {
     name: 'openRunTerminal',
     parameters: ['runId', 'input'],
     namespacePath: ['runs', 'openTerminal'],

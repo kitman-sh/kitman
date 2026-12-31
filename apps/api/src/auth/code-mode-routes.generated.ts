@@ -274,6 +274,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/runs/{}/files/urls": {"operation":"runs.fileUrls","readOnly":false},
   "POST /v1/runs/{}/intent": {"operation":"runs.amendIntent","readOnly":false},
   "POST /v1/runs/{}/pause": {"operation":"runs.pause","readOnly":false},
+  "POST /v1/runs/{}/ports": {"operation":"runs.ports","readOnly":false},
   "POST /v1/runs/{}/recover": {"operation":"runs.recover","readOnly":false},
   "POST /v1/runs/{}/resume": {"operation":"runs.resume","readOnly":false},
   "POST /v1/runs/{}/steer": {"operation":"runs.steer","readOnly":false},
