@@ -2,6 +2,7 @@ import { describe, expect, test } from '@effect/vitest'
 import * as Schema from 'effect/Schema'
 import { ChoiceRecord } from './choice-record'
 import { choiceSourceWords, explainChoiceRecord } from './choice-explanation'
+import { knownIntFact, knownPathSetFact, knownStringFact, unknownFact } from './facts'
 
 const baseRecord: ChoiceRecord = {
   version: 1,
@@ -488,5 +489,62 @@ describe('explainChoiceRecord', () => {
         }
       ]
     })
+  })
+
+  test('redacts work.paths.planned and work.paths.changed to counts with "paths hidden" unless canReadPaths is true', () => {
+    const facts = {
+      'repo.path': knownStringFact('kitman-sh/kitman'),
+      'work.diff.files': knownIntFact(2),
+      'work.diff.lines': knownIntFact(42),
+      'work.paths.changed': knownPathSetFact(['apps/secret/a.ts', 'apps/secret/b.ts']),
+      'work.paths.planned': knownPathSetFact(['apps/web/app/x.vue'])
+    }
+
+    const redacted = explainChoiceRecord({ record: baseRecord, facts, canReadPaths: false })
+    const redactedSection = redacted.sections.find(section => section.kind === 'facts')
+
+    expect(redactedSection).toEqual({
+      kind: 'facts',
+      title: 'Facts',
+      items: [
+        { label: 'repo.path', detail: 'kitman-sh/kitman' },
+        { label: 'work.diff.files', detail: '2' },
+        { label: 'work.diff.lines', detail: '42' },
+        { label: 'work.paths.changed', detail: '2 (paths hidden)' },
+        { label: 'work.paths.planned', detail: '1 (paths hidden)' }
+      ]
+    })
+    expect(JSON.stringify(redacted)).not.toContain('apps/secret/a.ts')
+    expect(JSON.stringify(redacted)).not.toContain('apps/web/app/x.vue')
+
+    // Fail-closed when canReadPaths is omitted
+    const defaulted = explainChoiceRecord({ record: baseRecord, facts })
+    expect(defaulted.sections.find(section => section.kind === 'facts')).toEqual(redactedSection)
+
+    const visible = explainChoiceRecord({ record: baseRecord, facts, canReadPaths: true })
+    expect(visible.sections.find(section => section.kind === 'facts')).toEqual({
+      kind: 'facts',
+      title: 'Facts',
+      items: [
+        { label: 'repo.path', detail: 'kitman-sh/kitman' },
+        { label: 'work.diff.files', detail: '2' },
+        { label: 'work.diff.lines', detail: '42' },
+        { label: 'work.paths.changed', detail: 'apps/secret/a.ts, apps/secret/b.ts' },
+        { label: 'work.paths.planned', detail: 'apps/web/app/x.vue' }
+      ]
+    })
+
+    // Unknown path Facts stay "unknown" regardless of access
+    const withUnknown = explainChoiceRecord({
+      record: null,
+      facts: { 'work.paths.changed': unknownFact, 'work.paths.planned': unknownFact },
+      canReadPaths: false
+    })
+
+    expect(withUnknown.sections.map(section => section.kind)).toEqual(['no_record', 'facts'])
+    expect(withUnknown.sections[1]?.items).toEqual([
+      { label: 'work.paths.changed', detail: 'unknown' },
+      { label: 'work.paths.planned', detail: 'unknown' }
+    ])
   })
 })

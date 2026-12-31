@@ -8,7 +8,7 @@ import { TaskPriorities } from './task'
  * Value type of a typed Fact in the closed catalogue (ADR-0145).
  * Determines which predicate operators may target the Fact.
  */
-export const FactTypes = ['string', 'id', 'enum', 'int', 'number', 'string_set', 'path'] as const
+export const FactTypes = ['string', 'id', 'enum', 'int', 'number', 'string_set', 'path', 'path_set'] as const
 
 export type FactType = (typeof FactTypes)[number]
 
@@ -18,7 +18,10 @@ export const ExtensibleFactNamespaces = ['work', 'tag', 'budget'] as const
 export type ExtensibleFactNamespace = (typeof ExtensibleFactNamespaces)[number]
 
 export type FactDefinition =
-  | { readonly type: 'string' | 'id' | 'int' | 'number' | 'string_set' | 'path'; readonly description?: string }
+  | {
+      readonly type: 'string' | 'id' | 'int' | 'number' | 'string_set' | 'path' | 'path_set'
+      readonly description?: string
+    }
   | { readonly type: 'enum'; readonly values: readonly string[]; readonly description?: string }
 
 export type FactCatalogue = Readonly<Record<string, FactDefinition>>
@@ -55,6 +58,46 @@ export type PlatformFactName = keyof typeof PlatformFactCatalogue
 
 // SAFETY: Object.keys returns the exact keys of PlatformFactCatalogue.
 export const PlatformFactNames = Object.keys(PlatformFactCatalogue) as readonly PlatformFactName[]
+
+/**
+ * Extension Fact definitions for the `work.*` namespace (KIT-819).
+ * `work.paths.planned` comes from the Task's literal `plannedPaths`; the remaining three come from
+ * `diffStatFor(run)` at Step start and are all `unknown` when the row is missing or incomplete.
+ */
+export const WorkFactCatalogue = {
+  'work.paths.planned': {
+    type: 'path_set',
+    description: 'Literal repository-relative paths the Task plans to change; unknown when none or there is no Task.'
+  },
+  'work.paths.changed': {
+    type: 'path_set',
+    description: 'Repository-relative paths changed at the Run’s current head; unknown when missing or incomplete.'
+  },
+  'work.diff.lines': {
+    type: 'int',
+    description: 'Total lines added plus removed at the Run’s current head; unknown when missing or incomplete.'
+  },
+  'work.diff.files': {
+    type: 'int',
+    description: 'Number of files changed at the Run’s current head; unknown when missing or incomplete.'
+  }
+} as const satisfies FactCatalogue
+
+export type WorkFactName = keyof typeof WorkFactCatalogue
+
+// SAFETY: Object.keys returns the exact keys of WorkFactCatalogue.
+export const WorkFactNames = Object.keys(WorkFactCatalogue) as readonly WorkFactName[]
+
+/** Returns true when `name` is a `work.*` path-set Fact redacted without ForgeContentAccess. */
+export const isWorkPathFact = (name: string): boolean => {
+  switch (name) {
+    case 'work.paths.planned':
+    case 'work.paths.changed':
+      return true
+    default:
+      return false
+  }
+}
 
 /** Combines the built-in platform Fact catalogue with registered extension namespace definitions. */
 export const createFactCatalogue = (extensions: Readonly<Record<string, FactDefinition>> = {}): FactCatalogue => {
@@ -122,6 +165,8 @@ export const knownSetFact = (values: readonly string[]) => ({
   value: [...new Set(values)].sort((left, right) => left.localeCompare(right))
 })
 
+export const knownPathSetFact = knownSetFact
+
 /** Returns the snapshot entry for `name`, treating absent entries as `{ status: 'unknown' }`. */
 export const readFact = (snapshot: FactSnapshot, name: string): FactValue =>
   Object.hasOwn(snapshot, name) ? (snapshot[name] ?? unknownFact) : unknownFact
@@ -166,6 +211,8 @@ export const operatorsForFactType = (type: FactType): readonly FactOperator[] =>
       return ['has', 'hasAny', 'unknown']
     case 'path':
       return ['is', 'in', 'matchesAny', 'unknown']
+    case 'path_set':
+      return ['matchesAny', 'unknown']
   }
 }
 
@@ -486,7 +533,11 @@ const evaluateNode = (predicate: FactPredicate, snapshot: FactSnapshot, read: Se
   }
 
   if ('matchesAny' in predicate) {
-    return RuntimeType.isString(value) && predicate.matchesAny.some(glob => matchesGlob(value, glob))
+    if (RuntimeType.isString(value)) return predicate.matchesAny.some(glob => matchesGlob(value, glob))
+
+    if (Array.isArray(value)) return value.some(path => predicate.matchesAny.some(glob => matchesGlob(path, glob)))
+
+    return false
   }
 
   if ('lt' in predicate) {

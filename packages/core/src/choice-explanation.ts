@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { ChoiceRecord, type ChoiceSource } from './choice-record'
+import { isWorkPathFact, type FactSnapshot } from './facts'
 import type { StepRoutingSource } from './model-routing'
 import { skippedReasonWords } from './step-fallback'
 
@@ -8,6 +9,7 @@ export const ChoiceExplanationSectionKinds = [
   'candidates',
   'rules_and_profiles',
   'skipped',
+  'facts',
   'no_record'
 ] as const
 
@@ -102,11 +104,45 @@ export const choiceSourceWords = (source: ChoiceSource): string => {
 export interface ExplainChoiceRecordInput {
   readonly record: ChoiceRecord | null
   readonly reportedModel?: string | undefined
+  readonly facts?: FactSnapshot | undefined
+  /** Whether the viewer holds ForgeContentAccess to read repository file paths in path Facts. Fail-closed when omitted. */
+  readonly canReadPaths?: boolean | undefined
+}
+
+const buildFactsSection = (
+  facts: FactSnapshot | undefined,
+  canReadPaths: boolean
+): ChoiceExplanationSection | undefined => {
+  if (facts === undefined) return undefined
+  const entries = Object.entries(facts).sort(([left], [right]) => left.localeCompare(right))
+
+  if (entries.length === 0) return undefined
+
+  return {
+    kind: 'facts',
+    title: 'Facts',
+    items: entries.map(([name, entry]) => {
+      if (entry.status === 'unknown') return { label: name, detail: 'unknown' }
+
+      if (isWorkPathFact(name) && !canReadPaths) {
+        const count = Array.isArray(entry.value) ? entry.value.length : 1
+
+        return { label: name, detail: `${count} (paths hidden)` }
+      }
+
+      if (Array.isArray(entry.value)) {
+        return { label: name, detail: entry.value.length === 0 ? '(none)' : entry.value.join(', ') }
+      }
+
+      return { label: name, detail: String(entry.value) }
+    })
+  }
 }
 
 /** Builds the ordered, human-readable explanation sections for a StepAttempt's Choice Record. */
 export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExplanation => {
   const { record, reportedModel } = input
+  const factsSection = buildFactsSection(input.facts, input.canReadPaths === true)
 
   if (record === null)
     return {
@@ -118,7 +154,8 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
             { label: 'This attempt ran before Choice Records were recorded.' },
             ...(reportedModel === undefined ? [] : [{ label: 'Reported model', detail: reportedModel }])
           ]
-        }
+        },
+        ...(factsSection === undefined ? [] : [factsSection])
       ]
     }
 
@@ -184,6 +221,8 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
         detail: `${skippedReasonWords[skipped.reason]}${skipped.until === undefined ? '' : ` (until ${skipped.until})`}`
       }))
     })
+
+  if (factsSection !== undefined) sections.push(factsSection)
 
   return { sections }
 }

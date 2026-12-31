@@ -8,9 +8,9 @@ import * as Layer from 'effect/Layer'
 import { KitmanDb, type KitmanDbValue } from './db'
 import { ForgeWrites } from './host-effect'
 import { forgeTarget, type ChangeRequestRepository } from './program-run/forge-effects'
-import { notForked } from './run-diff-stat-records'
+import { diffStatFor, notForked } from './run-diff-stat-records'
 
-export { enqueueChangeRequestDiffStatsIn, enqueueRunDiffStatIn } from './run-diff-stat-records'
+export { diffStatFor, enqueueChangeRequestDiffStatsIn, enqueueRunDiffStatIn } from './run-diff-stat-records'
 
 /** What diff stat reads ask of the forge; it never writes. */
 export type DiffStatReader = {
@@ -29,35 +29,6 @@ type DiffStatJobRow = typeof runDiffStatJobs.$inferSelect
 const maxErrorLength = 500
 
 const errorText = (error: Error) => error.message.slice(0, maxErrorLength)
-
-/** Returns the persisted diff stat for `run`'s current head, or undefined when none is stored for that head. */
-export const diffStatFor = (
-  db: Pick<KitmanDbValue, 'select'>,
-  run: Pick<typeof runs.$inferSelect, 'id' | 'headRevision'>
-): Effect.Effect<RunDiffStat | undefined, Error> => {
-  const headSha = normalizeDiffStatSha(run.headRevision)
-
-  if (headSha === undefined) return Effect.undefined
-
-  return Effect.map(
-    db
-      .select()
-      .from(runDiffStats)
-      .where(and(eq(runDiffStats.runId, run.id), eq(runDiffStats.headSha, headSha)))
-      .limit(1),
-    ([row]) =>
-      row === undefined
-        ? undefined
-        : {
-            runId: row.runId,
-            baseSha: row.baseSha,
-            headSha: row.headSha,
-            files: row.filesJson,
-            complete: row.complete,
-            at: row.at
-          }
-  )
-}
 
 const markJobFailed = (db: KitmanDbValue, job: DiffStatJobRow, reason: string) =>
   Effect.gen(function* () {

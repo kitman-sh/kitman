@@ -7,6 +7,7 @@ import {
   FactPredicate,
   knownIntFact,
   knownNumberFact,
+  knownPathSetFact,
   knownSetFact,
   knownStringFact,
   makeFactPredicateSchema,
@@ -14,6 +15,8 @@ import {
   PlatformFactNames,
   unknownFact,
   withStepAttemptFact,
+  WorkFactCatalogue,
+  WorkFactNames,
   type FactSnapshot
 } from './index'
 
@@ -508,5 +511,106 @@ describe('FactPredicate schema validation (AC2)', () => {
     expect(decodePredicate({ fact: 'step.attempt', is: 2 })).toEqual({ fact: 'step.attempt', is: 2 })
     expect(decodePredicate({ fact: 'step.attempt', in: [1, 2] })).toEqual({ fact: 'step.attempt', in: [1, 2] })
     expect(decodePredicate({ fact: 'step.attempt', lt: 2.5 })).toEqual({ fact: 'step.attempt', lt: 2.5 })
+  })
+})
+
+describe('WorkFactCatalogue & path_set matchesAny (KIT-819)', () => {
+  const workSchema = makeFactPredicateSchema(createFactCatalogue(WorkFactCatalogue))
+
+  it('defines the four work.* Facts with path_set and int types', () => {
+    expect([...WorkFactNames].sort()).toEqual([
+      'work.diff.files',
+      'work.diff.lines',
+      'work.paths.changed',
+      'work.paths.planned'
+    ])
+    expect(WorkFactCatalogue['work.paths.planned'].type).toBe('path_set')
+    expect(WorkFactCatalogue['work.paths.changed'].type).toBe('path_set')
+    expect(WorkFactCatalogue['work.diff.lines'].type).toBe('int')
+    expect(WorkFactCatalogue['work.diff.files'].type).toBe('int')
+  })
+
+  it('matches apps/web/** against apps/web/app/x.vue and returns false when unknown or unmatched', () => {
+    const predicate = Schema.decodeSync(workSchema)({
+      fact: 'work.paths.planned',
+      matchesAny: ['apps/web/**']
+    })
+
+    expect(
+      evaluate(predicate, {
+        'work.paths.planned': knownPathSetFact(['packages/core/src/a.ts', 'apps/web/app/x.vue'])
+      })
+    ).toEqual({ result: true, facts: ['work.paths.planned'] })
+
+    expect(
+      evaluate(predicate, {
+        'work.paths.planned': knownPathSetFact(['packages/core/src/a.ts'])
+      })
+    ).toEqual({ result: false, facts: ['work.paths.planned'] })
+
+    expect(evaluate(predicate, { 'work.paths.planned': unknownFact })).toEqual({
+      result: false,
+      facts: ['work.paths.planned']
+    })
+
+    expect(evaluate(predicate, {})).toEqual({
+      result: false,
+      facts: ['work.paths.planned']
+    })
+  })
+
+  it('matches literal characters in planned paths and supports matchesAny on work.paths.changed', () => {
+    const literalPredicate = Schema.decodeSync(workSchema)({
+      fact: 'work.paths.planned',
+      matchesAny: ['apps/web/app/pages/[id].vue']
+    })
+
+    expect(
+      evaluate(literalPredicate, {
+        'work.paths.planned': knownPathSetFact(['apps/web/app/pages/[id].vue'])
+      })
+    ).toEqual({ result: true, facts: ['work.paths.planned'] })
+
+    expect(
+      evaluate(literalPredicate, {
+        'work.paths.planned': knownPathSetFact(['apps/web/app/pages/i.vue'])
+      })
+    ).toEqual({ result: false, facts: ['work.paths.planned'] })
+
+    const changedPredicate = Schema.decodeSync(workSchema)({
+      fact: 'work.paths.changed',
+      matchesAny: ['apps/api/**']
+    })
+
+    expect(
+      evaluate(changedPredicate, {
+        'work.paths.changed': knownPathSetFact(['apps/api/src/routes/choices.ts'])
+      })
+    ).toEqual({ result: true, facts: ['work.paths.changed'] })
+
+    expect(evaluate(changedPredicate, { 'work.paths.changed': unknownFact })).toEqual({
+      result: false,
+      facts: ['work.paths.changed']
+    })
+  })
+
+  it('allows only matchesAny and unknown on path_set Facts', () => {
+    for (const [op, value] of [
+      ['is', 'apps/web/app/x.vue'],
+      ['in', ['apps/web/app/x.vue']],
+      ['has', 'apps/web/app/x.vue'],
+      ['hasAny', ['apps/web/app/x.vue']],
+      ['lt', 2]
+    ] as const) {
+      const message = decodeFailureMessage(workSchema, { fact: 'work.paths.planned', [op]: value })
+
+      expect(message).toContain('work.paths.planned')
+      expect(message).toContain(op)
+    }
+
+    expect(Schema.decodeSync(workSchema)({ fact: 'work.paths.planned', unknown: true })).toEqual({
+      fact: 'work.paths.planned',
+      unknown: true
+    })
   })
 })

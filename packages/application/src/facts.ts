@@ -2,10 +2,12 @@ import {
   createFactCatalogue,
   ExtensibleFactNamespaces,
   knownIntFact,
+  knownPathSetFact,
   knownSetFact,
   knownStringFact,
   unknownFact,
   withStepAttemptFact,
+  WorkFactCatalogue,
   type ExtensibleFactNamespace,
   type FactCatalogue,
   type FactDefinition,
@@ -20,6 +22,7 @@ import { asc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
+import { diffStatFor } from './run-diff-stat-records'
 
 type Reader = Pick<Transaction, 'select' | 'execute'>
 
@@ -34,6 +37,7 @@ export interface StepFactContext {
     readonly purpose: string | null
     readonly parentRunId: string | null
     readonly repoBindingId: string | null
+    readonly headRevision: string | null
   }
   readonly step: {
     readonly id?: string | undefined
@@ -51,6 +55,7 @@ export interface StepFactContext {
         readonly teamId: string
         readonly priority: TaskPriority
         readonly missionId: string | null
+        readonly plannedPaths: readonly string[]
       }
     | undefined
   readonly repo?:
@@ -110,6 +115,62 @@ export const createFactRegistry = (providers: readonly FactNamespaceProvider[] =
 }
 
 export const emptyFactRegistry: FactRegistry = createFactRegistry()
+
+const unknownWorkDiffFacts = {
+  'work.paths.changed': unknownFact,
+  'work.diff.lines': unknownFact,
+  'work.diff.files': unknownFact
+} as const
+
+/**
+ * Built-in provider for the `work.*` Fact namespace (KIT-819):
+ * - `work.paths.planned` comes from the Task's literal `plannedPaths` (unknown when absent or no Task).
+ * - `work.paths.changed`, `work.diff.lines`, and `work.diff.files` come from `diffStatFor(run)` and are all
+ *   `unknown` whenever the row for the current head is missing or incomplete.
+ */
+export const workFactProvider: FactNamespaceProvider = {
+  namespace: 'work',
+  definitions: WorkFactCatalogue,
+  compute: (tx, context) =>
+    Effect.gen(function* () {
+      const plannedPaths = context.task?.plannedPaths ?? []
+      const planned = plannedPaths.length === 0 ? unknownFact : knownPathSetFact(plannedPaths)
+
+      const stat = yield* diffStatFor(tx, {
+        id: context.run.id,
+        headRevision: context.run.headRevision
+      })
+
+      if (stat === undefined || !stat.complete) {
+        return {
+          'work.paths.planned': planned,
+          ...unknownWorkDiffFacts
+        }
+      }
+
+      let lines = 0
+
+      for (const file of stat.files) {
+        if (file.added === null || file.removed === null) {
+          return {
+            'work.paths.planned': planned,
+            ...unknownWorkDiffFacts
+          }
+        }
+
+        lines += file.added + file.removed
+      }
+
+      return {
+        'work.paths.planned': planned,
+        'work.paths.changed': knownPathSetFact(stat.files.map(file => file.path)),
+        'work.diff.lines': knownIntFact(lines),
+        'work.diff.files': knownIntFact(stat.files.length)
+      }
+    })
+}
+
+export const defaultFactRegistry: FactRegistry = createFactRegistry([workFactProvider])
 
 export type StepFactsTarget =
   | {
@@ -211,7 +272,8 @@ export const stepFacts = (
         loopId: runs.loopId,
         purpose: runs.purpose,
         parentRunId: runs.parentRunId,
-        repoBindingId: runs.repoBindingId
+        repoBindingId: runs.repoBindingId,
+        headRevision: runs.headRevision
       })
       .from(runs)
       .where(eq(runs.id, step.runId))
@@ -230,6 +292,7 @@ export const stepFacts = (
               teamId: tasks.teamId,
               priority: tasks.priority,
               missionId: tasks.missionId,
+              plannedPathsJson: tasks.plannedPathsJson,
               typeName: taskTypes.name
             })
             .from(tasks)
@@ -277,7 +340,7 @@ export const stepFacts = (
       'repo.path': repoRow === undefined ? unknownFact : knownStringFact(`${repoRow.owner}/${repoRow.name}`)
     } satisfies FactSnapshot
 
-    const providers = options.registry?.providers ?? []
+    const providers = (options.registry ?? defaultFactRegistry).providers
 
     if (providers.length === 0) return baseSnapshot
 
@@ -302,7 +365,8 @@ export const stepFacts = (
               labels: taskLabelNames.map(row => row.name),
               teamId: taskRow.teamId,
               priority: priorityFromValue(taskRow.priority),
-              missionId: taskRow.missionId
+              missionId: taskRow.missionId,
+              plannedPaths: taskRow.plannedPathsJson
             },
       repo: repoRow
     }

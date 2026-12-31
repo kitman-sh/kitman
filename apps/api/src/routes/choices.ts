@@ -7,12 +7,13 @@ import { Elysia } from 'elysia'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { ForbiddenError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
+import { ForgeContentAccess } from '../services/forge-content-access.service'
 import { requireTeamContentAccessForActor, WorkspaceAccessService } from '../services/workspace-access.service'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 
 type ChoiceRouteContext = {
   readonly actor: ActorContext
-  readonly run: RunEffect<KitmanDb | WorkspaceAccessService>
+  readonly run: RunEffect<KitmanDb | WorkspaceAccessService | ForgeContentAccess>
 }
 
 const parseChoiceRouteContext = createAuthenticatedRouteContextParser<ChoiceRouteContext>()
@@ -43,7 +44,24 @@ export const ChoiceRoutes = new Elysia({ prefix: '/choices', tags: ['Choices'] }
           )
         )
 
-        return yield* buildChoiceExplanation(row)
+        const forgeContent = yield* ForgeContentAccess
+        const contentTeamId = row.taskTeamId ?? row.teamId
+
+        const canReadTask = yield* forgeContent.readable(actor, {
+          workspaceId: row.workspaceId,
+          ...(contentTeamId === null ? undefined : { teamId: contentTeamId })
+        })
+
+        const forgeContentReadable =
+          canReadTask &&
+          (row.taskTeamId === null || row.taskTeamId === undefined || row.taskTeamId === row.teamId
+            ? true
+            : yield* forgeContent.readable(actor, {
+                workspaceId: row.workspaceId,
+                ...(row.teamId === null ? undefined : { teamId: row.teamId })
+              }))
+
+        return yield* buildChoiceExplanation(row, { forgeContentReadable })
       })
     )
   },
