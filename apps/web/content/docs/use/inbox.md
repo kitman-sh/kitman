@@ -16,7 +16,7 @@ Open **Inbox**. **J** and **K** move, **Enter** opens, **E** is done.
 #terminal
 
 ```sh
-kitman inbox --unread
+kitman inbox
 ```
 
 #agent
@@ -70,18 +70,19 @@ kitman run close <run> --complete --reason "finished by hand in !412"
 
 Nobody will finish it? Say `--abandoned` instead of `--complete`.
 
-## Not now
-
-Press **H** to snooze. It comes back when you said:
+## Decide from a terminal
 
 ```sh
-kitman inbox snooze run:<id> --until 2027-01-04T09:00
+kitman decide question:<id> <option id>
+kitman decide question:<id> --reply "Why is this needed?"
+kitman decide <decision> --overturn
 ```
 
-## Everyone's
+## In progress and closed
 
 ```sh
-kitman inbox my-teams
+kitman inbox --progress
+kitman inbox --closed
 ```
 
 More in [the full Inbox guide](/docs/inbox).
