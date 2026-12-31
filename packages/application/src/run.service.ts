@@ -765,6 +765,8 @@ export const RunServiceLive = Layer.effect(
             .set({
               status: 'no_longer_needed',
               closedBecause: 'withdrawn',
+              pendingAnswerJson: null,
+              pendingAnswerSettlesAt: null,
               // A replacement that counts is the one interruption; otherwise the person asked stays counted.
               ...(interruptsForPm ? { askedByRunId: null } : undefined),
               ...endedPmTurnIfOpen(now),
@@ -893,6 +895,8 @@ export const RunServiceLive = Layer.effect(
                 .set({
                   status: 'no_longer_needed',
                   closedBecause: 'withdrawn',
+                  pendingAnswerJson: null,
+                  pendingAnswerSettlesAt: null,
                   ...endedPmTurnIfOpen(now),
                   resolvedAt: now,
                   updatedAt: now
@@ -1302,6 +1306,8 @@ export const RunServiceLive = Layer.effect(
                 .set({
                   status: 'no_longer_needed',
                   closedBecause: 'withdrawn',
+                  pendingAnswerJson: null,
+                  pendingAnswerSettlesAt: null,
                   ...endedPmTurnIfOpen(now),
                   askerWriting: false,
                   replyTurnLeaseId: null,

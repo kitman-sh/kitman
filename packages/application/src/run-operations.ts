@@ -1010,7 +1010,15 @@ const resumeRunIn = (
 
     const reopened = yield* tx
       .update(questions)
-      .set({ status: 'open', closedBecause: null, resolvedAt: null, reopenedAt: now, updatedAt: now })
+      .set({
+        status: 'open',
+        closedBecause: null,
+        pendingAnswerJson: null,
+        pendingAnswerSettlesAt: null,
+        resolvedAt: null,
+        reopenedAt: now,
+        updatedAt: now
+      })
       .where(
         and(
           eq(questions.runId, runId),

@@ -2290,7 +2290,14 @@ const startNextAttempt = (
     // The next attempt goes on from the work Kitman asks about, so that Question stays.
     yield* tx
       .update(questions)
-      .set({ status: 'no_longer_needed', closedBecause: 'run_ended', resolvedAt: now, updatedAt: now })
+      .set({
+        status: 'no_longer_needed',
+        closedBecause: 'run_ended',
+        pendingAnswerJson: null,
+        pendingAnswerSettlesAt: null,
+        resolvedAt: now,
+        updatedAt: now
+      })
       .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open'), stepWaitsOnQuestion))
     yield* recordRunDisplays(tx, [attempt.runId], now)
 
