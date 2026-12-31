@@ -921,7 +921,13 @@ export const TaskEventSinkLive = Layer.effect(
 
     // Every Mission a transaction's Tasks changed in, settled once after every Task write: a gate that left one is
     // cleared there, in the same transaction.
-    const changedMissions: Gathering<MissionId> = { run: completion.settle }
+    const changedMissions: Gathering<{ readonly missionId: MissionId; readonly at: Date }> = {
+      run: changes =>
+        completion.settle(
+          changes.map(change => change.missionId),
+          { at: changes.map(change => change.at).reduce((last, at) => (at > last ? at : last)) }
+        )
+    }
 
     const missionsOf = (event: TaskEvent): readonly (MissionId | undefined)[] =>
       event._tag === 'TaskPlanned'
@@ -932,8 +938,10 @@ export const TaskEventSinkLive = Layer.effect(
 
     const settleMissions = (events: readonly TaskEvent[]) =>
       Effect.forEach(
-        events.flatMap(event => missionsOf(event).filter(id => id !== undefined)),
-        missionId => gatherBeforeCommit(changedMissions, missionId),
+        events.flatMap(event =>
+          missionsOf(event).flatMap(missionId => (missionId === undefined ? [] : [{ missionId, at: event.at }]))
+        ),
+        change => gatherBeforeCommit(changedMissions, change),
         { discard: true }
       )
 

@@ -39,6 +39,7 @@ export const lentSteps = new Map<string, LentStep>(
     compare: named,
     surfaces: named,
     changedSurfaces: named,
+    deletedFiles: named,
     capture: named,
     captureBaseline: named,
     profileChange: named,

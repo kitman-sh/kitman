@@ -15,6 +15,7 @@ import {
   VisionUpdate,
   VisionView,
   Member,
+  MayCompleteMissions,
   MissionCommands,
   MissionCreate,
   MissionList,
@@ -272,7 +273,10 @@ const asMember = <A, E, HandlerContext extends object>(
       yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, workspaceId)
 
       return yield* effect(actor)
-    })
+    }).pipe(
+      // No converse Step can be granted a change to a Mission.
+      Effect.provideService(MayCompleteMissions, actor.actorType !== 'human' || actor.converse === undefined)
+    )
   )
 }
 

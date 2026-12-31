@@ -103,6 +103,8 @@ export {
   RoundCap,
   SameEvidence,
   Settled,
+  SurfaceLook,
+  surfaceLooked,
   Unchanged,
   surveyed,
   Surveyed,
@@ -246,6 +248,7 @@ export default defineKit({
       role: 'plan-reviewer',
       instructions: { file: 'agents/plan-reviewer.md' }
     },
+    looker: { role: 'reviewer', effort: 'medium', instructions: { file: 'agents/looker.md' } },
     planner: {
       role: 'planner',
       effort: 'high',

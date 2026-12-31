@@ -1,5 +1,4 @@
 import {
-  action,
   DraftUpdateRequest,
   leavingSteers,
   MissionHealth,
@@ -22,6 +21,7 @@ import * as Schema from 'effect/Schema'
 import { Activity } from 'effect/workflow'
 import { type ComputedHealth, healthOf, healthWords, nextHealthChange } from './mission-health'
 import { posted, written, writtenFromOf } from './mission-update'
+import { action, refusedCause } from './pm-action'
 import { deadlineDue } from './pm-deadline'
 import { clipped } from './pm-reason'
 
@@ -335,15 +335,6 @@ export const reported = step('reported', {
     })
 })
 
-const notDrafted = (key: string, missionId: string, at: string, reason: string) =>
-  action(`update_not_drafted:${key}`, {
-    v: 1,
-    at,
-    kind: 'update_not_drafted',
-    subject: { type: 'mission', id: missionId },
-    reason: clipped(`Not drafted: ${reason}`)
-  })
-
 const readNow = (key: string) =>
   Activity.make({
     name: `now:${key}`,
@@ -383,12 +374,18 @@ export const standingToReport = (
         if (cause !== undefined && milestoneClosed) reporting.missed = [...(reporting.missed ?? []), { key, cause }]
 
         if (!known || milestoneClosed || isEvent(cause, 'mission.completed'))
-          yield* notDrafted(
-            `${key}:standing`,
-            missionId,
-            cause?._tag === 'Event' ? cause.event.occurredAt : now,
-            `its standing could not be read: ${reason}`
-          )
+          yield* action(`update_not_drafted:${key}:standing`, {
+            v: 1,
+            at: cause?._tag === 'Event' ? cause.event.occurredAt : now,
+            kind: 'update_not_drafted',
+            subject: { type: 'mission', id: missionId },
+            fact: {
+              kind: 'update_not_drafted',
+              missionId,
+              cause: refusedCause({ reason }),
+              detail: 'its standing could not be read'
+            }
+          })
 
         return undefined
       })
@@ -453,7 +450,13 @@ const reportCause = (
 
       if (draft.reason === refusedBefore?.reason) return
 
-      return yield* notDrafted(key, missionId, at, `${draft.reason}: ${why}`)
+      return yield* action(`update_not_drafted:${key}`, {
+        v: 1,
+        at,
+        kind: 'update_not_drafted',
+        subject: { type: 'mission', id: missionId },
+        fact: { kind: 'update_not_drafted', missionId, health, cause: refusedCause(draft), detail: why }
+      })
     }
 
     delete reporting.refused
@@ -490,14 +493,20 @@ const reportCause = (
       at,
       kind: 'update_drafted',
       subject: { type: 'update', id: draft.draftId },
-      reason: clipped(
-        [
-          why,
-          ...[occasion?.unread, draft.unread, unconfirmed].flatMap(unread =>
-            unread === undefined ? [] : [capitalized(unread)]
-          )
-        ].join(' ')
-      )
+      fact: {
+        kind: 'update_drafted',
+        missionId,
+        updateId: draft.draftId,
+        health,
+        detail: clipped(
+          [
+            why,
+            ...[occasion?.unread, draft.unread, unconfirmed].flatMap(unread =>
+              unread === undefined ? [] : [capitalized(unread)]
+            )
+          ].join(' ')
+        )
+      }
     })
   })
 

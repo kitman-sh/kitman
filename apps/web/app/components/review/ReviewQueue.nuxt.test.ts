@@ -1,6 +1,7 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { Question, ReviewQueueItem } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -50,6 +51,7 @@ const items: readonly ReviewQueueItem[] = [
     key: 'memory:m-1',
     kind: 'memory',
     title: memory.content,
+    subject: {},
     askedBy: { kind: 'person', name: 'Bob Smith' },
     askedAt: memory.createdAt,
     // SAFETY: the fixture is a Memory as the API sends it.
@@ -59,6 +61,7 @@ const items: readonly ReviewQueueItem[] = [
     key: 'question:q-plan',
     kind: 'plan',
     title: 'What next for the plan?',
+    subject: { run: shownRunStatus('needs_you') },
     task: { id: 'task-1', key: 'ENG-1', title: 'Add the queue' },
     run: { id: 'plan-1', loopId: 'plan', loopTitle: 'Plan' },
     askedBy: { kind: 'run', name: 'Plan', onBehalfOf: 'Ada Lovelace' },
@@ -74,6 +77,7 @@ const items: readonly ReviewQueueItem[] = [
     key: 'question:q-build',
     kind: 'question',
     title: 'Which scope?',
+    subject: { run: shownRunStatus('needs_you') },
     run: { id: 'build-1', loopId: 'build', loopTitle: 'Build' },
     askedBy: { kind: 'run', name: 'Build', onBehalfOf: 'Ada Lovelace' },
     askedAt: hoursAgo(1),

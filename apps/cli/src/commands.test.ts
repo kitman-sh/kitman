@@ -3593,7 +3593,7 @@ describe('CLI commands', () => {
     )
   )
 
-  it.live('runner list, show and rescope give each projected status whole in JSON, and leave it out of the table', () =>
+  it.live('runner list, show and rescope give each projected status whole in JSON, and its words in the table', () =>
     cliTest(() =>
       Effect.gen(function* () {
         const projectedStatus = {
@@ -3607,7 +3607,15 @@ describe('CLI commands', () => {
           facts: { openProblems: 1, otherProcessesCpuPercent: 89 }
         }
 
-        const slowed = { ...runner(), projectedStatus }
+        const state = {
+          kind: 'needs_attention',
+          problems: [
+            { code: 'host_overloaded', message: 'Busy.', fix: 'Wait.', startedAt: '2026-12-17T18:00:00.000Z' }
+          ],
+          online: true
+        }
+
+        const slowed = { ...runner({ state }), projectedStatus }
 
         const fetch = fakeFetch(input => {
           const pathname = new URL(input.toString()).pathname
@@ -3628,14 +3636,17 @@ describe('CLI commands', () => {
         yield* run(['runner', 'show', 'runner-1', '--json', ...api], fetch)
         yield* run(['runner', 'rescope', 'runner-1', '--scope-type', 'workspace', '--json', ...api], fetch)
         yield* run(['runner', 'list', ...api], fetch)
+        yield* run(['runner', 'show', 'runner-1', ...api], fetch)
 
         const lines = yield* loggedLines
 
         for (const line of lines.slice(0, 3))
           expect(decodeJsonStringSync(line)).toMatchObject({ items: [{ id: 'runner-1', projectedStatus }] })
 
-        expect(lines[3]).toContain('runner-1')
-        expect(lines[3]).not.toContain('projectedStatus')
+        const tables = lines.slice(3).join('\n')
+
+        expect(tables.match(/Slowed +Other processes use 89% of the CPU +1 /gu)).toHaveLength(2)
+        expect(tables).not.toMatch(/needs_attention|projectedStatus/u)
       })
     )
   )
@@ -5244,6 +5255,14 @@ function runner(overrides: CliFixtureOverrides = {}) {
     name: 'Kitman Loop runner',
     status: 'active',
     state: { kind: 'online' },
+    projectedStatus: {
+      entity: 'runner',
+      kind: 'online',
+      role: 'success',
+      word: 'Online',
+      since: null,
+      facts: { openProblems: 0 }
+    },
     credentialStatus: 'active',
     capabilities: {
       harnesses: ['codex'],

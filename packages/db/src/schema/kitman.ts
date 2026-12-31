@@ -796,6 +796,12 @@ export const missions = pgTable(
     description: text('description'),
     leadId: text('lead_id').references(() => users.id, { onDelete: 'set null' }),
     status: text('status').$type<'planned' | 'active' | 'paused' | 'completed' | 'canceled'>().notNull(),
+    /** When the Mission entered `status`; null when no change recorded it. */
+    statusSince: timestamp('status_since').defaultNow(),
+    /** Whether it held no Task, its done-when held, or neither, as a change to its Tasks last left it; null when unknown. */
+    workKind: text('work_kind').$type<'empty' | 'open' | 'done'>().default('empty'),
+    /** When its work entered `workKind`; null when unknown. */
+    workSince: timestamp('work_since').defaultNow(),
     targetDate: date('target_date', { mode: 'string' }),
     visibility: text('visibility').$type<'workspace' | 'private'>().default('workspace').notNull(),
     /** When Release runs for the Project's Tasks; null inherits the Team's. */
@@ -842,6 +848,7 @@ export const missions = pgTable(
       .where(sql`${table.proposalId} IS NOT NULL`),
     check('missions_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
     check('missions_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
+    check('missions_work_kind_check', sql`${table.workKind} IN ('empty', 'open', 'done')`),
     check('missions_drain_max_wait_check', sql`${table.drainMaxWaitMinutes} BETWEEN 1 AND 10080`),
     check(
       'missions_release_trigger_check',

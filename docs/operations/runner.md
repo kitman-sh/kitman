@@ -1293,8 +1293,9 @@ numbers that opened it, which stay the same while it is open:
 ### Projected status
 
 Every read of a Runner carries `projectedStatus`, the one status Kitman computes for it
-([ADR-0144](../adr/0144-project-one-status-per-entity-on-the-server.md)); `kitman runner list --json`, `show`, `rescope` and
-`settings` print it whole. The first of these that holds is its `kind`:
+([ADR-0144](../adr/0144-project-one-status-per-entity-on-the-server.md)); with `--json`, `kitman runner list`, `show`,
+`rescope` and `settings` print it whole, and the tables of the first three show its word, reason and open Problems. The
+first of these that holds is its `kind`:
 
 | Kind              | When                                                    | `since`                                                                                        |
 | ----------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
