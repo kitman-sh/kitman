@@ -55243,6 +55243,118 @@ null
 ],
 "additionalProperties": false
 },
+"getWorkspaceEmbedderFailed.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+}
+}
+},
+"getWorkspaceEmbedderFailed.output": {
+"type": "object",
+"properties": {
+"canRetryAll": {
+"type": "boolean"
+},
+"byKind": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"sources": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"embedderId": {
+"type": "string",
+"minLength": 1
+},
+"embedderState": {
+"type": "string",
+"enum": [
+"active",
+"backfilling"
+]
+},
+"sourceType": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"sourceId": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"title": {
+"type": "string",
+"minLength": 1
+},
+"link": {
+"type": "string",
+"minLength": 1
+},
+"error": {
+"type": [
+"string",
+"null"
+]
+},
+"generation": {
+"type": "string",
+"pattern": "^\\\\d+$"
+},
+"enqueuedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"embedderId",
+"embedderState",
+"sourceType",
+"sourceId",
+"title",
+"link",
+"error",
+"generation",
+"enqueuedAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"kind",
+"sources"
+],
+"additionalProperties": false
+}
+},
+"total": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"canRetryAll",
+"byKind",
+"total"
+],
+"additionalProperties": false
+},
 "getWorkspaceEmbedderStatus.input": {
 "type": "object",
 "additionalProperties": false,
@@ -120162,6 +120274,70 @@ false
 ]
 }
 }
+},
+"retryWorkspaceEmbedder.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"source": {
+"type": "object",
+"properties": {
+"sourceType": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"sourceId": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+}
+},
+"required": [
+"sourceType",
+"sourceId"
+],
+"additionalProperties": false
+}
+},
+"additionalProperties": false
+}
+}
+},
+"retryWorkspaceEmbedder.output": {
+"type": "object",
+"properties": {
+"requeued": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"removed": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"skipped": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"requeued",
+"removed",
+"skipped"
+],
+"additionalProperties": false
 },
 "reviseMissionProposal.input": {
 "type": "object",

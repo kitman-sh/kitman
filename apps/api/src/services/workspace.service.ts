@@ -31,7 +31,10 @@ import {
   type WorkspaceAgentFeedback,
   type WorkspaceAgentFeedbackSet,
   type WorkspaceEmbedder,
+  type WorkspaceEmbedderFailed,
   type WorkspaceEmbedderInstanceStatus,
+  type WorkspaceEmbedderRetryInput,
+  type WorkspaceEmbedderRetryResult,
   type WorkspaceEmbedderRunner,
   type WorkspaceEmbedderRunnerStatus,
   type WorkspaceEmbedderSelection,
@@ -52,11 +55,17 @@ import {
   type WorkspaceUpdate
 } from '@kitman/core'
 import {
+  ApplicationError,
   attachedToWorkspace,
   EmbeddingSourceRegistry,
+  type EmbeddingSourceRegistryValue,
   eraseWorkspace,
   KitStore,
+  listFailedEmbeddingSources,
   onlineRunnersOf,
+  retryFailedEmbeddingSources,
+  SimilarKindRegistry,
+  type SimilarKindRegistryValue,
   takesWork,
   workspaceModelRouting,
   workspaceNotificationPreferences,
@@ -99,6 +108,7 @@ import { AppConfig } from '../infra/config'
 import { Db, isUniqueConstraintError, type DbValue } from '../infra/db'
 import { recordAuditEvent, type AuditActorAttribution } from './audit.service'
 import {
+  canManageWorkspace,
   humanUserIdForSelfJoin,
   requireWorkspaceOwnerOrAdminForActor,
   WorkspaceAccessService,
@@ -133,6 +143,12 @@ interface WorkspaceServiceValue {
     workspaceId: string,
     query?: WorkspaceEmbedderUsageQuery
   ) => Effect.Effect<WorkspaceEmbedderUsage, Error>
+  readonly embedderFailed?: (actor: ActorContext, workspaceId: string) => Effect.Effect<WorkspaceEmbedderFailed, Error>
+  readonly retryEmbedder?: (
+    actor: ActorContext,
+    workspaceId: string,
+    input: WorkspaceEmbedderRetryInput
+  ) => Effect.Effect<WorkspaceEmbedderRetryResult, Error>
   readonly setEmbedder?: (
     actor: ActorContext,
     workspaceId: string,
@@ -1311,6 +1327,69 @@ export function embedderUsageForActor(
   })
 }
 
+type WorkspaceEmbedderFailedDeps = Pick<WorkspaceAccessServiceValue, 'requireWorkspaceMember'> & {
+  readonly db: DbValue
+  readonly similarRegistry: SimilarKindRegistryValue
+}
+
+type WorkspaceEmbedderRetryDeps = WorkspaceEmbedderFailedDeps & {
+  readonly embeddingRegistry: EmbeddingSourceRegistryValue
+}
+
+const mapEmbedderRetryError = (error: Error): Error => {
+  if (error instanceof ApplicationError) {
+    if (error.code === 'not_found') return new NotFoundError(error.message)
+
+    if (error.code === 'forbidden') return new ForbiddenError(error.message)
+  }
+
+  return error
+}
+
+export function embedderFailedForActor(deps: WorkspaceEmbedderFailedDeps, actor: ActorContext, workspaceId: string) {
+  return Effect.gen(function* () {
+    const snapshot = yield* deps.requireWorkspaceMember(actor, workspaceId)
+
+    const result = yield* listFailedEmbeddingSources({
+      db: deps.db,
+      workspaceId,
+      reader: teamReaderOf(actor),
+      similarRegistry: deps.similarRegistry
+    })
+
+    return {
+      canRetryAll: canManageWorkspace(snapshot),
+      ...result
+    } satisfies WorkspaceEmbedderFailed
+  })
+}
+
+export function retryEmbedderForActor(
+  deps: WorkspaceEmbedderRetryDeps,
+  actor: ActorContext,
+  workspaceId: string,
+  input: WorkspaceEmbedderRetryInput
+) {
+  return Effect.gen(function* () {
+    const snapshot = yield* deps.requireWorkspaceMember(actor, workspaceId)
+    const canRetryAll = canManageWorkspace(snapshot)
+
+    if (input.source === undefined && !canRetryAll) {
+      return yield* new ForbiddenError('Workspace owner/admin approval required')
+    }
+
+    return yield* retryFailedEmbeddingSources({
+      db: deps.db,
+      workspaceId,
+      reader: teamReaderOf(actor),
+      canRetryAll,
+      source: input.source,
+      embeddingRegistry: deps.embeddingRegistry,
+      similarRegistry: deps.similarRegistry
+    }).pipe(Effect.mapError(mapEmbedderRetryError))
+  })
+}
+
 export function teamEmbedderForActor(
   deps: WorkspaceEmbedderDeps,
   actor: ActorContext,
@@ -1724,6 +1803,7 @@ export const WorkspaceServiceLive = Layer.effect(
     const packages = yield* KitStore
     const access = yield* WorkspaceAccessService
     const embeddingRegistry = Option.getOrUndefined(yield* Effect.serviceOption(EmbeddingSourceRegistry))
+    const similarRegistry = Option.getOrUndefined(yield* Effect.serviceOption(SimilarKindRegistry))
     const embeddingSourceKinds = embeddingRegistry === undefined ? [] : sortedKindsOf(embeddingRegistry.kinds())
 
     const hosting = (yield* AppConfig).hosting ?? DefaultKitmanHosting
@@ -1945,6 +2025,27 @@ export const WorkspaceServiceLive = Layer.effect(
         embedderStatusForActor({ requireWorkspaceMember: access.requireWorkspaceMember, db }, actor, workspaceId),
       embedderUsage: (actor, workspaceId, query) =>
         embedderUsageForActor({ requireWorkspaceMember: access.requireWorkspaceMember, db }, actor, workspaceId, query),
+      ...(similarRegistry === undefined
+        ? undefined
+        : {
+            embedderFailed: (actor, workspaceId) =>
+              embedderFailedForActor(
+                { requireWorkspaceMember: access.requireWorkspaceMember, db, similarRegistry },
+                actor,
+                workspaceId
+              )
+          }),
+      ...(similarRegistry === undefined || embeddingRegistry === undefined
+        ? undefined
+        : {
+            retryEmbedder: (actor, workspaceId, input) =>
+              retryEmbedderForActor(
+                { requireWorkspaceMember: access.requireWorkspaceMember, db, embeddingRegistry, similarRegistry },
+                actor,
+                workspaceId,
+                input
+              )
+          }),
       setEmbedder: (actor, workspaceId, input) =>
         setEmbedderForActor(
           { requireWorkspaceMember: access.requireWorkspaceMember, db, sourceKinds: embeddingSourceKinds },

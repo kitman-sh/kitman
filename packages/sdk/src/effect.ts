@@ -397,6 +397,9 @@ import type {
   TeamEmbedder,
   TeamEmbedderSet,
   WorkspaceEmbedder,
+  WorkspaceEmbedderFailed,
+  WorkspaceEmbedderRetryInput,
+  WorkspaceEmbedderRetryResult,
   WorkspaceEmbedderSet,
   WorkspaceEmbedderStatus,
   SimilarInput,
@@ -1141,6 +1144,23 @@ export class KitmanEffectClient {
 
     return this.request('getWorkspaceEmbedderUsage', `/workspaces/${segment(workspaceId)}/embedder/usage${query}`, {
       headers: this.headers()
+    })
+  }
+
+  getWorkspaceEmbedderFailed(workspaceId: string): Effect.Effect<WorkspaceEmbedderFailed, KitmanClientError> {
+    return this.request('getWorkspaceEmbedderFailed', `/workspaces/${segment(workspaceId)}/embedder/failed`, {
+      headers: this.headers()
+    })
+  }
+
+  retryWorkspaceEmbedder(
+    workspaceId: string,
+    input: WorkspaceEmbedderRetryInput = {}
+  ): Effect.Effect<WorkspaceEmbedderRetryResult, KitmanClientError> {
+    return this.request('retryWorkspaceEmbedder', `/workspaces/${segment(workspaceId)}/embedder/retry`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
     })
   }
 

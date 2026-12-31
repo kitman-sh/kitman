@@ -453,6 +453,9 @@ import type {
   TeamEmbedder,
   TeamEmbedderSet,
   WorkspaceEmbedder,
+  WorkspaceEmbedderFailed,
+  WorkspaceEmbedderRetryInput,
+  WorkspaceEmbedderRetryResult,
   WorkspaceEmbedderSet,
   WorkspaceEmbedderStatus,
   SimilarInput,
@@ -718,6 +721,17 @@ export class KitmanClient {
     options?: WorkspaceEmbedderUsageQuery
   ): Promise<WorkspaceEmbedderUsage> {
     return this.run(this.effectClient.getWorkspaceEmbedderUsage(workspaceId, options))
+  }
+
+  getWorkspaceEmbedderFailed(workspaceId: string): Promise<WorkspaceEmbedderFailed> {
+    return this.run(this.effectClient.getWorkspaceEmbedderFailed(workspaceId))
+  }
+
+  retryWorkspaceEmbedder(
+    workspaceId: string,
+    input?: WorkspaceEmbedderRetryInput
+  ): Promise<WorkspaceEmbedderRetryResult> {
+    return this.run(this.effectClient.retryWorkspaceEmbedder(workspaceId, input))
   }
 
   setWorkspaceEmbedder(workspaceId: string, input: WorkspaceEmbedderSet): Promise<WorkspaceEmbedder> {

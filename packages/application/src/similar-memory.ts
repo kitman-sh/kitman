@@ -183,6 +183,26 @@ export interface MemorySimilarHandlerOptions {
 }
 
 /**
+ * Checks whether `reader` may read a Memory's scope and cited Transcripts regardless of Memory approval status.
+ * Used when a non-admin member retries a failed Memory that has been rejected since, so private-scope or
+ * private-citation Memories are never exposed or removed by unauthorized callers.
+ */
+export const isMemoryReadableBy = (
+  db: KitmanDbValue | Parameters<Parameters<KitmanDbValue['transaction']>[0]>[0],
+  workspaceId: string,
+  memoryId: string,
+  reader: TeamReaderValue | undefined
+): Effect.Effect<boolean, Error> =>
+  db
+    .select({ id: memories.id })
+    .from(memories)
+    .where(
+      and(eq(memories.workspaceId, workspaceId), eq(memories.id, memoryId), readableMemorySql(workspaceId, reader))
+    )
+    .limit(1)
+    .pipe(Effect.map(rows => rows.length > 0))
+
+/**
  * Registers the `memory` kind for `similar()`.
  * - Only `status = 'accepted'` Memory is eligible (rejected/proposed/deprecated return not-found as a seed and are omitted as candidates).
  * - Authorization enforces live Memory visibility rules including private Teams, Tasks, repositories, Missions, Visions, and cited Transcripts.

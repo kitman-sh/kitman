@@ -5185,6 +5185,102 @@ describe('CLI commands', () => {
       )
   )
 
+  it.live(
+    'embedder failed lists readable failed sources per kind and embedder retry supports all and <kind>:<id>',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const calls: string[] = []
+
+          const failedPayload = {
+            canRetryAll: true,
+            total: 2,
+            byKind: [
+              {
+                kind: 'review_finding',
+                sources: [
+                  {
+                    embedderId: 'emb-1',
+                    embedderState: 'active',
+                    sourceType: 'review_finding',
+                    sourceId: 'art-1:file.ts:42',
+                    title: 'Check colon handling',
+                    link: '/runs/r-1?artifact=art-1#finding-file.ts%3A42',
+                    error: 'rate limited',
+                    generation: '2',
+                    enqueuedAt: '2026-12-30T10:00:00.000Z'
+                  }
+                ]
+              },
+              {
+                kind: 'task',
+                sources: [
+                  {
+                    embedderId: 'emb-1',
+                    embedderState: 'active',
+                    sourceType: 'task',
+                    sourceId: 'task-1',
+                    title: 'Open failed task',
+                    link: '/work/tasks/KIT-1',
+                    error: 'unavailable',
+                    generation: '3',
+                    enqueuedAt: '2026-12-30T11:00:00.000Z'
+                  }
+                ]
+              }
+            ]
+          }
+
+          const fetch = fakeFetch((input, init) => {
+            const url = new URL(input.toString())
+            const method = init?.method ?? 'GET'
+            const body = RuntimeType.isString(init?.body) ? ` ${init.body}` : ''
+            calls.push(`${method} ${url.pathname}${body}`)
+
+            if (url.pathname === '/v1/workspaces/ws-2/embedder/failed') return Response.json(failedPayload)
+
+            if (url.pathname === '/v1/workspaces/ws-2/embedder/retry')
+              return Response.json({ requeued: 1, removed: 0, skipped: 0 })
+
+            return Response.json({ error: { message: `unexpected ${url.pathname}` } }, { status: 404 })
+          })
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          yield* run(['embedder', 'failed', '--api-url', 'https://api.kitman.test'], fetch)
+          const failedOutput = (yield* loggedLines).join('\n')
+          expect(failedOutput).toContain('review_finding (1):')
+          expect(failedOutput).toContain('review_finding:art-1:file.ts:42')
+          expect(failedOutput).toContain('rate limited')
+          expect(failedOutput).toContain('task (1):')
+          expect(failedOutput).toContain('task:task-1')
+          expect(failedOutput).toContain('Total: 2')
+
+          yield* run(['embedder', 'retry', '--api-url', 'https://api.kitman.test'], fetch)
+          expect((yield* loggedLines).at(-1)).toBe('Re-queued: 1  Removed: 0')
+
+          yield* run(
+            ['embedder', 'retry', 'review_finding:art-1:file.ts:42', '--api-url', 'https://api.kitman.test'],
+            fetch
+          )
+          expect((yield* loggedLines).at(-1)).toBe('Re-queued: 1  Removed: 0')
+
+          expect(calls).toEqual([
+            'GET /v1/workspaces/ws-2/embedder/failed',
+            'POST /v1/workspaces/ws-2/embedder/retry {}',
+            'POST /v1/workspaces/ws-2/embedder/retry {"source":{"sourceType":"review_finding","sourceId":"art-1:file.ts:42"}}'
+          ])
+
+          const badTarget = yield* Effect.exit(run(['embedder', 'retry', 'missing-colon'], fetch))
+          expect(Exit.isFailure(badTarget)).toBe(true)
+
+          const extraArgs = yield* Effect.exit(run(['embedder', 'retry', 'task:1', 'task:2'], fetch))
+          expect(Exit.isFailure(extraArgs)).toBe(true)
+        })
+      )
+  )
+
   it.live('runner holds shows each held Harness with its reason and reset, and clears one', () =>
     cliTest(() =>
       Effect.gen(function* () {

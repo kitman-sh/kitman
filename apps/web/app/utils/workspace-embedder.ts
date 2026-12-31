@@ -1,5 +1,11 @@
 import { Atom } from '@effect/atom-vue'
-import type { TeamEmbedder, TeamEmbedderSet, WorkspaceEmbedder, WorkspaceEmbedderSet } from '@kitman/core'
+import type {
+  TeamEmbedder,
+  TeamEmbedderSet,
+  WorkspaceEmbedder,
+  WorkspaceEmbedderRetryInput,
+  WorkspaceEmbedderSet
+} from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 
@@ -35,6 +41,15 @@ export const setWorkspaceEmbedderAtom = kitmanRuntime.fn(
 
 export const workspaceEmbedderStatusAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime.atom(withApi(api => api.getWorkspaceEmbedderStatus(workspaceId)))
+)
+
+export const workspaceEmbedderFailedAtom = Atom.family((workspaceId: string) =>
+  kitmanRuntime.atom(withApi(api => api.getWorkspaceEmbedderFailed(workspaceId)))
+)
+
+export const retryWorkspaceEmbedderAtom = kitmanRuntime.fn(
+  (input: { readonly workspaceId: string; readonly request: WorkspaceEmbedderRetryInput }) =>
+    withApi(api => api.retryWorkspaceEmbedder(input.workspaceId, input.request))
 )
 
 const workspaceEmbedderUsageByKey = Atom.family((key: string) => {

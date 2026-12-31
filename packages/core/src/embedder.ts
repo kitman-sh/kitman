@@ -258,6 +258,69 @@ export const WorkspaceEmbedderUsage = Schema.Struct({
 
 export type WorkspaceEmbedderUsage = (typeof WorkspaceEmbedderUsage)['Type']
 
+/** One failed embedding source re-read through its kind's `similar()` reader under the caller's access context. */
+export const EmbedderFailedSource = Schema.Struct({
+  embedderId: Id,
+  embedderState: Schema.Literals(['active', 'backfilling']),
+  sourceType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  sourceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  title: Schema.String.check(Schema.isMinLength(1)),
+  link: Schema.String.check(Schema.isMinLength(1)),
+  error: Schema.NullOr(Schema.String),
+  generation: Schema.String.check(Schema.isPattern(/^\d+$/u)),
+  enqueuedAt: Timestamp
+})
+
+export type EmbedderFailedSource = (typeof EmbedderFailedSource)['Type']
+
+/** Readable failed embedding sources grouped by source kind. */
+export const EmbedderFailedKindGroup = Schema.Struct({
+  kind: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  sources: Schema.Array(EmbedderFailedSource)
+})
+
+export type EmbedderFailedKindGroup = (typeof EmbedderFailedKindGroup)['Type']
+
+/**
+ * Failed embedding sources visible to the caller, grouped by kind.
+ * Each source is re-read through its kind's `similar()` reader; unreadable, missing, or ineligible sources are omitted.
+ */
+export const WorkspaceEmbedderFailed = Schema.Struct({
+  canRetryAll: Schema.Boolean,
+  byKind: Schema.Array(EmbedderFailedKindGroup),
+  total: NonNegativeInt
+})
+
+export type WorkspaceEmbedderFailed = (typeof WorkspaceEmbedderFailed)['Type']
+
+/** Identifies a single embedding source (`<kind>:<id>`) to retry. */
+export const EmbeddingSourceTarget = Schema.Struct({
+  sourceType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  sourceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
+})
+
+export type EmbeddingSourceTarget = (typeof EmbeddingSourceTarget)['Type']
+
+/**
+ * Requests retrying failed embedding sources.
+ * Omit `source` to retry every failed source in the Workspace (owner/admin only).
+ * Provide `source` to retry one failed source (any member who can read it, or owner/admin).
+ */
+export const WorkspaceEmbedderRetryInput = Schema.Struct({
+  source: Schema.optionalKey(EmbeddingSourceTarget)
+})
+
+export type WorkspaceEmbedderRetryInput = (typeof WorkspaceEmbedderRetryInput)['Type']
+
+/** Outcome counts from retrying failed embedding sources. */
+export const WorkspaceEmbedderRetryResult = Schema.Struct({
+  requeued: NonNegativeInt,
+  removed: NonNegativeInt,
+  skipped: NonNegativeInt
+})
+
+export type WorkspaceEmbedderRetryResult = (typeof WorkspaceEmbedderRetryResult)['Type']
+
 export const EmbeddingSourceItem = Schema.Struct({
   sourceType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
   sourceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
