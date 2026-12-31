@@ -209,7 +209,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...pmStore(context),
       ...startedRunsStore(context),
       ...conversationsStore(context),
-      ...embeddingWorkUnitsStore(context.db, context.embeddingSourceRegistry)
+      ...embeddingWorkUnitsStore(context.db, context.embeddingSourceRegistry, context.queryEmbeddingWaiters)
     })
   )
 )

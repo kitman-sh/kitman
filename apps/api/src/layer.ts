@@ -19,6 +19,7 @@ import {
   IntentsAppLive,
   RunStoreLive,
   ProgramRunStoreLive,
+  QueryEmbeddingWaitersLive,
   ConfirmedFeedbackFiler,
   RunLauncherLive,
   RunOperationsLive,
@@ -420,6 +421,8 @@ const ConfirmedFeedbackFilerAppLive = Layer.effect(
   })
 ).pipe(Layer.provide(KitmanFeedbackServiceAppLive))
 
+const QueryEmbeddingWaitersAppLive = QueryEmbeddingWaitersLive
+
 const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -429,6 +432,7 @@ const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
       ObjectStorageAppLive,
       ConfirmedFeedbackFilerAppLive,
       ApiEmbeddingSourceRegistryLive,
+      QueryEmbeddingWaitersAppLive,
       DeployFileReaderLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
     )
   )
