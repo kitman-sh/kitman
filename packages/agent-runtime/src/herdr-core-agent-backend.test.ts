@@ -3560,10 +3560,13 @@ describe("a Step's Secrets", () => {
 
       const given = memory.secretsGiven.map(secrets => secrets[reference])
 
-      expect([given[0], given.at(-1)]).toEqual([
+      // Idling the Run's Environment clears its secrets after the renewed token is given.
+      expect([given[0], given.at(-2), given.at(-1)]).toEqual([
         { value: 'first', hosts },
-        { value: 'second', hosts }
+        { value: 'second', hosts },
+        undefined
       ])
+      expect(memory.secretsGiven.at(-1)).toEqual({})
     }).pipe(Effect.provide(BunServices.layer))
   )
 

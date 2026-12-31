@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect } from '@effect/vitest'
+import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
 import { checkedOrigin } from '@kitman/agent-runtime/checked-origin.test-support'
 import { runCommand } from '@kitman/agent-runtime/command'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
@@ -76,7 +77,7 @@ const claimedStep = Effect.fnUntraced(function* (
     Effect.ignore(runCommand('herdr-core', ['server', 'stop'], { env: { HC_SESSION: session, HC_SOCKET: '' } }))
   )
 
-  const work = agentWork(origin)
+  const work = agentWork(origin, { runId: `run-${SecureRandom.uuidV4Unsafe().slice(0, 8)}` })
 
   const stepCredential = mintStepCredential('secret-of-the-test', {
     stepAttemptId: work.id,
@@ -143,7 +144,7 @@ const claimedStep = Effect.fnUntraced(function* (
           key,
           tls: signedFor(authority, modelHost),
           before: call =>
-            engine.list({ runnerId, kind: 'agent' }).pipe(
+            engine.list({ runnerId, kind: 'agent', workUnitId: work.id }).pipe(
               Effect.orDie,
               Effect.flatMap(([environment]) => before(call, environment?.id ?? ''))
             )
@@ -208,12 +209,25 @@ const claimedStep = Effect.fnUntraced(function* (
           )
         )
 
+        const checkEnvironments = makeCheckEnvironments({ engine, runnerId, noteKey: 'test' })
+
         const completion = yield* Effect.raceFirst(
           Deferred.await(completed),
           Effect.flatMap(Effect.exit(Fiber.join(runner)), ended => Effect.die(`the Runner ended: ${String(ended)}`))
-        ).pipe(Effect.timeout('8 minutes'))
-
-        yield* Fiber.interrupt(runner)
+        ).pipe(
+          Effect.timeout('8 minutes'),
+          Effect.ensuring(
+            Fiber.interrupt(runner).pipe(
+              Effect.andThen(
+                checkEnvironments.sweep(
+                  () => Effect.succeed([]),
+                  () => Effect.succeed([work.runId])
+                )
+              ),
+              Effect.ignore
+            )
+          )
+        )
 
         return { completion, kitman, ranIn }
       }),
