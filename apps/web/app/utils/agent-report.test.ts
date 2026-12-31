@@ -26,7 +26,19 @@ describe('agentReport period parsing and validation', () => {
   test('parses date-only inputs to UTC day bounds and ISO timestamps as-is', () => {
     expect(parsePeriodTimestamp('2026-12-01', 'since')).toBe('2026-12-01T00:00:00.000Z')
     expect(parsePeriodTimestamp('2026-12-02', 'until')).toBe('2026-12-02T23:59:59.999Z')
+    expect(parsePeriodTimestamp('2024-02-29', 'since')).toBe('2024-02-29T00:00:00.000Z')
     expect(parsePeriodTimestamp('2026-12-01T09:30:00.000Z', 'since')).toBe('2026-12-01T09:30:00.000Z')
+  })
+
+  test('rejects impossible date-only calendar dates', () => {
+    expect(parsePeriodTimestamp('2026-02-31', 'since')).toBeUndefined()
+    expect(parsePeriodTimestamp('2026-02-29', 'until')).toBeUndefined()
+    expect(parsePeriodTimestamp('2026-04-31', 'since')).toBeUndefined()
+    expect(validateAgentReportPeriod('2026-02-31', '')).toEqual({
+      since: undefined,
+      until: undefined,
+      error: 'Start time must be a valid date and time.'
+    })
   })
 
   test('rejects invalid timestamps and until earlier than since', () => {

@@ -235,6 +235,16 @@ describe('an Agent page', () => {
           fallbackRate: 1 / 3,
           attemptsToServe: { median: 1, p90: 2, mean: 4 / 3, reported: 3 },
           skipsByReason: { missing_harness: 1 }
+        },
+        {
+          key: { harness: 'codex', model: 'gpt-5', effort: 'low' },
+          steps: 2,
+          servedSteps: 2,
+          fallenBackSteps: 0,
+          fallbackUnknownSteps: 0,
+          fallbackRate: 0,
+          attemptsToServe: { median: 1, p90: 1, mean: 1, reported: 2 },
+          skipsByReason: {}
         }
       ]
     }
@@ -261,7 +271,7 @@ describe('an Agent page', () => {
 
     await vi.waitFor(async () => {
       await flushPromises()
-      expect(wrapper.findAll('tbody tr')).toHaveLength(2)
+      expect(wrapper.findAll('tbody tr')).toHaveLength(3)
     })
 
     const lastCall = reportCalls.at(-1)
@@ -274,7 +284,9 @@ describe('an Agent page', () => {
     expect(lastCall?.searchParams.get('until')).toBeTruthy()
     expect(lastCall?.searchParams.get('exact')).toBeNull()
 
-    const [claudeRow, unknownRow] = wrapper.findAll('tbody tr')
+    expect(wrapper.findAll('thead th').map(cell => cell.text())).toContain('Reported model diffs')
+
+    const [claudeRow, stepOnlyRow, unknownRow] = wrapper.findAll('tbody tr')
 
     expect(claudeRow?.text()).toContain('claude')
     expect(claudeRow?.text()).toContain('sonnet-4')
@@ -290,12 +302,47 @@ describe('an Agent page', () => {
     expect(claudeRow?.text()).toContain('fixed: 2, rejected: 1')
 
     expect(
-      unknownRow
+      stepOnlyRow
         ?.findAll('td')
-        .slice(0, 4)
+        .slice(0, 5)
         .map(cell => cell.text())
-    ).toEqual(['unknown', 'unknown', 'unknown', 'unknown'])
+    ).toEqual(['codex', 'gpt-5', 'low', 'unknown', '0'])
+
+    const unknownCells = unknownRow?.findAll('td').map(cell => cell.text())
+
+    expect(unknownCells?.slice(0, 4)).toEqual(['unknown', 'unknown', 'unknown', '—'])
+    expect(unknownCells?.[7]).toBe('0')
     expect(unknownRow?.text()).toContain('unknown')
+  })
+
+  test('preserves ?team= when switching between Overview and Report tabs', async () => {
+    serve({ items: [reviewer] }, { items: [] })
+
+    const wrapper = await mountAgent('reviewer', 'team=KIT')
+    const router = useRouter()
+
+    expect(router.currentRoute.value.query.team).toBe('KIT')
+    expect(router.currentRoute.value.query.tab).toBeUndefined()
+
+    const reportTab = wrapper.findAll('[role="tab"]').find(tab => tab.text() === 'Report')
+
+    await reportTab?.trigger('mousedown', { button: 0 })
+    await vi.waitFor(async () => {
+      await flushPromises()
+      expect(router.currentRoute.value.query.tab).toBe('report')
+    })
+    expect(router.currentRoute.value.query.team).toBe('KIT')
+    expect(wrapper.text()).toContain('Choose a period')
+
+    const overviewTab = wrapper.findAll('[role="tab"]').find(tab => tab.text() === 'Overview')
+
+    await overviewTab?.trigger('mousedown', { button: 0 })
+    await vi.waitFor(async () => {
+      await flushPromises()
+      expect(router.currentRoute.value.query.tab).toBeUndefined()
+    })
+    expect(router.currentRoute.value.query.team).toBe('KIT')
+    expect(wrapper.find('dl.kitman-loop-facts').exists()).toBe(true)
   })
 
   test('does not leak stale report rows when switching periods rapidly', async () => {

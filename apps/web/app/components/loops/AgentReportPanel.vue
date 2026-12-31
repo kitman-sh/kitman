@@ -137,7 +137,7 @@ const rows = computed(() => (report.data.value === undefined ? [] : agentReportR
             <th scope="col">Harness</th>
             <th scope="col">Model</th>
             <th scope="col">Effort</th>
-            <th scope="col">Reported model</th>
+            <th scope="col" title="Reported models that differed from the chosen model">Reported model diffs</th>
             <th scope="col">Attempts</th>
             <th scope="col">Tokens</th>
             <th scope="col">Latency</th>
@@ -154,10 +154,11 @@ const rows = computed(() => (report.data.value === undefined ? [] : agentReportR
             <td>{{ row.model }}</td>
             <td>{{ row.effort }}</td>
             <td>
-              <template v-if="row.attempt && row.attempt.reportedModels.length > 0">
+              <template v-if="row.attempt === undefined">unknown</template>
+              <template v-else-if="row.attempt.reportedModels.length > 0">
                 {{ row.attempt.reportedModels.join(', ') }}
               </template>
-              <template v-else>unknown</template>
+              <template v-else>—</template>
             </td>
             <td>
               <template v-if="row.attempt">
@@ -188,7 +189,7 @@ const rows = computed(() => (report.data.value === undefined ? [] : agentReportR
                 <div>{{ formatAgentReportCount(row.step.steps) }}</div>
                 <div class="text-xs text-muted">{{ formatAgentReportCount(row.step.servedSteps) }} served</div>
               </template>
-              <template v-else>unknown</template>
+              <template v-else>0</template>
             </td>
             <td>
               <div>{{ formatAgentReportFallback(row.step) }}</div>

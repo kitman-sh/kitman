@@ -32,7 +32,11 @@ export const parsePeriodTimestamp = (raw: string, bound: 'since' | 'until'): str
     const suffix = bound === 'since' ? 'T00:00:00.000Z' : 'T23:59:59.999Z'
     const parsed = Date.parse(`${trimmed}${suffix}`)
 
-    return Number.isNaN(parsed) ? undefined : new Date(parsed).toISOString()
+    if (Number.isNaN(parsed)) return undefined
+
+    const iso = new Date(parsed).toISOString()
+
+    return iso.startsWith(trimmed) ? iso : undefined
   }
 
   const parsed = Date.parse(trimmed)
