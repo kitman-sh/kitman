@@ -169,6 +169,10 @@ export * from './memory-embedding-source'
 
 export * from './decision-embedding-source'
 
+export * from './run-output-embedding-source'
+
+export * from './review-finding-embedding-source'
+
 export * from './kit.store'
 
 export * from './deploy-binding.store'

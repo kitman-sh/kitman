@@ -12,6 +12,7 @@ import {
   memories,
   missions,
   repoBindings,
+  runArtifacts,
   tasks,
   teams,
   visions,
@@ -261,31 +262,132 @@ const filterOptedOutInputsIn = (
 
 export type UpsertEmbeddingSourcesForEmbedderResult = { readonly status: 'upserted' } | { readonly status: 'locked' }
 
+export const RUN_ARTIFACT_PARENT_TYPE = 'run_artifact'
+
+export const RUN_OUTPUT_SOURCE_TYPE = 'run_output'
+
+export const REVIEW_FINDING_SOURCE_TYPE = 'review_finding'
+
+export const REVIEW_FINDING_ARTIFACT_KIND = 'review-findings'
+
+/** Matches `EmbeddingSourceItem.sourceId` max length in `@kitman/core`. */
+export const MAX_EMBEDDING_SOURCE_ID_LENGTH = 200
+
+/** Explicit allowlist of `run_artifacts.kind` values eligible for `run_output` embedding. */
+export const ALLOWED_RUN_OUTPUT_ARTIFACT_KINDS = [
+  'summary',
+  'research_report',
+  'investigation_conclusion',
+  'plan_spec',
+  'release_notes',
+  'tidy_report',
+  'sweep_report'
+] as const
+
+export type AllowedRunOutputArtifactKind = (typeof ALLOWED_RUN_OUTPUT_ARTIFACT_KINDS)[number]
+
+const allowedRunOutputArtifactKindSet = new Set<string>(ALLOWED_RUN_OUTPUT_ARTIFACT_KINDS)
+
+/** Returns true only for artifact kinds explicitly allowed for `run_output` embedding. */
+export const isAllowedRunOutputArtifactKind = (kind: string): kind is AllowedRunOutputArtifactKind =>
+  allowedRunOutputArtifactKindSet.has(kind)
+
+export interface ExtractedReviewFinding {
+  readonly id: string
+  readonly detail: string
+}
+
+const normalizeEmbeddingText = (value: string): string => value.replaceAll('\r\n', '\n').replaceAll('\r', '\n').trim()
+
+/** Formats a `review_finding` source ID as `<artifactId>:<findingId>`. */
+export const formatReviewFindingSourceId = (artifactId: string, findingId: string): string =>
+  `${artifactId}:${findingId}`
+
+/** Parses `<artifactId>:<findingId>` on the first colon so finding IDs containing colons (e.g. `file.ts:42`) stay intact. */
+export const parseReviewFindingSourceId = (
+  sourceId: string
+): { readonly artifactId: string; readonly findingId: string } | undefined => {
+  const separator = sourceId.indexOf(':')
+
+  if (separator <= 0 || separator === sourceId.length - 1) return undefined
+
+  const artifactId = sourceId.slice(0, separator)
+  const findingId = sourceId.slice(separator + 1)
+
+  if (artifactId.trim().length === 0 || findingId.trim().length === 0) return undefined
+
+  return { artifactId, findingId }
+}
+
 /**
- * Upserts `embedding_sources` for a batch of sources belonging to one Embedder, using the same coalescing rules as
- * `enqueueEmbeddingSourceIn` (`pending` vs `stale`, `generation + 1`, keeps `enqueued_at` when already queued).
- * Filters out any input belonging to an opted-out Private Team (and fails closed for missing / cross-Workspace Teams).
- * Callers must already hold a `FOR SHARE` lock on the non-retired `embedders` row inside the same transaction.
- * When `options.skipLocked` is true, locks `teams` with `FOR SHARE SKIP LOCKED` and returns `{ status: 'locked' }`
- * without upserting if any referenced existing Team row is currently locked (preserving the global lock order and
- * preventing `embedders -> teams` vs `teams -> embedders` deadlocks).
+ * Extracts valid, deduplicated findings from a `review-findings` artifact's `data_json`.
+ * Malformed entries, missing/blank IDs, and blank details are skipped safely.
  */
-export const upsertEmbeddingSourcesForEmbedderIn = (
+export const extractReviewFindingsFromData = (
+  data: RuntimeType.JsonValue | null | undefined
+): readonly ExtractedReviewFinding[] => {
+  if (data === null || data === undefined || !RuntimeType.isJsonObject(data)) return []
+
+  const rawFindings = data['findings']
+
+  if (!Array.isArray(rawFindings)) return []
+
+  const extracted: ExtractedReviewFinding[] = []
+  const seen = new Set<string>()
+
+  for (const entry of rawFindings) {
+    if (!RuntimeType.isJsonObject(entry)) continue
+
+    const rawId = entry['id']
+    const rawDetail = entry['detail']
+
+    if (!RuntimeType.isString(rawId) || !RuntimeType.isString(rawDetail)) continue
+
+    const id = rawId.trim()
+    const detail = normalizeEmbeddingText(rawDetail)
+
+    if (id.length === 0 || detail.length === 0 || seen.has(id)) continue
+
+    seen.add(id)
+    extracted.push({ id, detail })
+  }
+
+  return extracted
+}
+
+/** Builds `embedding_sources` enqueue inputs for each valid finding in a `review-findings` artifact. */
+export const reviewFindingEnqueueInputs = (input: {
+  readonly workspaceId: string
+  readonly artifactId: string
+  readonly ownerTeamId: string | null
+  readonly data: RuntimeType.JsonValue | null | undefined
+  readonly now?: Date | undefined
+}): readonly EnqueueEmbeddingSourceInput[] =>
+  extractReviewFindingsFromData(input.data).flatMap(finding => {
+    const sourceId = formatReviewFindingSourceId(input.artifactId, finding.id)
+
+    if (sourceId.length > MAX_EMBEDDING_SOURCE_ID_LENGTH) return []
+
+    return [
+      {
+        workspaceId: input.workspaceId,
+        sourceType: REVIEW_FINDING_SOURCE_TYPE,
+        sourceId,
+        parentType: RUN_ARTIFACT_PARENT_TYPE,
+        parentId: input.artifactId,
+        ownerTeamId: input.ownerTeamId,
+        now: input.now
+      }
+    ]
+  })
+
+const upsertDedupedEmbeddingSourcesForEmbedderIn = (
   db: EmbeddingDb,
   embedderId: string,
-  inputs: readonly EnqueueEmbeddingSourceInput[],
-  options?: { readonly skipLocked?: boolean }
-): Effect.Effect<UpsertEmbeddingSourcesForEmbedderResult, Error> =>
+  eligible: readonly EnqueueEmbeddingSourceInput[]
+): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
-    if (inputs.length === 0) return { status: 'upserted' as const }
-
-    const filtered = yield* filterOptedOutInputsIn(db, inputs, options)
-
-    if (filtered.status === 'locked') return { status: 'locked' as const }
-
-    const eligible = filtered.eligible
-
-    if (eligible.length === 0) return { status: 'upserted' as const }
+    if (eligible.length === 0) return
 
     const deduped = new Map<string, EnqueueEmbeddingSourceInput>()
 
@@ -313,8 +415,78 @@ export const upsertEmbeddingSourcesForEmbedderIn = (
           set: embeddingSourceConflictSet
         })
     }
+  })
+
+/**
+ * Upserts `embedding_sources` for a batch of sources belonging to one Embedder, using the same coalescing rules as
+ * `enqueueEmbeddingSourceIn` (`pending` vs `stale`, `generation + 1`, keeps `enqueued_at` when already queued).
+ * Filters out any input belonging to an opted-out Private Team (and fails closed for missing / cross-Workspace Teams).
+ * Callers must already hold a `FOR SHARE` lock on the non-retired `embedders` row inside the same transaction.
+ * When `options.skipLocked` is true, locks `teams` with `FOR SHARE SKIP LOCKED` and returns `{ status: 'locked' }`
+ * without upserting if any referenced existing Team row is currently locked (preserving the global lock order and
+ * preventing `embedders -> teams` vs `teams -> embedders` deadlocks).
+ */
+export const upsertEmbeddingSourcesForEmbedderIn = (
+  db: EmbeddingDb,
+  embedderId: string,
+  inputs: readonly EnqueueEmbeddingSourceInput[],
+  options?: { readonly skipLocked?: boolean }
+): Effect.Effect<UpsertEmbeddingSourcesForEmbedderResult, Error> =>
+  Effect.gen(function* () {
+    if (inputs.length === 0) return { status: 'upserted' as const }
+
+    const filtered = yield* filterOptedOutInputsIn(db, inputs, options)
+
+    if (filtered.status === 'locked') return { status: 'locked' as const }
+
+    yield* upsertDedupedEmbeddingSourcesForEmbedderIn(db, embedderId, filtered.eligible)
 
     return { status: 'upserted' as const }
+  })
+
+/**
+ * Upserts `embedding_sources` for a batch of sources across every non-retired Embedder in each Workspace.
+ * Strictly preserves `teams` (`FOR SHARE`, sorted) -> `embedders` (`FOR SHARE`, sorted) -> `embedding_sources`
+ * lock ordering even when enqueueing multiple sources at once.
+ */
+export const enqueueEmbeddingSourcesIn = (
+  db: EmbeddingDb,
+  inputs: readonly EnqueueEmbeddingSourceInput[]
+): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    if (inputs.length === 0) return
+
+    const byWorkspace = new Map<string, EnqueueEmbeddingSourceInput[]>()
+
+    for (const input of inputs) {
+      const list = byWorkspace.get(input.workspaceId)
+
+      if (list === undefined) byWorkspace.set(input.workspaceId, [input])
+      else list.push(input)
+    }
+
+    for (const workspaceId of [...byWorkspace.keys()].sort()) {
+      const workspaceInputs = byWorkspace.get(workspaceId) ?? []
+      const teamIds = workspaceInputs.flatMap(input => (input.ownerTeamId === null ? [] : [input.ownerTeamId]))
+      const optedOut = teamIds.length === 0 ? new Set<string>() : yield* lockTeamsForShareIn(db, workspaceId, teamIds)
+
+      const eligible = workspaceInputs.filter(input => input.ownerTeamId === null || !optedOut.has(input.ownerTeamId))
+
+      if (eligible.length === 0) continue
+
+      const activeEmbedders = yield* db
+        .select({ id: embedders.id })
+        .from(embedders)
+        .where(and(eq(embedders.workspaceId, workspaceId), ne(embedders.state, 'retired')))
+        .orderBy(asc(embedders.id))
+        .for('share')
+
+      if (activeEmbedders.length === 0) continue
+
+      for (const embedder of activeEmbedders) {
+        yield* upsertDedupedEmbeddingSourcesForEmbedderIn(db, embedder.id, eligible)
+      }
+    }
   })
 
 /**
@@ -328,45 +500,7 @@ export const upsertEmbeddingSourcesForEmbedderIn = (
  * Call inside the same transaction as the source's own write.
  */
 export const enqueueEmbeddingSourceIn = (db: EmbeddingDb, input: EnqueueEmbeddingSourceInput) =>
-  Effect.gen(function* () {
-    if (input.ownerTeamId !== null) {
-      const optedOut = yield* lockTeamsForShareIn(db, input.workspaceId, [input.ownerTeamId])
-
-      if (optedOut.has(input.ownerTeamId)) return
-    }
-
-    const activeEmbedders = yield* db
-      .select({ id: embedders.id })
-      .from(embedders)
-      .where(and(eq(embedders.workspaceId, input.workspaceId), ne(embedders.state, 'retired')))
-      .orderBy(asc(embedders.id))
-      .for('share')
-
-    if (activeEmbedders.length === 0) return
-
-    const enqueuedAt = input.now ?? sql`now()`
-
-    yield* db
-      .insert(embeddingSources)
-      .values(
-        activeEmbedders.map(embedder => ({
-          workspaceId: input.workspaceId,
-          embedderId: embedder.id,
-          sourceType: input.sourceType,
-          sourceId: input.sourceId,
-          parentType: input.parentType,
-          parentId: input.parentId,
-          ownerTeamId: input.ownerTeamId,
-          status: 'pending' as const,
-          generation: 1n,
-          enqueuedAt
-        }))
-      )
-      .onConflictDoUpdate({
-        target: [embeddingSources.embedderId, embeddingSources.sourceType, embeddingSources.sourceId],
-        set: embeddingSourceConflictSet
-      })
-  })
+  enqueueEmbeddingSourcesIn(db, [input])
 
 /**
  * Cancels the specified active embedding `work_units`, clears any query text in their payload, and releases any
@@ -517,7 +651,7 @@ export const enqueueTeamEmbeddingSourcesIn = (
 
     if (activeEmbedders.length === 0) return 0
 
-    const [taskRows, memoryRows, decisionRows] = yield* Effect.all([
+    const [taskRows, memoryRows, decisionRows, runOutputRows, reviewFindingArtifactRows] = yield* Effect.all([
       db
         .select({ id: tasks.id })
         .from(tasks)
@@ -556,6 +690,26 @@ export const enqueueTeamEmbeddingSourcesIn = (
               )
             )
           )
+        ),
+      db
+        .select({ id: runArtifacts.id })
+        .from(runArtifacts)
+        .where(
+          and(
+            eq(runArtifacts.workspaceId, workspaceId),
+            eq(runArtifacts.teamId, teamId),
+            inArray(runArtifacts.kind, [...ALLOWED_RUN_OUTPUT_ARTIFACT_KINDS])
+          )
+        ),
+      db
+        .select({ id: runArtifacts.id, dataJson: runArtifacts.dataJson })
+        .from(runArtifacts)
+        .where(
+          and(
+            eq(runArtifacts.workspaceId, workspaceId),
+            eq(runArtifacts.teamId, teamId),
+            eq(runArtifacts.kind, REVIEW_FINDING_ARTIFACT_KIND)
+          )
         )
     ])
 
@@ -586,7 +740,25 @@ export const enqueueTeamEmbeddingSourcesIn = (
         parentId: row.id,
         ownerTeamId: teamId,
         now
-      }))
+      })),
+      ...runOutputRows.map(row => ({
+        workspaceId,
+        sourceType: RUN_OUTPUT_SOURCE_TYPE,
+        sourceId: row.id,
+        parentType: RUN_ARTIFACT_PARENT_TYPE,
+        parentId: row.id,
+        ownerTeamId: teamId,
+        now
+      })),
+      ...reviewFindingArtifactRows.flatMap(row =>
+        reviewFindingEnqueueInputs({
+          workspaceId,
+          artifactId: row.id,
+          ownerTeamId: teamId,
+          data: row.dataJson,
+          now
+        })
+      )
     ]
 
     if (entries.length === 0) return 0

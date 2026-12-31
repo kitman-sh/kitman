@@ -44,6 +44,8 @@ import {
   DeliveryTargetsLive,
   decisionEmbeddingSource,
   memoryEmbeddingSource,
+  reviewFindingEmbeddingSource,
+  runOutputEmbeddingSource,
   taskEmbeddingSource
 } from '@kitman/application'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
@@ -156,7 +158,9 @@ const DataLifecycleServiceAppLive = DataLifecycleServiceLive.pipe(
 const ApiEmbeddingSourceRegistryLive = EmbeddingSourceRegistryLive([
   taskEmbeddingSource,
   memoryEmbeddingSource,
-  decisionEmbeddingSource
+  decisionEmbeddingSource,
+  runOutputEmbeddingSource,
+  reviewFindingEmbeddingSource
 ])
 
 const WorkspaceServiceAppLive = WorkspaceServiceLive.pipe(
