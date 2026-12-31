@@ -219,6 +219,8 @@ export {
   SimilarStep,
   findingFates,
   FindingFatesStep,
+  suggestRelations,
+  SuggestRelationsStep,
   DeliveredBlocker,
   liveBranches,
   LiveBranches,

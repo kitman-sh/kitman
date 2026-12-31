@@ -124,3 +124,37 @@ export const RelationSuggestionListQuery = Schema.Struct({
 })
 
 export type RelationSuggestionListQuery = (typeof RelationSuggestionListQuery)['Type']
+
+/** One candidate judgement passed to the `suggestRelations` host step. */
+export const SuggestRelationEntry = Schema.Struct({
+  candidateTaskId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  verdict: RelationSuggestionVerdict,
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2_000))
+})
+
+export type SuggestRelationEntry = (typeof SuggestRelationEntry)['Type']
+
+/** Request for the `suggestRelations` host step. */
+export const SuggestRelationsRequest = Schema.Struct({
+  taskId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  suggestions: Schema.Array(SuggestRelationEntry)
+})
+
+export type SuggestRelationsRequest = (typeof SuggestRelationsRequest)['Type']
+
+/** One stored suggestion entry returned by `suggestRelations` (reflects preserved state/fields if already decided). */
+export const SuggestRelationResultEntry = Schema.Struct({
+  candidateTaskId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  verdict: Schema.NullOr(RelationSuggestionVerdict),
+  reason: Schema.NullOr(Schema.String),
+  state: RelationSuggestionState
+})
+
+export type SuggestRelationResultEntry = (typeof SuggestRelationResultEntry)['Type']
+
+/** Result returned by the `suggestRelations` host step. */
+export const SuggestRelationsResult = Schema.Struct({
+  suggestions: Schema.Array(SuggestRelationResultEntry)
+})
+
+export type SuggestRelationsResult = (typeof SuggestRelationsResult)['Type']

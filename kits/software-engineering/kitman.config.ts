@@ -4,6 +4,7 @@ import {
   backport,
   build,
   compareSetups,
+  dedupe,
   deploy,
   errand,
   fileTasks,
@@ -202,6 +203,7 @@ export default defineKit({
     backport,
     build,
     compareSetups,
+    dedupe,
     deploy,
     errand,
     fileTasks,
@@ -293,6 +295,11 @@ export default defineKit({
       effort: 'high',
       skills: ['pm', 'grilling'],
       instructions: { file: 'agents/pm.md' }
+    },
+    'dedupe-judge': {
+      role: 'judge',
+      effort: 'medium',
+      instructions: { file: 'agents/dedupe-judge.md' }
     }
   },
   setup: {

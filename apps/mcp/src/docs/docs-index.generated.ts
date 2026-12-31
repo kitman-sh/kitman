@@ -1895,6 +1895,49 @@ const sections = [
 "| `epicLanding` | What Land epic did after a sub-task merged into its epic's branch: kept it up with the default branch, or opened the epic's ChangeRequest. |",
 "| `handBack` | The Build its offer starts when it hands the ChangeRequest back: that ChangeRequest, and what is still open. |",
 ]},
+{ section: {"title":"Dedupe","path":"loops/dedupe","level":1,"link":"https://kitman.sh/docs/loops/dedupe"}, text: [
+"Judges similar Tasks when a Task enters Triage and records duplicate or related suggestions without changing any Task.",
+]},
+{ section: {"title":"Dedupe › Start it","path":"loops/dedupe#start-it","level":2,"link":"https://kitman.sh/docs/loops/dedupe#start-it"}, text: [
+"## Start it",
+"",
+"**On the web**",
+"",
+"Turn it on per Team under **Loops** → **Dedupe**; it is off by default.",
+"",
+"**In a terminal**",
+"",
+"```sh",
+"kitman loop when dedupe task.created on",
+"```",
+"",
+"```sh",
+"kitman loop when dedupe task.state_changed on",
+"```",
+"",
+"**With your agent**",
+"",
+"> Show me the possible duplicate suggestions for ENG-142.",
+]},
+{ section: {"title":"Dedupe › What you give it","path":"loops/dedupe#what-you-give-it","level":2,"link":"https://kitman.sh/docs/loops/dedupe#what-you-give-it"}, text: [
+"## What you give it",
+"",
+"| Input | What it is |",
+"| --- | --- |",
+"| `taskId` | The Task in Triage to check for possible duplicate or related Tasks. |",
+"| `teamId` | The Task's Team id, used to scope similarity search. |",
+"",
+"In a terminal, each is `--input <name>=<value>`. `kitman loop input dedupe` sets one for every Run.",
+]},
+{ section: {"title":"Dedupe › What you get","path":"loops/dedupe#what-you-get","level":2,"link":"https://kitman.sh/docs/loops/dedupe#what-you-get"}, text: [
+"## What you get",
+"",
+"| Output | What it is |",
+"| --- | --- |",
+"| `status` | Whether suggestions were recorded (`suggested`), none were found (`no_candidates`), or no Team was available (`no_team`). |",
+"| `taskId` | The Task id that was judged. |",
+"| `suggestions` | The relation suggestions recorded (or preserved) for the Task. |",
+]},
 { section: {"title":"Deploy","path":"loops/deploy","level":1,"link":"https://kitman.sh/docs/loops/deploy"}, text: [
 "Deploys a tag, and asks before it takes live work away.",
 ]},
@@ -2253,12 +2296,12 @@ const sections = [
 "| `improvements` | The findings it started fixing, each with the Loop and Run that took it. |",
 "| `notStarted` | Findings with a fix that no Run started on, and why. |",
 ]},
-{ section: {"title":"All 27 Loops","path":"loops","level":1,"link":"https://kitman.sh/docs/loops"}, text: [
+{ section: {"title":"All 28 Loops","path":"loops","level":1,"link":"https://kitman.sh/docs/loops"}, text: [
 "Every trick Kitman knows. Start one by hand, on a schedule, or from an event.",
 "",
 "A Loop is a program that gets one kind of work done. These come with Kitman. [Teach it yours](/docs/teach/first-loop).",
 ]},
-{ section: {"title":"All 27 Loops › Change the code","path":"loops#change-the-code","level":2,"link":"https://kitman.sh/docs/loops#change-the-code"}, text: [
+{ section: {"title":"All 28 Loops › Change the code","path":"loops#change-the-code","level":2,"link":"https://kitman.sh/docs/loops#change-the-code"}, text: [
 "## Change the code",
 "",
 "- [Build](/docs/loops/build) Takes a Task. Writes the change, has it reviewed, fixes it, and opens a pull request with the evidence.",
@@ -2268,14 +2311,14 @@ const sections = [
 "- [Sweep](/docs/loops/sweep) Rounds up the dependency bot’s updates into one pull request, and merges it once it’s reviewed and green.",
 "- [Allow a host](/docs/loops/allow-host) Adds a host you allowed for a repository to its `kitman.config.ts`, as one pull request.",
 ]},
-{ section: {"title":"All 27 Loops › Think first","path":"loops#think-first","level":2,"link":"https://kitman.sh/docs/loops#think-first"}, text: [
+{ section: {"title":"All 28 Loops › Think first","path":"loops#think-first","level":2,"link":"https://kitman.sh/docs/loops#think-first"}, text: [
 "## Think first",
 "",
 "- [Plan](/docs/loops/plan) Turns a goal into Tasks small enough to build, in the right order.",
 "- [Research](/docs/loops/research) Answers a question from the source, and shows you where it looked.",
 "- [File Tasks](/docs/loops/file-tasks) Turns tickets into Tasks with their order, once a reviewer agrees.",
 ]},
-{ section: {"title":"All 27 Loops › Get it merged","path":"loops#get-it-merged","level":2,"link":"https://kitman.sh/docs/loops#get-it-merged"}, text: [
+{ section: {"title":"All 28 Loops › Get it merged","path":"loops#get-it-merged","level":2,"link":"https://kitman.sh/docs/loops#get-it-merged"}, text: [
 "## Get it merged",
 "",
 "- [Review](/docs/loops/review) Two reviewers read a change and write one review.",
@@ -2287,21 +2330,22 @@ const sections = [
 "- [Backport](/docs/loops/backport) Applies a merged change to another branch, and lands it there.",
 "- [Revert](/docs/loops/revert) Takes a merged change back out, and puts its Task back in progress.",
 ]},
-{ section: {"title":"All 27 Loops › Ship it","path":"loops#ship-it","level":2,"link":"https://kitman.sh/docs/loops#ship-it"}, text: [
+{ section: {"title":"All 28 Loops › Ship it","path":"loops#ship-it","level":2,"link":"https://kitman.sh/docs/loops#ship-it"}, text: [
 "## Ship it",
 "",
 "- [Release](/docs/loops/release) Runs your checks, picks the version, writes the notes, tags, and deploys.",
 "- [Release set](/docs/loops/release-set) Releases several repositories together. None is tagged until every one is ready.",
 "- [Deploy](/docs/loops/deploy) Deploys a tag, and asks before it takes live work away.",
 ]},
-{ section: {"title":"All 27 Loops › Keep watch","path":"loops#keep-watch","level":2,"link":"https://kitman.sh/docs/loops#keep-watch"}, text: [
+{ section: {"title":"All 28 Loops › Keep watch","path":"loops#keep-watch","level":2,"link":"https://kitman.sh/docs/loops#keep-watch"}, text: [
 "## Keep watch",
 "",
 "- [Firewatch](/docs/loops/firewatch) An alert fires. It finds the cause, and offers the fix.",
 "- [Hindsight](/docs/loops/hindsight) Reads last week’s Runs, and suggests what to do better.",
+"- [Dedupe](/docs/loops/dedupe) Judges similar Tasks when a Task enters Triage and records duplicate or related suggestions without changing any Task.",
 "- [Compare setups](/docs/loops/compare-setups) Builds past Tasks in today’s setup and in Environments, and reports which finished.",
 ]},
-{ section: {"title":"All 27 Loops › Drive a Mission","path":"loops#drive-a-mission","level":2,"link":"https://kitman.sh/docs/loops#drive-a-mission"}, text: [
+{ section: {"title":"All 28 Loops › Drive a Mission","path":"loops#drive-a-mission","level":2,"link":"https://kitman.sh/docs/loops#drive-a-mission"}, text: [
 "## Drive a Mission",
 "",
 "- [PM](/docs/loops/pm) Drives a Mission, or every Mission of a Vision, until it’s done.",

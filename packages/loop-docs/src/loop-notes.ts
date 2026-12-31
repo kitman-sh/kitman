@@ -31,7 +31,7 @@ export const loopGroups: readonly { readonly title: string; readonly loops: read
     loops: ['review', 'conductor', 'land', 'land-epic', 'sync-branch', 'settle-branch', 'backport', 'revert']
   },
   { title: 'Ship it', loops: ['release', 'release-set', 'deploy'] },
-  { title: 'Keep watch', loops: ['firewatch', 'hindsight', 'compare-setups'] },
+  { title: 'Keep watch', loops: ['firewatch', 'hindsight', 'dedupe', 'compare-setups'] },
   { title: 'Drive a Mission', loops: ['pm', 'pm-mission', 'talk-to-pm', 'mission-update'] }
 ]
 
@@ -211,6 +211,12 @@ export const loopNotes: NotesByLoop = {
     web: 'Turn on its weekly Schedule on its page under **Loops**.',
     terminal: ['kitman run start hindsight'],
     agent: 'Start a Kitman Hindsight.'
+  },
+  dedupe: {
+    says: 'Judges similar Tasks when a Task enters Triage and records duplicate or related suggestions without changing any Task.',
+    web: 'Turn it on per Team under **Loops** → **Dedupe**; it is off by default.',
+    terminal: ['kitman loop when dedupe task.created on', 'kitman loop when dedupe task.state_changed on'],
+    agent: 'Show me the possible duplicate suggestions for ENG-142.'
   },
   'compare-setups': {
     says: 'Builds past Tasks in today’s setup and in Environments, and reports which finished.',

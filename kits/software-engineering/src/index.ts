@@ -12,6 +12,7 @@ import {
 } from './blockers'
 import build from './build'
 import compareSetups, { CompareSetupsRefused } from './compare-setups'
+import dedupe, { DedupeInput, DedupeOutput, dedupeJudgeOutputSchema } from './dedupe'
 import deploy, {
   claimed,
   Cleared,
@@ -308,6 +309,7 @@ export const loops = {
   backport,
   build,
   'compare-setups': compareSetups,
+  dedupe,
   deploy,
   errand,
   'file-tasks': fileTasks,
@@ -698,6 +700,10 @@ export {
   build,
   compareSetups,
   CompareSetupsRefused,
+  dedupe,
+  DedupeInput,
+  DedupeOutput,
+  dedupeJudgeOutputSchema,
   deploy,
   errand,
   fileTasks,
