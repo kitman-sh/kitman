@@ -1430,10 +1430,20 @@ export const agentStepsStore = ({
             .limit(1)
 
           const [written] = yield* tx
-            .select({ sequence: transcriptEntries.runnerSequence })
+            .select({
+              sequence: sql<number>`coalesce(${transcriptEntries.runnerSequence}, ${transcriptEntries.sequence})`
+            })
             .from(transcriptEntries)
-            .where(and(eq(transcriptEntries.stepAttemptId, attempt.id), isNotNull(transcriptEntries.runnerSequence)))
-            .orderBy(desc(transcriptEntries.runnerSequence))
+            .where(
+              and(
+                eq(transcriptEntries.stepAttemptId, attempt.id),
+                or(
+                  isNotNull(transcriptEntries.runnerSequence),
+                  sql`coalesce(${transcriptEntries.eventJson}->>'kind', '') <> 'terminal_opened'`
+                )
+              )
+            )
+            .orderBy(desc(sql`coalesce(${transcriptEntries.runnerSequence}, ${transcriptEntries.sequence})`))
             .limit(1)
 
           const judge = isJudgement(attempt)

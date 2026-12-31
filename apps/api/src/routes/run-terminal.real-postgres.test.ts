@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { beforeAll, describe, expect, it } from '@effect/vitest'
-import { KitmanDb, TranscriptStore } from '@kitman/application'
+import { KitmanDb, ProgramRunStore, TranscriptStore } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
@@ -8,14 +8,18 @@ import {
   agentHosts,
   agents,
   auditEvents,
+  kitBundles,
+  kitVersions,
   members,
   organizations,
+  runnerReplicas,
   runners,
   runs,
   stepAttempts,
   teams,
   transcriptEntries,
-  users
+  users,
+  workUnits
 } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { and, asc, desc, eq, isNotNull } from 'drizzle-orm'
@@ -732,6 +736,218 @@ contract('run terminal authorization, audit, and transcript (real Postgres)', ()
               .map(row => row.runnerSequence)
               .sort((a, b) => (a ?? 0) - (b ?? 0))
           ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+        })
+      )
+    })
+  )
+
+  it.effect('keeps legacy null-runner_sequence rows in the resume cursor while excluding terminal_opened rows', () =>
+    Effect.gen(function* () {
+      const { otherWorkspaceId, otherSharedRunnerId, memberId } = yield* seeded
+
+      yield* inApp(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const store = yield* ProgramRunStore
+          const nowMs = wallClockMillis()
+          const now = toDate(nowMs)
+          const earlier = toDate(nowMs - 10_000)
+          const teamId = `${otherWorkspaceId}-cursor-team`
+          const kitVersionId = `${otherWorkspaceId}-cursor-kit-version`
+          const bundleDigest = '0'.repeat(64)
+          const runId = `${otherWorkspaceId}-cursor-run`
+          const terminalOnlyAttemptId = `${otherWorkspaceId}-terminal-only`
+          const legacyAttemptId = `${otherWorkspaceId}-legacy-cursor`
+
+          yield* db.insert(runnerReplicas).values({
+            id: `${otherSharedRunnerId}-replica`,
+            workspaceId: otherWorkspaceId,
+            runnerId: otherSharedRunnerId,
+            name: `${otherSharedRunnerId}-replica`,
+            status: 'active',
+            healthStatus: 'healthy',
+            drainState: 'accepting',
+            capacityJson: { ioConcurrency: 2, computeConcurrency: 1 },
+            lastHeartbeatAt: now,
+            createdAt: now,
+            updatedAt: now
+          })
+
+          yield* db
+            .insert(teams)
+            .values({ id: teamId, organizationId: otherWorkspaceId, name: teamId, createdAt: now, updatedAt: now })
+
+          yield* db
+            .insert(kitBundles)
+            .values({ digest: bundleDigest, bundle: Buffer.alloc(0) })
+            .onConflictDoNothing()
+
+          yield* db.insert(kitVersions).values({
+            id: kitVersionId,
+            workspaceId: otherWorkspaceId,
+            number: 1,
+            bundleDigest,
+            declarationsJson: {},
+            protocolVersion: 1,
+            clean: true,
+            deployedByActorType: 'human',
+            deployedByActorId: memberId,
+            deployedAt: earlier,
+            status: 'removed'
+          })
+
+          yield* db.insert(runs).values({
+            id: runId,
+            workspaceId: otherWorkspaceId,
+            teamId,
+            loopId: 'run-terminal-cursor',
+            kitVersionId,
+            kitBundleDigest: bundleDigest,
+            triggerJson: {
+              event: 'manual.requested',
+              eventId: createId(),
+              occurredAt: toIso(nowMs),
+              metadata: { requestedByUserId: memberId }
+            },
+            // SAFETY: nothing here reads the Run's state.
+            stateJson: {} as never,
+            resourceVersion: 1,
+            claimable: false,
+            status: 'running',
+            createdAt: earlier,
+            updatedAt: earlier
+          })
+
+          const makeLaunch = () => ({
+            role: 'worker' as const,
+            agentId: 'worker',
+            harness: 'pi',
+            prompt: 'Work',
+            outputSchema: { type: 'object' as const }
+          })
+
+          yield* db.insert(stepAttempts).values([
+            {
+              id: terminalOnlyAttemptId,
+              workspaceId: otherWorkspaceId,
+              teamId,
+              runId,
+              stepKey: terminalOnlyAttemptId,
+              sequence: 0,
+              required: true,
+              attempt: 1,
+              status: 'waiting',
+              inputManifestJson: { manifestVersion: 1, assembledAt: toIso(nowMs), entries: [] },
+              executionJson: { agent: { id: 'worker' }, metadata: {} },
+              deferredName: `step/${terminalOnlyAttemptId}`,
+              checkout: 'none',
+              launchJson: makeLaunch(),
+              createdAt: earlier,
+              updatedAt: earlier
+            },
+            {
+              id: legacyAttemptId,
+              workspaceId: otherWorkspaceId,
+              teamId,
+              runId,
+              stepKey: legacyAttemptId,
+              sequence: 1,
+              required: true,
+              attempt: 1,
+              status: 'waiting',
+              inputManifestJson: { manifestVersion: 1, assembledAt: toIso(nowMs), entries: [] },
+              executionJson: { agent: { id: 'worker' }, metadata: {} },
+              deferredName: `step/${legacyAttemptId}`,
+              checkout: 'none',
+              launchJson: makeLaunch(),
+              createdAt: now,
+              updatedAt: now
+            }
+          ])
+
+          yield* db.insert(workUnits).values([
+            {
+              id: terminalOnlyAttemptId,
+              workspaceId: otherWorkspaceId,
+              teamId,
+              runId,
+              kind: 'agent_step',
+              resourceClass: 'io',
+              rootRunCreatedAt: earlier,
+              createdAt: earlier,
+              updatedAt: earlier
+            },
+            {
+              id: legacyAttemptId,
+              workspaceId: otherWorkspaceId,
+              teamId,
+              runId,
+              kind: 'agent_step',
+              resourceClass: 'io',
+              rootRunCreatedAt: earlier,
+              createdAt: now,
+              updatedAt: now
+            }
+          ])
+
+          yield* db.insert(transcriptEntries).values([
+            {
+              stepAttemptId: terminalOnlyAttemptId,
+              sequence: 3,
+              runnerSequence: null,
+              runId,
+              workspaceId: otherWorkspaceId,
+              eventJson: { kind: 'terminal_opened', mode: 'shell', runnerId: otherSharedRunnerId }
+            },
+            {
+              stepAttemptId: legacyAttemptId,
+              sequence: 7,
+              runnerSequence: null,
+              runId,
+              workspaceId: otherWorkspaceId,
+              eventJson: { kind: 'lifecycle', state: 'started' }
+            },
+            {
+              stepAttemptId: legacyAttemptId,
+              sequence: 8,
+              runnerSequence: null,
+              runId,
+              workspaceId: otherWorkspaceId,
+              eventJson: { kind: 'terminal_opened', mode: 'attach', runnerId: otherSharedRunnerId }
+            }
+          ])
+
+          const terminalOnlyClaim = yield* store.claimAgentStep({
+            workspaceId: otherWorkspaceId,
+            teamIds: [teamId],
+            runnerId: otherSharedRunnerId,
+            runnerReplicaId: `${otherSharedRunnerId}-replica`,
+            pool: 'io',
+            capacitySlot: 'cursor-slot-1',
+            leaseDurationSeconds: 60,
+            harnesses: ['pi'],
+            sandboxBackends: ['host'],
+            idempotencyKey: createId()
+          })
+
+          expect(terminalOnlyClaim?.attempt.id).toBe(terminalOnlyAttemptId)
+          expect(terminalOnlyClaim?.transcriptSequence).toBeUndefined()
+
+          const legacyClaim = yield* store.claimAgentStep({
+            workspaceId: otherWorkspaceId,
+            teamIds: [teamId],
+            runnerId: otherSharedRunnerId,
+            runnerReplicaId: `${otherSharedRunnerId}-replica`,
+            pool: 'io',
+            capacitySlot: 'cursor-slot-2',
+            leaseDurationSeconds: 60,
+            harnesses: ['pi'],
+            sandboxBackends: ['host'],
+            idempotencyKey: createId()
+          })
+
+          expect(legacyClaim?.attempt.id).toBe(legacyAttemptId)
+          expect(legacyClaim?.transcriptSequence).toBe(7)
         })
       )
     })
