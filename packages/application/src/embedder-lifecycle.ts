@@ -303,6 +303,7 @@ export interface EmbedderLifecyclePassResult {
 }
 
 export interface EmbedderLifecyclePassOptions {
+  readonly workspaceId?: string | undefined
   readonly maxPagesPerKind?: number | undefined
   readonly now?: Date | undefined
 }
@@ -334,7 +335,11 @@ export const runEmbedderLifecyclePass = (
         state: embedders.state
       })
       .from(embedders)
-      .where(ne(embedders.state, 'retired'))
+      .where(
+        options?.workspaceId === undefined
+          ? ne(embedders.state, 'retired')
+          : and(ne(embedders.state, 'retired'), eq(embedders.workspaceId, options.workspaceId))
+      )
       .orderBy(asc(embedders.createdAt), asc(embedders.id))
 
     let enumeratedPages = 0
@@ -433,7 +438,11 @@ export const runEmbedderLifecyclePass = (
     const retiredRows = yield* db
       .select({ id: embedders.id })
       .from(embedders)
-      .where(eq(embedders.state, 'retired'))
+      .where(
+        options?.workspaceId === undefined
+          ? eq(embedders.state, 'retired')
+          : and(eq(embedders.state, 'retired'), eq(embedders.workspaceId, options.workspaceId))
+      )
       .orderBy(asc(embedders.id))
 
     const retired: RetireEmbedderResult[] = []

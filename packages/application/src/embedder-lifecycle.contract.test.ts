@@ -266,9 +266,11 @@ contract('Embedder backfill, fenced blue/green swap, retirement, and crash recov
     })
 
   const runPassForWorkspace = (
+    workspaceId: string,
     registry: EmbeddingSourceRegistryValue,
     options?: { readonly maxPagesPerKind?: number; readonly now?: Date }
-  ) => runEmbedderLifecyclePass(options).pipe(Effect.provideService(EmbeddingSourceRegistry, registry))
+  ) =>
+    runEmbedderLifecyclePass({ ...options, workspaceId }).pipe(Effect.provideService(EmbeddingSourceRegistry, registry))
 
   const drainIndexWorkForSpace = (
     ws: {
@@ -446,7 +448,7 @@ contract('Embedder backfill, fenced blue/green swap, retirement, and crash recov
         expect(claimQueryB.workUnit).toBeUndefined()
 
         // Run lifecycle pass with NO Runner draining B: B enumerates tasks and stays backfilling while A keeps serving.
-        const pass1 = yield* runPassForWorkspace(registry)
+        const pass1 = yield* runPassForWorkspace(ws.workspaceId, registry)
         expect(pass1.enumeratedPages).toBeGreaterThanOrEqual(1)
         expect(pass1.swapped).toEqual([])
 
@@ -464,7 +466,7 @@ contract('Embedder backfill, fenced blue/green swap, retirement, and crash recov
         // Drain B's indexing queue, then run another pass -> B swaps in, A retires, A's index and rows are removed.
         expect(yield* drainIndexWorkForSpace(ws, spaceB, registry)).toBe(2)
 
-        const pass2 = yield* runPassForWorkspace(registry)
+        const pass2 = yield* runPassForWorkspace(ws.workspaceId, registry)
         expect(pass2.swapped).toContainEqual({ activatedId: embedderB, retiredIds: [embedderA] })
         expect(pass2.retired.some(r => r.embedderId === embedderA && r.indexDropped && r.rowDeleted)).toBe(true)
 
@@ -811,7 +813,7 @@ contract('Embedder backfill, fenced blue/green swap, retirement, and crash recov
         expect(yield* readIndexRow(indexNameB)).toEqual({ valid: false })
 
         // Single lifecycle pass rebuilds B's invalid index, completes enumeration, swaps B active, drops A's index and deletes A's row.
-        const pass = yield* runPassForWorkspace(registry)
+        const pass = yield* runPassForWorkspace(ws.workspaceId, registry)
         expect(pass.ensuredIndexes).toContain(embedderB)
         expect(pass.swapped).toContainEqual({ activatedId: embedderB, retiredIds: [] })
         expect(pass.retired.some(r => r.embedderId === embedderA && r.indexDropped && r.rowDeleted)).toBe(true)
@@ -946,7 +948,11 @@ contract('Embedder backfill, fenced blue/green swap, retirement, and crash recov
         expect(retiredPage).toEqual({ status: 'skipped_retired' })
 
         // Finish remaining pages from persisted cursor.
-        const passFinishTasks = yield* runPassForWorkspace(makeEmbeddingSourceRegistry([pagedTaskHandler]))
+        const passFinishTasks = yield* runPassForWorkspace(
+          ws.workspaceId,
+          makeEmbeddingSourceRegistry([pagedTaskHandler])
+        )
+
         expect(passFinishTasks.enumeratedPages).toBe(2)
 
         const taskSourceRows = yield* db
@@ -976,6 +982,7 @@ contract('Embedder backfill, fenced blue/green swap, retirement, and crash recov
         }
 
         const passNewKind = yield* runPassForWorkspace(
+          ws.workspaceId,
           makeEmbeddingSourceRegistry([taskEmbeddingSource, customKindHandler])
         )
 
