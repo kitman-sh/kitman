@@ -62,6 +62,8 @@ export function strictEventKindForType(type: string): LiveEventPayload['kind'] |
 
   if (type.includes('access')) return 'access'
 
+  if (type.includes('decision_inbox')) return 'decision_inbox'
+
   return undefined
 }
 

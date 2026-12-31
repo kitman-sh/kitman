@@ -532,6 +532,7 @@ describe('T1 live collaboration contracts', () => {
       'task_settings',
       'decision_asker_writing',
       'decision_message',
+      'decision_inbox',
       'pairing',
       'change_request'
     ])
@@ -711,6 +712,27 @@ describe('decision live events', () => {
     expect(
       validateLiveWebEvent(event(LiveEventTypes.DecisionAskerWriting, { ...data, decision: { ref: 'task', id: 'x' } }))
     ).toBe(false)
+  })
+
+  test('carry a decision inbox change with an optional count', () => {
+    const data = {
+      kind: 'decision_inbox',
+      operation: 'changed',
+      workspaceId: 'ws_01',
+      count: 3
+    }
+
+    expect(validateLiveWebEvent(event(LiveEventTypes.DecisionInboxChanged, data))).toBe(true)
+    expect(
+      validateLiveWebEvent(
+        event(LiveEventTypes.DecisionInboxChanged, {
+          kind: 'decision_inbox',
+          operation: 'changed',
+          workspaceId: 'ws_01'
+        })
+      )
+    ).toBe(true)
+    expect(validateLiveWebEvent(event(LiveEventTypes.DecisionInboxChanged, { ...data, count: -1 }))).toBe(false)
   })
 })
 

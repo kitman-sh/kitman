@@ -209,6 +209,11 @@ const writtenData: Record<Exclude<keyof typeof LiveEventTypes, (typeof unwritten
     decision: { ref: 'question', id: 'question-1' },
     messageId: 'message-1'
   },
+  DecisionInboxChanged: {
+    kind: 'decision_inbox',
+    operation: 'changed',
+    workspaceId
+  },
   PairingReported: { kind: 'pairing', operation: 'step_changed', workspaceId, pairingId: 'pairing-1' }
 }
 
