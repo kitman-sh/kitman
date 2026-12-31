@@ -1,6 +1,7 @@
 import {
   AgentReportDimensions,
   ChoiceRecord,
+  matchesAgentFamily,
   type AgentReport,
   type AgentReportAttemptGroup,
   type AgentReportDimension,
@@ -99,15 +100,8 @@ const compareKeys = (by: readonly AgentReportDimension[], left: AgentReportGroup
   return 0
 }
 
-const matchesAgent = (record: ChoiceRecord, agent: string | undefined, exact: boolean): boolean => {
-  if (agent === undefined) return true
-
-  if (record.agent.id === agent) return true
-
-  if (exact) return false
-
-  return record.agent.extendsChain.includes(agent)
-}
+const matchesAgent = (record: ChoiceRecord, agent: string | undefined, exact: boolean): boolean =>
+  matchesAgentFamily(record.agent, agent, exact)
 
 const parseRequiredTimestamp = (value: string | undefined, field: string): Effect.Effect<Date, ApplicationError> => {
   if (value === undefined || value.trim().length === 0)

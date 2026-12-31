@@ -28,6 +28,7 @@ import { FindingRoutes } from './routes/findings'
 import { LoopRoutes } from './routes/loops'
 import { InputDefaultRoutes } from './routes/input-defaults'
 import { ModelProfileRoutes } from './routes/model-profiles'
+import { AgentRuleRoutes } from './routes/agent-rules'
 import { ReleaseRoutes } from './routes/releases'
 import { DeployRoutes } from './routes/deploys'
 import { ReviewSubmissionRoutes } from './routes/review-submissions'
@@ -83,6 +84,7 @@ export const KitmanApiRoutes = new Elysia()
   .use(ReleaseTriggerRoutes)
   .use(InputDefaultRoutes)
   .use(ModelProfileRoutes)
+  .use(AgentRuleRoutes)
   .use(ReleaseRoutes)
   .use(DeployRoutes)
   .use(DeliveryTargetRoutes)

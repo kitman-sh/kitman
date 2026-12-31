@@ -1,0 +1,266 @@
+import * as Schema from 'effect/Schema'
+import * as RuntimeType from './runtime-type'
+import { Id, Timestamp } from './common'
+import { AgentEfforts, matchesAgentFamily } from './loop-layers'
+import { ModelProfileHarness, ModelProfileName, ModelProfileOwner } from './model-profile'
+
+/** The Owner of an Agent Rule: the Workspace, or one of its Teams. */
+export const AgentRuleOwner = ModelProfileOwner
+
+export type AgentRuleOwner = ModelProfileOwner
+
+/** Non-empty identifier for an Agent, role, or Loop in an Agent Rule match. */
+export const AgentRuleIdentifier = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))
+
+export type AgentRuleIdentifier = (typeof AgentRuleIdentifier)['Type']
+
+/** Matches one Agent id or any of several Agent ids (each using agent-family semantics). */
+export const AgentRuleAgentMatch = Schema.Union([
+  AgentRuleIdentifier,
+  Schema.Array(AgentRuleIdentifier).check(Schema.isMinLength(1))
+])
+
+export type AgentRuleAgentMatch = (typeof AgentRuleAgentMatch)['Type']
+
+/**
+ * Unconditional Agent Rule match (ADR-0145).
+ * A match with no `agent` key applies to every Agent in every Loop.
+ * `role` is the Loop's own name for the Agent (the Step's role).
+ */
+export const AgentRuleMatch = Schema.Struct({
+  agent: Schema.optionalKey(AgentRuleAgentMatch),
+  role: Schema.optionalKey(AgentRuleIdentifier),
+  loop: Schema.optionalKey(AgentRuleIdentifier)
+})
+
+export type AgentRuleMatch = (typeof AgentRuleMatch)['Type']
+
+/** Inline Harness/model/effort choice accepted when creating or updating an Agent Rule. */
+export const AgentRuleInlineChoiceInput = Schema.Struct({
+  harness: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  effort: Schema.optionalKey(Schema.Literals(AgentEfforts))
+})
+
+export type AgentRuleInlineChoiceInput = (typeof AgentRuleInlineChoiceInput)['Type']
+
+/** Stored inline Harness/model/effort choice with a validated Harness id. */
+export const AgentRuleInlineChoice = Schema.Struct({
+  harness: ModelProfileHarness,
+  model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  effort: Schema.optionalKey(Schema.Literals(AgentEfforts))
+})
+
+export type AgentRuleInlineChoice = (typeof AgentRuleInlineChoice)['Type']
+
+/** Candidate input: either a Model Profile name slug or an inline choice object. */
+export const AgentRuleCandidateInput = Schema.Union([ModelProfileName, AgentRuleInlineChoiceInput])
+
+export type AgentRuleCandidateInput = (typeof AgentRuleCandidateInput)['Type']
+
+/** Stored candidate: either a Model Profile name slug or a validated inline choice object. */
+export const AgentRuleCandidate = Schema.Union([ModelProfileName, AgentRuleInlineChoice])
+
+export type AgentRuleCandidate = (typeof AgentRuleCandidate)['Type']
+
+/** Fields an Agent Rule sets (input schema). */
+export const AgentRuleSetInput = Schema.Struct({
+  candidates: Schema.optionalKey(Schema.Array(AgentRuleCandidateInput).check(Schema.isMinLength(1))),
+  effort: Schema.optionalKey(Schema.Literals(AgentEfforts))
+})
+
+export type AgentRuleSetInput = (typeof AgentRuleSetInput)['Type']
+
+/** Patch to an Agent Rule's `set` fields: omitted fields stay as-is; `null` clears a field. */
+export const AgentRuleSetUpdate = Schema.Struct({
+  candidates: Schema.optionalKey(Schema.NullOr(Schema.Array(AgentRuleCandidateInput).check(Schema.isMinLength(1)))),
+  effort: Schema.optionalKey(Schema.NullOr(Schema.Literals(AgentEfforts)))
+})
+
+export type AgentRuleSetUpdate = (typeof AgentRuleSetUpdate)['Type']
+
+/** Stored fields an Agent Rule sets. */
+export const AgentRuleSet = Schema.Struct({
+  candidates: Schema.optionalKey(Schema.Array(AgentRuleCandidate).check(Schema.isMinLength(1))),
+  effort: Schema.optionalKey(Schema.Literals(AgentEfforts))
+})
+
+export type AgentRuleSet = (typeof AgentRuleSet)['Type']
+
+/** An unconditional Agent Rule owned by a Workspace or Team, with immutable revisions (ADR-0145). */
+export const AgentRule = Schema.Struct({
+  id: Id,
+  owner: AgentRuleOwner,
+  match: AgentRuleMatch,
+  set: AgentRuleSet,
+  position: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  createdBy: Id,
+  createdAt: Timestamp
+})
+
+export type AgentRule = (typeof AgentRule)['Type']
+
+export const AgentRuleRevisionActions = ['created', 'updated', 'reordered', 'deleted', 'restored'] as const
+
+export const AgentRuleRevisionAction = Schema.Literals(AgentRuleRevisionActions)
+
+export type AgentRuleRevisionAction = (typeof AgentRuleRevisionAction)['Type']
+
+/** An immutable revision written for every create, update, reorder, delete, or restore of an Agent Rule. */
+export const AgentRuleRevision = Schema.Struct({
+  id: Id,
+  ruleId: Id,
+  owner: AgentRuleOwner,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  action: AgentRuleRevisionAction,
+  match: AgentRuleMatch,
+  set: AgentRuleSet,
+  position: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  restoredFromRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  createdBy: Id,
+  createdAt: Timestamp
+})
+
+export type AgentRuleRevision = (typeof AgentRuleRevision)['Type']
+
+/** Normalizes `match.agent`: deduplicates and sorts arrays; collapses a 1-element array to a string. */
+export const normalizeAgentRuleMatch = (match: AgentRuleMatch): AgentRuleMatch => {
+  const agents =
+    match.agent === undefined
+      ? undefined
+      : Array.isArray(match.agent)
+        ? [...new Set(match.agent)].sort((a, b) => a.localeCompare(b))
+        : [match.agent]
+
+  return {
+    ...(agents === undefined ? undefined : { agent: agents.length === 1 ? agents[0] : agents }),
+    ...(match.role === undefined ? undefined : { role: match.role }),
+    ...(match.loop === undefined ? undefined : { loop: match.loop })
+  }
+}
+
+/** Canonical string key for exact-match comparison (handles single string vs 1-element array and array ordering). */
+export const canonicalAgentRuleMatch = (match: AgentRuleMatch): string => {
+  const normalized = normalizeAgentRuleMatch(match)
+
+  const agents =
+    normalized.agent === undefined ? undefined : Array.isArray(normalized.agent) ? normalized.agent : [normalized.agent]
+
+  return JSON.stringify({
+    ...(agents === undefined ? undefined : { agent: agents }),
+    ...(normalized.role === undefined ? undefined : { role: normalized.role }),
+    ...(normalized.loop === undefined ? undefined : { loop: normalized.loop })
+  })
+}
+
+/** Short human-readable summary of an Agent Rule's match (for warnings, errors, and CLI output). */
+export const formatAgentRuleMatch = (match: AgentRuleMatch): string => {
+  const normalized = normalizeAgentRuleMatch(match)
+  const parts: string[] = []
+
+  if (normalized.agent !== undefined)
+    parts.push(
+      `agent=${Array.isArray(normalized.agent) ? normalized.agent.join(',') : RuntimeType.isString(normalized.agent) ? normalized.agent : ''}`
+    )
+
+  if (normalized.role !== undefined) parts.push(`role=${normalized.role}`)
+
+  if (normalized.loop !== undefined) parts.push(`loop=${normalized.loop}`)
+
+  return parts.length === 0 ? 'all agents' : parts.join(' ')
+}
+
+/** Returns true when `match` matches the given resolved Agent (agent-family semantics), optional role, and optional loop. */
+export const agentRuleMatches = (
+  match: AgentRuleMatch,
+  target: {
+    readonly agent: { readonly id: string; readonly extendsChain: readonly string[] }
+    readonly role?: string | undefined
+    readonly loop?: string | undefined
+  }
+): boolean => {
+  if (match.loop !== undefined && match.loop !== target.loop) return false
+
+  if (match.role !== undefined && match.role !== target.role) return false
+
+  if (match.agent === undefined) return true
+  const targets = Array.isArray(match.agent) ? match.agent : [match.agent]
+
+  return targets.some(id => matchesAgentFamily(target.agent, id))
+}
+
+/** Returns the unique Model Profile names referenced by an Agent Rule's `set.candidates`. */
+export const agentRuleProfileNames = (set: AgentRuleSetInput | AgentRuleSet): string[] => {
+  const names = new Set<string>()
+
+  for (const candidate of set.candidates ?? []) {
+    if (RuntimeType.isString(candidate)) names.add(candidate)
+  }
+
+  return [...names]
+}
+
+export const AgentRuleQuery = Schema.Struct({
+  teamId: Schema.optionalKey(Id)
+})
+
+export type AgentRuleQuery = (typeof AgentRuleQuery)['Type']
+
+export const AgentRuleList = Schema.Struct({
+  workspaceId: Id,
+  teamId: Schema.optionalKey(Id),
+  items: Schema.Array(AgentRule)
+})
+
+export type AgentRuleList = (typeof AgentRuleList)['Type']
+
+export const AgentRuleCreate = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  match: AgentRuleMatch,
+  set: AgentRuleSetInput
+})
+
+export type AgentRuleCreate = (typeof AgentRuleCreate)['Type']
+
+export const AgentRuleUpdate = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  match: Schema.optionalKey(AgentRuleMatch),
+  set: Schema.optionalKey(AgentRuleSetUpdate)
+})
+
+export type AgentRuleUpdate = (typeof AgentRuleUpdate)['Type']
+
+export const AgentRuleReorder = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  ruleIds: Schema.Array(Id)
+})
+
+export type AgentRuleReorder = (typeof AgentRuleReorder)['Type']
+
+export const AgentRuleRestore = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+export type AgentRuleRestore = (typeof AgentRuleRestore)['Type']
+
+export const AgentRuleDeleted = Schema.Struct({
+  id: Id,
+  owner: AgentRuleOwner,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  deleted: Schema.Literal(true),
+  createdBy: Id,
+  createdAt: Timestamp
+})
+
+export type AgentRuleDeleted = (typeof AgentRuleDeleted)['Type']
+
+export const AgentRuleHistory = Schema.Struct({
+  ruleId: Id,
+  owner: AgentRuleOwner,
+  deleted: Schema.Boolean,
+  items: Schema.Array(AgentRuleRevision)
+})
+
+export type AgentRuleHistory = (typeof AgentRuleHistory)['Type']

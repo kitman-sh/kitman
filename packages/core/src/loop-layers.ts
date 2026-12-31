@@ -102,6 +102,24 @@ export type ResolvedAgentWithProvenance = {
   readonly origin: AgentOrigin
 }
 
+/**
+ * Matches an Agent against an Agent id using agent-family semantics (shared by `agents.report` and Agent Rules):
+ * matches when `agent.id === target`, or (unless `exact`) when `agent.extendsChain` includes `target`.
+ */
+export const matchesAgentFamily = (
+  agent: { readonly id: string; readonly extendsChain: readonly string[] },
+  target: string | undefined,
+  exact = false
+): boolean => {
+  if (target === undefined) return true
+
+  if (agent.id === target) return true
+
+  if (exact) return false
+
+  return agent.extendsChain.includes(target)
+}
+
 /** A choice from a launch's or an Agent's own fields, naming only what they name. */
 const ownChoice = (fields: AgentChoice): AgentChoice => ({
   ...(fields.harness === undefined ? undefined : { harness: fields.harness }),

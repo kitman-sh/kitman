@@ -37,3 +37,5 @@ export * from './registry-connection'
 export * from './repo-token'
 
 export * from './model-profile'
+
+export * from './agent-rule'

@@ -2892,6 +2892,70 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Restore a prior non-deleted revision of a Model Profile by writing a new restored revision.'
   },
   {
+    name: 'listAgentRules',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['agentRules', 'list'],
+    tags: ['agentRules'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List active unconditional Agent Rules for the Workspace or `options.teamId` in position order.'
+  },
+  {
+    name: 'showAgentRule',
+    parameters: ['workspaceId', 'id', ['options', false]],
+    namespacePath: ['agentRules', 'show'],
+    tags: ['agentRules'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'Show an active Agent Rule by id for the Workspace or `options.teamId`.'
+  },
+  {
+    name: 'createAgentRule',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['agentRules', 'create'],
+    tags: ['agentRules'],
+    summary:
+      'Create an unconditional Agent Rule for the Workspace or `input.teamId`, checking referenced Model Profiles and writing revision 1.'
+  },
+  {
+    name: 'updateAgentRule',
+    parameters: ['workspaceId', 'id', 'input'],
+    namespacePath: ['agentRules', 'update'],
+    tags: ['agentRules'],
+    summary:
+      'Update an active Agent Rule and write a new immutable revision. Omitted `set` fields stay unchanged; pass null to clear a field.'
+  },
+  {
+    name: 'deleteAgentRule',
+    parameters: ['workspaceId', 'id', ['options', false]],
+    namespacePath: ['agentRules', 'delete'],
+    tags: ['agentRules'],
+    summary: 'Delete an active Agent Rule by writing a deleted revision; prior revisions remain readable.'
+  },
+  {
+    name: 'agentRuleHistory',
+    parameters: ['workspaceId', 'id', ['options', false]],
+    namespacePath: ['agentRules', 'history'],
+    tags: ['agentRules'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List all immutable revisions of an Owner Agent Rule, including deleted rules.'
+  },
+  {
+    name: 'restoreAgentRule',
+    parameters: ['workspaceId', 'id', 'input'],
+    namespacePath: ['agentRules', 'restore'],
+    tags: ['agentRules'],
+    summary: 'Restore a prior non-deleted revision of an Agent Rule by writing a new restored revision.'
+  },
+  {
+    name: 'reorderAgentRules',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['agentRules', 'reorder'],
+    tags: ['agentRules'],
+    summary: 'Reorder active Agent Rules for an Owner and write one reordered revision per moved rule.'
+  },
+  {
     name: 'listForegroundRunners',
     parameters: ['teamId'],
     namespacePath: ['runners', 'listForeground'],
