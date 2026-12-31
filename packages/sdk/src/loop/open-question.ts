@@ -1,13 +1,12 @@
 import { questionRepliedEvent, questionSettledEvent } from '@kitman/core/event-reads'
-import { DraftedAnswer } from '@kitman/core/decision-question'
-import { PmQuestionKinds, QuestionClosedReason } from '@kitman/core/loop'
+import { DraftedAnswer, PmQuestionRequest } from '@kitman/core/decision-question'
+import { QuestionClosedReason } from '@kitman/core/loop'
 import {
   questionAdvice,
   type QuestionOption,
   recommendationProblem,
   splitQuestionOptions
 } from '@kitman/core/question-recommendation'
-import { isDate } from '@kitman/core/schema'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -28,20 +27,7 @@ import {
   takeStep
 } from './steps'
 
-export { questionRepliedEvent, questionSettledEvent, type QuestionOption }
-
-const PmQuestionRequest = Schema.Struct({
-  kind: Schema.Literals(PmQuestionKinds),
-  recommendation: Schema.String,
-  reason: Schema.String,
-  /** The Mission it is about, whose lead it goes to first; the asking Run's Mission when left out. */
-  missionId: Schema.optionalKey(Schema.String),
-  /**
-   * The target date of that Mission it is about, as YYYY-MM-DD; with `mayMove` a later date answers it too, besides
-   * its options, and only a person may answer it.
-   */
-  deadline: Schema.optionalKey(Schema.Struct({ targetDate: Schema.String.check(isDate), mayMove: Schema.Boolean }))
-})
+export { type DecisionOption, PmQuestionRequest, questionRepliedEvent, questionSettledEvent, type QuestionOption }
 
 export const OpenQuestionRequest = Schema.Struct({
   prompt: Schema.String,
@@ -160,7 +146,7 @@ export const settleScriptedQuestions = (test: TestRunEvents, now: number) => {
     opened.settled = true
     recordSettled(
       test,
-      { questionId: opened.questionId, step: opened.asked.step },
+      { questionId: opened.questionId, step: opened.asked.step, missionId: opened.asked.pm?.missionId },
       {
         status: settlement.by === 'person' ? 'answered' : 'defaulted',
         answer: settlement.answer,
@@ -212,14 +198,40 @@ export const WithdrawQuestionStep = defineStep({
       Effect.sync(() => {
         const test = shared(testRunEvents)
         const question = test.questions.get(questionId)
-        const withdrawn = question === undefined || !question.settled
 
-        if (question !== undefined && withdrawn) {
-          question.settled = true
-          recordSettled(test, question, { status: 'no_longer_needed', closedBecause: 'withdrawn' })
+        if (question !== undefined) {
+          const withdrawn = !question.settled
+
+          if (withdrawn) {
+            question.settled = true
+            recordSettled(
+              test,
+              { ...question, missionId: question.request.pm?.missionId },
+              { status: 'no_longer_needed', closedBecause: 'withdrawn' }
+            )
+          }
+
+          return { questionId, withdrawn }
         }
 
-        return { questionId, withdrawn }
+        const decision = test.decisions.get(questionId)
+
+        if (decision !== undefined) {
+          const withdrawn = !decision.settled
+
+          if (withdrawn) {
+            decision.settled = true
+            recordSettled(
+              test,
+              { questionId: decision.questionId, step: decision.asked.step, missionId: decision.asked.pm?.missionId },
+              { status: 'no_longer_needed', closedBecause: 'withdrawn' }
+            )
+          }
+
+          return { questionId, withdrawn }
+        }
+
+        return { questionId, withdrawn: true }
       })
 })
 
@@ -273,7 +285,7 @@ export const WithdrawStep = defineStep({
           decision.settled = true
           recordSettled(
             test,
-            { questionId: decision.questionId, step: decision.asked.step },
+            { questionId: decision.questionId, step: decision.asked.step, missionId: decision.asked.pm?.missionId },
             { status: 'no_longer_needed', closedBecause: 'withdrawn' }
           )
 
@@ -301,7 +313,7 @@ export type OpenQuestion = {
   /** The user id of one person who can see the Run, who alone is told and may answer it, besides admins. */
   readonly to?: string
   /** A PM's Question, which only a PM's own Run may ask; `pmAsk` declares it. */
-  readonly pm?: typeof PmQuestionRequest.Type
+  readonly pm?: PmQuestionRequest
 } & (
   | { readonly options: readonly QuestionOption[]; readonly freeText?: never }
   | { readonly freeText: true; readonly options?: never }
@@ -311,7 +323,9 @@ export type OpenQuestion = {
     | { readonly informationOnly: true; readonly recommendationReason: string; readonly recommended?: never }
   )
 
-const openDecision = (name: string, asked: AnyDecision) =>
+type WithPm = { readonly pm?: PmQuestionRequest }
+
+const openDecision = (name: string, asked: AnyDecision & WithPm) =>
   takeStep(name, OpenQuestionStep.kind, OpenQuestionStep.capability, step =>
     Effect.gen(function* () {
       const questions = yield* questionsPolicy(undefined)
@@ -322,7 +336,12 @@ const openDecision = (name: string, asked: AnyDecision) =>
           success: OpenedQuestion,
           error: StepFailed,
           execute: Effect.gen(function* () {
-            return yield* (yield* LoopHost).openDecision(yield* decisionAsked(step, asked, questions))
+            const base = yield* decisionAsked(step, asked, questions)
+
+            return yield* (yield* LoopHost).openDecision({
+              ...base,
+              ...(asked.pm === undefined ? undefined : { pm: asked.pm })
+            })
           })
         })
       )
@@ -388,13 +407,13 @@ type OpenQuestionEffect = Effect.Effect<
 export function openQuestion<
   const Options extends readonly DecisionOption[],
   const Drafts extends DecisionDrafts | undefined = undefined
->(name: string, decision: OptionsDecision<Options, Drafts>): OpenQuestionEffect
+>(name: string, decision: OptionsDecision<Options, Drafts> & WithPm): OpenQuestionEffect
 export function openQuestion<
   A,
   const Options extends readonly DecisionOption[] = readonly [],
   const Drafts extends DecisionDrafts | undefined = undefined
->(name: string, decision: StructuredDecision<A, Options, Drafts>): OpenQuestionEffect
+>(name: string, decision: StructuredDecision<A, Options, Drafts> & WithPm): OpenQuestionEffect
 export function openQuestion(name: string, question: OpenQuestion): OpenQuestionEffect
-export function openQuestion(name: string, question: OpenQuestion | AnyDecision): OpenQuestionEffect {
+export function openQuestion(name: string, question: OpenQuestion | (AnyDecision & WithPm)): OpenQuestionEffect {
   return 'question' in question ? openDecision(name, question) : openPromptQuestion(name, question)
 }

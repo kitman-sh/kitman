@@ -1384,6 +1384,40 @@
           },
           "to": {
             "type": "string"
+          },
+          "pm": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["mission_scope", "irreversible", "person_approval", "deadline", "taste", "direction"]
+              },
+              "recommendation": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "missionId": {
+                "type": "string"
+              },
+              "deadline": {
+                "type": "object",
+                "properties": {
+                  "targetDate": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "mayMove": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["targetDate", "mayMove"],
+                "additionalProperties": true
+              }
+            },
+            "required": ["kind", "recommendation", "reason"],
+            "additionalProperties": true
           }
         },
         "required": ["lease", "step", "prompt", "decision"],

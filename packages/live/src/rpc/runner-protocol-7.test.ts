@@ -24,6 +24,9 @@ describe('Runner RPC protocol 7', () => {
 
     expect(RunnerRpcProtocolVersion).toBe(7)
     expect(Object.keys(served)).toContain('PutDecisionQuestion')
+    expect(served.PutDecisionQuestion?.payload.schema).toMatchObject({
+      properties: { pm: expect.any(Object) }
+    })
     expect(served).toEqual(protocolSeven)
   })
 

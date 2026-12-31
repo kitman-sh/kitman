@@ -107,7 +107,7 @@ import { overranReason, type StepTime } from '@kitman/core/step-time'
 import type { MeasureEvidence } from '@kitman/core/work-unit'
 import type { AnswerSchema } from '@kitman/core/question-answer'
 import { decodeAnswerSchema } from '@kitman/core/question-answer'
-import { decisionAnswerProblem, type DecisionDeclaration } from '@kitman/core/decision-question'
+import { decisionAnswerProblem, type DecisionDeclaration, type PmQuestionRequest } from '@kitman/core/decision-question'
 import type { VerifyResult } from './evidence'
 import { claimDeferred, claimEndDeferred, holdingTheRun, letGoDeferred, type ClaimResult } from './claims'
 import { measureDeferred } from './measure'
@@ -562,6 +562,7 @@ export type TestLoopResult<Out, E> = {
     readonly decision: DecisionDeclaration
     readonly humanOnly?: true
     readonly to?: string
+    readonly pm?: PmQuestionRequest
     readonly settled: boolean
   }[]
   /** What each host Step that ran, rather than replayed from the journal, asked of Kitman, in order. */
@@ -1185,6 +1186,15 @@ const scriptedHost = (
       }),
     openDecision: asked =>
       Effect.gen(function* () {
+        const scripted = script.hostSteps?.[asked.step]
+
+        if (scripted instanceof ScriptedFailure)
+          return yield* new StepFailed({
+            step: asked.step,
+            reason: scripted.reason,
+            ...(scripted.code === undefined ? undefined : { code: scripted.code })
+          })
+
         const settlement = yield* decideInTest(runEvents, asked)
         const questionId = `test-question/${asked.step}`
 
@@ -2142,6 +2152,7 @@ export const testLoopTaking =
           decision: asked.decision,
           ...(asked.humanOnly === true ? { humanOnly: true as const } : undefined),
           ...(asked.to === undefined ? undefined : { to: asked.to }),
+          ...(asked.pm === undefined ? undefined : { pm: asked.pm }),
           settled
         }))
       }

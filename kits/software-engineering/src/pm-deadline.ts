@@ -1,9 +1,11 @@
 import {
   action,
+  Answer,
   getMission,
   type MissionStanding,
   moveTargetDate,
   moveTargetDateOption,
+  moveTargetDateOptionId,
   QuestionSettled,
   questionSettledEvent,
   type RecordedEvent
@@ -11,13 +13,14 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { clipDecisionText, decisionTable, maxDecisionActionLength } from './decision-table'
 import { type DeadlineRisk, deadlineRiskOf } from './mission-health'
 import { pmAsk } from './pm-ask'
 import { clipped } from './pm-reason'
 
-export const cutScope = 'Cut scope'
+export const cutScope = 'cut_scope'
 
-export const keepGoing = 'Keep going'
+export const keepGoing = 'keep_going'
 
 /** The target dates this Run asked about, or was refused to. */
 export type AskedDeadlines = Set<string>
@@ -32,8 +35,8 @@ export const deadlineDue = (standing: MissionStanding) =>
 const adviceOf = ({ targetDate, passed, openTasks, fitting, moveTo }: DeadlineRisk, mayMove: boolean) => {
   if (fitting > 0 && fitting * 2 >= openTasks)
     return {
-      recommendation: cutScope,
-      reason: `${fitting} of its ${openTasks} open Tasks fit before ${targetDate}, so cutting ${openTasks - fitting} keeps the date`
+      option: cutScope,
+      why: `${fitting} of its ${openTasks} open Tasks fit before ${targetDate}, so cutting ${openTasks - fitting} keeps the date`
     }
 
   const why = passed
@@ -42,10 +45,10 @@ const adviceOf = ({ targetDate, passed, openTasks, fitting, moveTo }: DeadlineRi
 
   return mayMove
     ? {
-        recommendation: moveTargetDateOption(moveTo),
-        reason: `${why}; ${moveTo} leaves a week more than its open Tasks take at the median lead time`
+        option: moveTargetDateOptionId(moveTo),
+        why: `${why}; ${moveTo} leaves a week more than its open Tasks take at the median lead time`
       }
-    : { recommendation: keepGoing, reason: why }
+    : { option: keepGoing, why }
 }
 
 /**
@@ -64,37 +67,77 @@ export const askAboutDeadline = (missionId: string, standing: MissionStanding, a
 
     const mission = yield* getMission(`deadline_mission:${targetDate}`, missionId)
     const mayMove = mission.may.updateTargetDate
-    const { recommendation, reason } = adviceOf(risk, mayMove)
+    const recommendation = adviceOf(risk, mayMove)
     const subject = { type: 'mission' as const, id: missionId }
 
-    const refused = yield* pmAsk(`${questionStep}${targetDate}`, {
-      kind: 'deadline',
-      prompt: [
-        `The target date ${targetDate} of Mission ${mission.name} is at risk: ${risk.reason}. How should it go on?`,
-        mayMove
-          ? `To move the target date to a later day, answer with that date, such as ${moveTo}.`
-          : "The PM cannot move the target date, as the person it acts for may not. The Mission's lead can move it on the Mission page."
-      ].join('\n\n'),
-      options: [
-        {
-          value: cutScope,
-          description: 'You cut Tasks from the Mission; the forecast follows. The PM cuts none itself.'
-        },
-        { value: keepGoing, description: `Nothing changes, and the PM does not ask about ${targetDate} again.` },
-        ...(mayMove
-          ? [
-              {
-                value: moveTargetDateOption(moveTo),
-                description: "The PM sets the Mission's target date to it, and asks again only if that date is at risk."
-              }
-            ]
-          : [])
-      ],
+    const body = [
+      decisionTable(
+        ['Field', 'Value'],
+        [
+          ['Mission', mission.name],
+          ['Target date', targetDate],
+          ['Status', risk.reason],
+          ['Open tasks', String(risk.openTasks)],
+          ['Fitting before date', String(risk.fitting)],
+          ...(mayMove ? [['Suggested move', moveTo]] : [])
+        ]
+      )
+    ]
+
+    const question = [
+      `The target date ${targetDate} of Mission ${mission.name} is at risk: ${risk.reason}. How should it go on?`,
+      mayMove
+        ? `To move the target date to a later day, choose ${moveTo} or enter another YYYY-MM-DD date.`
+        : "The PM cannot move the target date, as the person it acts for may not. The Mission's lead can move it on the Mission page."
+    ].join('\n\n')
+
+    const options = [
+      {
+        id: cutScope,
+        label: 'Cut scope',
+        action: 'Cut scope',
+        consequence: 'You cut Tasks from the Mission; the forecast follows. The PM cuts none itself.'
+      },
+      {
+        id: keepGoing,
+        label: 'Keep going',
+        consequence: `Nothing changes, and the PM does not ask about ${targetDate} again.`
+      },
+      ...(mayMove
+        ? [
+            {
+              id: moveTargetDateOptionId(moveTo),
+              label: moveTargetDateOption(moveTo),
+              action: clipDecisionText(`Move to ${moveTo}`, maxDecisionActionLength),
+              consequence: "The PM sets the Mission's target date to it, and asks again only if that date is at risk."
+            }
+          ]
+        : [])
+    ] as const
+
+    const base = {
+      kind: 'deadline' as const,
+      question,
+      body,
+      options,
       recommendation,
-      reason,
+      unanswered: { waits: true as const },
       subject,
       deadline: { targetDate, mayMove }
-    }).pipe(
+    }
+
+    const askedResult = mayMove
+      ? pmAsk(`${questionStep}${targetDate}`, {
+          ...base,
+          humanOnly: true,
+          answer: Answer.describe(
+            Answer.struct({ targetDate: Answer.string({ minLength: 10, maxLength: 10 }) }),
+            `A later target date after ${targetDate} as YYYY-MM-DD`
+          )
+        })
+      : pmAsk(`${questionStep}${targetDate}`, base)
+
+    const refused = yield* askedResult.pipe(
       Effect.as<string | undefined>(undefined),
       Effect.catchTags({
         StepFailed: failed => Effect.succeed(failed.reason),
@@ -109,7 +152,7 @@ export const askAboutDeadline = (missionId: string, standing: MissionStanding, a
       subject,
       reason: clipped(
         refused === undefined
-          ? `Asked the lead about the target date ${targetDate}, recommending "${recommendation}": ${reason}`
+          ? `Asked the lead about the target date ${targetDate}, recommending "${recommendation.option}": ${recommendation.why}`
           : `Not asked: Kitman refused its Question about the target date ${targetDate}: ${refused}`
       )
     })
@@ -173,11 +216,12 @@ export const followDeadlineAnswer = (missionId: string, event: RecordedEvent, ha
         reason
       })
 
-    if (answer === cutScope)
-      return yield* noted('scope_cut_chosen', `The lead cuts scope to keep the target date ${targetDate}`)
-
-    if (answer === keepGoing)
-      return yield* noted('kept_going', `The lead keeps going past the target date ${targetDate}`)
-
-    return yield* applyMove(missionId, questionId, event.occurredAt)
+    switch (answer) {
+      case cutScope:
+        return yield* noted('scope_cut_chosen', `The lead cuts scope to keep the target date ${targetDate}`)
+      case keepGoing:
+        return yield* noted('kept_going', `The lead keeps going past the target date ${targetDate}`)
+      default:
+        return yield* applyMove(missionId, questionId, event.occurredAt)
+    }
   })

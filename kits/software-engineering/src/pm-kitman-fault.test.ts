@@ -163,7 +163,7 @@ describe('a Task a Kitman fault keeps from converging', () => {
         reason: expect.stringContaining('KIT-9')
       }
     ])
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', 'asked'])
   })
 

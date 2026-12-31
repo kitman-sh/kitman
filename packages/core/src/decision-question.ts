@@ -2,6 +2,7 @@ import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
 import { encodeJsonStringSync } from './json'
 import { AnswerSchemaJson, answerProblem, decodeAnswerSchema, type AnswerSchema } from './question-answer'
+import { isDate } from './schema'
 
 /** The decisions a Question can be: a PM's hand-on kinds, a matter of taste, or a direction only a person sets. */
 export const PmQuestionKinds = [
@@ -16,6 +17,22 @@ export const PmQuestionKinds = [
 export type PmQuestionKind = (typeof PmQuestionKinds)[number]
 
 export const PmQuestionKind = Schema.Literals(PmQuestionKinds)
+
+/** A PM's Question metadata carried alongside a Question or decision on the wire. */
+export const PmQuestionRequest = Schema.Struct({
+  kind: PmQuestionKind,
+  recommendation: Schema.String,
+  reason: Schema.String,
+  /** The Mission it is about, whose lead it goes to first; the asking Run's Mission when left out. */
+  missionId: Schema.optionalKey(Schema.String),
+  /**
+   * The target date of that Mission it is about, as YYYY-MM-DD; with `mayMove` a later date answers it too, besides
+   * its options, and only a person may answer it.
+   */
+  deadline: Schema.optionalKey(Schema.Struct({ targetDate: Schema.String.check(isDate), mayMove: Schema.Boolean }))
+})
+
+export type PmQuestionRequest = (typeof PmQuestionRequest)['Type']
 
 /** The kinds a Question settles nothing on by itself: an `unanswered` rule may not apply an option to one. */
 export const kindsAPersonSettles: readonly PmQuestionKind[] = ['irreversible', 'person_approval']

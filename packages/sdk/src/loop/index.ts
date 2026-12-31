@@ -91,11 +91,13 @@ export {
 } from './decision'
 
 export {
+  type DecisionOption,
   OpenedQuestion,
   openQuestion,
   type OpenQuestion,
   OpenQuestionRequest,
   OpenQuestionStep,
+  PmQuestionRequest,
   AskWithdrawn,
   withdraw,
   WithdrawStep,
@@ -340,6 +342,7 @@ export {
   MissionWorkTask,
   moveTargetDate,
   moveTargetDateOption,
+  moveTargetDateOptionId,
   MoveTargetDateRequest,
   MoveTargetDateStep,
   TargetDateMove,

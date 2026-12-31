@@ -3,6 +3,7 @@ import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { decisionTable } from './decision-table'
 import { pmAnswerOf, pmAsk } from './pm-ask'
 import { conductorLoop, pmConductorPurpose, pmLoops, releaseLoops } from './pm-stalled-work'
 import { settledWords, standingOf, taskClosed } from './pm-standing'
@@ -18,9 +19,9 @@ const causes: ReadonlyMap<string, string> = new Map([
 /** How long a lone host failure waits for another of its Runner and cause before a person is asked about it. */
 export const hostOutageWindowMillis = 30 * 60 * 1000
 
-export const hostFixed = 'The host is fixed: retry them'
+export const hostFixed = 'host_fixed'
 
-export const leaveFailed = 'Leave them failed'
+export const leaveFailed = 'leave_failed'
 
 const text = flow(Schema.decodeUnknownOption(Schema.String), Option.getOrUndefined)
 
@@ -342,22 +343,54 @@ export const hostOutages = (
 
         const what = `Runner ${outage.runner}, whose ${outage.cause}, failing ${listed(stopped, withEnd)}`
 
+        const holds = [
+          ...new Set(stopped.flatMap(run => (run.restricted || run.taskId === undefined ? [] : [run.taskId])))
+        ]
+
+        const orphaned = stopped.filter(
+          ({ ended, changeRequestId }) => ended === 'partial' && changeRequestId === undefined
+        )
+
         const asked = yield* pmAsk(`host_outage:${step}`, {
           kind: 'person_approval',
           humanOnly: true,
-          prompt:
+          question:
             `Runner ${outage.runner} failed ${stopped.length === 1 ? 'a Run' : `${stopped.length} Runs`} on its host: ` +
             `its ${outage.cause}. A retry fails the same way until the host is fixed, so none was made: ` +
             `${listed(stopped, withEnd)}. Answer once the host is fixed: each that is still failed is retried once, and each ` +
             'that ended partial gets a new Conductor on the ChangeRequest it left open. A Run that fails the same ' +
             'way before you answer is taken up with them.' +
             toStartAgain(stopped),
-          options: [
-            { value: hostFixed, description: 'Takes up once each of these Runs that still needs it.' },
-            { value: leaveFailed, description: 'Leaves them for a person to restart.' }
+          body: [
+            decisionTable(
+              ['Field', 'Value'],
+              [
+                ['Runner', outage.runner],
+                ['Cause', outage.cause],
+                ['Runs affected', listed(stopped, withEnd)],
+                ...(orphaned.length === 0 ? [] : [['No open ChangeRequest', listed(orphaned)]])
+              ]
+            )
           ],
-          recommendation: hostFixed,
-          reason: 'They failed only on their Runner host, so once it is fixed a single retry should pass.',
+          options: [
+            {
+              id: hostFixed,
+              label: 'The host is fixed: retry them',
+              action: 'Retry Runs',
+              consequence: 'Takes up once each of these Runs that still needs it.'
+            },
+            {
+              id: leaveFailed,
+              label: 'Leave them failed',
+              consequence: 'Leaves them for a person to restart.'
+            }
+          ],
+          recommendation: {
+            option: hostFixed,
+            why: 'They failed only on their Runner host, so once it is fixed a single retry should pass.'
+          },
+          unanswered: { waits: true },
+          ...(holds.length === 0 ? undefined : { holds }),
           subject
         }).pipe(
           Effect.map(({ questionId }) => ({ questionId })),

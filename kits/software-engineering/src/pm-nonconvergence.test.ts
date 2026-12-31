@@ -238,7 +238,7 @@ describe('a Task whose Build failed again after its retry', () => {
     for (const shown of [...criteria, ...outOfScope, 'release-blocker', 'build-1', 'OutputInvalid in implement'])
       expect(launch?.prompt).toContain(shown)
 
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
   })
 
   it('is parked with the note the diagnosis gives', async () => {
@@ -272,7 +272,10 @@ describe('a Task whose Build failed again after its retry', () => {
       hostSteps: { [`pm_run:${again}`]: { pm: true }, [`diagnosis_grounds:${again}`]: grounds() }
     })
 
-    expect(ran.openedQuestions[0]?.request).toMatchObject({ recommended: 'Park', pm: { kind: 'person_approval' } })
+    expect(ran.openedDecisions[0]).toMatchObject({
+      decision: { recommendation: { option: 'park' } },
+      pm: { kind: 'person_approval' }
+    })
     expect(parks(ran)).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'asked'])
   })
@@ -538,13 +541,15 @@ describe('a diagnosis that asks', () => {
   it('asks the lead with its kind, recommendation and reason, and changes nothing yet', async () => {
     const ran = await diagnosed(askLead)
 
-    expect(ran.openedQuestions).toHaveLength(1)
-    expect(ran.openedQuestions[0]?.request).toMatchObject({
-      recommended: 'Take over',
-      recommendationReason: askLead.reason,
+    expect(ran.openedDecisions).toHaveLength(1)
+    expect(ran.openedDecisions[0]).toMatchObject({
+      decision: {
+        recommendation: { option: 'take_over', why: askLead.reason },
+        holds: ['task-1']
+      },
       pm: { kind: 'person_approval', recommendation: 'Take over', reason: askLead.reason, missionId }
     })
-    expect(ran.openedQuestions[0]?.request.options).toEqual(['Take over', 'Park'])
+    expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual(['take_over', 'park'])
     expect(starts(ran)).toEqual([])
     expect(parks(ran)).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'asked'])
@@ -554,7 +559,7 @@ describe('a diagnosis that asks', () => {
     const ran = await diagnosed(askLead, grounds({ labels: ['release-blocker'] }))
 
     expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain('Follow the standing orders in your brief')
-    expect(ran.openedQuestions[0]?.request).toMatchObject({ recommendationReason: askLead.reason })
+    expect(ran.openedDecisions[0]?.decision.recommendation).toMatchObject({ why: askLead.reason })
     expect(parks(ran)).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'asked'])
   })
@@ -569,17 +574,17 @@ describe('a diagnosis that asks', () => {
     expect(parks(ran)).toEqual([])
   })
 
-  it('takes the Task over once on "Take over"', async () => {
-    const ran = await answered('Take over', askLead)
+  it('takes the Task over once on "take_over"', async () => {
+    const ran = await answered('take_over', askLead)
 
     expect(starts(ran)).toEqual([expect.objectContaining({ purpose: 'pm:takeover', steer: askLead.reason })])
     expect(kinds(ran)).toEqual(['handed_on', 'asked', 'took_over'])
   })
 
-  it('narrows and rebuilds it once on "Narrow and rebuild"', async () => {
+  it('narrows and rebuilds it once on "narrow"', async () => {
     const { _tag, ...fields } = narrow
 
-    const ran = await answered('Narrow and rebuild', {
+    const ran = await answered('narrow', {
       ...askLead,
       recommendation: 'Narrow and rebuild',
       options: ['Narrow and rebuild', 'Park'],
@@ -593,12 +598,12 @@ describe('a diagnosis that asks', () => {
     expect(kinds(ran)).toEqual(['handed_on', 'asked', 'narrowed'])
   })
 
-  it('parks it on "Park", which declines what the PM recommended', async () => {
-    const ran = await answered('Park', askLead)
+  it('parks it on "park", which declines what the PM recommended', async () => {
+    const ran = await answered('park', askLead)
 
     expect(starts(ran)).toEqual([])
     expect(parks(ran)).toEqual([
-      { taskId: 'task-1', missionId, note: expect.stringContaining('The lead chose "Park"') }
+      { taskId: 'task-1', missionId, note: expect.stringContaining('The lead chose "park"') }
     ])
     expect(kinds(ran)).toEqual(['handed_on', 'asked', 'parked'])
   })
@@ -629,7 +634,7 @@ describe('a diagnosis that asks', () => {
   })
 
   it('applies an answer to nothing once the Task is closed', async () => {
-    const ran = await answered('Take over', askLead, grounds(), grounds({ closed: true }))
+    const ran = await answered('take_over', askLead, grounds(), grounds({ closed: true }))
 
     expect(starts(ran)).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'asked', 'not_needed'])
@@ -641,8 +646,8 @@ describe('a diagnosis that asks', () => {
       grounds({}, rebuilt)
     )
 
-    expect(ran.openedQuestions[0]?.request.options).toEqual(['Take over', 'Park'])
-    expect(ran.openedQuestions[0]?.request.recommended).toBe('Take over')
+    expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual(['take_over', 'park'])
+    expect(ran.openedDecisions[0]?.decision.recommendation).toMatchObject({ option: 'take_over' })
   })
 
   it('parks it when Kitman refuses the Question', async () => {
@@ -658,7 +663,7 @@ describe('a diagnosis that asks', () => {
 
     const ran = await diagnosed(askLead, grounds(), {
       recordedEvents: [failedAgain()],
-      answers: { [`ask_diagnosis:${again}`]: 'Park' },
+      answers: { [`ask_diagnosis:${again}`]: 'park' },
       hostSteps: {
         [`standing:${again}`]: { needed: false, why: 'before_version' },
         [`standing_diagnosis:${again}`]: { needed: true },
@@ -689,9 +694,9 @@ describe("a Narrow that changes the Mission's scope", () => {
   ])('asks the lead with kind mission_scope, editing no Task, when it %s', async (_name, diagnosis, read, named) => {
     const ran = await diagnosed(diagnosis, read)
 
-    expect(ran.openedQuestions).toHaveLength(1)
-    expect(ran.openedQuestions[0]?.request).toMatchObject({ humanOnly: true, pm: { kind: 'mission_scope', missionId } })
-    expect(ran.openedQuestions[0]?.request.prompt).toContain(named)
+    expect(ran.openedDecisions).toHaveLength(1)
+    expect(ran.openedDecisions[0]).toMatchObject({ humanOnly: true, pm: { kind: 'mission_scope', missionId } })
+    expect(ran.openedDecisions[0]?.prompt).toContain(named)
     expect(requests(ran, 'narrow_task')).toEqual([])
     expect(starts(ran)).toEqual([])
     expect(parks(ran)).toEqual([])
@@ -699,7 +704,7 @@ describe("a Narrow that changes the Mission's scope", () => {
   })
 
   it('drops the criterion once the lead approves it, naming the Question that did', async () => {
-    const ran = await answered('Narrow and rebuild', keepsOne)
+    const ran = await answered('narrow', keepsOne)
 
     expect(requests(ran, 'narrow_task')).toEqual([
       {
@@ -718,7 +723,7 @@ describe("a Narrow that changes the Mission's scope", () => {
 
     const ran = await diagnosed({ ...askLead, options: ['Narrow and rebuild', 'Take over'], narrow: fields })
 
-    expect(ran.openedQuestions[0]?.request).toMatchObject({ humanOnly: true, pm: { kind: 'mission_scope' } })
+    expect(ran.openedDecisions[0]).toMatchObject({ humanOnly: true, pm: { kind: 'mission_scope' } })
   })
 
   it.each<[string, (typeof askLead)['options']]>([
@@ -728,9 +733,9 @@ describe("a Narrow that changes the Mission's scope", () => {
     const { _tag, ...fields } = outside
     const ran = await diagnosed({ ...askLead, options, narrow: fields })
 
-    expect(ran.openedQuestions[0]?.request).toMatchObject({ humanOnly: true, pm: { kind: 'mission_scope' } })
-    expect(ran.openedQuestions[0]?.request.options).toEqual(['Narrow and rebuild', 'Take over', 'Park'])
-    expect(ran.openedQuestions[0]?.request.prompt).toContain('Scheduled exports')
+    expect(ran.openedDecisions[0]).toMatchObject({ humanOnly: true, pm: { kind: 'mission_scope' } })
+    expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual(['narrow', 'take_over', 'park'])
+    expect(ran.openedDecisions[0]?.prompt).toContain('Scheduled exports')
   })
 
   it.each<[string, NarrowDiagnosis, DiagnosisGrounds]>([
@@ -744,12 +749,12 @@ describe("a Narrow that changes the Mission's scope", () => {
       read
     )
 
-    expect(ran.openedQuestions[0]?.request.options).toEqual(['Take over', 'Park'])
-    expect(ran.openedQuestions[0]?.request).toMatchObject({
-      recommendationReason: askLead.reason,
+    expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual(['take_over', 'park'])
+    expect(ran.openedDecisions[0]).toMatchObject({
+      decision: { recommendation: { why: askLead.reason } },
       pm: { kind: 'person_approval' }
     })
-    expect(ran.openedQuestions[0]?.request.humanOnly).toBeUndefined()
+    expect(ran.openedDecisions[0]?.humanOnly).toBeUndefined()
   })
 })
 
@@ -771,8 +776,11 @@ describe('a Task whose Team not every reader of the PM Run may read', () => {
     })
 
     expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
-    expect(ran.openedQuestions[0]?.request).toMatchObject({ recommended: 'Park', pm: { kind: 'person_approval' } })
-    expect(JSON.stringify([ran.openedQuestions, actions(ran)])).not.toContain(secret)
+    expect(ran.openedDecisions[0]).toMatchObject({
+      decision: { recommendation: { option: 'park' } },
+      pm: { kind: 'person_approval' }
+    })
+    expect(JSON.stringify([ran.openedDecisions, actions(ran)])).not.toContain(secret)
     expect(parks(ran)).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'asked'])
   })
@@ -792,12 +800,12 @@ describe('a Task whose Team not every reader of the PM Run may read', () => {
     })
 
     expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
-    expect(JSON.stringify([ran.openedQuestions, actions(ran)])).not.toContain(secret)
+    expect(JSON.stringify([ran.openedDecisions, actions(ran)])).not.toContain(secret)
     expect(kinds(ran)).toEqual(['handed_on', 'asked'])
   })
 
   it('is rebuilt with all its criteria on "Narrow and rebuild"', async () => {
-    const ran = await answered('Narrow and rebuild', narrow, withheld())
+    const ran = await answered('narrow', narrow, withheld())
 
     expect(requests(ran, 'narrow_task')).toEqual([])
     expect(starts(ran)).toEqual([expect.objectContaining({ purpose: 'pm:narrowed' })])

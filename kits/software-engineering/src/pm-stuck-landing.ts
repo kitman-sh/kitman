@@ -8,7 +8,6 @@ import {
   landingGrounds,
   type LoopServices,
   narrowTask,
-  type QuestionOption,
   type QuestionSettled,
   type RecordedEvent,
   startRun,
@@ -18,6 +17,7 @@ import type { PmRunEnding } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { pm } from './agents'
+import { clipDecisionText, decisionTable, maxDecisionActionLength } from './decision-table'
 import { pmAsk, type PmQuestionKind } from './pm-ask'
 import {
   diagnosisNeededOf,
@@ -206,15 +206,31 @@ const questionKinds = {
 } as const satisfies Record<AskMove['because'], PmQuestionKind>
 
 const agreeOptions = {
-  Merge: { value: 'Merge it', description: 'Conductor merges it once it is approved, green and mergeable.' },
-  DropCriteria: {
-    value: 'Drop the criteria',
-    description: 'The Task no longer has to meet them, and its landing goes on.'
+  Merge: {
+    id: 'merge',
+    label: 'Merge it',
+    consequence: 'Conductor merges it once it is approved, green and mergeable.'
   },
-  GoOn: { value: 'Go ahead', description: 'The PM goes on with its landing as it says here.' }
-} as const satisfies Record<AskMove['agreed']['_tag'], QuestionOption>
+  DropCriteria: {
+    id: 'drop_criteria',
+    label: 'Drop the criteria',
+    action: 'Drop criteria',
+    consequence: 'The Task no longer has to meet them, and its landing goes on.'
+  },
+  GoOn: {
+    id: 'go_on',
+    label: 'Go ahead',
+    action: 'Go ahead',
+    consequence: 'The PM goes on with its landing as it says here.'
+  }
+} as const
 
-const parkOption = { value: 'Park it', description: 'Moves its Task to Backlog with a note that says what is needed.' }
+const parkOption = {
+  id: 'park',
+  label: 'Park it',
+  action: 'Park Task',
+  consequence: 'Moves its Task to Backlog with a note that says what is needed.'
+} as const
 
 /** Whether two reads show no change; one Kitman could not read shows none. */
 const same = (before: string | undefined, now: string | undefined) =>
@@ -744,7 +760,14 @@ export const stuckLandings = (person: Person) => {
       const step = `${ended.kind}:${landing.key}`
       const subject = { type: 'task' as const, id: taskId }
       const kind = agreed._tag === 'DropCriteria' ? 'mission_scope' : questionKinds[because]
-      const agree = agreeOptions[agreed._tag]
+
+      const agree =
+        agreed._tag === 'Merge'
+          ? {
+              ...agreeOptions.Merge,
+              action: clipDecisionText(`Merge ${agreed.changeRequestId}`, maxDecisionActionLength)
+            }
+          : agreeOptions[agreed._tag]
 
       const about =
         agreed._tag === 'Merge'
@@ -755,10 +778,30 @@ export const stuckLandings = (person: Person) => {
 
       const refused = yield* pmAsk(`ask_${step}`, {
         kind,
-        prompt: `${what} ${runId} for Task ${taskId} ended ${ended.kind}: ${stuck.why}. ${cause.words}\n\n${decision}${about}`,
+        question: `${what} ${runId} for Task ${taskId} ended ${ended.kind}: ${stuck.why}. ${cause.words}\n\n${decision}${about}`,
+        body: [
+          decisionTable(
+            ['Field', 'Value'],
+            [
+              ['Task', taskId],
+              ['Run', `${what} ${runId}`],
+              ['Ended', ended.kind],
+              ['Cause', cause.words],
+              ['Decision', decision],
+              ...(agreed._tag === 'Merge'
+                ? [
+                    ['ChangeRequest', agreed.changeRequestId],
+                    ['Head', agreed.head]
+                  ]
+                : []),
+              ...(agreed._tag === 'DropCriteria' ? [['Criteria to drop', agreed.criteria.join('; ')]] : [])
+            ]
+          )
+        ],
         options: [agree, parkOption],
-        recommendation: (recommendation === 'agree' ? agree : parkOption).value,
-        reason,
+        recommendation: { option: recommendation === 'agree' ? agree.id : parkOption.id, why: reason },
+        unanswered: { waits: true },
+        holds: [taskId],
         subject,
         missionId,
         ...(kind === 'mission_scope' || agreed._tag === 'Merge' ? { humanOnly: true as const } : undefined)
@@ -1028,14 +1071,18 @@ export const stuckLandings = (person: Person) => {
 
       if (open === undefined) return
 
-      if (answer === agreeOptions[move.agreed._tag].value) return yield* doAgreed(landing, open, agreement, questionId)
-
-      yield* parkOrAsk(
-        landing,
-        open.stuck,
-        cause,
-        `${answer === undefined ? 'a decision nobody made' : `another way on, as a person chose "${answer}"`}: ${move.decision}`
-      )
+      switch (answer) {
+        case agreeOptions[move.agreed._tag].id:
+          return yield* doAgreed(landing, open, agreement, questionId)
+        case parkOption.id:
+        default:
+          return yield* parkOrAsk(
+            landing,
+            open.stuck,
+            cause,
+            `${answer === undefined ? 'a decision nobody made' : `another way on, as a person chose "${answer}"`}: ${move.decision}`
+          )
+      }
     })
 
   const check = (wait: Wait) =>

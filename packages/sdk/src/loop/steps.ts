@@ -31,7 +31,12 @@ import type { ResourceClass } from '@kitman/core/resource-class'
 import type { VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import { currentDate } from '@kitman/core/time'
-import type { DecisionDeclaration, DecisionOption, OptionDraft } from '@kitman/core/decision-question'
+import type {
+  DecisionDeclaration,
+  DecisionOption,
+  OptionDraft,
+  PmQuestionRequest
+} from '@kitman/core/decision-question'
 import type { AskerWritingState, DecisionRef } from '@kitman/core/decision-ref'
 import { questionRepliedEvent } from '@kitman/core/event-reads'
 import { stepFailureMessage } from '@kitman/core/program-failure'
@@ -317,6 +322,8 @@ export type DecisionAsked = {
   readonly questions?: QuestionsPolicy
   /** The one person, who can see the Run, it is addressed to, who alone is told and may answer, besides admins. */
   readonly to?: string
+  /** A PM's Question metadata, which only a PM's own Run may ask. */
+  readonly pm?: PmQuestionRequest
 }
 
 export type DecisionLaunch = Launch & DecisionAsked
