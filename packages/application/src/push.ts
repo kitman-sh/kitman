@@ -560,6 +560,7 @@ export const dispatchPushes = Effect.gen(function* () {
       const [device] = yield* db
         .select({
           id: pushSubscriptions.id,
+          userId: pushSubscriptions.userId,
           endpoint: pushSubscriptions.endpoint,
           p256dh: pushSubscriptions.p256dh,
           auth: pushSubscriptions.auth,
@@ -570,7 +571,7 @@ export const dispatchPushes = Effect.gen(function* () {
         .where(eq(pushSubscriptions.id, claim.deviceId))
         .limit(1)
 
-      if (device === undefined || !device.enabled || !device.decisions) {
+      if (device === undefined || device.userId !== claim.recipientUserId || !device.enabled || !device.decisions) {
         yield* deleteClaimedPush(db, claim)
 
         return

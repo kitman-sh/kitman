@@ -1004,4 +1004,54 @@ contract('Decision push notifications against Postgres', () => {
       expect(outboxAfter).toEqual([])
     })
   )
+
+  it.live('does not send a queued decision push to a new user who takes over the same device before dispatch', () =>
+    Effect.gen(function* () {
+      yield* clearDevices()
+
+      const sharedEndpoint = endpointFor('takeover')
+
+      const adaDevice = yield* inApp(
+        pushDevices.register(ada, { endpoint: sharedEndpoint, keys: validKeys, label: 'Shared Browser' })
+      )
+
+      const qTakeover = `${id}-q-takeover`
+
+      yield* inDb(db =>
+        db.insert(questions).values({
+          id: qTakeover,
+          workspaceId,
+          teamId,
+          taskId: t1,
+          runId: r1,
+          stepKey: 'takeover',
+          waitId: `wait:${qTakeover}`,
+          deferredName: 'ask/takeover',
+          prompt: 'Ada private decision before takeover?',
+          responderPolicyJson: responderOf([ada])
+        })
+      )
+
+      // Bea takes over the same browser endpoint; push_subscriptions.id stays adaDevice.id.
+      const beaDevice = yield* inApp(
+        pushDevices.register(bea, { endpoint: sharedEndpoint, keys: validKeys, label: 'Shared Browser' })
+      )
+
+      expect(beaDevice.id).toBe(adaDevice.id)
+
+      const harness = createDispatchHarness()
+
+      yield* harness.runDispatch()
+      expect(harness.sent.filter(item => item.message.url === `/inbox/${qTakeover}`)).toEqual([])
+
+      const staleRows = yield* inDb(db =>
+        db
+          .select()
+          .from(decisionPushOutbox)
+          .where(and(eq(decisionPushOutbox.deviceId, adaDevice.id), eq(decisionPushOutbox.decisionId, qTakeover)))
+      )
+
+      expect(staleRows).toEqual([])
+    })
+  )
 })
