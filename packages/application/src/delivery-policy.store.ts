@@ -499,7 +499,12 @@ export const DeliveryPolicyStoreLive = Layer.effect(
               const previousHead = providerExisting?.providerMetadataJson.headCommitSha
               const nextHead = observed.providerMetadataJson.headCommitSha
 
-              if (nextHead !== undefined && nextHead.toLowerCase() !== previousHead?.toLowerCase())
+              if (
+                providerExisting?.providerMetadataJson.forked !== true &&
+                observed.providerMetadataJson.forked !== true &&
+                nextHead !== undefined &&
+                nextHead.toLowerCase() !== previousHead?.toLowerCase()
+              )
                 yield* enqueueChangeRequestDiffStatsIn(tx, {
                   workspaceId: observed.workspaceId,
                   repoBindingId: observed.repoBindingId,

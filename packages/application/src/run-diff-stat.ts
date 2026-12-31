@@ -64,8 +64,10 @@ export const enqueueRunDiffStatIn = (
     return inserted.length > 0
   })
 
+const notForked = sql`coalesce((${changeRequests.providerMetadataJson} ->> 'forked')::boolean, false) = false`
+
 /**
- * Enqueues a diff stat job for every Run whose repository and branch match a ChangeRequest whose head changed.
+ * Enqueues a diff stat job for every Run whose repository and branch match a non-forked ChangeRequest whose head changed.
  */
 export const enqueueChangeRequestDiffStatsIn = (
   tx: Transaction,
@@ -81,6 +83,16 @@ export const enqueueChangeRequestDiffStatsIn = (
     const headSha = normalizeDiffStatSha(input.headSha)
 
     if (headSha === undefined) return 0
+
+    const [changeRequest] = yield* tx
+      .select({ id: changeRequests.id })
+      .from(changeRequests)
+      .where(
+        and(eq(changeRequests.id, input.changeRequestId), eq(changeRequests.workspaceId, input.workspaceId), notForked)
+      )
+      .limit(1)
+
+    if (changeRequest === undefined) return 0
 
     const matchingRuns = yield* tx
       .select({ id: runs.id })
@@ -159,7 +171,9 @@ const resolveChangeRequest = (db: KitmanDbValue, job: DiffStatJobRow, run: typeo
       const [explicit] = yield* db
         .select()
         .from(changeRequests)
-        .where(and(eq(changeRequests.id, job.changeRequestId), eq(changeRequests.workspaceId, run.workspaceId)))
+        .where(
+          and(eq(changeRequests.id, job.changeRequestId), eq(changeRequests.workspaceId, run.workspaceId), notForked)
+        )
         .limit(1)
 
       if (explicit !== undefined) return explicit
@@ -175,7 +189,7 @@ const resolveChangeRequest = (db: KitmanDbValue, job: DiffStatJobRow, run: typeo
           eq(changeRequests.workspaceId, run.workspaceId),
           eq(changeRequests.repoBindingId, run.repoBindingId),
           eq(changeRequests.sourceBranch, run.branch),
-          sql`coalesce((${changeRequests.providerMetadataJson} ->> 'forked')::boolean, false) = false`
+          notForked
         )
       )
       .orderBy(

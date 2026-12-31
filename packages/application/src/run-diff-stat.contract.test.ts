@@ -412,6 +412,90 @@ contract('run_diff_stats', () => {
     })
   )
 
+  it.effect('ignores forked ChangeRequests on enqueue and explicit job.changeRequestId resolution', () =>
+    Effect.gen(function* () {
+      const branch = `feat/fork-${createId()}`
+      const target = yield* makeRun({ branch, baseBranch: 'main' })
+      const forkCrId = createId()
+      const forkBase = 'f'.repeat(40)
+      const forkHead = '0'.repeat(40)
+      const mergedBase = 'b'.repeat(40)
+      const now = toDate(wallClockMillis())
+      const calls: { base: string; head: string }[] = []
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.transaction(tx =>
+            Effect.gen(function* () {
+              yield* tx.insert(changeRequests).values({
+                id: forkCrId,
+                workspaceId,
+                teamId,
+                repoBindingId: repoId,
+                provider: 'github',
+                host: 'github.com',
+                owner: 'acme',
+                repositoryName: 'app',
+                providerRepositoryId: 'acme/app',
+                url: 'https://github.com/acme/app/pull/99',
+                externalId: `99-${forkCrId}`,
+                title: 'Forked PR',
+                sourceBranch: branch,
+                targetBranch: 'develop',
+                status: 'open',
+                draft: false,
+                providerMetadataJson: { headCommitSha: forkHead, baseCommitSha: forkBase, forked: true },
+                lastObservedAt: now,
+                createdByActorType: 'human',
+                createdByActorId: 'user-1',
+                createdAt: now,
+                updatedAt: now
+              })
+
+              const enqueued = yield* enqueueChangeRequestDiffStatsIn(tx, {
+                workspaceId,
+                repoBindingId: repoId,
+                sourceBranch: branch,
+                changeRequestId: forkCrId,
+                headSha: forkHead
+              })
+
+              expect(enqueued).toBe(0)
+            })
+          )
+        )
+      )
+
+      expect(yield* readJob(target.id, forkHead)).toBeUndefined()
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          enqueueRunDiffStatIn(db, { runId: target.id, headSha: forkHead, changeRequestId: forkCrId })
+        )
+      )
+
+      yield* run(
+        processPendingRunDiffStats(
+          fakeForges(input => {
+            calls.push(input)
+
+            return Effect.succeed({
+              baseSha: mergedBase,
+              files: [{ path: 'src/run.ts', added: 2, removed: 0 }]
+            })
+          })
+        )
+      )
+
+      expect(calls).toEqual([{ base: 'main', head: forkHead }])
+      expect(yield* readCurrent({ id: target.id, headRevision: forkHead })).toMatchObject({
+        baseSha: mergedBase,
+        headSha: forkHead,
+        complete: true
+      })
+    })
+  )
+
   it.effect('writes no row when the forge fails or RepoBinding has no forge, and retries on the next head change', () =>
     Effect.gen(function* () {
       const noForgeRun = yield* makeRun({ repoBindingId: genericRepoId, baseBranch: 'main' })

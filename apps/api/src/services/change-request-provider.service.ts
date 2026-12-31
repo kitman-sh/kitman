@@ -2512,10 +2512,19 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                         if (!updated)
                           return yield* Effect.die(new Error('ChangeRequest provider refresh did not return a row'))
 
-                        const previousHead = changeRequest.providerMetadataJson.headCommitSha
+                        const previousHead =
+                          attached?.id === changeRequest.id
+                            ? undefined
+                            : changeRequest.providerMetadataJson.headCommitSha
+
                         const nextHead = updated.providerMetadataJson.headCommitSha
 
-                        if (nextHead !== undefined && nextHead.toLowerCase() !== previousHead?.toLowerCase())
+                        if (
+                          changeRequest.providerMetadataJson.forked !== true &&
+                          updated.providerMetadataJson.forked !== true &&
+                          nextHead !== undefined &&
+                          nextHead.toLowerCase() !== previousHead?.toLowerCase()
+                        )
                           yield* enqueueChangeRequestDiffStatsIn(tx, {
                             workspaceId: updated.workspaceId,
                             repoBindingId: updated.repoBindingId,

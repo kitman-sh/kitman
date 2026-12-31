@@ -990,7 +990,11 @@ export const ChangeRequestServiceLive = Layer.effect(
             const previousHead = changeRequest.providerMetadataJson.headCommitSha
             const nextHead = updated.providerMetadataJson.headCommitSha
 
-            if (nextHead !== undefined && nextHead.toLowerCase() !== previousHead?.toLowerCase())
+            if (
+              updated.providerMetadataJson.forked !== true &&
+              nextHead !== undefined &&
+              nextHead.toLowerCase() !== previousHead?.toLowerCase()
+            )
               yield* enqueueChangeRequestDiffStatsIn(tx, {
                 workspaceId: updated.workspaceId,
                 repoBindingId: updated.repoBindingId,
