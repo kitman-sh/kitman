@@ -1,9 +1,12 @@
 import {
+  checkedOutSurface,
   createId,
+  isAddressRef,
   journalEntryBytes,
   journalEntryMaxBytes,
   journalSuccess,
   requestedCapture,
+  surfaceAddressRefused,
   surfaceDefinitionDigest,
   type CaptureReport,
   type CaptureRequest,
@@ -16,7 +19,7 @@ import { currentDate } from '@kitman/core/time'
 import { repoBindings, runFiles, stepAttempts, workUnits } from '@kitman/db'
 import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import { ApplicationNotFoundError } from '../errors'
+import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { insertAgentStepUnit, settleAgentStep, type Transaction } from '../program-journal'
 import { claimableRun, unpausedRun } from '../runner-eligibility'
 import { requireStepLease, retryIfAbandoned } from './agent-steps'
@@ -151,6 +154,13 @@ export const capturesStore = ({ db, noticed, redactorFor }: StoreContext): Captu
         if (launched !== undefined) return { stepAttemptId: launched.id }
 
         yield* requireRunBinding(run, capture.surface)
+
+        if (capture.baseline !== undefined && isAddressRef(capture.surface))
+          return yield* new ApplicationError(
+            surfaceAddressRefused,
+            `Surface ${capture.surface.name} at ${capture.surface.url} has no baseline to capture`
+          )
+
         const now = yield* currentDate
         const stepAttemptId = createId()
 
@@ -173,7 +183,7 @@ export const capturesStore = ({ db, noticed, redactorFor }: StoreContext): Captu
           deferredName,
           checkout: 'none',
           repoBindingId: capture.surface.repoBindingId,
-          baseRevision: capture.surface.commit,
+          baseRevision: checkedOutSurface(capture.surface).commit,
           captureJson: capture,
           createdAt: now,
           updatedAt: now

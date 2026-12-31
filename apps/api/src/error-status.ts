@@ -1,7 +1,7 @@
 import { DecisionRules } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { ApplicationError, StorageQuotaExceeded } from '@kitman/application'
-import { SurfaceRefusals } from '@kitman/core'
+import { surfaceAddressRefused, SurfaceRefusals } from '@kitman/core'
 import {
   TaskBatchFailed,
   type VisionChanged,
@@ -225,6 +225,8 @@ const ApplicationBadRequestCodes = new Set<string>([
   'loop_capability_missing',
   'when_clause_off',
   ...SurfaceRefusals,
+  'SurfaceSecretNotApproved',
+  surfaceAddressRefused,
   'question_addressee_refused',
   'deploy_runner_unknown',
   'deploy_runner_out_of_reach',

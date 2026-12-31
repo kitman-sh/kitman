@@ -1,3 +1,4 @@
+import { shownMissionStatus } from '@kitman/core/mission-status.test-support'
 import type { Vision } from '@kitman-sh/sdk/effect'
 import { describe, expect, it } from 'vitest'
 import { visionCard } from './visions'
@@ -9,8 +10,22 @@ const growth: Vision = {
   progress: { completed: 3, total: 5 },
   health: { off_track: 1, at_risk: 0, on_track: 2, no_update: 1 },
   projects: [
-    { id: 'launch', name: 'Launch', status: 'active', progress: { completed: 2, total: 4 }, health: 'on_track' },
-    { id: 'docs', name: 'Docs', status: 'planned', targetDate: '2026-12-01', progress: { completed: 0, total: 0 } }
+    {
+      id: 'launch',
+      name: 'Launch',
+      status: 'active',
+      progress: { completed: 2, total: 4 },
+      health: 'on_track',
+      projectedStatus: shownMissionStatus('active', { completed: 2, total: 4 })
+    },
+    {
+      id: 'docs',
+      name: 'Docs',
+      status: 'planned',
+      targetDate: '2026-12-01',
+      progress: { completed: 0, total: 0 },
+      projectedStatus: shownMissionStatus('planned', { completed: 0, total: 0 })
+    }
   ],
   removedVisionLinks: [],
   visibility: 'workspace',

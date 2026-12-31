@@ -173,7 +173,7 @@ const answered = (
 const actions = (ran: Ran) =>
   workActionsOf(ran.journal.activities)
     .filter(({ entry }) => !entry.kind.includes('.'))
-    .map(({ entry }) => ({ kind: entry.kind, subject: entry.subject.id, reason: entry.reason }))
+    .map(({ entry }) => ({ kind: entry.kind, subject: entry.subject.id, fact: entry.fact }))
 
 const kinds = (ran: Ran) => actions(ran).map(action => action.kind)
 
@@ -213,7 +213,12 @@ describe('a Task whose Build failed again after its retry', () => {
     expect(starts(ran)).toEqual([expect.objectContaining(rebuildOfTask(narrow.steer))])
     expect(parks(ran)).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'narrowed'])
-    expect(actions(ran).at(-1)?.reason).toContain('split-off:task-1')
+    expect(actions(ran).at(-1)?.fact).toMatchObject({
+      kind: 'narrowed',
+      taskId: 'task-1',
+      splitOffTaskId: 'split-off:task-1',
+      detail: narrow.steer
+    })
 
     const replayed = await diagnosed(narrow, grounds(), { journal: ran.journal, recordedEvents: [] })
 
@@ -343,7 +348,12 @@ describe('a lesson the diagnosis returns', () => {
       _tag: 'Success',
       value: { status: 'proposed', memoryId: 'memory-lesson-1' }
     })
-    expect(proposed?.reason).toContain('as Memory memory-lesson-1, for its reviewers')
+    expect(proposed?.fact).toEqual({
+      kind: 'lesson_proposed',
+      missionId,
+      about: 'mission',
+      memoryId: 'memory-lesson-1'
+    })
     expect(kinds(ran)).toEqual(['handed_on', 'lesson_proposed', 'parked'])
 
     const replayed = await learned(lesson, { journal: ran.journal, recordedEvents: [] })
@@ -370,7 +380,7 @@ describe('a lesson the diagnosis returns', () => {
       { missionId, ...lesson }
     ])
     expect(kinds(ran)).toEqual(['handed_on', 'lesson_proposed', 'parked'])
-    expect(proposed?.reason).toContain(`about Mission ${missionId} as Memory`)
+    expect(proposed?.fact).toMatchObject({ kind: 'lesson_proposed', missionId, about: 'mission' })
   })
 
   it('is not proposed twice while the first is open, which is journaled with nothing of the open proposal', async () => {
@@ -391,7 +401,7 @@ describe('a lesson the diagnosis returns', () => {
 
     expect(lessons.map(action => action.kind)).toEqual(['lesson_proposed', 'lesson_already_proposed'])
     expect(lessons[1]).toMatchObject({ subject: 'task-2' })
-    expect(lessons[1]?.reason).not.toContain('memory-lesson-1')
+    expect(lessons[1]?.fact).toEqual({ kind: 'lesson_already_proposed', missionId, about: 'mission' })
     expect(parks(ran)).toHaveLength(2)
   })
 
@@ -445,7 +455,11 @@ describe('a narrowed rebuild that failed', () => {
       { taskId: 'task-1', missionId, note: expect.stringContaining('its narrowed rebuild rebuild-1 did not converge') }
     ])
     expect(kinds(ran)).toEqual(['parked'])
-    expect(actions(ran)[0]?.reason).toStartWith('Moved it to Backlog with the "Parked by PM" Label: ')
+    expect(actions(ran)[0]?.fact).toEqual({
+      kind: 'parked',
+      taskId: 'task-1',
+      detail: expect.stringContaining('its narrowed rebuild rebuild-1 did not converge')
+    })
   })
 
   it('is recognized by its purpose after a restart, whose catch-up narrows no Task twice', async () => {

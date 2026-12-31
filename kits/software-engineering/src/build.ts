@@ -12,6 +12,7 @@ import {
   runContext,
   splitOff,
   step,
+  surfaces,
   taskCriteria,
   taskSplit,
   testsNotRunReasons,
@@ -470,6 +471,7 @@ const gated = ({
     later: minors.map(laterLine),
     ...(laterNote === undefined ? undefined : { laterNote }),
     outOfScope: outOfScopeLines(last.outOfScope, scope),
+    look: last.look,
     rounds,
     stopped
   })
@@ -501,6 +503,7 @@ const gated = ({
       ...(last.outOfScope.length === 0 ? undefined : { outOfScopeFindings: last.outOfScope }),
       ...(scope === undefined ? undefined : { scope }),
       blockingCounts: last.blockingCounts,
+      ...(last.look === undefined ? undefined : { look: last.look }),
       ...(last.criteria === undefined ? undefined : { judgedCriteria: last.criteria })
     }
   }
@@ -599,14 +602,14 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.11.0',
+  version: '4.12.0',
   title: 'Build',
   intent: 'task',
   reviewsScope: true,
   description: 'Implements a Task or words, reviews and fixes the change, and opens a ChangeRequest with its evidence.',
   input: BuildInput,
   output: BuildOutput,
-  agents: { implementer: 'implementer', 'planned-implementer': 'planned-implementer' },
+  agents: { implementer: 'implementer', 'planned-implementer': 'planned-implementer', looker: 'looker' },
   checkout: 'write',
   offers: [
     { id: 'conductor', title: 'Conductor it to merge', loop: 'conductor', from: 'next' },
@@ -622,6 +625,7 @@ const build = defineLoop({
     'post_comment',
     'approve_change_request',
     'create_tasks',
+    'surfaces',
     'call',
     'ask'
   ],
@@ -649,7 +653,7 @@ const build = defineLoop({
 
       const { words, taskId, outcome, domain } = input
 
-      const { answeredOn, continuing, target, splitTold } = yield* phase(
+      const { answeredOn, described, continuing, target, splitTold } = yield* phase(
         'Prepare',
         Effect.gen(function* () {
           yield* taskBased(input)
@@ -664,7 +668,9 @@ const build = defineLoop({
             { concurrency: 'unbounded' }
           )
 
-          return { answeredOn: acceptanceCriteria, ...starting, splitTold: told }
+          const described = yield* surfaces('surfaces')
+
+          return { answeredOn: acceptanceCriteria, ...starting, splitTold: told, described }
         })
       )
 
@@ -762,7 +768,8 @@ const build = defineLoop({
         extra: proven.length === 0 ? undefined : proven,
         ...(reproducing === undefined ? undefined : { reproducing }),
         ...(change.conclusion === undefined ? undefined : { conclusion: change.conclusion }),
-        deliveredBy: input.changeRequestId
+        deliveredBy: input.changeRequestId,
+        ...(described.surfaces.length === 0 ? undefined : { look: { described, looker: 'looker' } })
       }
 
       // A later rally runs the reproducing check, and has the conclusion reviewed, as the last one left them.

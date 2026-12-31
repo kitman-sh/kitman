@@ -6,8 +6,10 @@ import {
   scriptedFailure,
   testLoop
 } from '@kitman-sh/sdk/loop'
+import { PmFact, type PmRunEnding } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import pmMission from './pm-mission'
 import { LandingDecision } from './pm-stuck-landing'
@@ -141,9 +143,45 @@ const run = async (script: Script) => {
 
 type Ran = Awaited<ReturnType<typeof run>>
 
+const endedText = (ended: PmRunEnding) =>
+  ended.kind === 'partial'
+    ? ended.summary
+    : `${ended.errorClass}${ended.step === undefined ? '' : ` in ${ended.step}`}${ended.summary === undefined ? '' : ` ${ended.summary}`}`
+
+const decodeFact = Schema.decodeUnknownOption(PmFact)
+
+const factText = (parsed: PmFact | undefined): string => {
+  if (parsed === undefined) return ''
+
+  const parts: (string | undefined)[] = []
+
+  if ('detail' in parsed) parts.push(parsed.detail)
+
+  if ('cause' in parsed) {
+    if ('detail' in parsed.cause) parts.push(parsed.cause.detail)
+
+    if ('byRunId' in parsed.cause) parts.push(parsed.cause.byRunId)
+  }
+
+  if ('ended' in parsed && parsed.ended !== undefined) parts.push(endedText(parsed.ended))
+
+  return parts.filter(part => part !== undefined).join(' ')
+}
+
 const actions = (ran: Ran) =>
   workActionsOf(ran.journal.activities).flatMap(({ entry }) =>
-    entry.kind.includes('.') ? [] : [{ kind: entry.kind, reason: entry.reason ?? '' }]
+    entry.kind.includes('.')
+      ? []
+      : [
+          {
+            kind: entry.kind,
+            fact: entry.fact,
+            reason:
+              entry.reason !== undefined && entry.reason !== ''
+                ? entry.reason
+                : factText(Option.getOrUndefined(decodeFact(entry.fact)))
+          }
+        ]
   )
 
 const kinds = (ran: Ran) => actions(ran).map(({ kind }) => kind)
@@ -179,8 +217,8 @@ describe('pm-mission and a stopped landing', () => {
         })
       ])
       expect(kinds(ran)).toEqual(['conductor_started'])
-      expect(actions(ran)[0]?.reason).toContain(ranOut.words)
       expect(actions(ran)[0]?.reason).toContain(timedOut)
+      expect(actions(ran)[0]?.fact).toMatchObject({ kind: 'run_started', loop: 'conductor' })
     })
 
     it("waits for the Runner's update after a config key it does not know", async () => {
@@ -199,7 +237,7 @@ describe('pm-mission and a stopped landing', () => {
 
       expect(ran.openedQuestions).toEqual([])
       expect(conductors(ran)).toEqual([expect.objectContaining({ steer: 'Only sign off 5dd1d266; change no code.' })])
-      expect(actions(ran)[0]?.reason).toContain(cause.words)
+      expect(actions(ran)[0]?.fact).toMatchObject({ kind: 'run_started', loop: 'conductor' })
     })
 
     it('goes on from a fresh merge of the base, or rebuilds once, after a conflict with another change', async () => {
@@ -218,7 +256,7 @@ describe('pm-mission and a stopped landing', () => {
           steer: "Take master's lease code."
         })
       ])
-      expect(actions(merged)[0]?.reason).toContain(cause.words)
+      expect(actions(merged)[0]?.fact).toMatchObject({ kind: 'run_started', loop: 'conductor' })
 
       const rebuilt = await onStop(cause, { _tag: 'Rebuild', steer: "Build on master's lease code." })
 
@@ -353,7 +391,7 @@ describe('pm-mission and a stopped landing', () => {
 
         expect(kinds(ran)).toEqual(['conductor_started', 'conductor_started'])
         expect(conductors(ran)[1]).toMatchObject({ input: { freshMerge: true } })
-        expect(actions(ran)[1]?.reason).toContain('from a fresh merge')
+        expect(actions(ran)[1]?.fact).toMatchObject({ kind: 'run_started', loop: 'conductor' })
       })
     })
 
@@ -404,8 +442,8 @@ describe('pm-mission and a stopped landing', () => {
       expect(conductors(ran)).toHaveLength(1)
       expect(steps.indexOf(`conductor:${landing}:2`)).toBeGreaterThan(steps.indexOf(wait(2)))
       expect(kinds(ran)).toEqual(['waiting', 'conductor_started'])
-      expect(actions(ran)[1]?.reason).toContain('0.187.0')
-      expect(actions(ran)[1]?.reason).toContain(unknownKey.words)
+      expect(actions(ran)[0]?.reason).toContain(unknownKey.words)
+      expect(actions(ran)[1]?.fact).toMatchObject({ kind: 'run_started', loop: 'conductor' })
 
       const replayed = await run({ ...script, journal: ran.journal })
 
@@ -804,8 +842,7 @@ describe('pm-mission and a stopped landing', () => {
         expect.objectContaining({ input: { changeRequestId: 'cr-1', taskId: 'task-1', merge: true, head } })
       ])
       expect(kinds(ran)).toEqual(['asked', 'conductor_started'])
-      expect(actions(ran)[1]?.reason).toContain('a person agreed')
-      expect(actions(ran)[1]?.reason).toContain(approval.words)
+      expect(actions(ran)[1]?.fact).toMatchObject({ kind: 'run_started', loop: 'conductor' })
     })
 
     it('and drops the criteria they agree to drop before its landing goes on', async () => {

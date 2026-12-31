@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import {
   RunFileRefused,
+  type AddressRef,
   type CaptureRequest,
   type CaptureWorkUnit,
   type RunFileRecord,
@@ -24,6 +25,8 @@ import { surfaceStateRoot } from './agent-step-executor'
 import { captureCache } from './capture-cache'
 import { captureExecutor } from './capture-executor'
 import type { StepSurfacesInput } from './step-surfaces'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a real server a capture hook's own process fetches
+import { createServer } from 'node:http'
 import { groupAlive, repositoryConfig, surfaceForge } from './surface.test-support'
 import type { CheckRunFiles } from './verification-executor'
 
@@ -131,6 +134,7 @@ const runner = (
     readonly prepareSecrets?: StepSurfacesInput['prepareSecrets']
     readonly checkBaseline?: Parameters<typeof captureExecutor>[0]['checkBaseline']
     readonly approveBaseline?: Parameters<typeof captureExecutor>[0]['approveBaseline']
+    readonly postgres?: StepSurfacesInput['postgres']
     readonly cacheBytes?: number
     readonly sandbox?: RunnerExecutionBackend
   } = {}
@@ -188,7 +192,8 @@ const runner = (
       surfaces: {
         rootDir,
         approvedSurface: options.approvedSurface ?? (() => Effect.succeed(definition)),
-        prepareSecrets: options.prepareSecrets ?? (() => Effect.die('a Surface that names no Secrets asks for none'))
+        prepareSecrets: options.prepareSecrets ?? (() => Effect.die('a Surface that names no Secrets asks for none')),
+        ...(options.postgres === undefined ? undefined : { postgres: options.postgres })
       },
       checkBaseline: options.checkBaseline ?? (() => Effect.void),
       approveBaseline: options.approveBaseline ?? (() => Effect.die('a capture asks for no baseline')),
@@ -597,6 +602,174 @@ type Pages = Effect.Success<ReturnType<typeof pages>>
 const home = { id: 'home', locator: { path: '/home' } }
 
 const about = { id: 'about', locator: { path: '/about' } }
+
+/** What the capture hook of `deployable` saw of its place, which it writes down on each call. */
+const Seen = Schema.fromJsonString(
+  Schema.Struct({
+    address: Schema.String,
+    variables: Schema.Array(Schema.String),
+    stateDir: Schema.String,
+    state: Schema.Array(Schema.String),
+    page: Schema.String,
+    isSetUp: Schema.Boolean,
+    ports: Schema.Array(Schema.String)
+  })
+)
+
+const shootDeployed = `import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { defineCapture } from '@kitman-sh/sdk/surface'
+export default defineCapture(async ({ address, stateDir, outDir, targets, variant }) => {
+  const { KITMAN_SURFACE_ADDRESS, KITMAN_SURFACE_STATE, PORT, POSTGRES_URL } = process.env
+  appendFileSync(readFileSync('trace', 'utf8') + '/calls', JSON.stringify({
+    address,
+    variables: [KITMAN_SURFACE_ADDRESS, KITMAN_SURFACE_STATE],
+    stateDir,
+    state: readdirSync(stateDir),
+    page: readFileSync('page.txt', 'utf8'),
+    isSetUp: existsSync('installed'),
+    ports: [PORT, POSTGRES_URL].filter(value => value !== undefined)
+  }) + '\\n')
+  const shown = await (await fetch(address)).text()
+  return {
+    captures: targets.map(({ id }) => {
+      writeFileSync(outDir + '/' + id + '.png', shown)
+      return { target: id, variant, status: 'captured', file: id + '.png', mediaType: 'image/png' }
+    }),
+    problems: []
+  }
+})
+`
+
+/** A Surface that names a Secret and a Postgres, and each of whose hooks but `capture` leaves a marker file. */
+const deployable = (setup: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const trace = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-address-trace-' })
+    const marking = (hook: string) => `{ command: 'touch ${trace}/${hook}' }`
+
+    const forge = yield* surfaceForge(
+      `{
+        sandbox: { services: [{ kind: 'postgres', surfaces: ['web'] }] },
+        commands: { setup: ${encodeUnknownJsonStringSync(setup)} },
+        surfaces: {
+          web: {
+            up: ${marking('up')},
+            ports: ['PORT'],
+            address: 'http://localhost:$PORT/',
+            ready: ${marking('ready')},
+            prepare: { command: 'touch ${trace}/prepare', secrets: ['QA_PASSWORD'] },
+            capture: { module: './shoot.ts' },
+            paths: ['apps/web/**']
+          }
+        }
+      }`,
+      {
+        base: { 'shoot.ts': shootDeployed, 'page.txt': 'base', trace },
+        change: () => ({ 'page.txt': 'head' })
+      }
+    )
+
+    const seen = Effect.gen(function* () {
+      const calls = yield* fs.readFileString(`${trace}/calls`)
+
+      return yield* Effect.forEach(calls.trim().split('\n'), line => Schema.decodeEffect(Seen)(line))
+    })
+
+    const at = (url: string): AddressRef => {
+      const { commit: _commit, ...approved } = forge.ref
+
+      return { kind: 'address', ...approved, url }
+    }
+
+    return { ...forge, at, seen, traces: fs.readDirectory(trace) }
+  })
+
+const decodeListening = Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Int }))
+
+/** A deployed page that answers with its path. */
+const deployedPage = Effect.gen(function* () {
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() => createServer((request, response) => response.end(`deployed ${request.url ?? ''}`))),
+    listening => Effect.sync(() => void listening.close())
+  )
+
+  yield* Effect.callback<void>(resume => void server.listen(0, '127.0.0.1', () => resume(Effect.void)))
+  const { port } = yield* decodeListening(server.address())
+
+  return { origin: `http://127.0.0.1:${port}` }
+})
+
+describe('a capture Step of a deployed address on a Runner', () => {
+  it.live('runs the capture hook alone, from the commit the Surface was approved at, and asks for no Secret', () =>
+    Effect.gen(function* () {
+      const repo = yield* deployable('touch installed')
+      const { origin } = yield* deployedPage
+      const url = `${origin}/app`
+      const asked: unknown[] = []
+
+      const { run, stored, leftovers, worktrees } = yield* runner(repo.definition, {
+        approvedSurface: (_work, ref) => {
+          asked.push(ref)
+
+          return Effect.succeed(repo.definition)
+        },
+        prepareSecrets: () => Effect.die('a capture of an address asks for no Secret'),
+        postgres: () => Effect.die('a capture of an address starts no service')
+      })
+
+      yield* repo.advance({ 'page.txt': 'a later push to the target branch' })
+
+      expect(yield* run(work({ origin: repo.origin, ref: repo.at(url) }, { targets: two }))).toEqual({
+        status: 'completed',
+        capture: {
+          variants: ['default'],
+          surface: { status: 'up' },
+          captures: [
+            { target: 'header', variant: 'default', status: 'captured', fileId: 'file-1' },
+            { target: 'footer', variant: 'default', status: 'captured', fileId: 'file-2' }
+          ],
+          problems: []
+        }
+      })
+      expect(repo.definition).toMatchObject({ postgres: true, secrets: ['QA_PASSWORD'] })
+      expect(stored).toEqual(['deployed /app', 'deployed /app'])
+
+      const [call, ...others] = yield* repo.seen
+
+      expect(others).toEqual([])
+      expect(call).toMatchObject({ address: url, state: [], page: 'base', isSetUp: true, ports: [] })
+      expect(call?.variables).toEqual([url, call?.stateDir])
+      expect(yield* repo.traces).toEqual(['calls'])
+      expect(asked).toEqual([{ ...repo.ref, commit: repo.ref.baseCommit }])
+      expect(yield* leftovers).toEqual([])
+      expect(yield* worktrees).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live.each([
+    ['setup', 'exit 3', undefined],
+    ['checkout', 'touch installed', 'f'.repeat(40)]
+  ] as const)('is not up at %s when that fails, and runs no hook', ([stage, setup, baseCommit]) =>
+    Effect.gen(function* () {
+      const repo = yield* deployable(setup)
+      const ref = { ...repo.at('http://127.0.0.1:9/'), ...(baseCommit === undefined ? undefined : { baseCommit }) }
+      const { run } = yield* runner(repo.definition)
+
+      expect(yield* run(work({ origin: repo.origin, ref }, { targets: two }))).toMatchObject({
+        status: 'completed',
+        capture: {
+          surface: { status: 'not_up', stage },
+          captures: [
+            { target: 'header', status: 'missing', cause: 'not_up' },
+            { target: 'footer', status: 'missing', cause: 'not_up' }
+          ],
+          problems: []
+        }
+      })
+      expect(yield* repo.traces).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+})
 
 /** The Step `captureBaseline` starts for `targets` at the repository's base, or at `commit`. */
 const baselineWork = (

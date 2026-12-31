@@ -1,10 +1,15 @@
 import {
+  checkedOutSurface,
+  isAddressRef,
   surfaceDefinitionDigest,
   type DescribedSurfaces,
   type DescribedSurfacesReading,
+  type CapturedRef,
   type SurfaceDefinition,
   type SurfaceRef,
-  type SurfaceRefusal
+  type SurfaceRefusal,
+  type SurfacesReading,
+  type SurfacesSpec
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { runs, stepAttempts } from '@kitman/db'
@@ -32,6 +37,15 @@ export const describedSurfaces = (repoBindingId: string, read: DescribedSurfaces
   problems: [...read.problems]
 })
 
+/** What the Step that asked for `spec` gives of what its Runner `read`; undefined when that answers something else. */
+export const surfacesResult = (spec: SurfacesSpec, repoBindingId: string, read: SurfacesReading | undefined) => {
+  if (spec.kind === 'describe') return read?.kind === 'described' ? describedSurfaces(repoBindingId, read) : undefined
+
+  if (spec.kind === 'changed') return read?.kind === 'changed' ? [...read.surfaces] : undefined
+
+  return read?.kind === 'deleted' ? [...read.files] : undefined
+}
+
 export const surfaceRefused = (refusal: SurfaceRefusal, message: string) => new ApplicationError(refusal, message)
 
 /** What a Surface reference is judged by: where its commit must be, and the definition Kitman holds for it. */
@@ -44,7 +58,7 @@ export type SurfaceStanding = {
 }
 
 /** Refuses a Surface of another repository than the Run's. */
-export const requireRunBinding = (run: { readonly repoBindingId: string | null }, ref: SurfaceRef) =>
+export const requireRunBinding = (run: { readonly repoBindingId: string | null }, ref: CapturedRef) =>
   run.repoBindingId === ref.repoBindingId
     ? Effect.void
     : Effect.fail(
@@ -66,7 +80,7 @@ export interface SurfacesStore {
     lease: ProgramLease,
     definition: SurfaceDefinition | null
   ) => Effect.Effect<void, Error>
-  /** The Run and Step a Surface's Secrets are delivered to, while the lease is current. */
+  /** The Run and Step a Surface's Secrets are delivered to, while the lease is current; a capture of an address gets none. */
   readonly surfaceSecretRecipient: (
     lease: ProgramLease
   ) => Effect.Effect<{ readonly runId: string; readonly step: string }, Error>
@@ -129,7 +143,7 @@ export const surfacesStore = ({ db }: StoreContext): SurfacesStore => ({
         const definition =
           capture?.baseline === undefined
             ? yield* readDefinitionIn(tx, run.id, ref)
-            : capture.surface.name === ref.name && capture.surface.commit === ref.baseCommit
+            : capture.surface.name === ref.name && checkedOutSurface(capture.surface).commit === ref.baseCommit
               ? (capture.baseDefinition ?? undefined)
               : undefined
 
@@ -143,7 +157,7 @@ export const surfacesStore = ({ db }: StoreContext): SurfacesStore => ({
     db.transaction(tx =>
       Effect.gen(function* () {
         const run = yield* requireSurfaces(tx, lease)
-        const { surface } = yield* requireBaseline(tx, lease)
+        const surface = checkedOutSurface((yield* requireBaseline(tx, lease)).surface)
 
         yield* requireRunBinding(run, surface)
 
@@ -172,12 +186,18 @@ export const surfacesStore = ({ db }: StoreContext): SurfacesStore => ({
         const run = yield* requireSurfaces(tx, lease)
 
         const [attempt] = yield* tx
-          .select({ step: stepAttempts.stepKey })
+          .select({ step: stepAttempts.stepKey, capture: stepAttempts.captureJson })
           .from(stepAttempts)
           .where(eq(stepAttempts.id, lease.workUnitId))
           .limit(1)
 
         if (attempt === undefined) return yield* new ApplicationNotFoundError('StepAttempt not found')
+
+        if (attempt.capture !== null && isAddressRef(attempt.capture.surface))
+          return yield* new ApplicationError(
+            'SurfaceSecretNotApproved',
+            `Surface ${attempt.capture.surface.name} is captured at an address, which runs no prepare hook`
+          )
 
         return { runId: run.id, step: attempt.step }
       })

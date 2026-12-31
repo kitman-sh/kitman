@@ -13,11 +13,12 @@ import {
   ReviewQueue,
   renderNotification,
   type InboxItem,
-  type RunProjectedStatus
+  type RowSubject
 } from '@kitman/core'
 import {
   InboxCommands,
   InboxQueries,
+  TaskQueries,
   TeamDirectory,
   type Hidden,
   type StoredNotification
@@ -33,6 +34,7 @@ import { hiddenFrom } from '../services/cited-proposal-visibility'
 import type { ForgeContentAccess } from '../services/forge-content-access.service'
 import { HostedMcpApprovalService } from '../services/hosted-mcp-approval.service'
 import { MemoryService } from '../services/memory.service'
+import { RunnerService } from '../services/runner.service'
 import { canManageWorkspace, WorkspaceAccessService } from '../services/workspace-access.service'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 
@@ -40,7 +42,9 @@ type InboxServices =
   | InboxQueries
   | InboxCommands
   | TeamDirectory
+  | TaskQueries
   | RunOperations
+  | RunnerService
   | WorkspaceAccessService
   | CitedProposalAccess
   | ForgeContentAccess
@@ -95,16 +99,39 @@ const notificationOf = (notification: StoredNotification, names: ReadonlyMap<str
   }
 }
 
-/** The Run an item is about, else the one its newest Notification that names a Run came from. */
-const runOf = ({ subject, notifications }: DomainInboxItem<StoredNotification>) =>
-  subject.kind === 'run' ? subject.id : notifications.find(({ payload }) => payload.runId !== undefined)?.payload.runId
+type Subject = DomainInboxItem<StoredNotification>['subject']
+
+/** Reads the projected statuses of the Runs, Tasks and Runners among `subjects`, to give each subject its own. */
+const statusesOf = (actor: ActorContext, workspaceId: string, subjects: readonly Subject[]) =>
+  Effect.gen(function* () {
+    const idsOf = (kind: Subject['kind']) => subjects.flatMap(subject => (subject.kind === kind ? [subject.id] : []))
+
+    const statuses = yield* Effect.all(
+      {
+        run: Effect.flatMap(RunOperations, operations => operations.projectedStatuses(idsOf('run'))),
+        task: Effect.flatMap(TaskQueries, queries =>
+          queries.projectedStatuses({ workspaceId, taskIds: idsOf('task').map(id => TaskId.make(id)) })
+        ),
+        runner: Effect.flatMap(RunnerService, service => service.projectedStatuses(actor, workspaceId, idsOf('runner')))
+      },
+      { concurrency: 'unbounded' }
+    )
+
+    return ({ kind, id }: Subject): RowSubject => {
+      if (kind !== 'run' && kind !== 'task' && kind !== 'runner') return {}
+
+      const status = statuses[kind].get(id)
+
+      return status === undefined ? {} : { [kind]: status }
+    }
+  })
 
 const itemOf = (
   item: DomainInboxItem<StoredNotification>,
   names: ReadonlyMap<string, string>,
-  run: RunProjectedStatus | undefined
+  statuses: RowSubject
 ): InboxItem => ({
-  subject: { ...item.subject, ...(run === undefined ? undefined : { run }) },
+  subject: { ...item.subject, ...statuses },
   ...(item.action === undefined ? undefined : { action: item.action }),
   unread: item.unread,
   latestAt: item.latestAt.toISOString(),
@@ -134,7 +161,7 @@ export const InboxRoutes = new Elysia({ tags: ['Inbox'] })
   .get(
     '/workspaces/:workspaceId/inbox',
     ({ params, query, ...context }) =>
-      forRecipient(context, params.workspaceId, recipient =>
+      forRecipient(context, params.workspaceId, (recipient, actor) =>
         Effect.gen(function* () {
           const items = yield* (yield* InboxQueries).items({ ...recipient, filter: query.filter ?? 'inbox' })
 
@@ -146,9 +173,13 @@ export const InboxRoutes = new Elysia({ tags: ['Inbox'] })
           const people = yield* (yield* TeamDirectory).peopleAmong(recipient.workspaceId, [...actorIds])
           const names = new Map<string, string>(people.map(person => [person.id, person.name]))
 
-          const statuses = yield* (yield* RunOperations).projectedStatuses(items.flatMap(item => runOf(item) ?? []))
+          const statusOf = yield* statusesOf(
+            actor,
+            recipient.workspaceId,
+            items.map(item => item.subject)
+          )
 
-          return { items: items.map(item => itemOf(item, names, statuses.get(runOf(item) ?? ''))) }
+          return { items: items.map(item => itemOf(item, names, statusOf(item.subject))) }
         })
       ),
     {
