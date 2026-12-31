@@ -59,7 +59,7 @@ import {
 } from '@kitman/db'
 import { TeamCommands } from '@kitman/tasks/application'
 import { UserId } from '@kitman/tasks/domain'
-import { and, asc, eq, gt, inArray, notInArray, or } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, ne, notInArray, or } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -709,10 +709,22 @@ export function setEmbedderForActor(
 
           if (org === undefined) return yield* new NotFoundError('Workspace not found')
 
+          const existingEmbedders = yield* tx
+            .select({
+              id: embedders.id,
+              spaceKey: embedders.spaceKey,
+              state: embedders.state
+            })
+            .from(embedders)
+            .where(and(eq(embedders.workspaceId, workspaceId), ne(embedders.state, 'retired')))
+            .orderBy(asc(embedders.id))
+            .for('update')
+
           const [current] = yield* tx
             .select({
               embedderId: workspaceEmbedderSelection.embedderId,
-              spaceKey: embedders.spaceKey
+              spaceKey: embedders.spaceKey,
+              state: embedders.state
             })
             .from(workspaceEmbedderSelection)
             .leftJoin(embedders, eq(workspaceEmbedderSelection.embedderId, embedders.id))
@@ -720,12 +732,27 @@ export function setEmbedderForActor(
             .limit(1)
 
           if (input.spaceKey === null) {
-            if (current === undefined || current.embedderId === null) return
+            if (existingEmbedders.length > 0) {
+              yield* tx
+                .update(embedders)
+                .set({ state: 'retired', updatedAt: now })
+                .where(and(eq(embedders.workspaceId, workspaceId), ne(embedders.state, 'retired')))
+            }
+
+            if ((current === undefined || current.embedderId === null) && existingEmbedders.length === 0) return
 
             yield* tx
-              .update(workspaceEmbedderSelection)
-              .set({ embedderId: null, savedBy: actor.actorId, savedAt: now })
-              .where(eq(workspaceEmbedderSelection.workspaceId, workspaceId))
+              .insert(workspaceEmbedderSelection)
+              .values({
+                workspaceId,
+                embedderId: null,
+                savedBy: actor.actorId,
+                savedAt: now
+              })
+              .onConflictDoUpdate({
+                target: workspaceEmbedderSelection.workspaceId,
+                set: { embedderId: null, savedBy: actor.actorId, savedAt: now }
+              })
 
             yield* recordAuditEvent(tx, {
               actor: embedderAuditActor(actor),
@@ -734,8 +761,8 @@ export function setEmbedderForActor(
               entityType: 'workspace_embedder',
               entityId: workspaceId,
               metadata: {
-                previousEmbedderId: current.embedderId,
-                previousSpaceKey: current.spaceKey,
+                previousEmbedderId: current?.embedderId ?? null,
+                previousSpaceKey: current?.spaceKey ?? null,
                 embedderId: null,
                 spaceKey: null
               }
@@ -762,8 +789,64 @@ export function setEmbedderForActor(
               'That Embedder space is not in this Workspace catalogue'
             )
 
-          if (current?.embedderId !== undefined && current.embedderId !== null && current.spaceKey === input.spaceKey)
+          if (
+            current?.embedderId !== undefined &&
+            current.embedderId !== null &&
+            current.state !== 'retired' &&
+            current.spaceKey === input.spaceKey
+          )
             return
+
+          // Retiring any in-flight backfilling Embedder immediately ensures at most one backfilling row per Workspace.
+          // The currently active Embedder (if any) keeps serving until the newly selected space finishes backfilling.
+          const backfillingIds = existingEmbedders
+            .filter(embedder => embedder.state === 'backfilling')
+            .map(embedder => embedder.id)
+
+          if (backfillingIds.length > 0) {
+            yield* tx
+              .update(embedders)
+              .set({ state: 'retired', updatedAt: now })
+              .where(inArray(embedders.id, backfillingIds))
+          }
+
+          const existingActiveSameSpace = existingEmbedders.find(
+            embedder => embedder.state === 'active' && embedder.spaceKey === input.spaceKey
+          )
+
+          if (existingActiveSameSpace !== undefined) {
+            yield* tx
+              .insert(workspaceEmbedderSelection)
+              .values({
+                workspaceId,
+                embedderId: existingActiveSameSpace.id,
+                savedBy: actor.actorId,
+                savedAt: now
+              })
+              .onConflictDoUpdate({
+                target: workspaceEmbedderSelection.workspaceId,
+                set: { embedderId: existingActiveSameSpace.id, savedBy: actor.actorId, savedAt: now }
+              })
+
+            yield* recordAuditEvent(tx, {
+              actor: embedderAuditActor(actor),
+              workspaceId,
+              action: 'workspace_embedder_changed',
+              entityType: 'workspace_embedder',
+              entityId: workspaceId,
+              metadata: {
+                previousEmbedderId: current?.embedderId ?? null,
+                previousSpaceKey: current?.spaceKey ?? null,
+                embedderId: existingActiveSameSpace.id,
+                spaceKey: space.spaceKey,
+                model: space.model,
+                revision: space.revision,
+                dimensions: space.dimensions
+              }
+            })
+
+            return
+          }
 
           const embedderId = createId()
 

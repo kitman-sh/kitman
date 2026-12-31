@@ -544,7 +544,7 @@ contract('workspace embedder selection (real Postgres)', () => {
         )
 
         expect(dbState.rows).toHaveLength(2)
-        expect(dbState.rows.map(row => row.state)).toEqual(['backfilling', 'backfilling'])
+        expect(dbState.rows.map(row => row.state)).toEqual(['retired', 'retired'])
         expect(dbState.selections).toHaveLength(1)
         expect(dbState.selections[0]?.embedderId).toBeNull()
         expect(dbState.audits.map(event => event.action)).toEqual([
@@ -555,6 +555,168 @@ contract('workspace embedder selection (real Postgres)', () => {
 
         // AC7: no outbound HTTP request was made from the API process.
         expect(outboundCalls).toBe(0)
+      })
+  )
+
+  it.live(
+    'KIT-873: retires B when selecting C while B backfills (keeping A active), and retires all when saving none',
+    () =>
+      Effect.gen(function* () {
+        const now = yield* currentDate
+
+        const spaceA = yield* seedSpace({
+          workspaceId: cloudWorkspace,
+          runnerId: `${id}-bg-runner-a`,
+          runnerName: 'bg-runner-a',
+          replicaId: `${id}-bg-rep-a`,
+          model: 'bg-model-a',
+          revision: 'v1',
+          dimensions: 3,
+          routeKind: 'runner_host',
+          routeHost: '127.0.0.1',
+          lastHeartbeatAt: now
+        })
+
+        const spaceB = yield* seedSpace({
+          workspaceId: cloudWorkspace,
+          runnerId: `${id}-bg-runner-b`,
+          runnerName: 'bg-runner-b',
+          replicaId: `${id}-bg-rep-b`,
+          model: 'bg-model-b',
+          revision: 'v1',
+          dimensions: 3,
+          routeKind: 'runner_host',
+          routeHost: '127.0.0.1',
+          lastHeartbeatAt: now
+        })
+
+        const spaceC = yield* seedSpace({
+          workspaceId: cloudWorkspace,
+          runnerId: `${id}-bg-runner-c`,
+          runnerName: 'bg-runner-c',
+          replicaId: `${id}-bg-rep-c`,
+          model: 'bg-model-c',
+          revision: 'v1',
+          dimensions: 3,
+          routeKind: 'runner_host',
+          routeHost: '127.0.0.1',
+          lastHeartbeatAt: now
+        })
+
+        // Select A and promote A to active (simulating completed backfill).
+        const saveA = yield* requestEmbedder(cloudApp, ownerId, cloudWorkspace, {
+          method: 'PUT',
+          body: { spaceKey: spaceA }
+        })
+
+        expect(saveA.status).toBe(200)
+        const embedderAId = (yield* decodeEmbedder(saveA.json)).selected?.embedderId
+        expect(embedderAId).toBeDefined()
+
+        yield* runInCloud(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            yield* db
+              .update(embedders)
+              .set({ state: 'active', updatedAt: now })
+              .where(eq(embedders.id, embedderAId ?? ''))
+          })
+        )
+
+        // Select B -> B backfills while A stays active.
+        const saveB = yield* requestEmbedder(cloudApp, ownerId, cloudWorkspace, {
+          method: 'PUT',
+          body: { spaceKey: spaceB }
+        })
+
+        expect(saveB.status).toBe(200)
+        const embedderBId = (yield* decodeEmbedder(saveB.json)).selected?.embedderId
+        expect(embedderBId).toBeDefined()
+
+        // Select C while B is backfilling -> B retires immediately, A stays active, C is backfilling.
+        const saveC = yield* requestEmbedder(cloudApp, ownerId, cloudWorkspace, {
+          method: 'PUT',
+          body: { spaceKey: spaceC }
+        })
+
+        expect(saveC.status).toBe(200)
+        const embedderCId = (yield* decodeEmbedder(saveC.json)).selected?.embedderId
+        expect(embedderCId).toBeDefined()
+
+        const statesAfterC = yield* runInCloud(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            return yield* db
+              .select({ id: embedders.id, state: embedders.state })
+              .from(embedders)
+              .where(eq(embedders.workspaceId, cloudWorkspace))
+          })
+        )
+
+        const byIdAfterC = new Map(statesAfterC.map(row => [row.id, row.state]))
+        expect(byIdAfterC.get(embedderAId ?? '')).toBe('active')
+        expect(byIdAfterC.get(embedderBId ?? '')).toBe('retired')
+        expect(byIdAfterC.get(embedderCId ?? '')).toBe('backfilling')
+
+        // Re-selecting active A while C is backfilling retires C and points selection back to A.
+        const reselectA = yield* requestEmbedder(cloudApp, ownerId, cloudWorkspace, {
+          method: 'PUT',
+          body: { spaceKey: spaceA }
+        })
+
+        expect(reselectA.status).toBe(200)
+        const reselectedBody = yield* decodeEmbedder(reselectA.json)
+        expect(reselectedBody.selected?.embedderId).toBe(embedderAId)
+        expect(reselectedBody.selected?.state).toBe('active')
+
+        const statesAfterReselectA = yield* runInCloud(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            return yield* db
+              .select({ id: embedders.id, state: embedders.state })
+              .from(embedders)
+              .where(eq(embedders.workspaceId, cloudWorkspace))
+          })
+        )
+
+        const byIdAfterReselectA = new Map(statesAfterReselectA.map(row => [row.id, row.state]))
+        expect(byIdAfterReselectA.get(embedderAId ?? '')).toBe('active')
+        expect(byIdAfterReselectA.get(embedderBId ?? '')).toBe('retired')
+        expect(byIdAfterReselectA.get(embedderCId ?? '')).toBe('retired')
+
+        // Select D so both an active (A) and a backfilling (D) embedder exist, then save none.
+        const saveD = yield* requestEmbedder(cloudApp, ownerId, cloudWorkspace, {
+          method: 'PUT',
+          body: { spaceKey: spaceB }
+        })
+
+        expect(saveD.status).toBe(200)
+        const embedderDId = (yield* decodeEmbedder(saveD.json)).selected?.embedderId
+        expect(embedderDId).toBeDefined()
+
+        const saveNone = yield* requestEmbedder(cloudApp, ownerId, cloudWorkspace, {
+          method: 'PUT',
+          body: { spaceKey: null }
+        })
+
+        expect(saveNone.status).toBe(200)
+        expect((yield* decodeEmbedder(saveNone.json)).selected).toBeNull()
+
+        const statesAfterNone = yield* runInCloud(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            return yield* db
+              .select({ id: embedders.id, state: embedders.state })
+              .from(embedders)
+              .where(eq(embedders.workspaceId, cloudWorkspace))
+          })
+        )
+
+        expect(statesAfterNone.every(row => row.state === 'retired')).toBe(true)
       })
   )
 

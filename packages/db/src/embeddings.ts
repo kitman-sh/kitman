@@ -21,6 +21,60 @@ export interface EnqueueEmbeddingSourceInput extends EmbeddingSourceRef {
   readonly now?: Date | undefined
 }
 
+const embeddingSourceConflictSet = {
+  parentType: sql`excluded.parent_type`,
+  parentId: sql`excluded.parent_id`,
+  ownerTeamId: sql`excluded.owner_team_id`,
+  status: sql`CASE WHEN EXISTS (
+    SELECT 1 FROM ${contextEmbeddings}
+    WHERE ${contextEmbeddings.embedderId} = ${embeddingSources.embedderId}
+      AND ${contextEmbeddings.workspaceId} = ${embeddingSources.workspaceId}
+      AND ${contextEmbeddings.sourceType} = ${embeddingSources.sourceType}
+      AND ${contextEmbeddings.sourceId} = ${embeddingSources.sourceId}
+  ) THEN 'stale' ELSE 'pending' END`,
+  generation: sql`${embeddingSources.generation} + 1`,
+  error: null,
+  enqueuedAt: sql`CASE WHEN ${embeddingSources.status} IN ('pending', 'stale') THEN ${embeddingSources.enqueuedAt} ELSE excluded.enqueued_at END`
+}
+
+/**
+ * Upserts `embedding_sources` for a batch of sources belonging to one Embedder, using the same coalescing rules as
+ * `enqueueEmbeddingSourceIn` (`pending` vs `stale`, `generation + 1`, keeps `enqueued_at` when already queued).
+ * Callers must already hold a `FOR SHARE` lock on the non-retired `embedders` row inside the same transaction.
+ */
+export const upsertEmbeddingSourcesForEmbedderIn = (
+  db: EmbeddingDb,
+  embedderId: string,
+  inputs: readonly EnqueueEmbeddingSourceInput[]
+) => {
+  if (inputs.length === 0) return Effect.void
+
+  const deduped = new Map<string, EnqueueEmbeddingSourceInput>()
+
+  for (const input of inputs) deduped.set(`${input.sourceType}\0${input.sourceId}`, input)
+
+  return db
+    .insert(embeddingSources)
+    .values(
+      [...deduped.values()].map(input => ({
+        workspaceId: input.workspaceId,
+        embedderId,
+        sourceType: input.sourceType,
+        sourceId: input.sourceId,
+        parentType: input.parentType,
+        parentId: input.parentId,
+        ownerTeamId: input.ownerTeamId,
+        status: 'pending' as const,
+        generation: 1n,
+        enqueuedAt: input.now ?? sql`now()`
+      }))
+    )
+    .onConflictDoUpdate({
+      target: [embeddingSources.embedderId, embeddingSources.sourceType, embeddingSources.sourceId],
+      set: embeddingSourceConflictSet
+    })
+}
+
 /**
  * Upserts `embedding_sources` for every non-retired Embedder in the Workspace, taking a `SHARE` lock on those
  * `embedders` rows so activation/backfill sees consistent rows.
@@ -61,21 +115,7 @@ export const enqueueEmbeddingSourceIn = (db: EmbeddingDb, input: EnqueueEmbeddin
       )
       .onConflictDoUpdate({
         target: [embeddingSources.embedderId, embeddingSources.sourceType, embeddingSources.sourceId],
-        set: {
-          parentType: sql`excluded.parent_type`,
-          parentId: sql`excluded.parent_id`,
-          ownerTeamId: sql`excluded.owner_team_id`,
-          status: sql`CASE WHEN EXISTS (
-            SELECT 1 FROM ${contextEmbeddings}
-            WHERE ${contextEmbeddings.embedderId} = ${embeddingSources.embedderId}
-              AND ${contextEmbeddings.workspaceId} = ${embeddingSources.workspaceId}
-              AND ${contextEmbeddings.sourceType} = ${embeddingSources.sourceType}
-              AND ${contextEmbeddings.sourceId} = ${embeddingSources.sourceId}
-          ) THEN 'stale' ELSE 'pending' END`,
-          generation: sql`${embeddingSources.generation} + 1`,
-          error: null,
-          enqueuedAt: sql`CASE WHEN ${embeddingSources.status} IN ('pending', 'stale') THEN ${embeddingSources.enqueuedAt} ELSE excluded.enqueued_at END`
-        }
+        set: embeddingSourceConflictSet
       })
   })
 
