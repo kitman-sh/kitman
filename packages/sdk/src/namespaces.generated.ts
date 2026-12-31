@@ -288,7 +288,10 @@ export interface KitmanSdkNamespaces {
     readonly setWhen: ClientMethod<'setLoopWhenClause'>
     readonly automaticStarts: ClientMethod<'listAutomaticStarts'>
   }
-  readonly agents: { readonly listPrograms: ClientMethod<'listProgramAgents'> }
+  readonly agents: {
+    readonly listPrograms: ClientMethod<'listProgramAgents'>
+    readonly report: ClientMethod<'reportAgents'>
+  }
   readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly apply: ClientMethod<'applyProposal'>; readonly listMission: ClientMethod<'listMissionProposals'>; readonly proposeMission: ClientMethod<'proposeMission'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'> }
   readonly decisions: { readonly list: ClientMethod<'listDecisions'>; readonly get: ClientMethod<'getDecision'>; readonly move: ClientMethod<'moveDecision'> }
   readonly artifacts: { readonly search: ClientMethod<'searchArtifacts'> }

@@ -66,6 +66,8 @@ export * from './steering'
 
 export * from './review-recipient'
 
+export * from './agent-report'
+
 export * from './review-findings'
 
 export * from './transcript.store'

@@ -2412,6 +2412,15 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Each Agent as it resolves in the Workspace or `teamId`, merged with the Agent it extends.'
   },
   {
+    name: 'reportAgents',
+    parameters: ['workspaceId', 'options'],
+    namespacePath: ['agents', 'report'],
+    tags: ['agents'],
+    readOnly: true,
+    summary:
+      'Per-Agent report of how each Harness, model, and effort performed in `[since, until]`, with Step fallback measures and Review finding fates.'
+  },
+  {
     name: 'showRun',
     parameters: ['runId'],
     namespacePath: ['runs', 'show'],

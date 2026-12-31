@@ -102,6 +102,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/teams/{}/tasks": {"operation":"tasks.list","readOnly":true},
   "GET /v1/visions/{}/mission-proposals": {"operation":"proposals.listMission","readOnly":true},
   "GET /v1/workspaces": {"operation":"workspaces.list","readOnly":true},
+  "GET /v1/workspaces/{}/agents/report": {"operation":"agents.report","readOnly":true},
   "GET /v1/workspaces/{}/checks/test-failures": {"operation":"runs.testFailures","readOnly":true},
   "GET /v1/workspaces/{}/claims": {"operation":"claims.list","readOnly":true},
   "GET /v1/workspaces/{}/delivery-target": {"operation":"workspaces.deliveryTarget.get","readOnly":true},
