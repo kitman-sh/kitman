@@ -64,6 +64,16 @@ const changeRequest = {
 
 type Refusal = { readonly status: number; readonly message: string }
 
+type ReleaseCommandAnswer =
+  | { readonly status: 'none' }
+  | {
+      readonly status: 'configured'
+      readonly command: string
+      readonly directory?: string
+      readonly configFile: string
+    }
+  | { readonly status: 'unread'; readonly reason: string }
+
 type Server = {
   grant: Grant
   acts: readonly DeliveryGrantAct[]
@@ -71,6 +81,9 @@ type Server = {
   actsRefusal?: Refusal | undefined
   changeRefusal?: Refusal | undefined
   targetsRefusal?: Refusal | undefined
+  releaseCommand?: ReleaseCommandAnswer | undefined
+  releaseCommandRefusal?: Refusal | undefined
+  releaseCommandRequests: number
   hangs?: boolean
   laterActs?: readonly DeliveryGrantAct[]
   heldChange?: Promise<void>
@@ -85,7 +98,7 @@ let registry: AtomRegistry.AtomRegistry
 let sent: { method: string; path: string; body: unknown }[]
 
 beforeEach(() => {
-  server = { grant: off, acts: [] }
+  server = { grant: off, acts: [], releaseCommandRequests: 0 }
   sent = []
   session.me = { actorType: 'human', userId: 'ada', workspaceRole: 'member' }
 })
@@ -138,6 +151,18 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
           ]
         })
       : refuse(server.targetsRefusal)
+
+  if (url.pathname.endsWith('/repo-bindings/repo-1/release-command')) {
+    server.releaseCommandRequests += 1
+
+    return server.releaseCommandRefusal === undefined
+      ? Response.json({
+          repoBindingId: 'repo-1',
+          repository: 'acme/platform',
+          releaseCommand: server.releaseCommand ?? { status: 'none' }
+        })
+      : refuse(server.releaseCommandRefusal)
+  }
 
   if (url.pathname === '/v1/change-requests/cr-1') {
     await server.heldChangeRequest
@@ -456,6 +481,67 @@ describe('giving and changing the grant', () => {
     expect(wrapper.get('[data-ci-deploy-warning]').text()).toBe(
       "This grant bounds Kitman's own merge, tag, and deploy steps. If your repository's CI deploys automatically on a merge or tag push, protect production on your forge (for example with a manual job or protected environment)."
     )
+  })
+
+  test('discloses configured commands.release before activating a tag or deploy grant, and skips merge-only grants', async () => {
+    server.releaseCommand = {
+      status: 'configured',
+      command: 'bun run release',
+      directory: 'packages/cli',
+      configFile: 'kitman.config.ts'
+    }
+    const wrapper = await mountGrant()
+
+    await press(wrapper, 'Give grant')
+
+    expect(server.releaseCommandRequests).toBe(0)
+    expect(wrapper.find('[data-release-command-disclosure]').exists()).toBe(false)
+
+    await pick(wrapper, 'radio', 'Merge and tag')
+
+    expect(server.releaseCommandRequests).toBe(1)
+    expect(wrapper.get('[data-release-command-disclosure]').text()).toContain(
+      'acme/platform runs bun run release (in packages/cli, from kitman.config.ts). Activating this tag grant allows running commands.release without asking.'
+    )
+    expect(wrapper.get('[data-release-command-disclosure]').text()).not.toContain('`')
+
+    await pick(wrapper, 'radio', 'Merge, tag, and deploy')
+
+    expect(wrapper.get('[data-release-command-disclosure]').text()).toContain('deploy grant')
+  })
+
+  test('stays quiet when commands.release is unconfigured', async () => {
+    server.releaseCommand = { status: 'none' }
+    const wrapper = await mountGrant()
+
+    await press(wrapper, 'Give grant')
+    await pick(wrapper, 'radio', 'Merge and tag')
+
+    expect(wrapper.find('[data-release-command-disclosure]').exists()).toBe(false)
+    expect(wrapper.find('[data-release-command-unread]').exists()).toBe(false)
+  })
+
+  test('shows a non-blocking notice when commands.release is unread', async () => {
+    server.releaseCommand = { status: 'unread', reason: 'the forge is away' }
+    const unread = await mountGrant()
+
+    await press(unread, 'Give grant')
+    await pick(unread, 'radio', 'Merge and tag')
+
+    expect(unread.get('[data-release-command-unread]').text()).toContain('acme/platform')
+    expect(unread.get('[data-release-command-unread]').text()).toContain('the forge is away')
+    await save(unread)
+    expect(sent).toEqual([{ method: 'PUT', path: missionPath, body: { ceiling: 'tag' } }])
+  })
+
+  test('shows a non-blocking notice when reading commands.release fails', async () => {
+    server.releaseCommandRefusal = { status: 500, message: 'boom' }
+    const failed = await mountGrant()
+
+    await press(failed, 'Give grant')
+    await pick(failed, 'radio', 'Merge and tag')
+
+    expect(failed.get('[data-release-command-unread]').text()).toContain('acme/platform')
   })
 
   test('refuses a deploy grant with no Deploy Targets before asking the server', async () => {

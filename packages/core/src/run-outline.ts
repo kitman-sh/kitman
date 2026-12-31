@@ -525,33 +525,59 @@ const assign = function* (
     visits.set(inner.name, { ...visit, start: Math.min(visit.start, entry.start) })
   }
 
-  const written = candidates.flatMap(node =>
-    (node.kind === 'step' && !isDefined(node)) || node.kind === 'call' || node.kind === 'first'
-      ? [
-          {
-            node,
-            names: [
-              ...node.names.map(name => ({ name, again: false })),
-              ...namedLater(node).map(name => ({ name, again: true }))
-            ].map(({ name, again }) => {
-              const { parts, holes } = readWritten(name)
+  type WrittenName = {
+    readonly node: OutlineNode
+    readonly parts: readonly string[]
+    readonly holes: readonly string[]
+    readonly literal: number
+    readonly again: boolean
+    readonly head: string
+    readonly tail: string
+  }
 
-              return { parts, holes, literal: parts.join('').length, again }
-            })
-          }
-        ]
-      : []
-  )
+  const exactByName = new Map<string, WrittenName[]>()
+  const patternsByHead = new Map<string, WrittenName[]>()
+
+  const addTo = (map: Map<string, WrittenName[]>, key: string, item: WrittenName) => {
+    const bucket = map.get(key)
+
+    if (bucket === undefined) map.set(key, [item])
+    else bucket.push(item)
+  }
+
+  for (const node of candidates) {
+    if (!((node.kind === 'step' && !isDefined(node)) || node.kind === 'call' || node.kind === 'first')) continue
+
+    for (const { name, again } of [
+      ...node.names.map(name => ({ name, again: false })),
+      ...namedLater(node).map(name => ({ name, again: true }))
+    ]) {
+      const { parts, holes } = readWritten(name)
+      const head = parts[0] ?? ''
+      const tail = parts.length > 1 ? (parts.at(-1) ?? '') : ''
+      const entry: WrittenName = { node, parts, holes, literal: parts.join('').length, again, head, tail }
+
+      if (parts.length === 1) addTo(exactByName, head, entry)
+      else addTo(patternsByHead, head[0] ?? '', entry)
+    }
+  }
+
+  for (const bucket of patternsByHead.values()) bucket.sort((a, b) => b.literal - a.literal)
 
   /** The nodes whose name as written fits `key` with the most of it written out. */
   const fitting = (key: string, fits: (node: OutlineNode) => boolean) => {
     let best: { literal: number; options: HappeningOption[] } | undefined
 
-    for (const { node, names } of written) {
-      if (!fits(node)) continue
+    const consider = (bucket: readonly WrittenName[] | undefined, sorted: boolean) => {
+      if (bucket === undefined) return
 
-      for (const { parts, holes, literal, again } of names) {
-        const texts = filledIn(parts, key, 1)
+      for (const { node, parts, holes, literal, again, head, tail } of bucket) {
+        if (sorted && best !== undefined && literal < best.literal) break
+
+        if (!fits(node)) continue
+
+        if (sorted && (!key.startsWith(head) || !key.endsWith(tail))) continue
+        const texts = sorted ? filledIn(parts, key, 1) : []
 
         if (texts === undefined) continue
 
@@ -565,6 +591,11 @@ const assign = function* (
         else if (literal === best.literal && best.options.every(other => other.node !== node)) best.options.push(option)
       }
     }
+
+    consider(exactByName.get(key), false)
+
+    if (key.length > 0) consider(patternsByHead.get(key[0] ?? ''), true)
+    consider(patternsByHead.get(''), true)
 
     return best?.options
   }
@@ -1750,10 +1781,15 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     approve_change_request: ['approveChangeRequest'],
     close_change_request: ['closeChangeRequest'],
     discard_branch: ['discardBranch'],
+    delete_branch: ['deleteBranch'],
+    run_telemetry: ['runTelemetry'],
+    comparison_tasks: ['comparisonTasks'],
     rerun_pipeline: ['rerunPipeline'],
     report_pipeline: ['reportPipeline'],
     release: ['release'],
     record_release: ['recordRelease'],
+    prepare_command_release: ['prepareCommandRelease'],
+    verify_command_release: ['verifyCommandRelease'],
     record_deploy: ['recordDeploy'],
     deploy_target: ['deployTarget'],
     live_branches: ['liveBranches'],
@@ -1832,6 +1868,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     claim_end: [],
     deploy: ['runDeploy'],
     profile: ['pipelineStatus'],
+    release_build: ['releaseBuild'],
     resolve: ['resolveRevisions'],
     compare: ['compare'],
     surfaces: ['surfaces'],

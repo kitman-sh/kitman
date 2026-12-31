@@ -86,6 +86,8 @@ import {
   poolOf,
   drainWaits,
   onlineRunnersIn,
+  openNetwork,
+  ranOutAtMib,
   runsHeldBy,
   takesBesideSlots,
   takesNeed,
@@ -119,9 +121,6 @@ export const launchable = sql<readonly AgentChoice[]>`CASE
   WHEN ${stepAttempts.startedAt} IS NOT NULL AND ${workUnits.leaseId} IS NULL THEN ${launchedChoice}
   ELSE coalesce(${stepAttempts.launchJson}->'choices', ${launchedChoice})
 END`
-
-/** The Run's Loop reaches the open network, so a shared Runner runs its orchestration only in docker. */
-const openNetwork = sql<boolean>`coalesce(jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)), false)`
 
 /** The title the Run's Kit version declares for its Loop, else the Loop's id. */
 const loopTitle = sql<string>`coalesce(jsonb_path_query_first(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop)', jsonb_build_object('loop', ${runs.loopId}::text)) ->> 'title', ${runs.loopId})`
@@ -180,6 +179,7 @@ const workNeed = (
     readonly compare: boolean
     readonly surfaces: boolean
     readonly profileChange: boolean
+    readonly releaseBuild: boolean
     readonly command: boolean
     readonly profile: boolean
     readonly heldWork: boolean
@@ -193,25 +193,33 @@ const workNeed = (
     readonly emulatesBuild: boolean
     readonly namedDeploy: Parameters<typeof verificationNeed>[0]['namedDeploy']
     readonly outOfMemory: Parameters<typeof verificationNeed>[0]['outOfMemory']
+    readonly ranOutAtMib: number | null
   }
 ): WorkNeed => {
+  const ranOut = row.ranOutAtMib === null ? undefined : { ranOutAtMib: row.ranOutAtMib }
+
   switch (row.kind) {
     case 'orchestration':
-      return { kind: 'orchestration', openNetwork: row.openNetwork, environment: 'programs' }
-    case 'agent_step':
-      return row.captures
-        ? captureNeed
-        : {
-            kind: 'agent_step',
-            pool: resourcePool(row.resourceClass),
-            choices: openChoices(stepLaunch(row)),
-            sandbox: row.sandbox,
-            capabilities: agentStepCapabilities(row),
-            projectPlatform: row.stepPlatform,
-            ...agentStepEnvironment(row),
-            ...agentStepRunSandbox(row),
-            ...loginNeeds(row)
-          }
+      return { kind: 'orchestration', openNetwork: row.openNetwork, environment: 'programs', ...ranOut }
+    case 'agent_step': {
+      if (row.captures) return captureNeed
+
+      const environment = agentStepEnvironment(row)
+
+      return {
+        kind: 'agent_step',
+        pool: resourcePool(row.resourceClass),
+        choices: openChoices(stepLaunch(row)),
+        sandbox: row.sandbox,
+        capabilities: agentStepCapabilities(row),
+        projectPlatform: row.stepPlatform,
+        ...(environment.environment === undefined ? undefined : ranOut),
+        ...environment,
+        ...agentStepRunSandbox(row),
+        ...loginNeeds(row)
+      }
+    }
+
     case 'verification':
       return verificationNeed(row)
   }
@@ -307,6 +315,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           captures: sql<boolean>`${stepAttempts.captureJson} IS NOT NULL`,
           toolless: sql<boolean | null>`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`,
           openNetwork,
+          ranOutAtMib,
           readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,
           readerIsMember,
           ...verificationNeedColumns

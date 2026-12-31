@@ -239,8 +239,8 @@ the last 20 sizes, or, with fewer than 3, a careful default where that is larger
 what is expected and the highest seen, for the repositories you may read
 ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
 
-An Environment for a Verification, a measure or a `command` Step gets its share of the
-Runner's memory, or what its work is expected to need when that is more, in whole GiB.
+An Environment for a Verification, a measure, a `command` Step, an agent Step or an
+`after-merge` gets its share of the Runner's memory, or what its work is expected to need when that is more, in whole GiB.
 It never gets more than the machine's memory less what the Runner keeps free: 2 GiB or a
 tenth, whichever is more.
 
@@ -258,6 +258,21 @@ ran out of memory, which is no failed check:
 - A `command` Step is not run again, since it may have had effects outside. It ends
   `interrupted` with the reason `out_of_memory`, and a `build` with the `images` it had
   pushed. When its setup ran out, the command had not begun, and it is offered again.
+
+Agent Steps and Loop programs in `vm` go on with at least twice the memory too, up to
+three times in all, using none of their attempts. After that, or when no Runner gives
+more, they fail with `out_of_memory` and what they had:
+
+- An agent Step ran out when the kernel ended its Harness, or the machine ended its VM.
+  It goes on from its last checkpoint, which the Runner saves once more if the VM still runs.
+- A command of the agent that the kernel ended does not stop the Step. The Transcript
+  names the command and the memory the Environment has, and the next Step of that
+  repository is expected to need at least twice as much.
+- An `after-merge` starts again in a new Environment on the same Runner, from the same
+  merged checkout. One that still runs out counts as failed, and the Step's agent is told.
+- A Loop program goes on from its journal. Later programs of its Run start with the raised
+  memory. Those of other Runs start with 1 GiB, as nothing is learned from it. Resuming
+  or retrying a failed Run counts its three times anew, and keeps the raised memory.
 
 A container that hits a limit the project set on it fails its check, as anywhere else.
 
@@ -328,8 +343,8 @@ and takes a new one into use only while no Environment runs on it:
    with how to end them.
 3. After 24 hours it claims no more work that needs an Environment: its claims carry
    `withoutChecks: true`, and `withoutAgents: true` or `withoutPrograms: true` where its agents or
-   Loop programs run in `vm`, as while [Egress](#egress) is down, and it keeps no spare. Checks that an earlier
-   process of the Runner left running, and agent Steps it has a paused Environment for, are named in
+   Loop programs run in `vm`, as while [Egress](#egress) is down, and it keeps no spare. Checks and agents that an
+   earlier process of the Runner left running, and agent Steps it has a paused Environment for, are named in
    `carriesOn`, and Kitman offers those all the same, so they end rather than start over. The 24 hours go on
    through a restart of the Runner. Where it cannot use the Egress that runs, it stops at once.
 4. Once none runs, it holds back new Environments, switches the service and has it
@@ -614,6 +629,8 @@ needs no network, and deletes that Environment. Its next heartbeat reports what 
   or Egress is gone, the disk of its Environments is full, or an update holds back new Environments, the Runner reports
   no `dockerBuild` and why, so new builds wait for it or go to another Runner. It reports it again once that has passed.
 - A Runner without an Engine reports neither.
+- The build writes the digests it pushed to the file `KITMAN_BUILD_DIGESTS` names. The Runner reads it when the command
+  exits 0, and fails the Step, saying why, when it is missing, over 256 KiB, or no JSON object from image name to digest.
 
 #### Access to KVM
 
@@ -828,7 +845,8 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
   back, and its Environment stays for the next claim.
 - A check's Postgres and what its Docker held before a pipeline check carry over too.
 - At its start and every minute, a Runner deletes those of its Environments it does not use whose Verification is settled,
-  is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. While Kitman does not answer it
+  is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. One whose agent works on is kept
+  for as long as the Runner may take the Step again. While Kitman does not answer it
   deletes none of them, and logs `check_environments_not_swept`. The test VM of a Runner's start or of
   `kitman runner doctor` that is still there after 10 minutes is deleted too, and one left of an image's build at once.
 
@@ -868,6 +886,15 @@ the machine needs none.
 - A Step parked in its Environment carries on there, also when the Runner runs new Steps in another sandbox by then. It
   starts again from its last checkpoint, in the sandbox of new Steps, only when it cannot carry on. Its claim is not held
   back for memory.
+- A Runner that stops or crashes leaves its agents working in their Environments. Kitman keeps such a Step for that Runner
+  until it has not heard from it for 10 minutes. The Runner names the Step in `carriesOn` as it claims again, attaches to
+  the same session, and goes on with its Transcript from the last entry Kitman holds. An Output submitted meanwhile waits
+  in Kitman, and a steer sent meanwhile reaches the agent then. The Step's credential stays valid for that time.
+- After those 10 minutes any Runner that can run it starts the Step from its last checkpoint, as a new attempt. The first
+  Runner deletes its Environment when it returns. A Runner that has the Step's Environment no longer, as after a restart
+  of the machine, says so in its claim, and the Step starts from its checkpoint without that wait.
+- A restart of the Engine or Egress ends no Step. The Runner reads on once the Engine answers, and Claude Code itself
+  retries what Egress did not let through.
 - About once a minute, and as it is parked or fails, the Runner saves a checkpoint out of the Environment: what the agent
   changed in the checkout, and the Harness's session. Nothing else in the Environment is saved: not running processes, nor
   what git ignores. The agent's files are only copied, never run on the machine. A new link that may lead out of the
@@ -875,7 +902,7 @@ the machine needs none.
   as a FIFO are left out too. A change of over 100 MiB is not saved.
 - A Step that merges or applies a change starts over from the Runner's merge or apply, with a new session: its checkpoint
   cannot hold a merge that is open.
-- When the Environment is lost, the Step is given back and goes on as the same attempt from its last checkpoint, in a new
+- When the Environment is lost, or [ran out of memory](#the-engine), the Step is given back and goes on as the same attempt from its last checkpoint, in a new
   Environment, on any Runner that can run it. A lost Runner's Step does so as a new attempt. Neither uses one of the
   Step's attempts, but a Step lost on 3 different Runners, or 20 times, fails. An Output that was submitted before the
   loss and not delivered has to be submitted again. A Step whose Environment did not open, as while the Engine is away, is
@@ -923,7 +950,7 @@ A shared Runner whose `sandbox` is `vm` runs each Loop program in an Environment
 `docker` for them. While its VMs do not start, as `sandbox_missing` then says, it uses `docker` or `srt` where it has one. A personal Runner's programs stay
 a process of its owner.
 
-- The Environment has 1 GiB of memory and one processor, starts from the default image, and is deleted when the program ends. It
+- The Environment has 1 GiB of memory, or more once a program of the Run ran out of it, and one processor. It starts from the default image, and is deleted when the program ends. It
   has the `kitman` program and the Loop's bundle, both read-only, and no checkout, Snapshot, Docker or Harness. A Runner from a
   checkout needs the [`kitman` built for it](#harnesses-in-environments).
 - It reaches Kitman's API and storage and the hosts the Loop declares, through [Egress](#egress). A Loop that opens the network
@@ -937,7 +964,7 @@ a process of its owner.
   finds none has one made for it. The spare is used once, and until then it is no Environment that runs: an update does not wait
   for it, and one Environment may always start beside it.
 - A program waits for [memory](#memory-for-one-more-environment) as other work in an Environment does: it is expected to need
-  1 GiB.
+  1 GiB, or the raised memory of its Run, for which the spare is too small.
 - Before work is held back for memory, the Runner deletes the spare and asks Kitman again with the memory that frees. It makes
   another once nothing is held back and there is room for it beside the memory it keeps free. It keeps none while Egress is down, the disk is nearly
   full or its Environments are over their [budget](#disk-for-environments), an update has stopped its claims, or another
@@ -983,9 +1010,10 @@ one of `compute` work 500, so a build an agent starts by itself yields to checks
 proportion. Checks in `srt` run in the Runner's own cgroup, at systemd's default of 100. An idle CPU is held back from
 neither.
 
-A `resolveRevisions` Step, such as the `pin` a Review starts with, only reads which commits revisions name, so it holds
-none of these slots. A Runner that reports the `resolveBesideSlots` capability keeps one more claim open per process, as
-capacity slot `resolve-1`, `resolve-2` and so on, with `resolveOnly: true`: Kitman offers that claim only these Steps,
+A `resolveRevisions` Step, such as the `pin` a Review starts with, only reads which commits revisions name, and a
+`releaseBuild` Step only a tag and the `kitman.config.ts` at it, so they hold none of these slots. Only a Runner that
+reports the `releaseBuild` capability gets the second. A Runner that reports the `resolveBesideSlots`
+capability keeps one more claim open per process, as capacity slot `resolve-1`, `resolve-2` and so on, with `resolveOnly: true`: Kitman offers that claim only these Steps,
 however many leases the replica holds, and offers its slots none. The process runs up to its `ioConcurrency` of them at
 once, and at least 4, since a first clone or an unreachable forge can keep one busy for minutes. Those of one repository
 take turns at its clone, and each keeps its place while it waits, so enough of them behind a slow first clone hold back
@@ -1742,7 +1770,8 @@ in place.
 #### A login kept on the Runner
 
 `kitman runner login add claude [<runner>]`, on the Runner's machine, puts the owner's own Claude login on their personal
-Runner once they accept what it risks. No Step uses it yet; the token above is what Claude Code Steps sign in with.
+Runner once they accept what it risks. Claude Code Steps of the owner's own Runs in `vm` use it; Kitman mounts it on
+the owner's own computer and does nothing else with it.
 
 - The login is in `logins/<runner id>/claude.json` in the Runner's data directory, with mode 0600 in a directory with mode 0700. srt denies the data directory.
 - It is the token of `claude setup-token`, or, with `--login-file`, the login in a `.credentials.json` of Claude Code,
@@ -1756,8 +1785,15 @@ Runner once they accept what it risks. No Step uses it yet; the token above is w
   `runner_logins` has the login. Every other Run, one without a requester included, uses the key. With no key it is not
   offered to this Runner, and the Run says that only a subscription stands in the way. A Step with `ANTHROPIC_API_KEY` or
   `ANTHROPIC_AUTH_TOKEN` among its Secrets uses that instead.
-- A Step records which way in it used, never anything of the login. As no Environment takes the login yet, a Step in `vm`
-  records `api_key`.
+- For a setup token, the login's directory is mounted read-only and Claude Code reads `CLAUDE_CODE_OAUTH_TOKEN` straight
+  from the file inside the VM, with no copy outside the mount. For a normal login, it is mounted writable and bind-mounted
+  at `~/.claude/.credentials.json` so Claude Code itself renews it through to the Runner's single file; all Environments
+  on the Runner share that one file under Claude Code's own locking. Egress lists `api.anthropic.com` and
+  `platform.claude.com` for the Step and decrypts neither.
+- A refused login (`authentication_failed`) puts the Harness on hold and tells the Runner's owner.
+- A Step records which way in it used (`api_key` or `subscription`), never anything of the login.
+- Whether Anthropic treats mounting a login on the owner's own computer as handling it is a question for the owner to
+  ask Anthropic.
 - `kitman runner login list` says when the file and the record disagree. `remove` deletes the file first, so it works
   for a Runner Kitman no longer has too, by its id. The login itself works until its owner revokes it at Anthropic.
 
@@ -1771,9 +1807,9 @@ base64 and URL-encoded. Text changed in another way is not found.
   one, a checkpoint goes on the commit the attempt started from instead, with the work as changes that are not committed.
 - The Run's Transcript says once that a login was removed, and the Runner's owner is told to revoke it.
 - An agent Step fails before its agent starts when the login's file cannot be read. Add the login again, or remove it.
-- An Environment gets the login by a read-only mount, never as a copy, and starts from its image: the Engine saves no
-  snapshot of an Environment with a mount. A parked Environment's memory, on the Runner's own disk until the Step ends,
-  can hold what its programs read.
+- An Environment gets a setup token by a read-only mount and a normal login by a writable mount so Claude Code itself can
+  renew it, never as a copy, and starts from its image: the Engine saves no snapshot of an Environment with a mount. A
+  parked Environment's memory, on the Runner's own disk until the Step ends, can hold what its programs read.
 
 #### Secret references in srt
 

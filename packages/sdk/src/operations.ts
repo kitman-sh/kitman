@@ -307,6 +307,23 @@ const operationSpecs: readonly OperationSpec[] = [
       'Turn `agentFeedbackBugs` `on` or `off`; only an owner or admin acting as a person, never an agent. Agents never send ideas.'
   },
   {
+    name: 'getWorkspaceEmbedder',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'embedder', 'get'],
+    tags: ['workspaces'],
+    summary:
+      "The Workspace's selected Runner-reported Embedder space (null for none) and the catalogue of reported spaces with reporting Runners, online counts, and routes."
+  },
+  {
+    name: 'setWorkspaceEmbedder',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['workspaces', 'embedder', 'set'],
+    tags: ['workspaces'],
+    idempotent: true,
+    summary:
+      'Select a Runner-reported Embedder space key from the Workspace catalogue, or null for none. Only Workspace owners and admins may change it; members read it.'
+  },
+  {
     name: 'previewFeedback',
     parameters: ['workspaceId', 'input'],
     namespacePath: ['feedback', 'preview'],
@@ -2050,6 +2067,16 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['change-requests']
   },
   {
+    name: 'listFindings',
+    parameters: ['options'],
+    namespacePath: ['findings', 'list'],
+    tags: ['findings'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'List Review findings with their raising StepAttempts and fate history, filtered by `runId` or `changeRequestId`. ChangeRequest reads include only findings whose originating Review Run the caller may read.'
+  },
+  {
     name: 'createChangeRequest',
     parameters: ['teamId', 'input'],
     namespacePath: ['changeRequests', 'create'],
@@ -2118,6 +2145,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['deploys'],
     summary:
       "A repository's Deploy Targets in its order, then any other a Deploy named, each with `running` and `runningRelease`, the Release it runs and since when; `waiting`, the Releases published after that one, or all while it runs none, newest first and at most 20 (`waitingTruncated` when more wait), each with its `changeRequests` and their Tasks and its `latestDeploy` to the target; and `history`, its Deploys newest first, at most 20 (`historyTruncated`), each with its `status` and `runId`. `runners`, `consent` and `approval` are as `deployTargets.get` gives them. Start the `deploy` Loop with `{ tag, target, repoBindingId }` to deploy a waiting Release. Not found for a repository you may not see."
+  },
+  {
+    name: 'getRepoReleaseCommand',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['releases', 'command'],
+    tags: ['releases'],
+    summary:
+      "Reads a repository's configured `commands.release` from `kitman.config.ts` (including relative `extends`) on its default branch via the forge, returning `status: 'none'`, `'configured'` (with `command`, optional `directory`, and `configFile`), or `'unread'` (with `reason`). Not found for a repository you may not see."
   },
   {
     name: 'setDeployTargets',
@@ -2333,6 +2368,17 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runs']
   },
   {
+    name: 'explainChoice',
+    parameters: ['attemptId'],
+    namespacePath: ['choices', 'explain'],
+    tags: ['choices', 'runs'],
+    summary: 'Explain why a StepAttempt ran on its Harness, model and effort.',
+    examples: ["await kitman.choices.explain('attempt-123')"],
+    readOnly: true,
+    idempotent: true,
+    destructive: false
+  },
+  {
     name: 'startRun',
     parameters: ['input'],
     namespacePath: ['runs', 'start'],
@@ -2440,6 +2486,15 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['agents', 'listPrograms'],
     tags: ['agents'],
     summary: 'Each Agent as it resolves in the Workspace or `teamId`, merged with the Agent it extends.'
+  },
+  {
+    name: 'reportAgents',
+    parameters: ['workspaceId', 'options'],
+    namespacePath: ['agents', 'report'],
+    tags: ['agents'],
+    readOnly: true,
+    summary:
+      'Per-Agent report of how each Harness, model, and effort performed in `[since, until]`, with Step fallback measures and Review finding fates.'
   },
   {
     name: 'showRun',
@@ -2898,6 +2953,14 @@ const operationSpecs: readonly OperationSpec[] = [
       "Tell a Runner to update to the version this control plane serves: a personal Runner's owner, or a Workspace admin. One without automatic updates stops taking work and drains first; one with them, or already draining, switches at once, and its running work goes back to the queue."
   },
   {
+    name: 'drainRunner',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'drain'],
+    tags: ['runners'],
+    summary:
+      "Tell a container Runner to drain and exit so its pod can be replaced from a new image: a personal Runner's owner, or a Workspace admin. It stops taking new work, finishes its work in flight, ends its Environments, and exits."
+  },
+  {
     name: 'removeRunner',
     parameters: ['runnerId'],
     namespacePath: ['runners', 'remove'],
@@ -2948,6 +3011,14 @@ const operationSpecs: readonly OperationSpec[] = [
       "How many of a Runner's Environments were lost, by reason, over its last 200 Runs that used `vm`; with `options.since`, an ISO timestamp, over every such Run that began after it."
   },
   {
+    name: 'getRunnerRoom',
+    parameters: ['runnerId', ['options', false]],
+    namespacePath: ['runners', 'room'],
+    tags: ['runners'],
+    summary:
+      'Compares what `auto` would have started against what the set numbers started on a Runner over the last 7 days (or up to 30 with `options.days`). Does not play on what would have followed from starting earlier. Work you may not see is counted, not named.'
+  },
+  {
     name: 'setRunnerDefaultHarness',
     parameters: ['runnerId', 'input'],
     namespacePath: ['runners', 'setDefaultHarness'],
@@ -2982,6 +3053,14 @@ const operationSpecs: readonly OperationSpec[] = [
       category: 'authority',
       reason: 'This operation removes an Runner selected-Team grant.'
     }
+  },
+  {
+    name: 'listRunnerEmbedders',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'listEmbedders'],
+    tags: ['runners'],
+    summary:
+      "Each replica's reported embedders, with status, reason, route, and whether the replica is online by the heartbeat staleness rule."
   },
   {
     name: 'listRunnerHarnessHolds',

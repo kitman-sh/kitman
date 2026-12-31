@@ -282,7 +282,7 @@ async function remove() {
     v-model:open="open"
     :title="runner.name"
     :description="`${ownership.kind === 'personal' ? (mine ? 'Your machine' : 'Someone’s personal machine') : ownership.kind === 'team' ? 'Team runner' : 'Shared runner'} · ${stateLabel}`"
-    :ui="{ content: 'w-full sm:max-w-lg', body: 'space-y-8' }"
+    :ui="{ content: 'w-full sm:max-w-xl', body: 'space-y-8' }"
   >
     <template #body>
       <p v-if="!canManage" class="text-sm text-muted">
@@ -474,6 +474,7 @@ async function remove() {
         />
         <RunnerDefaultHarness :runner="runner" :can-choose="canManage" />
         <RunnerHarnessHolds :runner="runner" :can-clear="canManage" />
+        <RunnerEmbedders :runner="runner" />
         <template v-if="!runner.container">
           <USwitch
             :model-value="runner.automaticUpdates"
@@ -491,6 +492,8 @@ async function remove() {
       </section>
 
       <RunnerSettings v-if="runner.settings" :runner="runner" :settings="runner.settings" :can-manage="canManage" :me="me" />
+
+      <RunnerAutomaticWorkload :runner="runner" />
 
       <section v-if="canManage" aria-labelledby="runner-name-heading" class="space-y-3">
         <h3 id="runner-name-heading" class="text-base font-semibold text-highlighted">Name</h3>

@@ -2,6 +2,7 @@ import { Elysia } from 'elysia'
 import { ApprovalQueueRoutes } from './routes/approval-queue'
 import { RunnerRoutes } from './routes/runners'
 import { AuditEventRoutes } from './routes/audit-events'
+import { ChoiceRoutes } from './routes/choices'
 import { ChangeRequestRoutes } from './routes/change-requests'
 import { ContextFeedbackRoutes } from './routes/context-feedback'
 import { ContextPackRoutes } from './routes/context-packs'
@@ -22,6 +23,8 @@ import { TaskRoutes } from './routes/tasks'
 import { TeamRoutes } from './routes/teams'
 import { TeamTaskRoutes } from './routes/team-tasks'
 import { FollowingRoutes } from './routes/following'
+import { AgentReportRoutes } from './routes/agent-report'
+import { FindingRoutes } from './routes/findings'
 import { LoopRoutes } from './routes/loops'
 import { InputDefaultRoutes } from './routes/input-defaults'
 import { ReleaseRoutes } from './routes/releases'
@@ -84,6 +87,8 @@ export const KitmanApiRoutes = new Elysia()
   .use(TaskRoutes)
   .use(FollowingRoutes)
   .use(ChangeRequestRoutes)
+  .use(AgentReportRoutes)
+  .use(FindingRoutes)
   .use(DeliveryOperationRoutes)
   .use(ProposalRoutes)
   .use(ApprovalQueueRoutes)
@@ -94,6 +99,7 @@ export const KitmanApiRoutes = new Elysia()
   .use(ContextFeedbackRoutes)
   .use(AuditEventRoutes)
   .use(LoopRoutes)
+  .use(ChoiceRoutes)
   .use(ReviewSubmissionRoutes)
   .use(TranscriptRoutes)
   .use(MarketplaceRoutes)

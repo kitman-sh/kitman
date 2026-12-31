@@ -44,6 +44,12 @@ export const AgentEvent = Schema.Union([
     host: Schema.String.check(Schema.isMaxLength(300)),
     reason: Schema.String.check(Schema.isMaxLength(500))
   }),
+  /** A command of the agent was ended because its Environment, which has `memoryMib`, ran out of memory. */
+  Schema.Struct({
+    kind: Schema.Literal('command_out_of_memory'),
+    command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
+    memoryMib: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+  }),
   /** Egress refused connections to `host`; one entry stands for all of them. */
   Schema.Struct({
     kind: Schema.Literal('network_host_refused'),
@@ -66,6 +72,12 @@ export const AgentEvent = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('open_network_ignored'), sandbox: Schema.Literal('vm') }),
   /** The Runner's subscription login was in what the Step left, and was taken out. A Run keeps the first of these alone. */
   Schema.Struct({ kind: Schema.Literal('login_removed') }),
+  /** Providers whose login was left out in `vm` because they have no API key here. */
+  Schema.Struct({
+    kind: Schema.Literal('login_only_providers_ignored'),
+    harness: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+    providers: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)))
+  }),
   /** What the Harness said of the error that stopped it, from its session and its own log. */
   Schema.Struct({ kind: Schema.Literal('harness_error'), text: Text }),
   Schema.Struct({
@@ -81,7 +93,7 @@ export const loginRemoved = '[login removed]'
 
 /** What the owner of a login that was found does about it. */
 export const revokeLoginAdvice =
-  'Revoke that login where you signed in, such as in your Claude account, then add a new one with `kitman runner login add`.'
+  'Revoke that login where you signed in, such as in your Claude or ChatGPT account, then add a new one with `kitman runner login add`.'
 
 export const loginRemovedLine = `The Runner’s subscription login was in what this Run left. Kitman kept its text out. ${revokeLoginAdvice}`
 

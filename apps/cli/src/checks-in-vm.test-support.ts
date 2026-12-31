@@ -1,6 +1,6 @@
 import { agentStepExecutor } from '@kitman/agent-runtime/agent-step-executor'
 import { dockerCheckDaemon } from '@kitman/agent-runtime/check-docker'
-import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
+import { type CheckEnvironments, makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
 import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
 import { runCommand } from '@kitman/agent-runtime/command'
 import type { EngineValue, EnvironmentImage } from '@kitman/agent-runtime/environment/engine'
@@ -30,6 +30,7 @@ export const verifyingOn = Effect.fnUntraced(function* (
     files,
     image,
     runnerId,
+    environments,
     snapshots,
     hosts = [],
     authorityDirectory
@@ -37,6 +38,7 @@ export const verifyingOn = Effect.fnUntraced(function* (
     files: EngineFiles
     image: EnvironmentImage
     runnerId: string
+    environments?: CheckEnvironments
     snapshots?: EnvironmentSnapshots
     hosts?: readonly string[]
     /** Where the Runner keeps its authority; a directory of these tests' own by default. */
@@ -67,7 +69,7 @@ export const verifyingOn = Effect.fnUntraced(function* (
     files,
     image,
     runnerId,
-    environments: makeCheckEnvironments({ engine, runnerId, noteKey: 'note-key' }),
+    environments: environments ?? makeCheckEnvironments({ engine, runnerId, noteKey: 'note-key' }),
     certificate: Effect.map(
       runnerAuthority(authorityDirectory ?? `${kitmanConfigDir}/authority`),
       ({ certificate }) => certificate

@@ -9,6 +9,7 @@ import {
 } from '@kitman/core/decision'
 import { DraftedAnswer, PmQuestionKind, PmQuestionKinds } from '@kitman/core/decision-question'
 import {
+  DeployedByRelease,
   DeployRef,
   DeployStatus,
   DeployTargetName,
@@ -428,7 +429,7 @@ export const followUpStepNameRefusal = (name: string) => {
 
 export const BranchRequest = Schema.Struct({
   branch: Schema.String,
-  /** The repository's default branch when left out. */
+  /** A branch name or exact commit SHA; the repository's default branch when left out. */
   from: Schema.optional(Schema.String),
   /** The Run's repository when left out. */
   repoBindingId: Schema.optional(Schema.String)
@@ -598,13 +599,14 @@ export const ApproveChangeRequestResult = Schema.Union([
 ])
 
 /**
- * Closes an open ChangeRequest on the Run's repository by its number, with one note saying why, while its head is still
- * the `head` the Run checked.
+ * Closes an open ChangeRequest on the Run's repository (or `repoBindingId` in its Workspace) by its number, with one
+ * note saying why, while its head is still the `head` the Run checked.
  */
 export const CloseChangeRequestRequest = Schema.Struct({
   number: Schema.String,
   head: Schema.String,
-  note: Schema.String
+  note: Schema.String,
+  repoBindingId: Schema.optionalKey(Schema.String)
 })
 
 export const CloseChangeRequestResult = Schema.Struct({
@@ -617,6 +619,17 @@ export const CloseChangeRequestResult = Schema.Struct({
 export const DiscardBranchRequest = Schema.Struct({ reason: Schema.String })
 
 export const DiscardBranchResult = Schema.Struct({
+  /** False when the forge had no such branch. */
+  deleted: Schema.Boolean
+})
+
+/** Deletes a comparison (`compare/...`) or descendant (`kitman/run/<childRunId>`) branch when no open ChangeRequest uses it. */
+export const DeleteBranchRequest = Schema.Struct({
+  branch: Schema.String,
+  repoBindingId: Schema.optionalKey(Schema.String)
+})
+
+export const DeleteBranchResult = Schema.Struct({
   /** False when the forge had no such branch. */
   deleted: Schema.Boolean
 })
@@ -725,6 +738,128 @@ export const RecordReleaseResult = Schema.Struct({
 })
 
 export type RecordReleaseResult = typeof RecordReleaseResult.Type
+
+/** How a Runner release command ended before post-run forge verification ran. */
+export const CommandReleaseStatus = Schema.Literals(['succeeded', 'failed', 'interrupted'])
+
+export type CommandReleaseStatus = typeof CommandReleaseStatus.Type
+
+/** A forge-state integrity violation detected after a release command ran. */
+export const CommandReleaseViolation = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('wrong-revision'),
+    tag: Schema.String,
+    expectedRevision: Schema.String,
+    actualRevision: Schema.String
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('branch-moved'),
+    branch: Schema.String,
+    expectedHead: Schema.NullOr(Schema.String),
+    actualHead: Schema.NullOr(Schema.String)
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('extra-tag'),
+    tags: Schema.Array(Schema.Struct({ name: Schema.String, revision: Schema.String }))
+  })
+])
+
+export type CommandReleaseViolation = typeof CommandReleaseViolation.Type
+
+/** Post-run forge verification outcome for a command-published release tag. */
+export const CommandReleaseVerificationResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal('published'),
+    tag: Schema.String,
+    revision: Schema.String,
+    url: Schema.optionalKey(Schema.String),
+    title: Schema.optionalKey(Schema.String),
+    notes: Schema.optionalKey(Schema.String),
+    prerelease: Schema.optionalKey(Schema.Boolean)
+  }),
+  Schema.Struct({
+    status: Schema.Literal('command-failed-after-push'),
+    commandStatus: Schema.Literals(['failed', 'interrupted']),
+    tag: Schema.String,
+    revision: Schema.String,
+    url: Schema.optionalKey(Schema.String),
+    title: Schema.optionalKey(Schema.String),
+    notes: Schema.optionalKey(Schema.String),
+    prerelease: Schema.optionalKey(Schema.Boolean),
+    reason: Schema.String
+  }),
+  Schema.Struct({
+    status: Schema.Literal('tag-missing'),
+    tag: Schema.String,
+    reason: Schema.String
+  }),
+  Schema.Struct({
+    status: Schema.Literal('violation'),
+    tag: Schema.String,
+    violations: Schema.Array(CommandReleaseViolation),
+    reason: Schema.String
+  }),
+  Schema.Struct({
+    status: Schema.Literal('unverifiable'),
+    tag: Schema.String,
+    reason: Schema.String,
+    detail: Schema.String
+  })
+])
+
+export type CommandReleaseVerificationResult = typeof CommandReleaseVerificationResult.Type
+
+/** Requests a pre-run forge snapshot and tag-availability check before running `commands.release`. */
+export const PrepareCommandReleaseRequest = Schema.Struct({
+  tag: Schema.String,
+  revision: Schema.String,
+  branch: Schema.optional(Schema.String)
+})
+
+export type PrepareCommandReleaseRequest = typeof PrepareCommandReleaseRequest.Type
+
+/** Result of the pre-run forge snapshot before running `commands.release`. */
+export const PrepareCommandReleaseResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literal('none') }),
+  Schema.Struct({
+    status: Schema.Literal('ready'),
+    branch: Schema.String,
+    preRunBranchHead: Schema.NullOr(Schema.String),
+    preRunTags: Schema.Record(Schema.String, Schema.String)
+  }),
+  Schema.Struct({
+    status: Schema.Literal('taken'),
+    tag: Schema.String,
+    reason: Schema.String,
+    releasedByOther: Schema.Boolean
+  }),
+  Schema.Struct({
+    status: Schema.Literal('unverifiable'),
+    tag: Schema.String,
+    reason: Schema.String,
+    detail: Schema.String
+  })
+])
+
+export type PrepareCommandReleaseResult = typeof PrepareCommandReleaseResult.Type
+
+/** Requests post-run forge verification after `commands.release` exits or is interrupted. */
+export const VerifyCommandReleaseRequest = Schema.Struct({
+  tag: Schema.String,
+  revision: Schema.String,
+  branch: Schema.String,
+  preRunBranchHead: Schema.NullOr(Schema.String),
+  preRunTags: Schema.Record(Schema.String, Schema.String),
+  commandStatus: CommandReleaseStatus,
+  commandStep: Schema.String,
+  title: Schema.String,
+  notes: Schema.String,
+  prerelease: Schema.optional(Schema.Boolean),
+  previousTag: Schema.optional(Schema.NullOr(Schema.String)),
+  squashed: Schema.optional(Schema.Boolean)
+})
+
+export type VerifyCommandReleaseRequest = typeof VerifyCommandReleaseRequest.Type
 
 /** A ChangeRequest in the Run's Team, which need not be the Run's own. */
 export const ChangeRequestReadRequest = Schema.Struct({ changeRequestId: Schema.String })
@@ -966,6 +1101,51 @@ export const TranscriptsResult = Schema.Struct({
 
 export type TranscriptsResult = typeof TranscriptsResult.Type
 
+export const RunTelemetryRequest = Schema.Struct({
+  runIds: Schema.Array(Schema.String)
+})
+
+export const RunTelemetryResult = Schema.Struct({
+  runs: Schema.Array(
+    Schema.Struct({
+      runId: Schema.String,
+      status: Schema.optional(Schema.Literals(['completed', 'failed', 'canceled', 'expired'])),
+      failure: Schema.optional(Schema.String),
+      durationMs: Schema.Int,
+      tokens: Schema.Int,
+      tokensReported: Schema.Boolean,
+      networkHostRefused: Schema.Array(Schema.String),
+      networkHostsRequested: Schema.Array(Schema.String),
+      environmentsLost: Schema.Int
+    })
+  )
+})
+
+export type RunTelemetryResult = typeof RunTelemetryResult.Type
+
+export const ComparisonTasksRequest = Schema.Struct({
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))
+})
+
+export const ComparisonTask = Schema.Struct({
+  taskId: Schema.String,
+  taskKey: Schema.optionalKey(Schema.String),
+  title: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+  acceptanceCriteria: Schema.optionalKey(Schema.Array(Schema.String)),
+  repoBindingId: Schema.String,
+  baseRevision: Schema.String,
+  mergedChangeRequestId: Schema.String,
+  reviewPassed: Schema.Boolean,
+  completedAt: Schema.optionalKey(Schema.String)
+})
+
+export const ComparisonTasksResult = Schema.Struct({
+  tasks: Schema.Array(ComparisonTask)
+})
+
+export type ComparisonTasksResult = typeof ComparisonTasksResult.Type
+
 const Citations = Schema.NonEmptyArray(TranscriptPoint)
 
 /** Memory for a Team, or a Task, for people to accept; it cites the Transcript points it came from. */
@@ -1113,12 +1293,18 @@ export const RecordDeployResult = Schema.Struct({
 
 export type RecordDeployResult = typeof RecordDeployResult.Type
 
-export const DeployTargetRequest = Schema.Struct({ target: DeployTargetName })
+export const DeployTargetRequest = Schema.Struct({
+  target: DeployTargetName,
+  /** When set, checks whether a later Release containing this revision already deployed to the same target. */
+  revision: Schema.optionalKey(Schema.String)
+})
 
 export const DeployTargetResult = Schema.Struct({
   target: Schema.String,
   /** Absent until a Deploy left it running a tag Kitman knows. */
   running: Schema.optionalKey(DeployTargetRunning),
+  /** Set when a later Release containing the requested revision already deployed to the same target. */
+  deployedBy: Schema.optionalKey(DeployedByRelease),
   /** The repository's ordered list of Deploy Targets; absent or empty when it lists none. */
   order: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Whether an Input Default has a Deploy this Run calls `promote` where the call does not say; absent when none does. */
@@ -1585,6 +1771,15 @@ export const DiscardBranchStep = defineStep({
   double: () => Effect.succeed({ deleted: true })
 })
 
+export const DeleteBranchStep = defineStep({
+  id: 'deleteBranch',
+  kind: 'delete_branch',
+  capability: 'create_branch',
+  request: DeleteBranchRequest,
+  result: DeleteBranchResult,
+  double: () => Effect.succeed({ deleted: true })
+})
+
 export const RerunPipelineStep = defineStep({
   id: 'rerunPipeline',
   kind: 'rerun_pipeline',
@@ -1626,6 +1821,24 @@ export const RecordReleaseStep = defineStep({
   double: request => Effect.succeed({ tag: request.tag, revision: request.revision })
 })
 
+export const PrepareCommandReleaseStep = defineStep({
+  id: 'prepareCommandRelease',
+  kind: 'prepare_command_release',
+  capability: 'publish_release',
+  request: PrepareCommandReleaseRequest,
+  result: PrepareCommandReleaseResult,
+  double: () => Effect.succeed({ status: 'none' as const })
+})
+
+export const VerifyCommandReleaseStep = defineStep({
+  id: 'verifyCommandRelease',
+  kind: 'verify_command_release',
+  capability: 'publish_release',
+  request: VerifyCommandReleaseRequest,
+  result: CommandReleaseVerificationResult,
+  double: request => Effect.succeed({ status: 'published' as const, tag: request.tag, revision: request.revision })
+})
+
 export const TranscriptsStep = defineStep({
   id: 'transcripts',
   kind: 'transcripts',
@@ -1633,6 +1846,24 @@ export const TranscriptsStep = defineStep({
   request: TranscriptsRequest,
   result: TranscriptsResult,
   double: () => Effect.succeed({ runs: [] })
+})
+
+export const RunTelemetryStep = defineStep({
+  id: 'runTelemetry',
+  kind: 'run_telemetry',
+  capability: 'read_transcripts',
+  request: RunTelemetryRequest,
+  result: RunTelemetryResult,
+  double: () => Effect.succeed({ runs: [] })
+})
+
+export const ComparisonTasksStep = defineStep({
+  id: 'comparisonTasks',
+  kind: 'comparison_tasks',
+  capability: 'read_transcripts',
+  request: ComparisonTasksRequest,
+  result: ComparisonTasksResult,
+  double: () => Effect.succeed({ tasks: [] })
 })
 
 export const ProposeStep = defineStep({
@@ -2453,7 +2684,11 @@ export const ParkTaskStep = defineStep({
 export const ReleaseBacklogRequest = Schema.Struct({ missionId: Schema.String })
 
 /** The Tasks released, each with the pickup state it is in now. */
-export const BacklogReleased = Schema.Struct({ released: Schema.Array(TaskParked) })
+export const BacklogReleased = Schema.Struct({
+  released: Schema.Array(TaskParked),
+  /** When to release again with no Event, while Tasks nothing blocks wait for room on the Runners. */
+  againAt: Schema.optionalKey(Schema.String)
+})
 
 export type BacklogReleased = typeof BacklogReleased.Type
 
@@ -2552,7 +2787,9 @@ export const FailureStanding = Schema.Struct({
   needed: Schema.Boolean,
   why: Schema.optionalKey(FailureSettled),
   /** The later Run that took its work on, when `why` is `superseded`. */
-  byRunId: Schema.optionalKey(Schema.String)
+  byRunId: Schema.optionalKey(Schema.String),
+  /** The later Release that contains the failed Release's merge revision and deployed to the same target. */
+  deployedBy: Schema.optionalKey(DeployedByRelease)
 })
 
 export type FailureStanding = typeof FailureStanding.Type
@@ -2652,11 +2889,16 @@ export const hostSteps = [
   ApproveChangeRequestStep,
   CloseChangeRequestStep,
   DiscardBranchStep,
+  DeleteBranchStep,
   RerunPipelineStep,
   ReportPipelineStep,
   ReleaseStep,
   RecordReleaseStep,
+  PrepareCommandReleaseStep,
+  VerifyCommandReleaseStep,
   TranscriptsStep,
+  RunTelemetryStep,
+  ComparisonTasksStep,
   ProposeStep,
   ProjectActivityStep,
   PipelineStatusStep,
@@ -2864,6 +3106,9 @@ export const closeChangeRequest = CloseChangeRequestStep.step
  */
 export const discardBranch = DiscardBranchStep.step
 
+/** Deletes a comparison (`compare/...`) or descendant (`kitman/run/<childRunId>`) branch when no open ChangeRequest uses it. */
+export const deleteBranch = DeleteBranchStep.step
+
 /**
  * Waits for the ChangeRequest's next pipeline Event after `read`, on any head: a push moves the head, and only the new
  * head's pipeline reports. Events received before the read never settle it. A read with no `readAt` waits on its head.
@@ -2904,8 +3149,20 @@ export const release = ReleaseStep.step
 /** Records a tag already on the Run's repository, as one tagged by hand, as a Release, once per Step; it tags nothing. */
 export const recordRelease = RecordReleaseStep.step
 
+/** Captures a pre-run forge snapshot and checks that the target tag does not exist before running `commands.release`. */
+export const prepareCommandRelease = PrepareCommandReleaseStep.step
+
+/** Verifies forge state after `commands.release` exits or is interrupted, recording verified tags without pushing. */
+export const verifyCommandRelease = VerifyCommandReleaseStep.step
+
 /** Reads Transcripts through the Transcript access rule, as the person the Run acts for. */
 export const transcripts = TranscriptsStep.step
+
+/** Reads real duration, token totals, refused/requested hosts and lost Environments for the named Runs and their descendants. */
+export const runTelemetry = RunTelemetryStep.step
+
+/** Selects newest finished Tasks with a merged ChangeRequest, approved Review and known base revision, spread across repositories. */
+export const comparisonTasks = ComparisonTasksStep.step
 
 /** Proposes Memory or a Task; a Step proposes once. */
 export const propose = ProposeStep.step
@@ -3198,8 +3455,9 @@ export const parkTask = (name: string, taskId: string, missionId: string, note?:
   ParkTaskStep.step(name, { taskId, missionId, ...(note === undefined ? undefined : { note }) })
 
 /**
- * Moves each Backlog Task of the Mission whose blockers are all completed to its Team's pickup state as an agent of
- * the Run, leaving the gate Task, a Task with an active Decision a person approved scoped to it, and a Task moved
+ * Moves the Backlog Tasks of the Mission whose blockers are all completed to their Team's pickup state as an agent of
+ * the Run, the most urgent first and as many as the Runners that serve them have slots for, with `againAt`, when to call
+ * it again with no Event, while it leaves some for want of room; leaving the gate Task, a Task with an active Decision a person approved scoped to it, and a Task moved
  * back to Backlog from a later state; only the Mission's PM Run or
  * pm-mission Child Run may. Fails with `not_the_pm` from any other Run, and `not_found` for a Mission its Delivery
  * Owner cannot see. A Task whose Team has no pickup state stays where it is.

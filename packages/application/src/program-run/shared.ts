@@ -19,12 +19,15 @@ import {
   type ClaimTurn
 } from '@kitman/core/run-queue'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
-import { currentDate } from '@kitman/core/time'
+import { currentDate, toDate } from '@kitman/core/time'
 import {
+  changeRequests,
   kits,
   kitVersions,
   questionMessages,
   questions,
+  releaseDrainMerges,
+  repoBindings,
   resourceClaims,
   runnerReplicas,
   stepAttempts,
@@ -71,6 +74,7 @@ import {
 } from '../runner-eligibility'
 import { runsBesideSlots } from '../named-deploys'
 import { KitmanDb, type KitmanDbValue } from '../db'
+import { conductorLoop } from '../conductor-loop'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { servedProtocolVersions } from '../kit.store'
 import { heldLeaseWhere, holdsLease, leaseExpiry, nextFencingToken } from '../lease'
@@ -739,7 +743,7 @@ const servedLately = (unit: string, now: Date) => {
 /**
  * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now` no later
  * than it (excluding paused Runs, completed Runs' Judgements, agent Steps parked on an open Question, and other
- * `resolveRevisions` Steps, which need no slot) that every reader of the Work Unit may read. This, `claimServed` and
+ * `resolveRevisions` or `releaseBuild` Steps, which need no slot) that every reader of the Work Unit may read. This, `claimServed` and
  * `claimLatestOverdue` read the queue again for each row, so a claim orders by `passedBounds` instead.
  */
 export const claimQueued = (now: Date) =>
@@ -870,21 +874,55 @@ export const claimOverdueSince = (now: Date, scope: ClaimScope) =>
 /** `ClaimOrdered.overdueRecorded` in SQL. */
 export const claimOverdueRecorded = sql<boolean>`(${workUnits.overdueSince} IS NOT NULL)`.mapWith(Boolean)
 
+export const unsettledStatuses: readonly Run['status'][] = ['pending', 'running', 'blocked']
+
 /**
- * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, or a Run holding a branch's merge turn.
- * Read at the claim, as a Run takes and lets go of the turn while it waits.
+ * Whether the Run of `lineage` holds a `drain` Release back though it lands nothing more: a Conductor whose
+ * ChangeRequest merged into its repository's default branch while merges wait there.
+ */
+const mergedConductorHoldsDrain = sql`(
+  lineage.loop_id = ${conductorLoop} AND ${inArray(sql`lineage.status`, [...unsettledStatuses])} AND EXISTS (
+    SELECT 1 FROM ${changeRequests} landed
+    JOIN ${repoBindings} repository
+      ON repository.id = landed.repo_binding_id AND repository.default_target_branch = landed.target_branch
+    JOIN ${releaseDrainMerges} waiting ON waiting.repo_binding_id = repository.id
+    WHERE landed.id = lineage.change_request_id AND landed.workspace_id = lineage.workspace_id
+      AND landed.status = 'merged'
+  )
+)`
+
+/**
+ * Whether the Run of `lineage` is a Conductor whose ChangeRequest is in its forge's merge queue, where it let the
+ * merge turn go.
+ */
+const queuedConductorShips = sql`(
+  lineage.loop_id = ${conductorLoop} AND ${inArray(sql`lineage.status`, [...unsettledStatuses])} AND EXISTS (
+    SELECT 1 FROM ${changeRequests} landing
+    WHERE landing.id = lineage.change_request_id AND landing.workspace_id = lineage.workspace_id
+      AND landing.status = 'open' AND landing.merge_queued_at IS NOT NULL
+  )
+)`
+
+/**
+ * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, a Run holding a branch's merge turn,
+ * a merged Conductor a `drain` Release waits for, or a Conductor whose ChangeRequest is in its forge's merge queue.
+ * Read at the claim, as each changes while the Work Unit waits.
  */
 export const claimShips = sql<boolean>`EXISTS (
   WITH RECURSIVE lineage AS (
-    SELECT run.id, run.parent_run_id, run.role FROM ${runs} run WHERE run.id = ${workUnits.runId}
+    SELECT run.id, run.parent_run_id, run.role, run.workspace_id, run.loop_id, run.status,
+      run.input_json->>'changeRequestId' AS change_request_id
+    FROM ${runs} run WHERE run.id = ${workUnits.runId}
     UNION ALL
-    SELECT parent.id, parent.parent_run_id, parent.role FROM ${runs} parent JOIN lineage ON parent.id = lineage.parent_run_id
+    SELECT parent.id, parent.parent_run_id, parent.role, parent.workspace_id, parent.loop_id, parent.status,
+      parent.input_json->>'changeRequestId'
+    FROM ${runs} parent JOIN lineage ON parent.id = lineage.parent_run_id
   )
   SELECT 1 FROM lineage
   WHERE lineage.role = 'release' OR EXISTS (
     SELECT 1 FROM ${resourceClaims} turn
     WHERE turn.run_id = lineage.id AND turn.resource LIKE ${`${mergeTurnResource(undefined, '')}%`}
-  )
+  ) OR ${mergedConductorHoldsDrain} OR ${queuedConductorShips}
 )`.mapWith(Boolean)
 
 /**
@@ -990,6 +1028,18 @@ const ranOut = (now: Date) => lte(workUnits.leaseExpiresAt, now)
 export const lapsedLease = (now: Date) =>
   and(isNotNull(workUnits.leaseId), or(ranOut(now), not(leaseHolderServes(workUnits))))
 
+/** How long a Step whose agent works on in an Environment is kept for its Runner, from when that was last heard from. */
+const awaitedRunnerMillis = 10 * 60_000
+
+/** Whether an agent Step whose lease ran out is kept for the Runner of that lease, in whose Environment its agent works on. */
+export const awaitsItsRunner = (now: Date) => sql<boolean>`(
+  ${workUnits.leaseId} IS NOT NULL
+  AND ${stepAttempts.launchJson}->>'ranIn' IS NOT DISTINCT FROM 'vm'
+  AND ${workUnits.lastHeartbeatAt} IS NOT NULL
+  AND ${workUnits.lastHeartbeatAt} > ${toDate(now.getTime() - awaitedRunnerMillis).toISOString()}::timestamp
+  AND ${leaseHolderServes(workUnits)}
+)`
+
 /** A held lease that ran out and was the last its program is given. */
 export const lastLeaseRanOut = (now: Date) => and(isNotNull(workUnits.leaseId), ranOut(now), onLastLease)
 
@@ -1054,5 +1104,3 @@ export const pickupStatesOf = (tx: Transaction, teamIds: readonly string[]) =>
       })
     )
   })
-
-export const unsettledStatuses: readonly Run['status'][] = ['pending', 'running', 'blocked']

@@ -36,11 +36,15 @@ import type {
   RunClosureKind,
   ProjectedRunner,
   Runner,
+  RunnerEmbedderReport,
+  RunnerReplicaEmbedders,
+  WorkspaceEmbedder,
   RunnerRole,
   RunnerOwnership,
   RunnerRescope,
   RunnerReplica,
   RunnerHarnessHoldEntry,
+  RunnerHarnessUsageEntry,
   RunnerCapabilities,
   ContextPackMode,
   FixFlowRecoveryAction,
@@ -79,8 +83,11 @@ import type {
   GraphlessRunListItem,
   RunListItem,
   KitPlanResult,
+  ChoiceExplainResponse,
   KitList,
   KitSummary,
+  AgentReport,
+  AgentReportDimension,
   ProgramAgent,
   ProgramLoop,
   LoopDetail,
@@ -137,6 +144,8 @@ import {
   maxRunFileTextBytes,
   inputSourceWords,
   loopInputFields,
+  commandOutOfMemoryLine,
+  loginOnlyProvidersIgnoredLine,
   loginRemovedLine,
   noWebSearchLine,
   openNetworkIgnoredLine,
@@ -274,7 +283,7 @@ import {
 import { noVmForImageBuild, type VmHold } from './image-build-vm'
 import { runRunnerSupervisor } from './runner-supervisor'
 import { takeWorkerEnvironment, type WorkerHeld } from './runner-supervisor-ipc'
-import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
+import { holdsUpdateDrain, RequiredRetryAfter, RunnerDrained, type RunnerUpdated, runnerUpdater } from './runner-update'
 
 import {
   acceptedDeploys,
@@ -348,21 +357,27 @@ import {
 } from './runner-engine'
 import { joinedUpdateFailures, servicesUpdater } from './services-update'
 import { environmentsRow, unclaimedEnvironmentsRow } from './runner-environments'
+import { formatRunnerRoom } from './runner-room'
 import { sizeRows } from './runner-sizes'
 import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime/docker-build-probe'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
-import { claudeKeyVariable } from '@kitman/agent-runtime/env'
+import type { EnvironmentRoom } from '@kitman/agent-runtime/environment-room'
+import { claudeKeyVariable, codexKeyVariable, piKeyVariables } from '@kitman/agent-runtime/env'
 import { harnessKeysIn } from '@kitman/agent-runtime/harness-keys'
-import { runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
+import { hasRunnerLogin, runnerLoginFile, runnerLoginTexts, runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
-import { environmentLostIn, type StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
+import type { EnvironmentSnapshots } from '@kitman/agent-runtime/environment-snapshots'
+import {
+  environmentLostIn,
+  stepOfferedSnapshots,
+  type StepEnvironments
+} from '@kitman/agent-runtime/environment/step-environment'
 import type { CheckEnvironmentLost } from '@kitman/agent-runtime/environment-shell'
 import { reservedSecretRefusal } from '@kitman/agent-runtime/reserved-secrets'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
 import type { KitWorkUnit, ProgramSandbox } from '@kitman/agent-runtime/program-process'
 import type { LocalVerificationQueueServer } from '@kitman/agent-runtime/local-verification-queue'
-import { runnerLoginTexts } from '@kitman/agent-runtime/runner-logins'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
 import { scaffoldKit } from './scaffold'
@@ -570,6 +585,7 @@ export type CommandFlags = {
   out?: string
   once?: boolean
   drain?: boolean
+  noWait?: boolean
   force?: boolean
   allowReadinessRepair?: boolean
   fixFlowAction?: FixFlowRecoveryAction
@@ -585,6 +601,9 @@ export type CommandFlags = {
   harnessVersions?: HarnessVersionChoices
   since?: string
   timeUntil?: string
+  days?: number
+  exact?: boolean
+  by?: readonly string[]
   withoutPrereleases?: boolean
   regex?: boolean
   caseSensitive?: boolean
@@ -594,6 +613,7 @@ export type CommandFlags = {
   check?: string
   test?: string
   cursor?: string
+  changeRequestId?: string
 }
 
 export type ParsedCommand = { group: string; action: string; args: string[]; flags: CommandFlags }
@@ -664,6 +684,8 @@ export function runEffect(args: readonly string[]) {
 
     if (command === 'routing') return yield* routingCommand(rest)
 
+    if (command === 'embedder') return yield* embedderCommand(args)
+
     if (command === 'feedback') return yield* feedbackCommand(args)
 
     if (command === 'team') return yield* teamCommand(args)
@@ -721,6 +743,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'claim') return yield* claimCommand(args)
 
     if (command === 'cr') return yield* changeRequestCommand(args)
+
+    if (command === 'finding') return yield* findingCommand(args)
 
     if (command === 'deploy')
       return yield* rest[0] === 'bind' || rest[0] === 'bindings' || rest[0] === 'unbind'
@@ -803,6 +827,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--include-descendants') flags.includeDescendants = true
     else if (arg === '--once') flags.once = true
     else if (arg === '--drain') flags.drain = true
+    else if (group === 'runner' && action === 'drain' && arg === '--no-wait') flags.noWait = true
     else if (group === 'runner' && action === 'remove' && arg === '--force') flags.force = true
     else if (arg === '--allow-readiness-repair') flags.allowReadinessRepair = true
     else if (arg === '--yes' || arg === '-y') flags.yes = true
@@ -822,9 +847,23 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--since requires a tag')
       flags.since = value
+    } else if (arg === '--exact' && group === 'agent' && action === 'report') flags.exact = true
+    else if (arg === '--by' && group === 'agent' && action === 'report') {
+      const value = args[++index]
+
+      if (value === undefined) throw new Error('--by requires a comma-separated list of agent, harness, model, effort')
+      flags.by = value === '' ? [] : value.split(',').map(part => part.trim())
+    } else if (group === 'runner' && action === 'room' && arg === '--days') {
+      const value = args[++index]
+      const parsed = value === undefined ? Number.NaN : Number(value)
+
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 30)
+        throw new Error('--days requires an integer from 1 to 30')
+      flags.days = parsed
     } else if (
       ((group === 'run' && (action === 'file' || action === 'test-failures')) ||
-        (group === 'runner' && action === 'show')) &&
+        (group === 'runner' && action === 'show') ||
+        (group === 'agent' && action === 'report')) &&
       arg === '--since'
     ) {
       const value = args[++index]
@@ -832,7 +871,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (Number.isNaN(parsed)) throw new Error('--since requires an ISO timestamp, such as 2026-12-18T00:00:00Z')
       flags.since = toIso(parsed)
-    } else if (group === 'run' && (action === 'file' || action === 'test-failures') && arg === '--until') {
+    } else if (
+      ((group === 'run' && (action === 'file' || action === 'test-failures')) ||
+        (group === 'agent' && action === 'report')) &&
+      arg === '--until'
+    ) {
       const value = args[++index]
       const parsed = value === undefined ? Number.NaN : Date.parse(value)
 
@@ -1131,6 +1174,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       arg === '--cascade' ||
       arg === '--run' ||
       arg === '--run-id' ||
+      arg === '--change-request' ||
       arg === '--out' ||
       arg === '--replica' ||
       arg === '--work-unit-kind' ||
@@ -1198,6 +1242,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       else if (arg === '--cascade') flags.cascade = value
       else if (arg === '--run') flags.runId = value
       else if (arg === '--run-id') flags.runId = value
+      else if (arg === '--change-request') flags.changeRequestId = value
       else if (arg === '--out') flags.out = value
       else if (arg === '--replica') flags.replicaId = value
       else if (arg === '--work-unit-kind') flags.kindValue = value
@@ -1693,6 +1738,125 @@ function routingCommand(args: readonly string[]) {
     if (json) return yield* printJson(routing)
 
     return yield* Console.log(formatWorkspaceModelRouting(routing))
+  })
+}
+
+const embedderSpaceKeyPattern = /^[a-f0-9]{64}$/u
+
+function formatEmbedderRoute(route: { readonly kind: string; readonly host: string }) {
+  return route.kind === 'runner_host' ? `runner_host:${route.host}` : `network:${route.host}`
+}
+
+function formatWorkspaceEmbedder(result: WorkspaceEmbedder): string {
+  const lines: string[] = []
+
+  if (result.selected === null) {
+    lines.push('Selected: none')
+  } else {
+    const { selected } = result
+
+    const availability =
+      selected.onlineRunnerCount === 0
+        ? 'no Runner online'
+        : `${selected.onlineRunnerCount} Runner${selected.onlineRunnerCount === 1 ? '' : 's'} online`
+
+    lines.push(
+      `Selected: ${selected.model} (${selected.revision}, ${selected.dimensions} dimensions) [${selected.state}] · ${availability}`
+    )
+    lines.push(`  spaceKey: ${selected.spaceKey}`)
+  }
+
+  lines.push('')
+
+  if (result.spaces.length === 0) {
+    lines.push('Catalogue: no Embedder spaces reported by attached Runners.')
+
+    return lines.join('\n')
+  }
+
+  lines.push('Catalogue:')
+
+  for (const space of result.spaces) {
+    const availability =
+      space.onlineRunnerCount === 0
+        ? 'no Runner online'
+        : `${space.onlineRunnerCount} of ${space.runnerCount} Runner${space.runnerCount === 1 ? '' : 's'} online`
+
+    const routes = space.routes.map(formatEmbedderRoute).join(', ')
+    const marker = result.selected?.spaceKey === space.spaceKey ? '* ' : '  '
+
+    lines.push(
+      `${marker}${space.model} (${space.revision}, ${space.dimensions} dimensions) · ${availability}${routes ? ` · routes: ${routes}` : ''}`
+    )
+    lines.push(`    spaceKey: ${space.spaceKey}`)
+
+    for (const runner of space.runners) {
+      const runnerRoutes = runner.routes.map(formatEmbedderRoute).join(', ')
+      lines.push(
+        `    - ${runner.runnerName} (${runner.online ? 'online' : 'offline'})${runnerRoutes ? ` · ${runnerRoutes}` : ''}`
+      )
+    }
+  }
+
+  return lines.join('\n')
+}
+
+const embedderOptions = new Set(['--workspace', '--api-url', '--json'])
+
+function embedderCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+
+    if (command.action !== 'show' && command.action !== 'set')
+      return yield* new CliError({
+        message: 'Usage: kitman embedder show | set <space-key>|none [--workspace <id>] [--json]'
+      })
+
+    const options = args.slice(2).filter(arg => arg.startsWith('-'))
+    const unsupported = options.find(option => !embedderOptions.has(option))
+    const repeated = options.find((option, index) => options.indexOf(option) !== index)
+
+    if (unsupported !== undefined)
+      return yield* new CliError({ message: `kitman embedder ${command.action} does not take ${unsupported}` })
+
+    if (repeated !== undefined)
+      return yield* new CliError({ message: `kitman embedder ${command.action} takes ${repeated} once` })
+
+    const { workspace, apiUrl: apiUrlFlag, json } = command.flags
+
+    if (workspace?.startsWith('-')) return yield* new CliError({ message: '--workspace requires a value' })
+
+    if (apiUrlFlag?.startsWith('-')) return yield* new CliError({ message: '--api-url requires a value' })
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    if (command.action === 'show' && command.args.length > 0)
+      return yield* new CliError({ message: 'Usage: kitman embedder show [--workspace <id>] [--json]' })
+
+    const target = command.action === 'set' ? command.args[0] : undefined
+
+    if (command.action === 'set' && (command.args.length !== 1 || target === undefined))
+      return yield* new CliError({ message: 'Usage: kitman embedder set <space-key>|none [--workspace <id>] [--json]' })
+
+    if (target !== undefined && target !== 'none' && !embedderSpaceKeyPattern.test(target))
+      return yield* new CliError({
+        message: `Expected a 64-character hex Embedder space key or "none", not ${target}`
+      })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    const result =
+      command.action === 'show'
+        ? yield* client.getWorkspaceEmbedder(workspaceId)
+        : yield* client.setWorkspaceEmbedder(workspaceId, { spaceKey: target === 'none' ? null : (target ?? null) })
+
+    if (json) return yield* printJson(result)
+
+    return yield* Console.log(formatWorkspaceEmbedder(result))
   })
 }
 
@@ -3066,6 +3230,61 @@ function runnerCommand(args: readonly string[]) {
       return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
     }
 
+    if (command.action === 'drain') {
+      const runner = yield* resolveRunnerForCommand(
+        client,
+        workspaceId,
+        command.flags.runnerId ?? requiredArg(command, 'Runner')
+      )
+
+      const before = yield* client.listRunnerReplicas(runner.id)
+
+      const liveReplicaIds = before.items
+        .filter(replica => replica.status === 'active' || replica.status === 'draining')
+        .map(replica => replica.id)
+
+      const drained = yield* client.drainRunner(runner.id)
+
+      if (command.flags.noWait === true || (liveReplicaIds.length === 0 && runner.state.kind === 'offline')) {
+        const status = liveReplicaIds.length === 0 && runner.state.kind === 'offline' ? 'offline' : 'draining'
+
+        if (command.flags.json)
+          return yield* printJson({ id: runner.id, name: runner.name, version: drained.version, status })
+
+        return yield* Console.log(
+          status === 'offline'
+            ? `${runner.name} is already offline; delete its pod to replace it.`
+            : `Draining ${runner.name} (to ${drained.version}). It takes no new work and stops once its work in flight ends.`
+        )
+      }
+
+      if (!command.flags.json)
+        yield* Console.log(
+          `Draining ${runner.name} (to ${drained.version}). Waiting for its work in flight to finish...`
+        )
+
+      const liveSet = new Set(liveReplicaIds)
+
+      while (true) {
+        const [current, replicas] = yield* Effect.all([
+          client.getRunner(runner.id),
+          client.listRunnerReplicas(runner.id)
+        ])
+
+        const stillLive = replicas.items.some(
+          replica => liveSet.has(replica.id) && (replica.status === 'active' || replica.status === 'draining')
+        )
+
+        if (!stillLive || current.state.kind === 'offline') break
+        yield* Effect.sleep('2 seconds')
+      }
+
+      if (command.flags.json)
+        return yield* printJson({ id: runner.id, name: runner.name, version: drained.version, status: 'drained' })
+
+      return yield* Console.log(`${runner.name} has drained and stopped.`)
+    }
+
     if (command.action === 'list') {
       const response = yield* client.listRunners(workspaceId)
 
@@ -3094,7 +3313,14 @@ function runnerCommand(args: readonly string[]) {
         )
       )
 
-      const row = {
+      const holdsAndUsage = yield* client.listRunnerHarnessHolds(runner.id).pipe(
+        Effect.catchIf(
+          error => error.status === 403 || error.status === 404,
+          () => Effect.undefined
+        )
+      )
+
+      const shownRow = {
         ...runnerRow(shown),
         ...room,
         ...(environments === undefined ? undefined : environmentsRow(environments)),
@@ -3103,9 +3329,48 @@ function runnerCommand(args: readonly string[]) {
           : unclaimedEnvironmentsRow(shown.unclaimedEnvironments))
       }
 
-      yield* command.flags.json === true
-        ? printJson({ items: [{ ...row, projectedStatus: shown.projectedStatus }] })
-        : printRows([row])
+      if (command.flags.json)
+        yield* printJson({
+          items: [
+            {
+              ...shownRow,
+              projectedStatus: shown.projectedStatus,
+              ...(holdsAndUsage === undefined
+                ? undefined
+                : {
+                    harnessHolds: holdsAndUsage.items.map(harnessHoldRow),
+                    harnessUsage: (holdsAndUsage.usage ?? []).map(harnessUsageRow)
+                  })
+            }
+          ]
+        })
+      else {
+        const holdsSummary =
+          holdsAndUsage === undefined
+            ? undefined
+            : {
+                harnessHolds: holdsAndUsage.items
+                  .map(
+                    hold =>
+                      `${hold.harness}${hold.model === '' ? '' : `/${hold.model}`}(${hold.wayIn ?? 'both'}):${hold.reason}`
+                  )
+                  .join(', '),
+                harnessUsage: (holdsAndUsage.usage ?? [])
+                  .map(entry => {
+                    const windows = entry.windows
+                      .map(
+                        window =>
+                          `${window.windowMinutes}m:${window.usedPercent}%${window.resetsAt === undefined ? '' : `@${window.resetsAt}`}`
+                      )
+                      .join(',')
+
+                    return `${entry.harness}${entry.model === '' ? '' : `/${entry.model}`}(${entry.wayIn})[${windows}]`
+                  })
+                  .join('; ')
+              }
+
+        yield* printRows([{ ...shownRow, ...holdsSummary }], false)
+      }
 
       return yield* room === undefined ? Effect.void : Console.error(roomStartsNothing)
     }
@@ -3166,6 +3431,21 @@ function runnerCommand(args: readonly string[]) {
       const sizes = yield* client.listRunnerSizes(runner.id)
 
       return yield* command.flags.json ? printJson(sizes) : printRows(sizeRows(sizes))
+    }
+
+    if (command.action === 'room') {
+      const runner = yield* resolveRunnerForCommand(
+        client,
+        workspaceId,
+        command.flags.runnerId ?? requiredArg(command, 'Runner')
+      )
+
+      const room = yield* client.getRunnerRoom(
+        runner.id,
+        command.flags.days === undefined ? {} : { days: command.flags.days }
+      )
+
+      return yield* command.flags.json ? printJson(room) : Console.log(formatRunnerRoom(room).join('\n'))
     }
 
     if (command.action === 'rescope') {
@@ -3237,6 +3517,45 @@ function runnerCommand(args: readonly string[]) {
       }
 
       return yield* new CliError({ message: `Unknown runner grant action: ${grantAction}` })
+    }
+
+    if (command.action === 'embedders') {
+      const runnerRef = command.flags.runnerId ?? command.args[0]
+
+      if (!runnerRef)
+        return yield* new CliError({
+          message: 'runner embedders requires a Runner: kitman runner embedders <runner>'
+        })
+      const runner = yield* resolveRunnerForCommand(client, workspaceId, runnerRef)
+      const response = yield* client.listRunnerEmbedders(runner.id)
+
+      if (command.flags.json) return yield* printJson(response)
+
+      const rows = response.replicas.flatMap(embedderReplicaRows)
+
+      if (rows.length === 0)
+        return yield* printRows(
+          [
+            {
+              replica: response.replicas.length === 0 ? 'none' : response.replicas.map(r => r.replicaName).join(', '),
+              online: response.replicas.some(r => r.online),
+              status: 'none_reported',
+              model: '',
+              revision: '',
+              dimensions: '',
+              route: '',
+              reason:
+                response.replicas.length === 0
+                  ? 'No replicas registered'
+                  : response.replicas.some(r => r.online)
+                    ? 'No embedders reported'
+                    : 'No replicas online'
+            }
+          ],
+          false
+        )
+
+      return yield* printRows(rows, false)
     }
 
     if (command.action === 'holds') {
@@ -3811,6 +4130,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       dockerContainerRunnerIn,
       HerdrCore,
       herdrCoreAgentBackendLayer,
+      detectEmbedders,
       detectHarnesses,
       dockerCheckDaemon,
       dockerCheckPostgres,
@@ -3848,6 +4168,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       cpuShares,
       verificationBudget,
       environmentBudget,
+      stepEnvironmentBudget,
       mostEnvironmentMemoryMib,
       readBytes,
       runnerSlicePlacement,
@@ -4131,12 +4452,41 @@ function startCanonicalHerdrRunnerCommand(input: {
     }
 
     const holdsClaudeKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
+    const holdsCodexKey = (yield* optionalEnv(codexKeyVariable)) !== undefined
+
+    const holdsPiOrOpenCodeKey =
+      (yield* Effect.filter(piKeyVariables, name => Effect.map(optionalEnv(name), value => value !== undefined)))
+        .length > 0
+
+    const loginDataDir = yield* herdrRunnerRootDir
+    const claudeLoginFile = runnerLoginFile({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'claude' })
+    const codexLoginFile = runnerLoginFile({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'codex' })
+
+    const holdsClaudeLogin =
+      personal &&
+      (yield* hasRunnerLogin({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'claude' }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.orElseSucceed(() => false)
+      ))
+
+    const holdsCodexLogin =
+      personal &&
+      (yield* hasRunnerLogin({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'codex' }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.orElseSucceed(() => false)
+      ))
+
+    const vmKeyNames = [...new Set([claudeKeyVariable, codexKeyVariable, ...piKeyVariables])].join(', ')
 
     /** What agents need of this Runner to run in VMs, beside what its checks need too. */
     const agentsLackForVm = [
-      ...(holdsClaudeKey
+      ...(holdsClaudeKey || holdsClaudeLogin || holdsCodexKey || holdsCodexLogin || holdsPiOrOpenCodeKey
         ? []
-        : [`the Runner's environment has no ${claudeKeyVariable}, the only login Claude Code has in vm`]),
+        : [
+            personal
+              ? `the Runner has no ${vmKeyNames} and no Claude or Codex login (\`kitman runner login add claude ${input.runnerId}\` or \`codex\`)`
+              : `the Runner's environment has no ${vmKeyNames}`
+          ]),
       ...(new URL(input.apiUrl).protocol === 'https:' ? [] : ['its Kitman is not served over HTTPS'])
     ]
 
@@ -4352,13 +4702,16 @@ function startCanonicalHerdrRunnerCommand(input: {
       yield* startupStep('stop what a crashed Runner left', '30 seconds', reapLeftWork)
     }
 
+    let environmentRoom: EnvironmentRoom | undefined
+
     const checkEnvironments =
       runnerEngine === undefined
         ? undefined
         : makeCheckEnvironments({
             engine: runnerEngine,
             runnerId: input.runnerId,
-            noteKey: runnerNoteKey(credential)
+            noteKey: runnerNoteKey(credential),
+            reserve: work => (environmentRoom === undefined ? Effect.void : environmentRoom.reserve(work))
           })
 
     if (!personal && runnerEngine !== undefined && checkEnvironments !== undefined && environments !== undefined)
@@ -4514,8 +4867,9 @@ function startCanonicalHerdrRunnerCommand(input: {
     let heardProgramsInVms = false
 
     /**
-     * The Work Units whose checks run on here, or whose agent Step is parked here: their claim makes no Environment. While
-     * work waits for VMs it claims these only for an update or the disk that waits for them to end.
+     * The Work Units whose checks run on here, or whose agent works on or is parked here: their claim makes no
+     * Environment. While work waits for VMs it claims these only for an update or the disk that waits for them to end.
+     * Undefined while it cannot say, as Kitman takes an agent it is not told of to be lost.
      */
     const workToCarryOn = Effect.suspend(() => {
       const goOn =
@@ -4524,10 +4878,10 @@ function startCanonicalHerdrRunnerCommand(input: {
         (environmentDiskProblem() !== undefined && !vmsWaitForEgress() && services?.claiming() !== false)
 
       return checkEnvironments === undefined || !goOn
-        ? Effect.succeed([])
+        ? Effect.undefined
         : checkEnvironments.left.pipe(
             Effect.timeout('5 seconds'),
-            Effect.orElseSucceed((): readonly string[] => [])
+            Effect.orElseSucceed(() => undefined)
           )
     })
 
@@ -4544,6 +4898,9 @@ function startCanonicalHerdrRunnerCommand(input: {
         fullAccessAllowed: hostSettings.fullAccessAllowed
       })
     }
+
+    /** Whether it starts Environments for any work, by its settings or for a Run a person started in `vm`. */
+    const worksInEnvironments = () => agentsInVms() || checksNow().sandbox === 'vm' || programsInVms() || startsVmRuns()
 
     /** Where it can run the agents and checks of a Run whatever its settings say; on the host only where they say so. */
     const runSandboxesNow = () => {
@@ -4628,6 +4985,20 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* readHarnessKeys
 
+    let embedders: readonly RunnerEmbedderReport[] | undefined
+
+    const readEmbedders = detectEmbedders().pipe(
+      Effect.tap(({ errors }) =>
+        Effect.forEach(errors, message => Effect.logWarning('runner_embedder_config_rejected', message), {
+          discard: true
+        })
+      ),
+      Effect.map(({ configured, reports }) => void (embedders = configured ? reports : undefined)),
+      Effect.provideService(FileSystem.FileSystem, fs)
+    )
+
+    yield* readEmbedders
+
     let sshAgent: SshAgentState = 'not_set'
 
     const checkSshAgent = Effect.map(readSshAgent(sshAuthSock), state => void (sshAgent = state))
@@ -4705,9 +5076,10 @@ function startCanonicalHerdrRunnerCommand(input: {
 
       return {
         ...advertised,
-        ...(!deploysOnly && (checksNow().sandbox === 'vm' || startsVmRuns())
+        ...(!deploysOnly && worksInEnvironments()
           ? { environmentMemoryMib: mostEnvironmentMemoryMib(hostResources().totalMemoryBytes) }
           : undefined),
+        ...(embedders === undefined ? undefined : { embedders }),
         resourceLimits: { ...advertised.resourceLimits, ...reportedCapacity(poolsOf(live.settings)) }
       }
     }
@@ -4890,6 +5262,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       })
 
     let verifyQueue: LocalVerificationQueueServer | undefined
+    let environmentSnapshots: EnvironmentSnapshots | undefined
 
     const stepEnvironments: StepEnvironments | undefined =
       deploysOnly || runnerEngine === undefined || checkEnvironments === undefined || environments === undefined
@@ -4904,8 +5277,22 @@ function startCanonicalHerdrRunnerCommand(input: {
               environments.files,
               Effect.sync(() => live.settings.previousHarnesses)
             ),
-            budget: Effect.sync(stepBudget),
-            ...(environments.image === undefined ? undefined : { image: environments.image })
+            budget: expectedMemoryMib =>
+              Effect.sync(() =>
+                stepEnvironmentBudget(stepBudget(), {
+                  expectedMemoryMib,
+                  machineMemoryBytes: hostResources().totalMemoryBytes
+                })
+              ),
+            ...(environments.image === undefined ? undefined : { image: environments.image }),
+            snapshots: owner =>
+              environmentSnapshots === undefined ? undefined : stepOfferedSnapshots(environmentSnapshots, owner),
+            ...(personal
+              ? {
+                  login: { directory: path.dirname(claudeLoginFile), file: path.basename(claudeLoginFile) },
+                  codexLogin: { directory: path.dirname(codexLoginFile), file: path.basename(codexLoginFile) }
+                }
+              : undefined)
           }
 
     const root = herdrCoreAgentBackendLayer({
@@ -4981,6 +5368,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 ({ programsInVm }) =>
                   controlPlane.client.heartbeatRunner(input.runnerId, {
                     ...reported,
+                    runnerReplicaId: replica.id,
                     problems: [...problemsNow(), ...disk],
                     capabilities: capabilitiesNow(),
                     labels: runner.labels,
@@ -5047,15 +5435,19 @@ function startCanonicalHerdrRunnerCommand(input: {
               : yield* makeEnvironmentSnapshots({
                   directory: environments.files.snapshots,
                   isAlone: aloneHere,
-                  hasRoom: () => environmentDisk?.report().hasRoom !== false
+                  hasRoom: () => environmentDisk?.report().hasRoom !== false,
+                  ...(runnerEngine === undefined ? undefined : { engine: runnerEngine })
                 })
+
+          environmentSnapshots = snapshots
+          yield* Effect.addFinalizer(() => Effect.sync(() => (environmentSnapshots = undefined)))
 
           // Only this process's own Environments are known to be in use here.
           if (checkEnvironments !== undefined)
             yield* Effect.suspend(() =>
               aloneHere()
                 ? Effect.andThen(
-                    checkEnvironments.sweep(rpc.workUnitHolds),
+                    checkEnvironments.sweep(rpc.workUnitHolds, rpc.settledRuns),
                     programEnvironments?.removeLeftBundles ?? Effect.void
                   )
                 : Effect.void
@@ -5080,8 +5472,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                   pressure: pressureMonitor.current,
                   expectedSize: rpc.expectedSize,
                   claimAgain: signals.push(WorkAvailable.make({})),
+                  ...(checkEnvironments === undefined ? undefined : { pauseIdle: checkEnvironments.pauseNextIdle }),
                   ...(programEnvironments === undefined ? undefined : { withdrawSpare: programEnvironments.withdraw })
                 })
+
+          environmentRoom = room
+          yield* Effect.addFinalizer(() => Effect.sync(() => (environmentRoom = undefined)))
 
           const networkHosts = makeNetworkHostWatch(rpcNetworkHosts(rpc))
           const heartbeat = networkHosts.heartbeating(rpc.heartbeat)
@@ -5208,7 +5604,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
           >()
 
-          const updated = yield* Deferred.make<never, RunnerUpdated | RunnerStopped>()
+          const updated = yield* Deferred.make<never, RunnerUpdated | RunnerStopped | RunnerDrained>()
           const scope = yield* Effect.scope
 
           const runningWork = new Map<string, RunningWork>()
@@ -5376,7 +5772,15 @@ function startCanonicalHerdrRunnerCommand(input: {
               }),
               mayDelete: () => aloneHere() && services?.switching() !== true,
               versionInUse,
-              withheldSpare
+              withheldSpare,
+              ...(checkEnvironments === undefined
+                ? undefined
+                : {
+                    paused: {
+                      pausedAt: checkEnvironments.pausedAt,
+                      remove: checkEnvironments.removePaused
+                    }
+                  })
             })
           }
 
@@ -5409,7 +5813,15 @@ function startCanonicalHerdrRunnerCommand(input: {
             sweepEvery: '5 minutes',
             reconnectAfter: '2 seconds',
             update: (version, options) =>
-              container ? updater.cannotUpdate(version) : startUpdate(updater.update(version, options))
+              container
+                ? options.requested
+                  ? updater.drainAndStop(version, new RunnerDrained({ version })).pipe(
+                      Effect.catch(drained => Deferred.fail(updated, drained)),
+                      Effect.forkIn(scope),
+                      Effect.asVoid
+                    )
+                  : updater.cannotUpdate(version)
+                : startUpdate(updater.update(version, options))
           }).pipe(Effect.forkScoped)
 
           // Where a shared Runner runs what it does not run in vm: in docker or srt.
@@ -5687,11 +6099,11 @@ function startCanonicalHerdrRunnerCommand(input: {
           const agentSandboxes = (runSandbox: RunSandbox | undefined) => {
             switch (runSandbox) {
               case 'vm':
-                return { inVm: agentsInVmRuns(), otherwise: 'vm' as const }
+                return { inVm: agentsInVmRuns(), otherwise: 'vm' as const, vmHarnesses: waysInVm }
               case 'current':
-                return { inVm: false, otherwise: live.sandbox }
+                return { inVm: false, otherwise: live.sandbox, vmHarnesses: waysInVm }
               case undefined:
-                return { inVm: agentsInVms(), otherwise: live.sandbox }
+                return { inVm: agentsInVms(), otherwise: live.sandbox, vmHarnesses: waysInVm }
             }
           }
 
@@ -5713,13 +6125,21 @@ function startCanonicalHerdrRunnerCommand(input: {
               : { status: 'failed' as const, failureSummary: refusal, harnessStarted: false as const }
           }
 
-          const programSandbox = (): ProgramSandbox | undefined =>
+          const programSandbox = (work: KitWorkUnit): ProgramSandbox | undefined =>
             programEnvironments !== undefined && programsInVms()
-              ? { runner: runnerState, backend: 'vm', environments: programEnvironments }
+              ? {
+                  runner: runnerState,
+                  backend: 'vm',
+                  environments: programEnvironments,
+                  memoryMib: Math.min(
+                    expectedMemoryMib.get(work.lease.leaseId) ?? 0,
+                    mostEnvironmentMemoryMib(hostResources().totalMemoryBytes)
+                  )
+                }
               : sharedSandbox
 
           const runKitProgram = (work: KitWorkUnit) => {
-            const sandbox = programSandbox()
+            const sandbox = programSandbox(work)
 
             const execution = programProcessExecutor({
               bundles,
@@ -5797,7 +6217,10 @@ function startCanonicalHerdrRunnerCommand(input: {
             sandbox: work => sandboxNow(work) ?? 'vm',
             ...(stepEnvironments === undefined
               ? undefined
-              : { parkedStep: attemptId => parkedStep(stepEnvironments, attemptId) }),
+              : {
+                  parkedStep: attemptId => parkedStep(stepEnvironments, attemptId),
+                  leftAtWork: stepEnvironments.environments.isLeftAtWork
+                }),
             heartbeat: heartbeatOf,
             harnessStarted: (work, ranIn) =>
               Effect.asVoid(
@@ -5806,8 +6229,17 @@ function startCanonicalHerdrRunnerCommand(input: {
                   lease: leaseOf(work),
                   harnessStarted: true,
                   ranIn,
-                  // An Environment takes no subscription login yet, whichever way in the claim chose.
-                  ...(ranIn === 'vm' ? { wayIn: 'api_key' as const } : undefined)
+                  ...(ranIn === 'vm'
+                    ? { wayIn: work.wayIn === 'subscription' ? ('subscription' as const) : ('api_key' as const) }
+                    : undefined)
+                })
+              ),
+            reportUsage: (work, usageReading) =>
+              Effect.asVoid(
+                heartbeat({
+                  workUnitId: work.id,
+                  lease: leaseOf(work),
+                  usageReading
                 })
               ),
             forgeAccess: rpcForgeAccess(rpc),
@@ -5838,9 +6270,14 @@ function startCanonicalHerdrRunnerCommand(input: {
                 currentVerificationBudget(),
                 verificationSystemdScope,
                 workProcesses,
-                networkHosts.follow
+                networkHosts.follow,
+                {
+                  expectedMemoryMib: repoBindingId =>
+                    room?.expectedMemoryMib({ kind: 'after_merge' }, repoBindingId) ?? Effect.undefined,
+                  machineMemoryBytes: hostResources().totalMemoryBytes
+                }
               )(work, repositoryNetwork, worktree, command, args, setup),
-            runAgent: (work, worktree, session, steered, refused, launched) =>
+            runAgent: (work, worktree, session, steered, refused, launched, outOfMemory) =>
               Effect.flatMap(
                 Effect.andThen(
                   openWorkspacePackageCache(layout.cache, work.workspaceId).pipe(
@@ -5860,7 +6297,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...(work.repoBinding?.pathPrefix === undefined
                           ? undefined
                           : { pathPrefix: work.repoBinding.pathPrefix }),
-                        ...(work.repoBinding === undefined ? undefined : { repoBindingId: work.repoBinding.id })
+                        ...(work.repoBinding === undefined ? undefined : { repoBindingId: work.repoBinding.id }),
+                        ...(work.expectsPostgres === true ? { expectsPostgres: true } : undefined)
                       },
                       launch: {
                         ...agentLaunch(work.brief, work.stepCredential),
@@ -5869,9 +6307,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...(work.secretDestinations === undefined
                           ? undefined
                           : { secretDestinations: work.secretDestinations }),
-                        ...(work.policies === undefined ? undefined : { policies: work.policies })
+                        ...(work.policies === undefined ? undefined : { policies: work.policies }),
+                        ...(work.wayIn === undefined ? undefined : { wayIn: work.wayIn })
                       },
                       recordRefusal: refused,
+                      recordOutOfMemory: outOfMemory,
+                      expectedMemoryMib: expectedMemoryMib.get(work.lease.leaseId),
                       launched,
                       revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
                       ...(work.projectPlatform === undefined ? undefined : { projectPlatform: work.projectPlatform }),
@@ -6041,9 +6482,6 @@ function startCanonicalHerdrRunnerCommand(input: {
           const mayStartEnvironment = ({ resolveOnly, deployOnly, unnamedDeployOnly }: ClaimOptions) =>
             resolveOnly !== true && deployOnly !== true && unnamedDeployOnly !== true
 
-          const worksInEnvironments = () =>
-            agentsInVms() || checksNow().sandbox === 'vm' || programsInVms() || startsVmRuns()
-
           if (programEnvironments !== undefined && room !== undefined)
             yield* Effect.forkScoped(
               programEnvironments.keepSpare({
@@ -6098,7 +6536,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                           ...(withoutAgents ? { withoutAgents: true } : undefined),
                           ...(withoutPrograms ? { withoutPrograms: true } : undefined),
                           ...(withoutVmRuns ? { withoutVmRuns: true } : undefined),
-                          ...(carriesOn.length === 0
+                          ...(carriesOn === undefined
                             ? undefined
                             : { carriesOn: carriesOn.slice(0, MaxCarriedOnWorkUnits) }),
                           ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
@@ -6162,7 +6600,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         room?.problems ?? Effect.succeed([]),
                         refreshImageBuildHeld,
                         readWaysInVm,
-                        readHarnessKeys
+                        readHarnessKeys,
+                        readEmbedders
                       ]),
                       ([unreaped, disk, stalled, , , , short]) =>
                         heartbeatReporting(
@@ -6234,6 +6673,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     ...(ranModel === undefined ? undefined : { ranModel })
                   })
                 ),
+              leave: (workUnitId, lease) => rpc.release({ workUnitId, lease, left: true }),
               releaseUnstarted: (workUnitId, lease, crashed) =>
                 rpc.release({
                   workUnitId,
@@ -6403,6 +6843,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   return spend
                 }),
               leave: workUnitId => checkEnvironments?.leave(workUnitId) ?? Effect.void,
+              leftAtWork: workUnitId => checkEnvironments?.isLeftAtWork(workUnitId) === true,
               reap: work =>
                 work.kind === 'orchestration'
                   ? Effect.void
@@ -6429,7 +6870,11 @@ function startCanonicalHerdrRunnerCommand(input: {
         })
       )
     }).pipe(
-      Effect.ensuring(Effect.ignore(controlPlane.client.stopRunnerReplica(input.runnerId, replica.id))),
+      Effect.ensuring(
+        Effect.ignore(
+          controlPlane.client.stopRunnerReplica(input.runnerId, replica.id).pipe(Effect.timeout('10 seconds'))
+        )
+      ),
       Effect.provide(root)
     )
   }).pipe(Effect.scoped)
@@ -7450,6 +7895,96 @@ function docsCommand(args: readonly string[]): CliEffect {
 
 const agentListOptions = new Set(['--team', '--json', '--api-url', '--workspace'])
 
+const agentReportOptions = new Set([
+  '--exact',
+  '--loop',
+  '--team',
+  '--since',
+  '--until',
+  '--by',
+  '--json',
+  '--api-url',
+  '--workspace'
+])
+
+const agentReportDimensionSet = new Set<string>(['agent', 'harness', 'model', 'effort'])
+
+const formatAgentReportCounts = (counts: Readonly<Record<string, number>>) =>
+  Object.entries(counts)
+    .map(([key, value]) => `${key}=${value}`)
+    .join(',')
+
+const formatAgentReportKey = (by: readonly string[], key: Readonly<Record<string, string | undefined>>) =>
+  by.length === 0 ? 'all' : by.map(dimension => `${dimension}=${key[dimension] ?? 'unknown'}`).join(' ')
+
+const agentReportLines = (report: AgentReport): readonly string[] => {
+  const header = `Agent report since ${report.since}${report.until === undefined ? '' : ` until ${report.until}`} (by ${report.by.join(', ') || 'all'})`
+
+  if (report.groups.length === 0 && report.steps.length === 0)
+    return [header, 'No attempts with Choice Records matched']
+
+  const groupLines = report.groups.map(group => {
+    const failedSuffix =
+      Object.keys(group.failedByReason).length === 0 ? '' : ` (${formatAgentReportCounts(group.failedByReason)})`
+
+    const tokensText =
+      group.tokens.reported === 0
+        ? 'tokens unknown'
+        : `tokens in=${group.tokens.input} out=${group.tokens.output} cached=${group.tokens.cached}${group.tokens.unknown > 0 ? ` (${group.tokens.unknown} unknown)` : ''}`
+
+    const latencyText =
+      group.latency.reported === 0
+        ? 'latency unknown'
+        : `latency p50=${group.latency.medianMs}ms p90=${group.latency.p90Ms}ms${group.latency.unknown > 0 ? ` (${group.latency.unknown} unknown)` : ''}`
+
+    return [
+      formatAgentReportKey(report.by, group.key),
+      `attempts ${group.attempts}`,
+      `served ${group.served}`,
+      `failed ${group.failed}${failedSuffix}`,
+      tokensText,
+      latencyText,
+      ...(group.reportedModels.length === 0 ? [] : [`reported ${group.reportedModels.join(',')}`]),
+      ...(Object.keys(group.findingFates).length === 0
+        ? []
+        : [`findings ${formatAgentReportCounts(group.findingFates)}`])
+    ].join('  ')
+  })
+
+  const stepLines =
+    report.steps.length === 0
+      ? []
+      : [
+          'Steps:',
+          ...report.steps.map(step => {
+            const knownFallback = step.servedSteps - step.fallbackUnknownSteps
+
+            const fallbackText =
+              step.fallbackRate === undefined
+                ? 'fallback unknown'
+                : `fallback ${Math.round(step.fallbackRate * 100)}% (${step.fallenBackSteps}/${knownFallback})`
+
+            const atsText =
+              step.attemptsToServe.reported === 0
+                ? 'attemptsToServe unknown'
+                : `attemptsToServe p50=${step.attemptsToServe.median} p90=${step.attemptsToServe.p90}`
+
+            return [
+              formatAgentReportKey(report.by, step.key),
+              `steps ${step.steps}`,
+              `served ${step.servedSteps}`,
+              fallbackText,
+              atsText,
+              ...(Object.keys(step.skipsByReason).length === 0
+                ? []
+                : [`skips ${formatAgentReportCounts(step.skipsByReason)}`])
+            ].join('  ')
+          })
+        ]
+
+  return [header, ...groupLines, ...stepLines]
+}
+
 function agentCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args)
@@ -7536,7 +8071,62 @@ function agentCommand(args: readonly string[]): CliEffect {
       })
     }
 
-    return yield* new CliError({ message: `Unknown agent command: ${command.action}. Use kitman agent list.` })
+    if (command.action === 'report') {
+      const takes =
+        'it takes [<agent>] [--exact] [--loop <loop>] [--team <team>] --since <time> [--until <time>] [--by agent,harness,model,effort] [--json]'
+
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentReportOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent report does not take ${refusedOption}; ${takes}` })
+
+      if (command.args.length > 1)
+        return yield* new CliError({ message: `kitman agent report takes at most one Agent id; ${takes}` })
+
+      if (command.flags.since === undefined)
+        return yield* new CliError({ message: `kitman agent report requires --since <time>; ${takes}` })
+
+      const by = command.flags.by
+
+      if (by !== undefined) {
+        const unknown = by.find(dimension => !agentReportDimensionSet.has(dimension))
+
+        if (unknown !== undefined)
+          return yield* new CliError({
+            message: `Unknown --by dimension "${unknown}". Use agent, harness, model, effort.`
+          })
+      }
+
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team
+      const agent = command.args[0]
+
+      const report = yield* client
+        .reportAgents(workspaceId, {
+          ...(teamRef === undefined ? undefined : { teamId: teamRef }),
+          ...(agent === undefined ? undefined : { agent }),
+          ...(command.flags.exact === undefined ? undefined : { exact: command.flags.exact }),
+          ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop }),
+          since: command.flags.since,
+          ...(command.flags.timeUntil === undefined ? undefined : { until: command.flags.timeUntil }),
+          // SAFETY: every element was validated against `agentReportDimensionSet` above.
+          ...(by === undefined ? undefined : { by: by as readonly AgentReportDimension[] })
+        })
+        .pipe(
+          Effect.catchIf(
+            error => teamRef !== undefined && error.status === 404,
+            () => Effect.fail(new CliError({ message: `No Team ${teamRef} in the Workspace` }))
+          )
+        )
+
+      if (command.flags.json) return yield* printJson(report)
+
+      return yield* Effect.forEach(agentReportLines(report), line => Console.log(line), { discard: true })
+    }
+
+    return yield* new CliError({
+      message: `Unknown agent command: ${command.action}. Use kitman agent list or report.`
+    })
   })
 }
 
@@ -7950,6 +8540,14 @@ const runShowLines = (shown: RunShow) => [
   ]),
   ...evidenceLines(shown.evidence),
   ...(shown.stalledChecks ?? []).map(stall => terminalText(checkStallWords(stall))),
+  ...(shown.failedDeploys ?? []).flatMap(deploy => {
+    const tail = deploy.outputTail.replace(/\n+$/u, '')
+
+    return [
+      `Deploy ${terminalText(deploy.step)}: ${deploy.status}${deploy.exitCode === undefined ? '' : ` (exit code ${deploy.exitCode})`}`,
+      ...(tail === '' ? [] : tail.split('\n').map(line => `  ${terminalText(line)}`))
+    ]
+  }),
   ...shown.steers.map(
     steer => `Steer ${steer.delivery}${steer.step === undefined ? '' : ` in ${steer.step}`}: ${steer.text}`
   ),
@@ -8139,6 +8737,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return `${event.kind}: ${event.text}`
     case 'secret_refused':
       return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
+    case 'command_out_of_memory':
+      return commandOutOfMemoryLine(event)
     case 'network_host_refused':
       return refusedNetworkHostText(event)
     case 'no_web_search':
@@ -8149,6 +8749,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return openNetworkIgnoredLine(event)
     case 'login_removed':
       return loginRemovedLine
+    case 'login_only_providers_ignored':
+      return loginOnlyProvidersIgnoredLine(event)
     case 'harness_error':
       return `harness error: ${event.text}`
     case 'lifecycle':
@@ -8298,6 +8900,27 @@ export const firstWait = (client: KitmanEffectClient, runId: string) =>
 
     return 'pending' as const
   })
+
+/** Renders server-provided explanation sections generically without inspecting `section.kind`. */
+export const choiceExplanationLines = (
+  attempts: readonly { readonly attempt: number; readonly response: ChoiceExplainResponse }[]
+): readonly string[] => {
+  const lines: string[] = []
+
+  for (const { attempt, response } of attempts) {
+    if (lines.length > 0) lines.push('')
+    lines.push(`Step ${response.stepKey} attempt ${attempt} (${response.attemptId})`)
+
+    for (const section of response.explanation.sections) {
+      lines.push(`  ${section.title}`)
+
+      for (const item of section.items)
+        lines.push(item.detail === undefined ? `    - ${item.label}` : `    - ${item.label} — ${item.detail}`)
+    }
+  }
+
+  return lines
+}
 
 function runCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
@@ -8553,6 +9176,28 @@ function runCommand(args: readonly string[]): CliEffect {
           yield* client.listRunFiles(runId, command.flags.stepKey === undefined ? {} : { step: command.flags.stepKey }),
           runFileLines
         )
+
+      case 'explain': {
+        const step = command.flags.stepKey
+
+        const matching = (yield* client.listStepAttempts(runId)).items
+          .filter(candidate => step === undefined || candidate.stepKey === step)
+          .sort((left, right) => left.sequence - right.sequence || left.attempt - right.attempt)
+
+        if (matching.length === 0)
+          return yield* new CliError({
+            message: `Run ${runId} has no ${step === undefined ? 'Step attempts' : `attempt of ${step}`}`
+          })
+
+        const explained = yield* Effect.forEach(matching, attempt =>
+          Effect.map(client.explainChoice(attempt.id), response => ({ attempt: attempt.attempt, response }))
+        )
+
+        if (command.flags.json) return yield* printJson(explained.map(item => item.response))
+
+        return yield* Effect.forEach(choiceExplanationLines(explained), line => Console.log(line), { discard: true })
+      }
+
       case 'show': {
         const shown = {
           ...(yield* client.showRun(runId)),
@@ -9257,6 +9902,43 @@ const claimLine = (claim: ResourceClaimList['items'][number]) =>
         ]),
     ...(claim.waiting.length === 0 ? [] : [`${claim.waiting.length} waiting`])
   ].join('  ')
+
+function findingCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+
+    if (command.action !== 'list') return yield* new CliError({ message: `Unknown finding command: ${command.action}` })
+
+    const { runId, changeRequestId, cursor, limit, json } = command.flags
+    const hasRun = runId !== undefined
+    const hasCr = changeRequestId !== undefined
+
+    if (hasRun === hasCr)
+      return yield* new CliError({ message: 'Usage: kitman finding list --run <run> | --change-request <cr> [--json]' })
+
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+
+    const listed = yield* client.listFindings({
+      ...(runId === undefined ? undefined : { runId }),
+      ...(changeRequestId === undefined ? undefined : { changeRequestId }),
+      ...(cursor === undefined ? undefined : { cursor }),
+      ...(limit === undefined ? undefined : { limit })
+    })
+
+    if (json) return yield* printJson(listed)
+
+    if (listed.items.length === 0) return yield* Console.log('No findings')
+
+    yield* Effect.forEach(
+      listed.items,
+      finding =>
+        Console.log(
+          `${finding.findingId}  ${finding.fate}  ${finding.severity}  raised-by: ${finding.raisedBy.length === 0 ? 'none' : finding.raisedBy.join(',')}  seats: ${finding.seats.length === 0 ? 'none' : finding.seats.join(',')}`
+        ),
+      { discard: true }
+    )
+  })
+}
 
 function claimCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
@@ -10481,14 +11163,45 @@ function servicesUpdateRow(update: Runner['servicesUpdate']) {
       }
 }
 
+function embedderReplicaRows(replica: RunnerReplicaEmbedders) {
+  return replica.embedders.map(embedder => ({
+    replica: replica.replicaName,
+    online: replica.online,
+    model: embedder.model,
+    revision: embedder.revision,
+    dimensions: embedder.dimensions,
+    maxInputs: embedder.maxInputs,
+    route: `${embedder.route.kind}:${embedder.route.host}`,
+    status: embedder.status,
+    reason: embedder.reason ?? '',
+    spaceKey: embedder.spaceKey,
+    reportedAt: embedder.reportedAt
+  }))
+}
+
 function harnessHoldRow(hold: RunnerHarnessHoldEntry) {
   return {
     harness: hold.harness,
     model: hold.model === '' ? 'default' : hold.model,
+    wayIn: hold.wayIn ?? 'both',
     reason: hold.reason,
     until: hold.until,
     resets: hold.quotaResetsAt === undefined ? 'backoff' : 'as its provider said',
     since: hold.since
+  }
+}
+
+function harnessUsageRow(entry: RunnerHarnessUsageEntry) {
+  return {
+    harness: entry.harness,
+    model: entry.model === '' ? 'default' : entry.model,
+    wayIn: entry.wayIn,
+    windows: entry.windows.map(window => ({
+      usedPercent: window.usedPercent,
+      windowMinutes: window.windowMinutes,
+      ...(window.resetsAt === undefined ? undefined : { resetsAt: window.resetsAt })
+    })),
+    readAt: entry.readAt
   }
 }
 
@@ -11296,9 +12009,16 @@ const failedToStart = (reason: string | undefined) =>
   reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'
 
 /** Gives work back whose Environment did not open or was lost; only one an agent worked in counts as lost to its Step. */
-export const deferredWithoutEnvironment = ({ message, opened }: CheckEnvironmentLost) => ({
+export const deferredWithoutEnvironment = ({ message, opened, outOfMemoryMib }: CheckEnvironmentLost) => ({
   status: 'deferred' as const,
-  crashed: { reason: message.slice(0, 500), ...(opened === true ? { environmentLost: true as const } : undefined) }
+  crashed: {
+    reason: message.slice(0, 500),
+    // Also for a Step that ran out of memory: a Kitman that knows no `outOfMemory` goes on with it as with a lost one.
+    ...(opened === true ? { environmentLost: true as const } : undefined),
+    ...(outOfMemoryMib === undefined
+      ? undefined
+      : { outOfMemory: { work: { kind: 'agent' as const }, memoryMib: outOfMemoryMib } })
+  }
 })
 
 /** Gives back a verification whose repository could not be fetched as never started, so Kitman offers it again. */

@@ -1,6 +1,19 @@
-import { createId, ReadProjectCapability } from '@kitman/core'
-import { proposalRevisions, proposals, runArtifacts, runs, taskThreadEntries, tasks } from '@kitman/db'
-import { and, desc, eq, inArray, notInArray, sql } from 'drizzle-orm'
+import { createId, ReadProjectCapability, safeFailureSummary } from '@kitman/core'
+import {
+  changeRequestObservations,
+  changeRequestReviews,
+  changeRequests,
+  changeRequestTasks,
+  proposalRevisions,
+  proposals,
+  runArtifacts,
+  runs,
+  stepAttempts,
+  taskThreadEntries,
+  tasks,
+  transcriptEntries
+} from '@kitman/db'
+import { and, desc, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationNotFoundError } from '../errors'
 import {
@@ -17,12 +30,92 @@ import {
 } from '../cited-proposals'
 import { missionActivityForRun } from '../mission-activity'
 import { postRunNote, transcriptsArtifactKind } from './artifacts'
+import { lostEnvironment } from './lost-runners'
 import { anyPmRunOfIn } from './missions'
 import { requireMissionPm } from './park-task'
 import type { Transaction } from '../program-journal'
 import { type ProgramLease, type StoreContext, requireGranted, rootRunOf, unsettledStatuses } from './shared'
 
+const requestNetworkHostToolPattern = /(?:^|__|_)request_network_host$/u
+
+const envLostTokenPattern = /(?:^|[^a-z0-9_])environment_lost(?:$|[^a-z0-9_])/iu
+
+const envLostPrefixPattern = /^environment_lost(?:\s|:|$)/iu
+
+export const isRequestNetworkHostToolName = (name: string | null | undefined): boolean =>
+  name !== null && name !== undefined && requestNetworkHostToolPattern.test(name)
+
+export const isStructuredEnvironmentLostEvent = (event: {
+  readonly kind?: string | null
+  readonly type?: string | null
+  readonly failureReason?: string | null
+  readonly code?: string | null
+  readonly reason?: string | null
+  readonly text?: string | null
+}): boolean => {
+  if (event.failureReason?.trim().toLowerCase() === 'environment_lost') return true
+
+  if (event.code?.trim().toLowerCase() === 'environment_lost') return true
+
+  const isErrorEvent = event.kind === 'error' || event.kind === 'harness_error' || event.type === 'error'
+
+  if (!isErrorEvent) return false
+
+  if (event.reason !== null && event.reason !== undefined && envLostPrefixPattern.test(event.reason.trim())) return true
+
+  return event.text !== null && event.text !== undefined && envLostTokenPattern.test(event.text)
+}
+
+export const isEnvironmentLostFailureSummary = (summary: string): boolean => {
+  const trimmed = summary.trim()
+
+  return trimmed !== '' && (envLostPrefixPattern.test(trimmed) || trimmed.includes(lostEnvironment))
+}
+
+export interface RunTelemetryEntry {
+  readonly runId: string
+  readonly status?: 'completed' | 'failed' | 'canceled' | 'expired'
+  readonly failure?: string
+  readonly durationMs: number
+  readonly tokens: number
+  readonly tokensReported: boolean
+  readonly networkHostRefused: readonly string[]
+  readonly networkHostsRequested: readonly string[]
+  readonly environmentsLost: number
+}
+
+export interface ComparisonTaskEntry {
+  readonly taskId: string
+  readonly taskKey?: string
+  readonly title: string
+  readonly description?: string
+  readonly acceptanceCriteria?: readonly string[]
+  readonly repoBindingId: string
+  readonly baseRevision: string
+  readonly mergedChangeRequestId: string
+  readonly reviewPassed: boolean
+  readonly completedAt?: string
+}
+
 export interface TranscriptReadsStore {
+  /**
+   * Reads real duration, token totals (from `step_attempts`), refused/requested network hosts and lost Environments
+   * directly for the named `runIds` and their descendant Runs, with no Workspace-wide 50-Run cap or digest truncation.
+   */
+  readonly readRunTelemetry: (
+    lease: ProgramLease,
+    request: { readonly runIds: readonly string[] },
+    readableAs: (userId: string, workspaceId: string) => Readable
+  ) => Effect.Effect<{ readonly runs: readonly RunTelemetryEntry[] }, Error>
+  /**
+   * Selects newest finished Tasks with a non-reverted merged ChangeRequest, an approved Review, and a known base
+   * revision, readable by the person the Run acts for, spread round-robin across repositories.
+   */
+  readonly selectComparisonTasks: (
+    lease: ProgramLease,
+    request: { readonly count: number },
+    readableAs: (userId: string, workspaceId: string) => Readable
+  ) => Effect.Effect<{ readonly tasks: readonly ComparisonTaskEntry[] }, Error>
   /**
    * Checks the lease and `read_transcripts`, and reads the Workspace's Runs that settled in the last `days`, of
    * `teamId` and of `projectId`'s Tasks when given, as the person the Run acts for may read them: a bounded digest
@@ -403,5 +496,373 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
       const run = yield* db.transaction(tx => requireGranted(tx, lease, 'record_measure'))
 
       return yield* make({ id: run.id, workspaceId: run.workspaceId, actsFor: yield* actsForOf(run) })
+    }),
+  readRunTelemetry: (lease, request, readableAs) =>
+    Effect.gen(function* () {
+      const caller = yield* db.transaction(tx => requireGranted(tx, lease, 'read_transcripts'))
+      const requestedIds = [...new Set(request.runIds.filter(id => id.trim() !== ''))]
+
+      if (requestedIds.length === 0) return { runs: [] }
+
+      const rootRows = yield* db
+        .select({
+          id: runs.id,
+          teamId: runs.teamId,
+          status: runs.status,
+          failure: runs.failureSummary,
+          startedAt: runs.startedAt,
+          completedAt: runs.completedAt,
+          updatedAt: runs.updatedAt
+        })
+        .from(runs)
+        .where(and(eq(runs.workspaceId, caller.workspaceId), inArray(runs.id, requestedIds)))
+
+      const readable = readableAs(yield* actsForOf(caller), caller.workspaceId)
+
+      const admittedTeams = yield* readableOf(
+        rootRows.map(row => row.teamId),
+        readable
+      )
+
+      const allowedRoots = rootRows.filter(row => admittedTeams.has(row.teamId))
+
+      if (allowedRoots.length === 0) return { runs: [] }
+
+      // Walk descendant Runs per requested root so Build + Review/Fix/Land telemetry rolls up cleanly.
+      const teamAllowed = new Map<string | null, boolean>()
+
+      for (const row of rootRows) teamAllowed.set(row.teamId, admittedTeams.has(row.teamId))
+
+      const rootOf = new Map<string, string>()
+      let frontier = allowedRoots.map(row => row.id)
+
+      for (const rootId of frontier) rootOf.set(rootId, rootId)
+
+      while (frontier.length > 0) {
+        const children = yield* db
+          .select({ id: runs.id, parentRunId: runs.parentRunId, teamId: runs.teamId })
+          .from(runs)
+          .where(and(eq(runs.workspaceId, caller.workspaceId), inArray(runs.parentRunId, frontier)))
+
+        const uncheckedTeams = children.map(child => child.teamId).filter(teamId => !teamAllowed.has(teamId))
+
+        if (uncheckedTeams.length > 0) {
+          const admittedChildren = yield* readableOf(uncheckedTeams, readable)
+
+          for (const teamId of uncheckedTeams) teamAllowed.set(teamId, admittedChildren.has(teamId))
+        }
+
+        const next: string[] = []
+
+        for (const child of children) {
+          if (child.parentRunId === null || rootOf.has(child.id) || teamAllowed.get(child.teamId) !== true) continue
+          const rootId = rootOf.get(child.parentRunId)
+
+          if (rootId === undefined) continue
+          rootOf.set(child.id, rootId)
+          next.push(child.id)
+        }
+
+        frontier = next
+      }
+
+      const allRunIds = [...rootOf.keys()]
+
+      const allRunRows = yield* db
+        .select({ id: runs.id, failure: runs.failureSummary })
+        .from(runs)
+        .where(and(eq(runs.workspaceId, caller.workspaceId), inArray(runs.id, allRunIds)))
+
+      const tokenRows = yield* db
+        .select({
+          runId: stepAttempts.runId,
+          tokensReported: sql<boolean>`coalesce(bool_or(${stepAttempts.tokensReported} IS TRUE), false)`,
+          tokens: sql<string>`coalesce(sum(coalesce(${stepAttempts.inputTokens}, 0) + coalesce(${stepAttempts.outputTokens}, 0)) FILTER (WHERE ${stepAttempts.tokensReported} IS TRUE), 0)::text`,
+          attemptDurationMs: sql<string>`coalesce(sum(greatest(0, extract(epoch from (coalesce(${stepAttempts.completedAt}, ${stepAttempts.updatedAt}) - ${stepAttempts.startedAt})) * 1000)) FILTER (WHERE ${stepAttempts.startedAt} IS NOT NULL), 0)::bigint::text`
+        })
+        .from(stepAttempts)
+        .where(and(eq(stepAttempts.workspaceId, caller.workspaceId), inArray(stepAttempts.runId, allRunIds)))
+        .groupBy(stepAttempts.runId)
+
+      const structuredEnvLostSql = sql<boolean>`(
+        lower(coalesce(${transcriptEntries.eventJson} ->> 'failureReason', '')) = 'environment_lost'
+        or lower(coalesce(${transcriptEntries.eventJson} ->> 'code', '')) = 'environment_lost'
+        or (
+          (
+            ${transcriptEntries.eventJson} ->> 'kind' in ('error', 'harness_error')
+            or ${transcriptEntries.eventJson} ->> 'type' = 'error'
+          )
+          and (
+            coalesce(${transcriptEntries.eventJson} ->> 'reason', '') ~* '^environment_lost([[:space:]]|:|$)'
+            or coalesce(${transcriptEntries.eventJson} ->> 'text', '') ~* '(^|[^a-z0-9_])environment_lost($|[^a-z0-9_])'
+          )
+        )
+      )`
+
+      const entryRows = yield* db
+        .select({
+          runId: transcriptEntries.runId,
+          stepAttemptId: transcriptEntries.stepAttemptId,
+          kind: sql<string>`coalesce(${transcriptEntries.eventJson} ->> 'kind', '')`,
+          eventType: sql<string>`coalesce(${transcriptEntries.eventJson} ->> 'type', '')`,
+          toolName: sql<string | null>`${transcriptEntries.eventJson} ->> 'name'`,
+          host: sql<string | null>`${transcriptEntries.eventJson} ->> 'host'`,
+          requestedHost: sql<string | null>`${transcriptEntries.eventJson} -> 'arguments' ->> 'host'`,
+          failureReason: sql<string | null>`${transcriptEntries.eventJson} ->> 'failureReason'`,
+          code: sql<string | null>`${transcriptEntries.eventJson} ->> 'code'`,
+          errorReason: sql<string | null>`${transcriptEntries.eventJson} ->> 'reason'`,
+          errorText: sql<string | null>`${transcriptEntries.eventJson} ->> 'text'`
+        })
+        .from(transcriptEntries)
+        .where(
+          and(
+            eq(transcriptEntries.workspaceId, caller.workspaceId),
+            inArray(transcriptEntries.runId, allRunIds),
+            sql`(
+              ${transcriptEntries.eventJson} ->> 'kind' = 'network_host_refused'
+              or (
+                ${transcriptEntries.eventJson} ->> 'kind' = 'tool_call'
+                and coalesce(${transcriptEntries.eventJson} ->> 'name', '') ~ '(^|__|_)request_network_host$'
+              )
+              or ${structuredEnvLostSql}
+            )`
+          )
+        )
+
+      const buckets = new Map<
+        string,
+        {
+          tokens: number
+          tokensReported: boolean
+          attemptDurationMs: number
+          refused: Set<string>
+          requested: Set<string>
+          lostKeys: Set<string>
+          lostRunIds: Set<string>
+        }
+      >()
+
+      const bucketOf = (rootId: string) => {
+        const existing = buckets.get(rootId)
+
+        if (existing !== undefined) return existing
+
+        const created = {
+          tokens: 0,
+          tokensReported: false,
+          attemptDurationMs: 0,
+          refused: new Set<string>(),
+          requested: new Set<string>(),
+          lostKeys: new Set<string>(),
+          lostRunIds: new Set<string>()
+        }
+
+        buckets.set(rootId, created)
+
+        return created
+      }
+
+      for (const row of tokenRows) {
+        const rootId = rootOf.get(row.runId)
+
+        if (rootId === undefined) continue
+        const bucket = bucketOf(rootId)
+
+        if (row.tokensReported) bucket.tokensReported = true
+        bucket.tokens += Number.parseInt(row.tokens, 10) || 0
+        bucket.attemptDurationMs += Number.parseInt(row.attemptDurationMs, 10) || 0
+      }
+
+      for (const row of entryRows) {
+        const rootId = rootOf.get(row.runId)
+
+        if (rootId === undefined) continue
+        const bucket = bucketOf(rootId)
+
+        if (row.kind === 'network_host_refused' && row.host !== null && row.host.trim() !== '')
+          bucket.refused.add(row.host.trim())
+
+        if (
+          row.kind === 'tool_call' &&
+          isRequestNetworkHostToolName(row.toolName) &&
+          row.requestedHost !== null &&
+          row.requestedHost.trim() !== ''
+        )
+          bucket.requested.add(row.requestedHost.trim())
+
+        if (
+          isStructuredEnvironmentLostEvent({
+            kind: row.kind,
+            type: row.eventType,
+            failureReason: row.failureReason,
+            code: row.code,
+            reason: row.errorReason,
+            text: row.errorText
+          })
+        ) {
+          bucket.lostRunIds.add(row.runId)
+          bucket.lostKeys.add(row.stepAttemptId ? `attempt:${row.stepAttemptId}` : `run:${row.runId}`)
+        }
+      }
+
+      for (const row of allRunRows) {
+        const rootId = rootOf.get(row.id)
+
+        if (rootId === undefined || row.failure === null) continue
+        const bucket = bucketOf(rootId)
+
+        if (!bucket.lostRunIds.has(row.id) && isEnvironmentLostFailureSummary(row.failure)) {
+          bucket.lostRunIds.add(row.id)
+          bucket.lostKeys.add(`run:${row.id}`)
+        }
+      }
+
+      const terminalStatus = (status: string) => {
+        switch (status) {
+          case 'completed':
+          case 'failed':
+          case 'canceled':
+          case 'expired':
+            return status
+          default:
+            return undefined
+        }
+      }
+
+      return {
+        runs: allowedRoots.map(root => {
+          const bucket = bucketOf(root.id)
+
+          const wallDurationMs =
+            root.startedAt !== null
+              ? Math.max(0, (root.completedAt ?? root.updatedAt).getTime() - root.startedAt.getTime())
+              : bucket.attemptDurationMs
+
+          const status = terminalStatus(root.status)
+
+          return {
+            runId: root.id,
+            ...(status === undefined ? undefined : { status }),
+            ...(status === 'failed' && root.failure !== null
+              ? { failure: safeFailureSummary(root.failure).slice(0, 500) }
+              : undefined),
+            durationMs: Math.round(wallDurationMs),
+            tokens: bucket.tokens,
+            tokensReported: bucket.tokensReported,
+            networkHostRefused: [...bucket.refused],
+            networkHostsRequested: [...bucket.requested],
+            environmentsLost: bucket.lostKeys.size
+          }
+        })
+      }
+    }),
+  selectComparisonTasks: (lease, request, readableAs) =>
+    Effect.gen(function* () {
+      const caller = yield* db.transaction(tx => requireGranted(tx, lease, 'read_transcripts'))
+      const count = Math.max(1, Math.min(100, Math.floor(request.count)))
+      const candidateLimit = Math.max(count * 8, 50)
+
+      const baseRevisionExpr = sql<string | null>`coalesce(
+        ${changeRequests.mergedOnto},
+        (
+          select ${changeRequestObservations.baseSha}
+          from ${changeRequestObservations}
+          where ${changeRequestObservations.changeRequestId} = ${changeRequests.id}
+            and ${changeRequestObservations.baseSha} is not null
+          order by ${changeRequestObservations.observedAt} desc
+          limit 1
+        )
+      )`
+
+      const rows = yield* db
+        .select({
+          taskId: tasks.id,
+          taskKey: tasks.taskKey,
+          teamId: tasks.teamId,
+          title: tasks.title,
+          description: tasks.description,
+          acceptanceCriteria: tasks.acceptanceCriteriaJson,
+          repoBindingId: changeRequests.repoBindingId,
+          baseRevision: baseRevisionExpr,
+          mergedChangeRequestId: changeRequests.id,
+          completedAt: sql<Date>`coalesce(${changeRequests.mergedAt}, ${tasks.completedAt}, ${tasks.updatedAt})`
+        })
+        .from(tasks)
+        .innerJoin(
+          changeRequestTasks,
+          and(eq(changeRequestTasks.taskId, tasks.id), isNull(changeRequestTasks.unlinkedAt))
+        )
+        .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
+        .where(
+          and(
+            eq(tasks.workspaceId, caller.workspaceId),
+            eq(tasks.stateCategory, 'completed'),
+            eq(changeRequests.status, 'merged'),
+            isNull(changeRequests.revertedAt),
+            sql`exists (
+              select 1 from ${changeRequestReviews}
+              where ${changeRequestReviews.changeRequestId} = ${changeRequests.id}
+                and ${changeRequestReviews.outcome} = 'approved'
+            )`,
+            sql`${baseRevisionExpr} is not null`
+          )
+        )
+        .orderBy(desc(sql`coalesce(${changeRequests.mergedAt}, ${tasks.completedAt}, ${tasks.updatedAt})`))
+        .limit(candidateLimit)
+
+      const readable = readableAs(yield* actsForOf(caller), caller.workspaceId)
+
+      const admittedTeams = yield* readableOf(
+        rows.map(row => row.teamId),
+        readable
+      )
+
+      const seenTasks = new Set<string>()
+      const byRepo = new Map<string, ComparisonTaskEntry[]>()
+
+      for (const row of rows) {
+        if (!admittedTeams.has(row.teamId) || seenTasks.has(row.taskId)) continue
+
+        if (row.baseRevision === null || row.baseRevision.trim() === '') continue
+        seenTasks.add(row.taskId)
+
+        const entry: ComparisonTaskEntry = {
+          taskId: row.taskId,
+          ...(row.taskKey === null ? undefined : { taskKey: row.taskKey }),
+          title: row.title,
+          ...(row.description === null ? undefined : { description: row.description }),
+          ...(row.acceptanceCriteria.length === 0 ? undefined : { acceptanceCriteria: row.acceptanceCriteria }),
+          repoBindingId: row.repoBindingId,
+          baseRevision: row.baseRevision,
+          mergedChangeRequestId: row.mergedChangeRequestId,
+          reviewPassed: true,
+          completedAt: row.completedAt.toISOString()
+        }
+
+        const bucket = byRepo.get(row.repoBindingId)
+
+        if (bucket === undefined) byRepo.set(row.repoBindingId, [entry])
+        else bucket.push(entry)
+      }
+
+      const buckets = [...byRepo.values()]
+      const selected: ComparisonTaskEntry[] = []
+
+      for (let round = 0; selected.length < count; round++) {
+        let added = false
+
+        for (const bucket of buckets) {
+          const item = bucket[round]
+
+          if (item !== undefined && selected.length < count) {
+            selected.push(item)
+            added = true
+          }
+        }
+
+        if (!added) break
+      }
+
+      return { tasks: selected }
     })
 })

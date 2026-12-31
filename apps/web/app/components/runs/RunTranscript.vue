@@ -240,12 +240,17 @@ const fileVerb = { read: 'Read', changed: 'Changed' } as const
               <UIcon name="i-lucide-shield-x" class="size-3.5" aria-hidden="true" />
               <span><strong>Refused {{ row.reference ?? 'a tunnel' }}</strong> for {{ row.host }}: {{ row.reason }}</span>
             </p>
+            <p v-else-if="row.kind === 'command_out_of_memory'" class="kitman-transcript-steer text-error">
+              <UIcon name="i-lucide-memory-stick" class="size-3.5" aria-hidden="true" />
+              <span>{{ row.text }}</span>
+            </p>
             <p
               v-else-if="
                 row.kind === 'network_host_refused' ||
                 row.kind === 'no_web_search' ||
                 row.kind === 'private_hosts_ignored' ||
-                row.kind === 'open_network_ignored'
+                row.kind === 'open_network_ignored' ||
+                row.kind === 'login_only_providers_ignored'
               "
               class="kitman-transcript-steer"
             >

@@ -788,6 +788,11 @@ export class MissionRepository extends Context.Service<
     ) => Effect.Effect<number>
     /** The Mission's unrevoked delivery grant, live or expired. */
     readonly unrevokedDeliveryGrant: (projectId: MissionId) => Effect.Effect<Option.Option<MissionDeliveryGrant>>
+    /**
+     * Whether the Mission has an unrevoked tag/deploy delivery grant that must stay alive after completion for an
+     * unreleased completing merge or an unsettled `pm:release` Run shipping one.
+     */
+    readonly hasPendingCompletingRelease: (projectId: MissionId) => Effect.Effect<boolean>
     /** Records the grant; the Mission must hold no unrevoked one. */
     readonly insertDeliveryGrant: (workspaceId: string, grant: MissionDeliveryGrant) => Effect.Effect<void>
     /** Revokes the unrevoked grant, by a person or, with none, by Kitman for `reason`; false when there was none. */

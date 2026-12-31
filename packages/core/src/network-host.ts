@@ -58,6 +58,16 @@ export const privateHostsIgnoredLine = ({
 export const openNetworkIgnoredLine = ({ sandbox }: { readonly sandbox: string }) =>
   `${sandbox} opens no Agent its network: this Run’s agents reach the default hosts and those a repository, Team or Workspace allows`
 
+/** What a Run says where a Harness left out providers that have only a login (no API key) in `vm`. */
+export const loginOnlyProvidersIgnoredLine = ({
+  harness,
+  providers
+}: {
+  readonly harness: string
+  readonly providers: readonly string[]
+}) =>
+  `${harness} left out ${providers.length === 1 ? 'provider' : 'providers'} with only a login (no API key) in vm: ${providers.join(', ')}`
+
 /** Why Egress refused a host by its policy. */
 export const NetworkHostRefusal = Schema.Literals([
   /** Not listed, or not at that port. */

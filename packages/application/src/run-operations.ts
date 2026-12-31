@@ -3,8 +3,13 @@ import {
   actorEntities,
   actorOfRunEvent,
   agentChoices,
+  CommandResult,
+  commandTextLimit,
   createId,
   decodeJournalExit,
+  deployCommandName,
+  DeployOutcome,
+  deployScriptStatus,
   changeRequestNumbersIn,
   inferLaunch,
   isPhaseEnd,
@@ -12,6 +17,7 @@ import {
   isRunEventType,
   isRunTicketsPart,
   launchInputSchema,
+  redactCredentialText,
   runMiniGraph,
   tokensSpent,
   tokenTotal,
@@ -33,6 +39,7 @@ import {
   type RunActionSummary,
   RunActorRef,
   type GraphlessRunList,
+  type RunDeployFailure,
   type RunList,
   type RunContext,
   type RunProjectedStatus,
@@ -49,11 +56,13 @@ import {
   type RunWaitUntil,
   type TaskRuns
 } from '@kitman/core'
+import { storableText } from '@kitman/core/json'
 import { agentRoundOf, refusedRoundOf } from '@kitman/core/agent-round'
 import { stepFailureMessage } from '@kitman/core/program-failure'
 import { effectUnconfirmed, JournalStepFailed } from '@kitman/core/run-journal'
 import { unconfirmedStepOf } from '@kitman/core/unconfirmed-clock'
 import { waitingOnFrom } from '@kitman/core/waiting-on'
+import { undeliverableFeedbackKind } from './undeliverable-feedback-questions'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
@@ -128,6 +137,7 @@ import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
+import { createAgentStepAttempt, freshChoiceRecord } from './program-run/choice-record'
 import { withFullBudget } from './program-run/step-budget'
 import {
   ancestryOf,
@@ -607,6 +617,69 @@ const ledgeredActivities: ReadonlyMap<string, string> = new Map([
 
 const decodeStepFailed = Schema.decodeUnknownOption(JournalStepFailed)
 
+const decodeCommandResult = Schema.decodeUnknownOption(CommandResult)
+
+const decodeDeployOutcome = Schema.decodeUnknownOption(DeployOutcome)
+
+const failedDeployTail = (raw: string) => storableText(redactCredentialText(raw).slice(-commandTextLimit))
+
+type CompletedDeployRow = Pick<
+  typeof runVerifications.$inferSelect,
+  'id' | 'step' | 'commandJson' | 'deployJson' | 'resultJson' | 'completedAt' | 'createdAt'
+>
+
+/** The redacted output tails of completed `deploy` verifications whose command failed, in completion order. */
+export const failedDeploysOf = (verified: readonly CompletedDeployRow[]): readonly RunDeployFailure[] =>
+  verified.flatMap(verification => {
+    const recordedAt = (verification.completedAt ?? verification.createdAt).toISOString()
+
+    if (verification.commandJson?.run === deployCommandName) {
+      const result = Option.getOrUndefined(decodeCommandResult(verification.resultJson))
+
+      if (result?.status !== 'exited' || result.exitCode === 0) return []
+      const status = deployScriptStatus(result.exitCode, `${result.outputTail}\n${result.lastLine}`)
+      const failureStatus = status === 'deployed' || status === 'published' ? 'failed' : status
+
+      return [
+        {
+          id: verification.id,
+          step: verification.step,
+          status: failureStatus,
+          exitCode: result.exitCode,
+          outputTail: failedDeployTail(result.outputTail || result.lastLine),
+          ...(result.logFileId === undefined ? undefined : { logFileId: result.logFileId }),
+          recordedAt
+        }
+      ]
+    }
+
+    if (verification.deployJson !== null) {
+      const result = Option.getOrUndefined(decodeDeployOutcome(verification.resultJson))
+
+      if (
+        result === undefined ||
+        (result.status !== 'failed' &&
+          result.status !== 'rolled_back' &&
+          result.status !== 'rollback_failed' &&
+          result.status !== 'export_failed')
+      )
+        return []
+
+      return [
+        {
+          id: verification.id,
+          step: verification.step,
+          status: result.status,
+          ...(result.exitCode === undefined ? undefined : { exitCode: result.exitCode }),
+          outputTail: failedDeployTail(result.outputTail ?? result.detail),
+          recordedAt
+        }
+      ]
+    }
+
+    return []
+  })
+
 type JournaledActivity = Pick<typeof runJournalActivities.$inferSelect, 'name' | 'createdAt'>
 
 const stepOf = (activity: string) => activity.slice(activity.indexOf('/') + 1)
@@ -923,9 +996,9 @@ const resumeRunIn = (
 
       const freshBudget = refusedRounds.has(attempt.deferredName)
 
-      const [retry] = yield* tx
-        .insert(stepAttempts)
-        .values({
+      const [retry] = yield* createAgentStepAttempt(
+        tx,
+        {
           ...attempt,
           id: createId(),
           attempt: attempt.attempt + 1,
@@ -947,8 +1020,9 @@ const resumeRunIn = (
           completedAt: null,
           createdAt: now,
           updatedAt: now
-        })
-        .returning()
+        },
+        freshChoiceRecord(attempt.choiceRecordJson)
+      )
 
       if (retry !== undefined) yield* insertAgentStepUnit(tx, retry, { fencingToken })
     }
@@ -1018,6 +1092,7 @@ const resumeRunIn = (
           eq(questions.closedBecause, 'run_ended'),
           isNotNull(questions.deferredName),
           isNull(questions.networkHost),
+          ne(questions.stepKey, undeliverableFeedbackKind),
           or(isNull(questions.heldVerificationId), inArray(questions.heldVerificationId, offeredAgain)),
           stopped.size === 0 ? undefined : notInArray(questions.deferredName, [...stopped])
         )
@@ -1144,7 +1219,7 @@ const resumeRunIn = (
 
     if (resumed === undefined) return yield* new ApplicationNotFoundError('Run not found')
     yield* buildResumedIn(tx, resumed, now)
-    yield* insertOrchestration(tx, resumed, now)
+    yield* insertOrchestration(tx, resumed, now, { retried: true })
     // A parent whose own resume continues this Child Run records itself once it is running again.
     yield* recordRunDisplays(tx, below || run.parentRunId === null ? [runId] : [run.parentRunId, runId], now)
     yield* resolveRun(runId, ['run_failed'])
@@ -2695,6 +2770,8 @@ export const RunOperationsLive = Layer.effect(
             .flatMap(verification => verification.stalls.map(stall => ({ step: verification.step, ...stall })))
             .toSorted((left, right) => Date.parse(left.stalledAt) - Date.parse(right.stalledAt))
 
+          const failedDeploys = failedDeploysOf(verified)
+
           const asksBelow = askedBelow.map(({ name, question }) => ({ name, question: readQuestion(question, held) }))
           const slotWait = slotWaitOf(runId)
 
@@ -2724,6 +2801,7 @@ export const RunOperationsLive = Layer.effect(
             events: recorded.map(event => ({ ...event, refs: refsOf(actedBy(event)) })),
             evidence: evidence.flat(),
             ...(stalledChecks.length === 0 ? undefined : { stalledChecks }),
+            ...(failedDeploys.length === 0 ? undefined : { failedDeploys }),
             steers: [...steers],
             ...(runTokens === undefined ? undefined : { tokens: runTokens }),
             ...(tokensWithChildRuns === undefined ? undefined : { tokensWithChildRuns }),

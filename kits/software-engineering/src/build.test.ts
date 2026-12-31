@@ -173,6 +173,7 @@ const upToDate = { status: 'up_to_date', base: targetHead } as const
 
 /** Each round merges the target branch in first; nothing to take unless a test says otherwise. */
 const synced = {
+  sync: upToDate,
   'rallied/reviewed/sync': upToDate,
   'rallied/reviewed#2/sync': upToDate,
   'rallied/reviewed#3/sync': upToDate,
@@ -813,7 +814,15 @@ describe('build', () => {
   it('can approve as a Child Run, because every shipped Loop that calls it is granted what it needs', () => {
     const callers = Object.values(loops).filter(loop => loop.calls?.().includes(build))
 
-    expect(callers.map(loop => loop.id).sort()).toEqual(['build', 'errand', 'firewatch', 'hindsight', 'plan', 'review'])
+    expect(callers.map(loop => loop.id).sort()).toEqual([
+      'build',
+      'compare-setups',
+      'errand',
+      'firewatch',
+      'hindsight',
+      'plan',
+      'review'
+    ])
 
     for (const loop of callers) expect(capabilitiesOf(loop), loop.id).toContain('approve_change_request')
   })
@@ -3256,6 +3265,234 @@ describe('build', () => {
       })
     ))
 
+  it('takes the target branch into a continued branch before its first check, KIT-1711', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const scripted: NonNullable<TestLoopScript['outputs']> = {
+          ...synced,
+          'reproduced/reproduce': { check: regression, summary: 'The earlier Run added it' },
+          'implemented/implement': { ...implemented, criteria: [] },
+          'implemented/criteria': { criteria: [] }
+        }
+
+        const run = yield* testLoop(build, {
+          context: {
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch: 'kitman/KIT-7/run-1',
+              targetBranch: 'main',
+              lastRunId: 'run-1',
+              lastRunStatus: 'failed'
+            }
+          },
+          input: { taskId: 'task-1', outcome: 'bug', land: false },
+          // Merges the target in whichever Step asks for it.
+          outputs: new Proxy(scripted, {
+            get: (outputs, step) => outputs[String(step)] ?? { status: 'merged', settled: [], base: targetHead }
+          }),
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: host().activities
+        })
+
+        const ran = run.steps.map(({ name }) => name)
+        const firstCheck = ran.indexOf(run.verifyLaunches[0]?.step ?? '')
+
+        const mergedBefore = run.agentLaunches.filter(
+          ({ step, mergeTarget }) => mergeTarget === 'main' && ran.indexOf(step) < firstCheck
+        )
+
+        expect(Exit.isSuccess(run.result)).toBe(true)
+        expect(run.verifyLaunches[0]?.step).toBe('reproduced/verify')
+        expect(mergedBefore).toHaveLength(1)
+      })
+    ))
+
+  it('runs nothing extra when a continued branch is already up to date with its target, KIT-1711', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { noted, activities } = host()
+
+        const run = yield* testLoop(build, {
+          context: {
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch: 'kitman/KIT-7/run-1',
+              targetBranch: 'main',
+              lastRunId: 'run-1',
+              lastRunStatus: 'failed'
+            }
+          },
+          input: { taskId: 'task-1', outcome: 'bug', land: false },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'The earlier Run added it' },
+            'implemented/implement': { ...implemented, criteria: [] },
+            'implemented/criteria': { criteria: [] }
+          },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result)).toBe(true)
+        expect(noted).toEqual([])
+        expect(run.agentLaunches.find(launch => launch.step === 'reproduced/reproduce')?.prompt).not.toContain(
+          'Kitman merged'
+        )
+        expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
+          'reproduced/verify',
+          'implemented/declared',
+          'rallied/reviewed/verify'
+        ])
+      })
+    ))
+
+  it('records conflict resolution and unresolved conflicts when syncing a continued branch, KIT-1711', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const continuing = {
+          changeRequestId: 'cr-1',
+          number: '7',
+          url: 'https://code.example/acme/app/pull/7',
+          branch: 'kitman/KIT-7/run-1',
+          targetBranch: 'main',
+          lastRunId: 'run-1',
+          lastRunStatus: 'failed'
+        }
+
+        const resolvedHost = host()
+
+        const resolvedRun = yield* testLoop(build, {
+          context: { continuing },
+          input: { taskId: 'task-1', outcome: 'bug', land: false },
+          outputs: {
+            ...synced,
+            sync: { status: 'merged', settled: ['src/cache.ts'], base: targetHead },
+            'reproduced/reproduce': { check: regression, summary: 'The earlier Run added it' },
+            'implemented/implement': { ...implemented, criteria: [] },
+            'implemented/criteria': { criteria: [] }
+          },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: resolvedHost.activities
+        })
+
+        expect(Exit.isSuccess(resolvedRun.result)).toBe(true)
+        expect(resolvedRun.agentLaunches.find(launch => launch.step === 'sync')).toMatchObject({
+          agent: 'implementer',
+          mergeTarget: 'main'
+        })
+        expect(resolvedHost.noted.map(entry => entry.text)).toContain(
+          'Merged main into the branch before the first check and resolved conflicts in: src/cache.ts.'
+        )
+
+        const conflictHost = host()
+
+        const conflictRun = yield* testLoop(build, {
+          context: { continuing },
+          input: { taskId: 'task-1', outcome: 'bug', land: false },
+          outputs: {
+            ...synced,
+            sync: {
+              status: 'conflict',
+              files: ['src/cache.ts'],
+              reason: 'Both sides rewrote the key',
+              base: targetHead
+            },
+            'reproduced/reproduce': { check: regression, summary: 'The earlier Run added it' },
+            'implemented/implement': { ...implemented, criteria: [] },
+            'implemented/criteria': { criteria: [] }
+          },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: conflictHost.activities
+        })
+
+        expect(Exit.isFailure(conflictRun.result)).toBe(true)
+        expect(Exit.isFailure(conflictRun.result) && JSON.stringify(conflictRun.result.cause)).toContain('BuildBlocked')
+        expect(conflictHost.noted).toEqual([
+          {
+            kind: 'blocker',
+            text: 'Could not merge main into the branch before the first check: src/cache.ts (Both sides rewrote the key).'
+          }
+        ])
+        expect(conflictRun.agentLaunches.map(launch => launch.step)).toEqual(['sync'])
+        expect(conflictHost.opened).toHaveLength(0)
+      })
+    ))
+
+  it('reports a reproduction that no longer fails on the merged target and does not take it for a fix, KIT-1711', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { noted, opened, activities } = host()
+
+        const run = yield* testLoop(build, {
+          context: {
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch: 'kitman/KIT-7/run-1',
+              targetBranch: 'main',
+              lastRunId: 'run-1',
+              lastRunStatus: 'failed'
+            }
+          },
+          input: { taskId: 'task-1', outcome: 'bug', land: false },
+          outputs: {
+            ...synced,
+            sync: { status: 'merged', settled: [], base: targetHead },
+            'reproduced/reproduce': { check: regression, summary: 'The earlier Run added it' },
+            'reproduced/before': {},
+            'implemented/implement': { ...implemented, criteria: [] },
+            'implemented/criteria': { criteria: [] }
+          },
+          verifications: {
+            'reproduced/verify': verified('r-merged', [check('regression', 'passed')]),
+            'rallied/reviewed/verify': verified('r-merged', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities
+        })
+
+        expect(run.agentLaunches.find(launch => launch.step === 'reproduced/before')?.prompt).toContain(
+          'after merging `main`'
+        )
+        expect(noted.map(entry => entry.text)).toContain(
+          'regression no longer fails on main (tree tree-r-merged), so the reproduction is not taken for a fix.'
+        )
+        expect(Exit.isSuccess(run.result)).toBe(true)
+
+        if (Exit.isSuccess(run.result)) {
+          expect(changed(run.result.value).settled).toBe(false)
+          expect(changed(run.result.value).unsettled).toContain(
+            'regression no longer fails on main (tree tree-r-merged), so the reproduction is not taken for a fix'
+          )
+        }
+
+        expect(opened[0]?.body).toContain(
+          'regression no longer fails on main (tree tree-r-merged), so the reproduction is not taken for a fix'
+        )
+      })
+    ))
+
   it('runs the checks the agent suggests on a repository with none approved, and labels them in the ChangeRequest', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -5595,8 +5832,14 @@ describe('build', () => {
             outputs: { 'implemented/implement': { ...note, conclusion } }
           })
 
+          expect(feature.run.agentLaunches[0]?.step).toBe('implemented/implement')
+          expect(continued.run.agentLaunches.map(launch => launch.step)).toEqual([
+            'sync',
+            'implemented/implement',
+            'rallied/reviewed/sync'
+          ])
+
           for (const { run } of [feature, continued]) {
-            expect(run.agentLaunches[0]?.step).toBe('implemented/implement')
             expect(run.agentLaunches.map(launch => launch.step)).not.toContain('deliverable/read')
           }
         })

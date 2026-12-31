@@ -82,9 +82,13 @@ export * from './runner-status'
 
 export * from './release-status'
 
+export * from './embedder'
+
 export * from './runner-environment'
 
 export * from './runner-size'
+
+export * from './runner-room'
 
 export * from './release-channel'
 
@@ -133,6 +137,10 @@ export * from './deploy-review'
 export * from './revert'
 
 export * from './change-request-review'
+
+export * from './agent-report'
+
+export * from './review-finding'
 
 export * from './change-request-review-comment'
 
@@ -306,6 +314,8 @@ export * from './build-platform'
 
 export * from './registry-connection'
 
+export * from './build-digests'
+
 export * from './kit'
 
 export * from './kit-install'
@@ -317,3 +327,7 @@ export * from './mission-delivery'
 export * from './mission-delivery-ceiling'
 
 export * from './model-routing'
+
+export * from './choice-record'
+
+export * from './choice-explanation'

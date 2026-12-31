@@ -128,6 +128,7 @@ import type {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerEmbedderStatusList,
   RunnerHarnessHoldClearResult,
   RunnerHarnessHoldList,
   RunnerLogin,
@@ -142,6 +143,8 @@ import type {
   RunnerSettingsHistory,
   RunnerEnvironments,
   RunnerEnvironmentsQuery,
+  RunnerRoom,
+  RunnerRoomQuery,
   RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
@@ -235,6 +238,9 @@ import type {
   RunDrift,
   RunDriftDismiss,
   RunFileList,
+  ReviewFindingList,
+  AgentReport,
+  AgentReportDimension,
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
@@ -345,6 +351,7 @@ import type {
   Run,
   RunDisplayState,
   StepAttempt,
+  ChoiceExplainResponse,
   Question,
   QuestionMessage,
   QuestionMessagePage,
@@ -379,6 +386,8 @@ import type {
   WorkspaceUpdate,
   WorkspaceAgentFeedback,
   WorkspaceAgentFeedbackSet,
+  WorkspaceEmbedder,
+  WorkspaceEmbedderSet,
   WorkspaceList,
   FeedbackBugSend,
   FeedbackPreview,
@@ -410,6 +419,7 @@ import type {
   DeployList,
   DeployTargets,
   DeployTargetsView,
+  RepoReleaseCommand,
   MissionDelivery as ProjectDelivery,
   PersonsDecision,
   MissionReleaseRequest as ProjectReleaseRequest,
@@ -1103,6 +1113,23 @@ export class KitmanEffectClient {
     input: WorkspaceAgentFeedbackSet
   ): Effect.Effect<WorkspaceAgentFeedback, KitmanClientError> {
     return this.request('setAgentFeedback', `/workspaces/${segment(workspaceId)}/feedback/agents`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getWorkspaceEmbedder(workspaceId: string): Effect.Effect<WorkspaceEmbedder, KitmanClientError> {
+    return this.request('getWorkspaceEmbedder', `/workspaces/${segment(workspaceId)}/embedder`, {
+      headers: this.headers()
+    })
+  }
+
+  setWorkspaceEmbedder(
+    workspaceId: string,
+    input: WorkspaceEmbedderSet
+  ): Effect.Effect<WorkspaceEmbedder, KitmanClientError> {
+    return this.request('setWorkspaceEmbedder', `/workspaces/${segment(workspaceId)}/embedder`, {
       method: 'PUT',
       headers: this.headers(true),
       body: JSON.stringify(input)
@@ -3300,6 +3327,18 @@ export class KitmanEffectClient {
     )
   }
 
+  /** A repository's configured `commands.release`, read from its default branch `kitman.config.ts` via the forge. */
+  getRepoReleaseCommand(
+    workspaceId: string,
+    repoBindingId: string
+  ): Effect.Effect<RepoReleaseCommand, KitmanClientError> {
+    return this.request(
+      'getRepoReleaseCommand',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/release-command`,
+      { headers: this.headers() }
+    )
+  }
+
   setDeployTargets(
     workspaceId: string,
     repoBindingId: string,
@@ -3596,6 +3635,12 @@ export class KitmanEffectClient {
     })
   }
 
+  explainChoice(attemptId: string): Effect.Effect<ChoiceExplainResponse, KitmanClientError> {
+    return this.request('explainChoice', `/choices/${segment(attemptId)}/explain`, {
+      headers: this.headers()
+    })
+  }
+
   /** Holds an unsettled Run: Runners are offered none of its work until it resumes, and nothing is canceled. */
   pauseRun(runId: string): Effect.Effect<Run, KitmanClientError> {
     return this.request('pauseRun', `/runs/${segment(runId)}/pause`, { method: 'POST', headers: this.headers() })
@@ -3722,6 +3767,27 @@ export class KitmanEffectClient {
     const query = options.step === undefined ? '' : `?${new URLSearchParams({ step: options.step }).toString()}`
 
     return this.request('listRunFiles', `/runs/${segment(runId)}/files${query}`, { headers: this.headers() })
+  }
+
+  listFindings(options: {
+    readonly runId?: string
+    readonly changeRequestId?: string
+    readonly cursor?: string
+    readonly limit?: number
+  }): Effect.Effect<ReviewFindingList, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.runId !== undefined) params.set('runId', options.runId)
+
+    if (options.changeRequestId !== undefined) params.set('changeRequestId', options.changeRequestId)
+
+    if (options.cursor !== undefined) params.set('cursor', options.cursor)
+
+    if (options.limit !== undefined) params.set('limit', String(options.limit))
+
+    const query = `?${params.toString()}`
+
+    return this.request('listFindings', `/findings${query}`, { headers: this.headers() })
   }
 
   runFileUrls(runId: string, request: RunFileUrlsRequest): Effect.Effect<RunFileUrls, KitmanClientError> {
@@ -3942,6 +4008,17 @@ export class KitmanEffectClient {
     return this.request(
       'listProgramAgents',
       `/workspaces/${segment(workspaceId)}/program-agents${scopeQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  /** Per-Agent performance report over `[since, until]` grouped by `by`. */
+  reportAgents(workspaceId: string, options: AgentReportOptions): Effect.Effect<AgentReport, KitmanClientError> {
+    return this.request(
+      'reportAgents',
+      `/workspaces/${segment(workspaceId)}/agents/report${agentReportQuery(options)}`,
       {
         headers: this.headers()
       }
@@ -4479,6 +4556,13 @@ export class KitmanEffectClient {
     })
   }
 
+  drainRunner(runnerId: string): Effect.Effect<RunnerUpdateRequested, KitmanClientError> {
+    return this.request('drainRunner', `/runners/${segment(runnerId)}/drain`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
   removeRunner(runnerId: string): Effect.Effect<RunnerRemoveResult, KitmanClientError> {
     return this.request('removeRunner', `/runners/${segment(runnerId)}`, { method: 'DELETE', headers: this.headers() })
   }
@@ -4518,6 +4602,15 @@ export class KitmanEffectClient {
     })
   }
 
+  /** Shadow comparison of what `auto` would have started versus what the set numbers started (last 7 days, max 30). */
+  getRunnerRoom(runnerId: string, options: RunnerRoomQuery = {}): Effect.Effect<RunnerRoom, KitmanClientError> {
+    const query = options.days === undefined ? '' : `?${new URLSearchParams({ days: String(options.days) }).toString()}`
+
+    return this.request('getRunnerRoom', `/runners/${segment(runnerId)}/room${query}`, {
+      headers: this.headers()
+    })
+  }
+
   setRunnerDefaultHarness(
     runnerId: string,
     input: RunnerDefaultHarnessInput
@@ -4552,6 +4645,12 @@ export class KitmanEffectClient {
   ): Effect.Effect<RunnerTeamGrantDeleteResult, KitmanClientError> {
     return this.request('removeRunnerTeamGrant', `/runners/${segment(runnerId)}/team-grants/${segment(teamId)}`, {
       method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  listRunnerEmbedders(runnerId: string): Effect.Effect<RunnerEmbedderStatusList, KitmanClientError> {
+    return this.request('listRunnerEmbedders', `/runners/${segment(runnerId)}/embedders`, {
       headers: this.headers()
     })
   }
@@ -5476,6 +5575,34 @@ export type SetLoopScheduleInput = {
 
 /** A Team's Schedule by its id, which every version of it keeps, and whether it should fire. */
 export type SetScheduleVersionEnabledInput = { readonly scheduleId: string; readonly enabled: boolean }
+
+export type AgentReportOptions = {
+  readonly teamId?: string
+  readonly agent?: string
+  readonly exact?: boolean
+  readonly loop?: string
+  readonly since: string
+  readonly until?: string
+  readonly by?: readonly AgentReportDimension[]
+}
+
+function agentReportQuery(options: AgentReportOptions): string {
+  const params = new URLSearchParams({ since: options.since })
+
+  if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+  if (options.agent !== undefined) params.set('agent', options.agent)
+
+  if (options.exact !== undefined) params.set('exact', options.exact ? 'true' : 'false')
+
+  if (options.loop !== undefined) params.set('loop', options.loop)
+
+  if (options.until !== undefined) params.set('until', options.until)
+
+  if (options.by !== undefined) params.set('by', options.by.join(','))
+
+  return `?${params.toString()}`
+}
 
 /**
  * One repository's Releases, by its RepoBinding id, those of one tag, full versions only with `prereleases: false`,

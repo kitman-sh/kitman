@@ -98,7 +98,55 @@ describe('command', () => {
     })
   )
 
-  it.effect('sends a build for one platform with its revision, and refuses a platform of any other command', () =>
+  it.effect('forwards release metadata for release command and refuses missing or mismatched metadata', () =>
+    Effect.gen(function* () {
+      const revision = 'a'.repeat(40)
+      const other = 'b'.repeat(40)
+
+      const releasing = (request: Parameters<typeof command>[1]) =>
+        testLoop(
+          defineLoop({
+            ...changelog(),
+            run: () =>
+              command('release', request).pipe(
+                Effect.map(result => result.status),
+                Effect.catchTag('StepFailed', error => Effect.succeed(error.reason))
+              )
+          }),
+          { input: {}, commands: { release: exited } }
+        )
+
+      const ok = yield* releasing({
+        run: 'release',
+        revision,
+        release: { tag: 'v1.4.0', revision, previousTag: 'v1.3.2' }
+      })
+
+      expect(ok.result).toEqual(Exit.succeed('exited'))
+      expect(ok.commandLaunches).toEqual([
+        {
+          step: 'release',
+          run: 'release',
+          revision,
+          release: { tag: 'v1.4.0', revision, previousTag: 'v1.3.2' }
+        }
+      ])
+
+      const missing = yield* releasing({ run: 'release', revision })
+      const wrongRun = yield* releasing({ run: 'deploy', revision, release: { tag: 'v1.4.0', revision } })
+      const mismatched = yield* releasing({ run: 'release', revision: other, release: { tag: 'v1.4.0', revision } })
+
+      expect(missing.result).toEqual(Exit.succeed('`release` requires release metadata with `tag` and `revision`'))
+      expect(wrongRun.result).toEqual(
+        Exit.succeed('Only the `release` command takes `release` metadata, and this Step runs `deploy`')
+      )
+      expect(mismatched.result).toEqual(
+        Exit.succeed(`\`release\` metadata revision ${revision} does not match requested revision ${other}`)
+      )
+    })
+  )
+
+  it.effect('sends a build for one platform with its revision and tag, and refuses either without the other', () =>
     Effect.gen(function* () {
       const building = (request: Parameters<typeof command>[1]) =>
         testLoop(
@@ -113,9 +161,18 @@ describe('command', () => {
           { input: {}, commands: { build: exited } }
         )
 
-      const build = { run: 'build', revision: 'v1.4.0', platform: 'linux/arm64', emulate: true } as const
+      const build = {
+        run: 'build',
+        revision: 'a'.repeat(40),
+        tag: 'v1.4.0',
+        platform: 'linux/arm64',
+        emulate: true
+      } as const
+
       const built = yield* building(build)
       const other = yield* building({ run: 'changelog', platform: 'linux/arm64' })
+      const untagged = yield* building({ run: 'build', platform: 'linux/arm64' })
+      const unplaced = yield* building({ run: 'build', tag: 'v1.4.0' })
       const alone = yield* building({ run: 'build', emulate: true })
 
       expect(built.result).toEqual(Exit.succeed('exited'))
@@ -124,7 +181,19 @@ describe('command', () => {
         Exit.succeed('Only the `build` command takes a `platform`, and this Step runs `changelog`')
       )
       expect(alone.result).toEqual(Exit.succeed('`emulate` needs the `platform` to emulate beside it'))
-      expect([...other.commandLaunches, ...alone.commandLaunches]).toEqual([])
+      expect(untagged.result).toEqual(Exit.succeed('A `platform` needs the `tag` whose images it builds beside it'))
+      expect(unplaced.result).toEqual(Exit.succeed('A `tag` needs the `platform` it builds images for beside it'))
+      const digests = { 'linux/amd64': { api: `sha256:${'b'.repeat(64)}` } }
+      const deployed = yield* building({ run: 'deploy', args: ['v1.4.0'], digests })
+      const wrongDigests = yield* building({ run: 'smoke', digests })
+
+      expect(deployed.result).toEqual(Exit.succeed('exited'))
+      expect(deployed.commandLaunches).toEqual([{ step: 'build', run: 'deploy', args: ['v1.4.0'], digests }])
+      expect(wrongDigests.result).toEqual(
+        Exit.succeed('Only the `deploy` command takes `digests`, and this Step runs `smoke`')
+      )
+      expect(wrongDigests.commandLaunches).toEqual([])
+      expect([other, untagged, unplaced, alone].flatMap(refused => refused.commandLaunches)).toEqual([])
     })
   )
 

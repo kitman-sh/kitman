@@ -1,6 +1,6 @@
-import { RunningDeployStatuses } from '@kitman/core'
-import { changeRequests, changeRequestTasks, deploys, releaseCommits, releases, repoBindings } from '@kitman/db'
-import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
+import { releaseLoop, releaseSetLoop, RunningDeployStatuses } from '@kitman/core'
+import { changeRequests, changeRequestTasks, deploys, releaseCommits, releases, repoBindings, runs } from '@kitman/db'
+import { readableRun, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, desc, eq, inArray, isNotNull, isNull, max, notExists, sql, type SQL } from 'drizzle-orm'
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { taskDeliveryRank, type TaskDeliveryStatus } from '../domain'
@@ -109,6 +109,53 @@ export const runningDeployTargets = (db: TasksDb['Service'], reader: Reader, rep
     .innerJoin(repoBindings, eq(id, targets.repoBindingId))
     .innerJoinLateral(running, sql`true`)
 }
+
+export const settledReleaseStatuses = ['completed', 'failed', 'canceled', 'expired'] as const
+
+/** Matches `isReleaseRunRow` in `@kitman/application/release-runs.ts` without crossing the package boundary. */
+const isReleaseRunRow = sql<boolean>`(coalesce(${runs.role} = 'release', false) or ${inArray(runs.loopId, [releaseLoop, releaseSetLoop])})`
+
+/** Repositories that have at least one Release row visible to the reader (full or prerelease). */
+export const repositoriesWithReleases = (db: TasksDb['Service'], reader: Reader, repoBindingIds: readonly string[]) =>
+  db
+    .selectDistinct({ repoBindingId: releases.repoBindingId })
+    .from(releases)
+    .where(and(inArray(releases.repoBindingId, [...repoBindingIds]), readableTeam(releases.teamId, reader)))
+
+/** Each repository's latest settled Release Run that the reader may see. */
+export const latestReleaseRunsByRepository = (
+  db: TasksDb['Service'],
+  reader: Reader,
+  repoBindingIds: readonly string[]
+) =>
+  db
+    .selectDistinctOn([runs.repoBindingId], {
+      runId: runs.id,
+      repoBindingId: runs.repoBindingId,
+      status: runs.status,
+      outcome: sql<
+        string | null
+      >`case when jsonb_typeof(${runs.outputJson} -> 'status') = 'string' then ${runs.outputJson} ->> 'status' end`.as(
+        'outcome'
+      ),
+      outputTag: sql<
+        string | null
+      >`case when jsonb_typeof(${runs.outputJson} -> 'tag') = 'string' then ${runs.outputJson} ->> 'tag' end`.as(
+        'output_tag'
+      ),
+      createdAt: runs.createdAt,
+      completedAt: runs.completedAt
+    })
+    .from(runs)
+    .where(
+      and(
+        inArray(runs.repoBindingId, [...repoBindingIds]),
+        isReleaseRunRow,
+        inArray(runs.status, [...settledReleaseStatuses]),
+        readableRun(reader)
+      )
+    )
+    .orderBy(runs.repoBindingId, desc(runs.createdAt), desc(runs.id))
 
 export const releaseLines = (db: TasksDb['Service'], reader: Reader, repoBindingIds: readonly string[]) =>
   db

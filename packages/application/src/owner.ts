@@ -1,6 +1,7 @@
 import { createId, type ActorType, type OwnerMoved, type SecretDeployTarget } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { auditEvents, decisions, memories, repoBindings, secrets, teamMembers, teams } from '@kitman/db'
+import { retargetEmbeddingSourceIn } from '@kitman/db/embeddings'
 import { and, eq, notExists, notInArray } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -160,6 +161,9 @@ export const OwnersLive = Layer.effect(
               .set({ ...scopeOf(workspaceId, team), updatedAt: yield* currentDate })
               .where(eq(memories.id, ref.id))
 
+            if (from !== team)
+              yield* retargetEmbeddingSourceIn(tx, { workspaceId, sourceType: 'memory', sourceId: ref.id }, team)
+
             return { id: ref.id, from }
           }
 
@@ -177,6 +181,9 @@ export const OwnersLive = Layer.effect(
               .update(decisions)
               .set({ ...scopeOf(workspaceId, team), updatedAt: yield* currentDate })
               .where(eq(decisions.id, ref.id))
+
+            if (from !== team)
+              yield* retargetEmbeddingSourceIn(tx, { workspaceId, sourceType: 'decision', sourceId: ref.id }, team)
 
             return { id: ref.id, from }
           }

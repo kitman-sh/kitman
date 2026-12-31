@@ -16,7 +16,7 @@ const RemovalNote = Schema.Struct({
   /** Kitman no longer has the Runner. */
   gone: Schema.optionalKey(Schema.Boolean),
   /** The logins that were on the machine, by their kind. */
-  logins: Schema.Array(Schema.Literals(['setup_token', 'normal', 'unknown'])),
+  logins: Schema.Array(Schema.Literals(['setup_token', 'normal', 'codex', 'unknown'])),
   deleted: Schema.Array(Schema.String)
 })
 

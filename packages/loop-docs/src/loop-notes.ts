@@ -31,7 +31,7 @@ export const loopGroups: readonly { readonly title: string; readonly loops: read
     loops: ['review', 'conductor', 'land', 'land-epic', 'sync-branch', 'settle-branch', 'backport', 'revert']
   },
   { title: 'Ship it', loops: ['release', 'release-set', 'deploy'] },
-  { title: 'Keep watch', loops: ['firewatch', 'hindsight'] },
+  { title: 'Keep watch', loops: ['firewatch', 'hindsight', 'compare-setups'] },
   { title: 'Drive a Mission', loops: ['pm', 'pm-mission', 'talk-to-pm', 'mission-update'] }
 ]
 
@@ -211,6 +211,14 @@ export const loopNotes: NotesByLoop = {
     web: 'Turn on its weekly Schedule on its page under **Loops**.',
     terminal: ['kitman run start hindsight'],
     agent: 'Start a Kitman Hindsight.'
+  },
+  'compare-setups': {
+    says: 'Builds past Tasks in today’s setup and in Environments, and reports which finished.',
+    web: 'Open **Loops**, find it, and press **Run**. Only a person can start it, and it asks how many Tasks to run first.',
+    terminal: ['kitman run start compare-setups'],
+    agent: 'Show me how to start compare-setups (only a person may start it).',
+    inputs: ['count', 'tasks', 'harness', 'model'],
+    outputs: ['status', 'verdict', 'allowedGap', 'pairs', 'totals', 'cleanup']
   },
   pm: {
     says: 'Drives a Mission, or every Mission of a Vision, until it’s done.',

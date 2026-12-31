@@ -12,6 +12,7 @@ import {
 } from '@kitman/core'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import { agentCredentialForApi, readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
 import {
@@ -30,7 +31,9 @@ import {
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
+import * as TestClock from 'effect/testing/TestClock'
 import { CheckStalled, herdrRunnerCapabilities } from '@kitman/agent-runtime'
 import { Engine, EngineRefused, type EngineValue } from '@kitman/agent-runtime/environment/engine'
 import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
@@ -3511,6 +3514,216 @@ describe('CLI commands', () => {
     )
   )
 
+  const replicaDrainState = {
+    active: 'accepting',
+    draining: 'draining',
+    stopped: 'drained'
+  } as const
+
+  const runnerReplica = (status: 'active' | 'draining' | 'stopped') => ({
+    id: 'replica-1',
+    workspaceId: 'ws-2',
+    runnerId: 'runner-1',
+    name: 'pod:0',
+    status,
+    healthStatus: 'unknown',
+    drainState: replicaDrainState[status],
+    capacity: { ioConcurrency: 1 },
+    cacheHints: [],
+    telemetry: {},
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z'
+  })
+
+  it.live('runner drain with --no-wait starts the drain and returns without polling', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+          requests.push(`${method} ${url.pathname}`)
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (url.pathname === '/v1/runners/runner-1/replicas')
+            return Response.json({ items: [runnerReplica('active')] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST')
+            return Response.json({ version: '0.126.12' })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          ['runner', 'drain', 'Kitman Loop runner', '--no-wait', '--json', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+
+        expect(requests).toEqual([
+          'GET /v1/workspaces/ws-2/runners',
+          'GET /v1/runners/runner-1/replicas',
+          'POST /v1/runners/runner-1/drain'
+        ])
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toEqual({
+          id: 'runner-1',
+          name: 'Kitman Loop runner',
+          version: '0.126.12',
+          status: 'draining'
+        })
+      })
+    )
+  )
+
+  it.live('runner drain reports offline immediately when no live replica remains', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+          requests.push(`${method} ${url.pathname}`)
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners')
+            return Response.json({ items: [runner({ state: { kind: 'offline' } })] })
+
+          if (url.pathname === '/v1/runners/runner-1/replicas')
+            return Response.json({ items: [runnerReplica('stopped')] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST')
+            return Response.json({ version: '0.126.12' })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'drain', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests).toEqual([
+          'GET /v1/workspaces/ws-2/runners',
+          'GET /v1/runners/runner-1/replicas',
+          'POST /v1/runners/runner-1/drain'
+        ])
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toEqual({
+          id: 'runner-1',
+          name: 'Kitman Loop runner',
+          version: '0.126.12',
+          status: 'offline'
+        })
+      })
+    )
+  )
+
+  it.effect('runner drain waits until its live replica stops and prints JSON output', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let replicaReads = 0
+        let drainPosts = 0
+        const statuses = ['active', 'draining', 'stopped'] as const
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST') {
+            drainPosts += 1
+
+            return Response.json({ version: '0.126.12' })
+          }
+
+          if (url.pathname === '/v1/runners/runner-1/state') return Response.json(runner())
+
+          if (url.pathname === '/v1/runners/runner-1/replicas') {
+            const status = statuses[replicaReads] ?? 'stopped'
+            replicaReads += 1
+
+            return Response.json({ items: [runnerReplica(status)] })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const fiber = yield* Effect.forkChild(
+          run(['runner', 'drain', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        )
+
+        for (let attempt = 0; attempt < 50 && replicaReads < 3; attempt += 1) {
+          yield* TestClock.withLive(Effect.sleep('10 millis'))
+          yield* TestClock.adjust('2 seconds')
+        }
+
+        yield* Fiber.join(fiber)
+
+        expect(drainPosts).toBe(1)
+        expect(replicaReads).toBe(3)
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toEqual({
+          id: 'runner-1',
+          name: 'Kitman Loop runner',
+          version: '0.126.12',
+          status: 'drained'
+        })
+      })
+    )
+  )
+
+  it.effect('runner drain exits its wait loop when the Runner goes offline', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let stateReads = 0
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST')
+            return Response.json({ version: '0.126.12' })
+
+          if (url.pathname === '/v1/runners/runner-1/replicas')
+            return Response.json({ items: [runnerReplica(stateReads === 0 ? 'active' : 'draining')] })
+
+          if (url.pathname === '/v1/runners/runner-1/state') {
+            stateReads += 1
+
+            return Response.json(runner({ state: { kind: stateReads >= 2 ? 'offline' : 'online' } }))
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const fiber = yield* Effect.forkChild(
+          run(['runner', 'drain', 'Kitman Loop runner', '--api-url', 'https://api.kitman.test'], fetch)
+        )
+
+        for (let attempt = 0; attempt < 50 && stateReads < 2; attempt += 1) {
+          yield* TestClock.withLive(Effect.sleep('10 millis'))
+          yield* TestClock.adjust('2 seconds')
+        }
+
+        yield* Fiber.join(fiber)
+
+        expect(stateReads).toBe(2)
+        expect(yield* logged).toContain('Kitman Loop runner has drained and stopped.')
+      })
+    )
+  )
+
   it.live(
     'runner show reports the update of its Engine and Egress a Runner waits to make, and the Runs it waits on',
     () =>
@@ -3915,6 +4128,105 @@ describe('CLI commands', () => {
       )
   )
 
+  it.live('runner room prints the auto comparison and only a count for work the reader may not see', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let requestedUrl = ''
+
+        const roomResponse = {
+          days: 14,
+          since: '2026-12-17T00:00:00.000Z',
+          note: 'This comparison does not play on what would have followed from starting earlier.',
+          items: [
+            {
+              id: 'wu-visible-1',
+              kind: 'verification',
+              workUnitId: 'wu-visible-1',
+              runId: 'run-1',
+              step: 'verify-test',
+              backend: 'vm',
+              autoStartedAt: '2026-12-30T10:00:00.000Z',
+              startedAt: '2026-12-30T10:02:00.000Z',
+              differenceMillis: -120_000
+            },
+            {
+              id: 'wu-held-2',
+              kind: 'agent',
+              workUnitId: 'wu-held-2',
+              runId: 'run-2',
+              step: 'build-api',
+              backend: 'vm',
+              startedAt: '2026-12-30T11:00:00.000Z',
+              waitedFor: 'memory',
+              heldReason: 'memory'
+            }
+          ],
+          hidden: 2,
+          earlierOrLaterMedianMillis: -120_000,
+          earlierOrLaterTotalMillis: -120_000,
+          heldCount: 1,
+          usedMoreThanReserved: 1,
+          highestExpected: { memoryMib: 14_336, mayUseMemoryMib: 16_384 },
+          highestReal: { memoryMib: 9_216, mayUseMemoryMib: 16_384 },
+          otherBackendCount: 1
+        }
+
+        const fetch = fakeFetch(input => {
+          const url = new URL(input)
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners')
+            return Response.json({
+              items: [
+                {
+                  id: 'runner-1',
+                  workspaceId: 'ws-2',
+                  name: 'vm-runner',
+                  scopeKind: 'workspace',
+                  status: 'active'
+                }
+              ]
+            })
+
+          if (url.pathname === '/v1/runners/runner-1/room') {
+            requestedUrl = url.toString()
+
+            return Response.json(roomResponse)
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'outsider' } } })
+
+        const before = (yield* loggedLines).length
+        yield* run(['runner', 'room', 'runner-1', '--days', '14', '--api-url', 'https://api.kitman.test'], fetch)
+        const printed = (yield* loggedLines).slice(before).join('\n')
+
+        expect(requestedUrl).toContain('days=14')
+        expect(printed).toContain('does not play on what would have followed from starting earlier')
+        expect(printed).toContain('Median: 2.0 min earlier')
+        expect(printed).toContain('Total: 2.0 min earlier')
+        expect(printed).toContain('Held by auto: 1')
+        expect(printed).toContain('Used more than reserved: 1')
+        expect(printed).toContain('Highest expected sum: 14.0 GiB / 16.0 GiB')
+        expect(printed).toContain('Highest real sum: 9.0 GiB / 16.0 GiB')
+        expect(printed).toContain('Other backends left out of real sum: 1 Work Unit')
+        expect(printed).toContain('2 items in work you may not see')
+        expect(printed).toContain('verify-test')
+        expect(printed).toContain('held: memory')
+        expect(printed).not.toContain('secret')
+
+        const jsonBefore = (yield* loggedLines).length
+        yield* run(
+          ['runner', 'room', 'runner-1', '--days', '14', '--json', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        expect(decodeJsonStringSync((yield* loggedLines).slice(jsonBefore).join('\n'))).toEqual(roomResponse)
+      })
+    )
+  )
+
   it.live('runner settings shows, changes and lists the history of a Runner’s settings', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -4035,6 +4347,215 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner embedders shows each replica’s embedder status, reason, route, and online state without keys', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const spaceKey = 'a'.repeat(64)
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/embedders')
+            return Response.json({
+              runnerId: 'runner-1',
+              replicas: [
+                {
+                  replicaId: 'rep-1',
+                  replicaName: 'replica-1',
+                  online: true,
+                  lastHeartbeatAt: '2026-12-30T12:00:00.000Z',
+                  embedders: [
+                    {
+                      spaceKey,
+                      model: 'nomic-embed-text',
+                      revision: 'sha256:abc123',
+                      dimensions: 768,
+                      maxInputs: 128,
+                      route: { kind: 'runner_host', host: '127.0.0.1' },
+                      status: 'available',
+                      reportedAt: '2026-12-30T12:00:00.000Z'
+                    },
+                    {
+                      spaceKey: 'b'.repeat(64),
+                      model: 'too-wide',
+                      revision: 'v1',
+                      dimensions: 4096,
+                      maxInputs: 32,
+                      route: { kind: 'network', host: 'embed.example.com' },
+                      status: 'unavailable',
+                      reason: 'Dimensions 4096 exceed the HNSW halfvec limit of 4000',
+                      reportedAt: '2026-12-30T12:00:00.000Z'
+                    }
+                  ]
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'embedders', 'runner-1', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const output = (yield* loggedLines).join('\n')
+
+        expect(output).toContain('nomic-embed-text')
+        expect(output).toContain('runner_host:127.0.0.1')
+        expect(output).toContain('available')
+        expect(output).toContain('network:embed.example.com')
+        expect(output).toContain('unavailable')
+        expect(output).toContain('Dimensions 4096 exceed the HNSW halfvec limit of 4000')
+        expect(output).not.toContain('apiKey')
+        expect(output).not.toContain('sk-')
+      })
+    )
+  )
+
+  it.live('embedder show and set read, select an online or offline space, and clear to none', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const onlineKey = 'a'.repeat(64)
+        const offlineKey = 'b'.repeat(64)
+        const calls: { readonly route: string; readonly body?: unknown }[] = []
+
+        const spaces = [
+          {
+            spaceKey: onlineKey,
+            model: 'nomic-embed-text',
+            revision: 'sha256:online',
+            dimensions: 768,
+            firstSeenAt: '2026-12-30T10:00:00.000Z',
+            lastSeenAt: '2026-12-30T12:00:00.000Z',
+            runnerCount: 1,
+            onlineRunnerCount: 1,
+            runnerStatus: 'online',
+            routes: [{ kind: 'runner_host', host: '127.0.0.1' }],
+            runners: [
+              {
+                runnerId: 'runner-1',
+                runnerName: 'alpha',
+                online: true,
+                routes: [{ kind: 'runner_host', host: '127.0.0.1' }]
+              }
+            ]
+          },
+          {
+            spaceKey: offlineKey,
+            model: 'bge-small-en',
+            revision: 'v1.5',
+            dimensions: 384,
+            firstSeenAt: '2026-12-30T09:00:00.000Z',
+            lastSeenAt: '2026-12-30T09:30:00.000Z',
+            runnerCount: 1,
+            onlineRunnerCount: 0,
+            runnerStatus: 'no_runner_online',
+            routes: [{ kind: 'network', host: 'embed.example.com' }],
+            runners: [
+              {
+                runnerId: 'runner-2',
+                runnerName: 'beta',
+                online: false,
+                routes: [{ kind: 'network', host: 'embed.example.com' }]
+              }
+            ]
+          }
+        ]
+
+        const decodeBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(Schema.Struct({ spaceKey: Schema.NullOr(Schema.String) }))
+        )
+
+        const decodeOutput = Schema.decodeUnknownEffect(
+          Schema.fromJsonString(Schema.Struct({ selected: Schema.NullOr(Schema.Struct({ spaceKey: Schema.String })) }))
+        )
+
+        let selected: {
+          readonly embedderId: string
+          readonly spaceKey: string
+          readonly model: string
+          readonly revision: string
+          readonly dimensions: number
+          readonly state: 'backfilling'
+          readonly onlineRunnerCount: number
+          readonly runnerStatus: string
+          readonly savedBy: string
+          readonly savedAt: string
+        } | null = null
+
+        const fetch = fakeFetch((input, init) => {
+          const pathname = new URL(input.toString()).pathname
+          const method = init?.method ?? 'GET'
+          const rawBody = init?.body
+          const parsedBody = RuntimeType.isString(rawBody) ? Option.getOrUndefined(decodeBody(rawBody)) : undefined
+          calls.push({
+            route: `${method} ${pathname}`,
+            ...(parsedBody === undefined ? undefined : { body: parsedBody })
+          })
+
+          if (pathname === '/v1/workspaces/ws-2/embedder') {
+            if (method === 'PUT' && parsedBody !== undefined) {
+              const requested = parsedBody.spaceKey
+              const match = requested === null ? undefined : spaces.find(space => space.spaceKey === requested)
+
+              selected =
+                match === undefined
+                  ? null
+                  : {
+                      embedderId: `emb-${match.model}`,
+                      spaceKey: match.spaceKey,
+                      model: match.model,
+                      revision: match.revision,
+                      dimensions: match.dimensions,
+                      state: 'backfilling',
+                      onlineRunnerCount: match.onlineRunnerCount,
+                      runnerStatus: match.runnerStatus,
+                      savedBy: 'user-1',
+                      savedAt: '2026-12-30T12:05:00.000Z'
+                    }
+            }
+
+            return Response.json({ selected, spaces })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['embedder', 'show', '--api-url', 'https://api.kitman.test'], fetch)
+        expect((yield* loggedLines).join('\n')).toContain('Selected: none')
+
+        yield* run(['embedder', 'set', offlineKey, '--api-url', 'https://api.kitman.test'], fetch)
+        const afterOffline = (yield* loggedLines).join('\n')
+        expect(afterOffline).toContain('Selected: bge-small-en')
+        expect(afterOffline).toContain('no Runner online')
+
+        yield* run(['embedder', 'set', onlineKey, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        const afterOnlineJson = (yield* loggedLines).at(-1) ?? ''
+        expect((yield* decodeOutput(afterOnlineJson)).selected?.spaceKey).toBe(onlineKey)
+
+        yield* run(['embedder', 'set', 'none', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(calls).toEqual([
+          { route: 'GET /v1/workspaces/ws-2/embedder' },
+          { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: offlineKey } },
+          { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: onlineKey } },
+          { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: null } }
+        ])
+
+        const unknownFlag = yield* Effect.exit(run(['embedder', 'show', '--bogus'], fetch))
+        expect(Exit.isFailure(unknownFlag)).toBe(true)
+
+        const repeatedFlag = yield* Effect.exit(run(['embedder', 'show', '--json', '--json'], fetch))
+        expect(Exit.isFailure(repeatedFlag)).toBe(true)
+      })
+    )
+  )
+
   it.live('runner holds shows each held Harness with its reason and reset, and clears one', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -4089,6 +4610,7 @@ describe('CLI commands', () => {
             {
               harness: 'antigravity',
               model: 'default',
+              wayIn: 'both',
               reason: 'out_of_quota',
               until: '2026-12-15T21:59:17.000Z',
               resets: 'as its provider said',
@@ -4097,6 +4619,7 @@ describe('CLI commands', () => {
             {
               harness: 'codex',
               model: 'gpt-5',
+              wayIn: 'both',
               reason: 'login_refused',
               until: '2026-12-15T20:30:00.000Z',
               resets: 'backoff',
@@ -4110,6 +4633,82 @@ describe('CLI commands', () => {
         expect(yield* failureMessage(run(['runner', 'holds', 'clear', 'runner-1', ...api], fetch))).toContain(
           'runner holds clear requires --harness <harness>'
         )
+      })
+    )
+  )
+
+  it.live('runner show includes usage readings beside Harness Holds', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/state') return Response.json(runner())
+
+          if (pathname === '/v1/runners/runner-1/harness-holds')
+            return Response.json({
+              items: [
+                {
+                  harness: 'claude',
+                  model: '',
+                  wayIn: 'subscription',
+                  reason: 'out_of_quota',
+                  until: '2026-12-15T21:59:17.000Z',
+                  quotaResetsAt: '2026-12-15T21:59:17.000Z',
+                  since: '2026-12-15T20:00:00.000Z'
+                }
+              ],
+              usage: [
+                {
+                  harness: 'codex',
+                  model: '',
+                  wayIn: 'subscription',
+                  windows: [
+                    { usedPercent: 42, windowMinutes: 300, resetsAt: '2026-12-15T22:00:00.000Z' },
+                    { usedPercent: 18, windowMinutes: 10_080, resetsAt: '2026-12-20T22:00:00.000Z' }
+                  ],
+                  readAt: '2026-12-15T20:05:00.000Z'
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'show', 'runner-1', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [
+            {
+              id: 'runner-1',
+              harnessHolds: [
+                {
+                  harness: 'claude',
+                  model: 'default',
+                  wayIn: 'subscription',
+                  reason: 'out_of_quota'
+                }
+              ],
+              harnessUsage: [
+                {
+                  harness: 'codex',
+                  model: 'default',
+                  wayIn: 'subscription',
+                  windows: [
+                    { usedPercent: 42, windowMinutes: 300, resetsAt: '2026-12-15T22:00:00.000Z' },
+                    { usedPercent: 18, windowMinutes: 10_080, resetsAt: '2026-12-20T22:00:00.000Z' }
+                  ],
+                  readAt: '2026-12-15T20:05:00.000Z'
+                }
+              ]
+            }
+          ]
+        })
       })
     )
   )
@@ -5476,6 +6075,20 @@ describe('deferredWithoutEnvironment', () => {
     expect(deferredWithoutEnvironment(reported)).toEqual({
       status: 'deferred',
       crashed: { reason: 'The work lost its Environment: its VM ended', ...says }
+    })
+  })
+
+  test('says with how much memory a Step ran out', () => {
+    const lost = new CheckEnvironmentLost({ reason: 'its Harness was ended', opened: true, outOfMemoryMib: 8192 })
+    const reported = Effect.runSync(Effect.flip(agentStepRan(environmentLostOutcome(lost), inVm)))
+
+    expect(deferredWithoutEnvironment(reported)).toEqual({
+      status: 'deferred',
+      crashed: {
+        reason: 'The work lost its Environment: its Harness was ended',
+        environmentLost: true,
+        outOfMemory: { work: { kind: 'agent' }, memoryMib: 8192 }
+      }
     })
   })
 })

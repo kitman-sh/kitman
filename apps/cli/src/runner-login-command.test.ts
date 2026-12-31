@@ -10,6 +10,7 @@ import { storeAgentCredential, writeAuthStore } from './auth'
 import { runEffect } from './commands'
 import { writeUserConfig } from './config'
 import { generateAgentKeyPair } from './mcp-auth'
+import { CodexDeviceSignIn } from './runner-login-command'
 import {
   cliTest,
   exists,
@@ -84,6 +85,16 @@ const fakeKitman = ({
     if (route === 'DELETE /v1/runners/runner-1/logins/claude')
       return Response.json({ removed: logins.delete('claude') })
 
+    if (route === 'PUT /v1/runners/runner-1/logins/codex') {
+      if (refuses) return Response.json({ error: { code: 'internal', message: 'Down' } }, { status: 500 })
+      const login = { harness: 'codex', ...sent, acceptedAt: at }
+      logins.set('codex', login)
+
+      return Response.json(login)
+    }
+
+    if (route === 'DELETE /v1/runners/runner-1/logins/codex') return Response.json({ removed: logins.delete('codex') })
+
     return Response.json({ error: { code: 'not_found', message: 'Not found' } }, { status: 404 })
   })
 
@@ -135,6 +146,20 @@ const onItsMachine = Effect.gen(function* () {
 })
 
 const fileIn = (home: string) => `${home}/.kitman/runner/data/logins/runner-1/claude.json`
+
+const codexFileIn = (home: string) => `${home}/.kitman/runner/data/logins/runner-1.codex/auth.json`
+
+const codexLogin = {
+  auth_mode: 'chatgpt' as const,
+  OPENAI_API_KEY: null,
+  tokens: {
+    id_token: 'planted-codex-id-token-0123456789',
+    access_token: 'planted-codex-access-token-0123456789',
+    refresh_token: 'planted-codex-refresh-token-0123456789',
+    account_id: 'fake-account'
+  },
+  last_refresh: '2026-12-30T08:00:00Z'
+}
 
 describe('kitman runner login', () => {
   it.live("puts a setup token in a file only the Runner's user reads, and in no request to Kitman", () =>
@@ -335,7 +360,7 @@ describe('kitman runner login', () => {
           ['add', 'claude', setupToken],
           ['add', setupToken],
           ['add', 'claude', 'laptop', setupToken],
-          ['add', 'codex', 'laptop']
+          ['add', 'pi', 'laptop']
         ]) {
           const refused = yield* failureMessage(login(args, kitman, person('yes', setupToken)))
           expect(refused).toContain('never takes the login itself as an argument')
@@ -365,6 +390,109 @@ describe('kitman runner login', () => {
         yield* writeAuthStore({ sessions: { [apiUrl]: { accessToken: 'session' } } })
         expect(yield* add(fakeKitman())).toContain('This machine does not run laptop')
         expect(yield* exists(fileIn(home))).toBe(false)
+      })
+    )
+  )
+
+  it.live(
+    "adds a Codex login from the throwaway Environment sign-in without reading or changing the owner's daily ~/.codex/auth.json",
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          yield* onItsMachine
+          const fs = yield* FileSystem.FileSystem
+          const dailyDir = `${home}/.codex`
+          const dailyFile = `${dailyDir}/auth.json`
+
+          const dailyContent = encodeJsonStringSync({
+            auth_mode: 'chatgpt',
+            tokens: {
+              access_token: 'daily-owner-access-token-never-copy',
+              refresh_token: 'daily-owner-refresh-token-never-copy'
+            }
+          })
+
+          yield* makeDir(dailyDir, { recursive: true })
+          yield* writeText(dailyFile, dailyContent)
+          const beforeStat = yield* fs.stat(dailyFile)
+          // Make the daily file unreadable so any read attempt would fail immediately.
+          yield* fs.chmod(dailyFile, 0o000)
+
+          let signInCalls = 0
+          const kitman = fakeKitman()
+          const owner = person('yes')
+
+          yield* login(['add', 'codex', 'laptop'], kitman, owner).pipe(
+            Effect.provideService(CodexDeviceSignIn, () =>
+              Effect.sync(() => {
+                signInCalls += 1
+
+                return codexLogin
+              })
+            )
+          )
+
+          expect(signInCalls).toBe(1)
+          const saved = codexFileIn(home)
+          expect(decodeJsonStringSync(yield* readText(saved))).toEqual(codexLogin)
+          expect((yield* fs.stat(saved)).mode & 0o777).toBe(0o600)
+          expect((yield* fs.stat(`${home}/.kitman/runner/data/logins/runner-1.codex`)).mode & 0o777).toBe(0o700)
+          expect(kitman.logins.get('codex')).toEqual({ harness: 'codex', kind: 'normal', acceptedAt: at })
+
+          const said = yield* logged
+          expect(said).toContain('api.connectors.read')
+          expect(said).toContain('api.connectors.invoke')
+          expect(said).toContain('Google Drive or Slack')
+          expect(said).toContain('throwaway Environment')
+          expect(said).toContain('neither read nor copied')
+          expect(said).toContain('one Codex Step on this login at a time')
+          expect(kitman.requests.join('\n')).not.toContain('planted-codex')
+          expect(kitman.requests.join('\n')).not.toContain('daily-owner')
+          expect([said, yield* loggedErrors, ...owner.shown].join('\n')).not.toContain('planted-codex')
+
+          // Daily file remained untouched.
+          yield* fs.chmod(dailyFile, 0o600)
+          expect(yield* readText(dailyFile)).toBe(dailyContent)
+          const afterStat = yield* fs.stat(dailyFile)
+          expect(afterStat.mtime).toEqual(beforeStat.mtime)
+
+          // Refuses --login-file for codex.
+          const withFile = yield* failureMessage(
+            login(['add', 'codex', 'laptop', '--login-file', dailyFile], kitman, person('yes'))
+          )
+
+          expect(withFile).toContain('does not take --login-file')
+
+          // Remove deletes the isolated Codex file, its empty directory, and Kitman's record.
+          yield* login(['remove', 'codex', 'laptop'], kitman)
+          expect(yield* exists(saved)).toBe(false)
+          expect(yield* exists(`${home}/.kitman/runner/data/logins/runner-1.codex`)).toBe(false)
+          expect(kitman.logins.has('codex')).toBe(false)
+          expect(yield* logged).toContain('chatgpt.com')
+        })
+      )
+  )
+
+  it.live('stores no Codex login without a yes and never starts the throwaway sign-in', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* onItsMachine
+        let signInCalls = 0
+        const kitman = fakeKitman()
+
+        yield* login(['add', 'codex', 'laptop'], kitman, person('no')).pipe(
+          Effect.provideService(CodexDeviceSignIn, () =>
+            Effect.sync(() => {
+              signInCalls += 1
+
+              return codexLogin
+            })
+          )
+        )
+
+        expect(signInCalls).toBe(0)
+        expect(yield* exists(codexFileIn(home))).toBe(false)
+        expect(kitman.logins.size).toBe(0)
       })
     )
   )

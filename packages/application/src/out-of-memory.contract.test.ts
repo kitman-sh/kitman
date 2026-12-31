@@ -6,7 +6,8 @@ import {
   defaultRunnerSettings,
   JournalStepFailed,
   type RanOutOfMemory,
-  type ReportedSize
+  type ReportedSize,
+  type RunnerVmWork
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -37,12 +38,14 @@ import { KitmanDb, KitmanDbLive } from './db'
 import { UnchangedDeployFiles } from './deploy-approvals.test-support'
 import { deployedLoop } from './deployed-loop.test-support'
 import { recordSizes } from './expected-size'
+import { offerResume } from './program-journal'
 import {
   ProgramRunStore,
   ProgramRunStoreLive,
   type ProgramRunStoreValue,
   type VerificationClaim
 } from './program-run.store'
+import { RunOperations, RunOperationsLive } from './run-operations'
 import { SecretStore } from './secret.store'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -107,9 +110,20 @@ const place = (runnersGib: Readonly<Record<string, number>>) =>
         teamAccessMode: 'all',
         name,
         status: 'active',
-        settingsJson: { ...defaultRunnerSettings(false), checkSandbox: 'vm' },
+        settingsJson: { ...defaultRunnerSettings(false), sandbox: 'vm', checkSandbox: 'vm' },
+        appliedSettingsJson: {
+          sandbox: 'vm',
+          checkSandbox: 'vm',
+          programsInVm: true,
+          fullAccessAllowed: false,
+          dockerImage: null,
+          checkHosts: [],
+          checkDockerImage: null,
+          checkRegistryImage: null
+        },
         capabilitiesJson: {
-          harnesses: [],
+          harnesses: ['claude'],
+          defaultHarness: 'claude',
           configWriters: [],
           sandboxBackends: [],
           deliveryTools: [],
@@ -142,7 +156,7 @@ const place = (runnersGib: Readonly<Record<string, number>>) =>
       workspaceId,
       digest: digestSha256(workspaceId, 'hex'),
       loopSlug: loop,
-      manifest: { id: loop, capabilities: ['verify', 'measure', 'run_command'], checkout: 'read' },
+      manifest: { id: loop, capabilities: ['verify', 'measure', 'run_command', 'agent_work'], checkout: 'read' },
       bundle: 'loop'
     })
 
@@ -155,8 +169,8 @@ const place = (runnersGib: Readonly<Record<string, number>>) =>
       leaseDurationSeconds: 60
     })
 
-    /** Starts a verification in a Run of its own. */
-    const start = ({ checks = ['test'], command, measure }: Launch = {}) =>
+    /** Starts a Run of its own, its program claimed on the first Runner. */
+    const admit = () =>
       Effect.gen(function* () {
         const store = yield* ProgramRunStore
         const [name = ''] = Object.keys(runnersGib)
@@ -187,7 +201,14 @@ const place = (runnersGib: Readonly<Record<string, number>>) =>
           Effect.repeat({ until: ({ runId }) => runId === run.id })
         )
 
-        const lease = { ...claimed.lease, workUnitId: claimed.id }
+        return { runId: run.id, lease: { ...claimed.lease, workUnitId: claimed.id } }
+      })
+
+    /** Starts a verification in a Run of its own. */
+    const start = ({ checks = ['test'], command, measure }: Launch = {}) =>
+      Effect.gen(function* () {
+        const store = yield* ProgramRunStore
+        const { runId, lease } = yield* admit()
 
         const { verificationId } = yield* store.startVerification(lease, {
           step: 'step',
@@ -212,8 +233,91 @@ const place = (runnersGib: Readonly<Record<string, number>>) =>
 
         yield* store.suspend(lease)
 
-        return { runId: run.id, verificationId }
+        return { runId, verificationId }
       })
+
+    /** Starts an agent Step in a Run of its own. */
+    const startStep = () =>
+      Effect.gen(function* () {
+        const store = yield* ProgramRunStore
+        const { runId, lease } = yield* admit()
+
+        const { stepAttemptId } = yield* store.startAgentStep(lease, {
+          step: 'step',
+          deferredName: 'step',
+          role: 'implementer',
+          agentId: 'agent-implementer',
+          prompt: 'Build it',
+          outputSchema: { type: 'object' }
+        })
+
+        yield* store.suspend(lease)
+
+        return { runId, stepAttemptId }
+      })
+
+    const claimStep = (name: string, inEnvironments: readonly RunnerVmWork[] = ['agents']) =>
+      Effect.flatMap(ProgramRunStore, store =>
+        store.claimAgentStep({
+          ...reach(name),
+          pool: 'io',
+          idempotencyKey: createId(),
+          harnesses: ['claude'],
+          defaultHarness: 'claude',
+          sandboxBackends: [],
+          readsProfiles: true,
+          inEnvironments,
+          environmentMemoryMib: (runnersGib[name] ?? 0) * gib
+        })
+      )
+
+    /** Claims the agent Step as Runner `name` and gives it back as it ran out of memory there with `memoryGib`. */
+    const stepRunsOut = (name: string, memoryGib: number) =>
+      Effect.gen(function* () {
+        const store = yield* ProgramRunStore
+        const claimed = yield* claimStep(name)
+
+        if (claimed === undefined) return yield* Effect.die(`no agent Step was offered to ${name}`)
+
+        yield* store.releaseAgentStep(leaseOf(claimed.unit), undefined, undefined, {
+          reason: 'It ran out of memory',
+          environmentLost: true,
+          outOfMemory: { work: { kind: 'agent' }, memoryMib: memoryGib * gib }
+        })
+
+        return claimed
+      })
+
+    const claimProgram = (name: string, inEnvironments: readonly RunnerVmWork[] = ['programs']) =>
+      Effect.flatMap(ProgramRunStore, store =>
+        store.claimOrchestration({
+          ...reach(name),
+          idempotencyKey: createId(),
+          inEnvironments,
+          environmentMemoryMib: (runnersGib[name] ?? 0) * gib
+        })
+      )
+
+    /** Claims the program as Runner `name` and gives it back as it ran out of memory there with `memoryGib`. */
+    const programRunsOut = (name: string, memoryGib: number) =>
+      Effect.gen(function* () {
+        const store = yield* ProgramRunStore
+        const claimed = yield* claimProgram(name)
+
+        if (claimed === undefined) return yield* Effect.die(`no program was offered to ${name}`)
+
+        const released = yield* store.release(
+          { ...claimed.lease, workUnitId: claimed.id },
+          {
+            reason: 'It ran out of memory',
+            outOfMemory: { work: { kind: 'program' }, memoryMib: memoryGib * gib }
+          }
+        )
+
+        return { claimed, released }
+      })
+
+    const waitingOf = (runId: string) => Effect.flatMap(ProgramRunStore, store => store.waiting(runId))
 
     const claim = (name: string) =>
       Effect.flatMap(ProgramRunStore, store =>
@@ -234,18 +338,7 @@ const place = (runnersGib: Readonly<Record<string, number>>) =>
       outcome: Parameters<ProgramRunStoreValue['completeVerification']>[1]
     ) =>
       Effect.flatMap(ProgramRunStore, store =>
-        store.completeVerification(
-          {
-            workUnitId: unit.id,
-            leaseOwnerId: unit.leaseOwnerId ?? '',
-            runnerReplicaId: unit.leaseRunnerReplicaId ?? '',
-            leaseId: unit.leaseId ?? '',
-            attempt: verification.attempt,
-            fencingToken: unit.fencingToken ?? '',
-            capacitySlot: 'slot-1'
-          },
-          outcome
-        )
+        store.completeVerification({ ...leaseOf(unit), attempt: verification.attempt }, outcome)
       )
 
     /** Claims as Runner `name` and reports that `work` ran out of memory there with `memoryGib`. */
@@ -287,8 +380,53 @@ const place = (runnersGib: Readonly<Record<string, number>>) =>
         })
       )
 
-    return { start, claim, complete, runOut, report }
+    /** Records that an agent Step's Environment ran out of memory, as its Runner measured it. */
+    const reportAgent = (name: string, outOfMemoryMib: number) =>
+      recordSizes(db, {
+        runnerId: `${workspaceId}-${name}`,
+        workspaceIds: [workspaceId],
+        sizes: [
+          {
+            id: createId(),
+            environment: 'environment-1',
+            repoBindingId,
+            work: { kind: 'agent' },
+            peakMemoryMib: outOfMemoryMib,
+            cpuMillis: 1000,
+            durationMillis: 1000,
+            partial: true,
+            outOfMemoryMib,
+            endedAt: toDate(wallClockMillis()).toISOString()
+          }
+        ]
+      })
+
+    return {
+      admit,
+      start,
+      startStep,
+      claim,
+      claimStep,
+      claimProgram,
+      complete,
+      runOut,
+      stepRunsOut,
+      programRunsOut,
+      report,
+      reportAgent,
+      waitingOf
+    }
   })
+
+const leaseOf = (unit: VerificationClaim['unit']) => ({
+  workUnitId: unit.id,
+  leaseOwnerId: unit.leaseOwnerId ?? '',
+  runnerReplicaId: unit.leaseRunnerReplicaId ?? '',
+  leaseId: unit.leaseId ?? '',
+  attempt: unit.leaseAttempt,
+  fencingToken: unit.fencingToken ?? '',
+  capacitySlot: 'slot-1'
+})
 
 const settled = (runId: string) =>
   Effect.gen(function* () {
@@ -324,7 +462,7 @@ contract('Out of memory against Postgres', () => {
   } as never)
 
   const runtime = ManagedRuntime.make(
-    ProgramRunStoreLive.pipe(
+    Layer.provideMerge(RunOperationsLive, ProgramRunStoreLive).pipe(
       Layer.provideMerge(
         Layer.mergeAll(
           Layer.merge(KitmanDbLive, TasksLive).pipe(
@@ -337,7 +475,7 @@ contract('Out of memory against Postgres', () => {
     )
   )
 
-  const run = <A, E>(effect: Effect.Effect<A, E, ProgramRunStore | KitmanDb>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, ProgramRunStore | KitmanDb | RunOperations>) =>
     Effect.promise(() => runtime.runPromise(effect))
 
   beforeAll(() => runtime.runPromise(Effect.void))
@@ -487,6 +625,238 @@ contract('Out of memory against Postgres', () => {
         expect(yield* claim('large')).toMatchObject({
           verification: { runId: next.runId, attempt: 1 },
           expected: { memoryMib: 4 * gib }
+        })
+      })
+    )
+  )
+
+  it.live('goes on with an agent Step that ran out in the same attempt, with twice the memory', () =>
+    run(
+      Effect.gen(function* () {
+        const { startStep, claimStep, stepRunsOut } = yield* place({ large: 64 })
+        const { runId, stepAttemptId } = yield* startStep()
+
+        expect(yield* stepRunsOut('large', 10)).toMatchObject({ expected: { memoryMib: 8 * gib } })
+        expect(yield* settled(runId)).toBeUndefined()
+        expect(yield* lossesOf(runId)).toEqual([])
+        expect(yield* claimStep('large')).toMatchObject({
+          attempt: { id: stepAttemptId, attempt: 1 },
+          expected: { memoryMib: 20 * gib }
+        })
+      })
+    )
+  )
+
+  it.live('fails an agent Step that ran out a third time, with the memory it had', () =>
+    run(
+      Effect.gen(function* () {
+        const { startStep, claimStep, stepRunsOut } = yield* place({ large: 128 })
+        const { runId } = yield* startStep()
+
+        yield* stepRunsOut('large', 8)
+        expect(yield* stepRunsOut('large', 16)).toMatchObject({ expected: { memoryMib: 16 * gib } })
+        expect(yield* stepRunsOut('large', 32)).toMatchObject({ expected: { memoryMib: 32 * gib } })
+
+        expect(yield* settled(runId)).toEqual(
+          JournalStepFailed.make({
+            step: 'step',
+            reason: 'The agent ran out of memory 3 times, the last with 32 GiB; the most any Runner has is 128 GiB',
+            code: 'out_of_memory'
+          })
+        )
+        expect(yield* claimStep('large')).toBeUndefined()
+      })
+    )
+  )
+
+  it.live('offers an agent Step that ran out only to a Runner that has more for it, and says so', () =>
+    run(
+      Effect.gen(function* () {
+        const { startStep, claimStep, stepRunsOut, waitingOf } = yield* place({ small: 8, large: 32 })
+        const { runId } = yield* startStep()
+        yield* stepRunsOut('small', 8)
+
+        expect(yield* claimStep('small')).toBeUndefined()
+        expect(yield* claimStep('large', [])).toBeUndefined()
+        expect(yield* waitingOf(runId)).toMatchObject([{ kind: 'step' }, { kind: 'queue' }])
+        expect(yield* stepRunsOut('large', 32)).toMatchObject({ expected: { memoryMib: 16 * gib } })
+        expect(yield* settled(runId)).toMatchObject({
+          reason: 'The agent ran out of memory 2 times, the last with 32 GiB; the most any Runner has is 32 GiB',
+          code: 'out_of_memory'
+        })
+      })
+    )
+  )
+
+  it.live("starts the repository's next agent Step with twice what an earlier one ran out of", () =>
+    run(
+      Effect.gen(function* () {
+        const { startStep, claimStep, stepRunsOut, reportAgent } = yield* place({ large: 64 })
+        yield* startStep()
+        yield* stepRunsOut('large', 12)
+        yield* reportAgent('large', 12 * gib)
+        yield* claimStep('large')
+        const next = yield* startStep()
+
+        const claimed = yield* claimStep('large')
+
+        expect(claimed).toMatchObject({ attempt: { id: next.stepAttemptId, attempt: 1 } })
+        expect(claimed?.expected?.memoryMib).toBeGreaterThanOrEqual(24 * gib)
+      })
+    )
+  )
+
+  it.live("starts a program that ran out again with twice the memory, and its Run's later programs too", () =>
+    run(
+      Effect.gen(function* () {
+        const { admit, claimProgram, programRunsOut } = yield* place({ large: 64 })
+        const store = yield* ProgramRunStore
+        const { runId, lease } = yield* admit()
+        yield* store.release(lease)
+
+        expect(yield* programRunsOut('large', 1)).toMatchObject({
+          claimed: { runId, expected: { memoryMib: gib } },
+          released: { exhausted: false }
+        })
+        const again = yield* claimProgram('large')
+
+        expect(again).toMatchObject({ runId, expected: { memoryMib: 2 * gib } })
+
+        if (again === undefined) return yield* Effect.die('the program was not offered again')
+        const db = yield* KitmanDb
+        yield* store.suspend({ ...again.lease, workUnitId: again.id })
+        yield* db.transaction(tx => offerResume(tx, runId, toDate(wallClockMillis())))
+        const later = yield* claimProgram('large')
+
+        expect(later).toMatchObject({ runId, expected: { memoryMib: 2 * gib } })
+        expect(later?.id).not.toBe(again.id)
+
+        const other = yield* admit()
+        yield* store.release(other.lease)
+        expect(yield* claimProgram('large')).toMatchObject({ runId: other.runId, expected: { memoryMib: gib } })
+      })
+    )
+  )
+
+  it.live('counts the times a program ran out across its Run, after it suspended and replays anew', () =>
+    run(
+      Effect.gen(function* () {
+        const { admit, claimProgram, programRunsOut } = yield* place({ large: 64 })
+        const store = yield* ProgramRunStore
+        const db = yield* KitmanDb
+        const { runId, lease } = yield* admit()
+        yield* store.release(lease)
+        yield* programRunsOut('large', 1)
+        yield* programRunsOut('large', 2)
+        const again = yield* claimProgram('large')
+
+        if (again === undefined) return yield* Effect.die('the program was not offered again')
+        yield* store.suspend({ ...again.lease, workUnitId: again.id })
+        yield* db.transaction(tx => offerResume(tx, runId, toDate(wallClockMillis())))
+
+        expect(yield* programRunsOut('large', 4)).toMatchObject({
+          claimed: { runId, expected: { memoryMib: 4 * gib } },
+          released: {
+            exhausted: true,
+            failureSummary:
+              'The program ran out of memory 3 times, the last with 4 GiB; the most any Runner has is 64 GiB'
+          }
+        })
+      })
+    )
+  )
+
+  it.live('counts the times a program ran out anew once its failed Run is resumed, from the raised memory', () =>
+    run(
+      Effect.gen(function* () {
+        const { admit, claimProgram, programRunsOut } = yield* place({ large: 64 })
+        const store = yield* ProgramRunStore
+        const operations = yield* RunOperations
+        const db = yield* KitmanDb
+        const { runId, lease } = yield* admit()
+        yield* store.release(lease)
+        yield* programRunsOut('large', 1)
+        yield* programRunsOut('large', 2)
+        const { claimed } = yield* programRunsOut('large', 4)
+        yield* store.finish(
+          { ...claimed.lease, workUnitId: claimed.id },
+          { status: 'failed', failureSummary: 'The program ran out of memory' }
+        )
+        yield* operations.resume(runId)
+
+        expect(yield* programRunsOut('large', 8)).toMatchObject({
+          claimed: { runId, expected: { memoryMib: 8 * gib } },
+          released: { exhausted: false }
+        })
+
+        const again = yield* claimProgram('large')
+
+        if (again === undefined) return yield* Effect.die('the program was not offered again')
+        yield* store.suspend({ ...again.lease, workUnitId: again.id })
+        yield* db.transaction(tx => offerResume(tx, runId, toDate(wallClockMillis())))
+
+        expect(yield* programRunsOut('large', 16)).toMatchObject({
+          claimed: { runId, expected: { memoryMib: 16 * gib } },
+          released: { exhausted: false }
+        })
+        expect(yield* programRunsOut('large', 32)).toMatchObject({ released: { exhausted: true } })
+      })
+    )
+  )
+
+  it.live('keeps a resumed program off Runners with no more than its raised memory or outside VMs', () =>
+    run(
+      Effect.gen(function* () {
+        const { admit, claimProgram, programRunsOut, waitingOf } = yield* place({ large: 64, small: 8 })
+        const store = yield* ProgramRunStore
+        const operations = yield* RunOperations
+        const db = yield* KitmanDb
+        const { runId, lease } = yield* admit()
+        yield* store.release(lease)
+        yield* programRunsOut('large', 1)
+        yield* programRunsOut('large', 2)
+        const { claimed } = yield* programRunsOut('large', 8)
+        yield* store.finish(
+          { ...claimed.lease, workUnitId: claimed.id },
+          { status: 'failed', failureSummary: 'The program ran out of memory' }
+        )
+        yield* operations.resume(runId)
+
+        expect(yield* claimProgram('small')).toBeUndefined()
+        expect(yield* claimProgram('large', [])).toBeUndefined()
+        expect(yield* waitingOf(runId)).toMatchObject([{ kind: 'queue' }])
+
+        const resumed = yield* claimProgram('large')
+
+        expect(resumed).toMatchObject({ runId, expected: { memoryMib: 16 * gib } })
+
+        if (resumed === undefined) return yield* Effect.die('the resumed program was not offered to large')
+        yield* store.suspend({ ...resumed.lease, workUnitId: resumed.id })
+        yield* db.transaction(tx => offerResume(tx, runId, toDate(wallClockMillis())))
+
+        expect(yield* claimProgram('small')).toBeUndefined()
+        expect(yield* claimProgram('large', [])).toBeUndefined()
+        expect(yield* claimProgram('large')).toMatchObject({ runId, expected: { memoryMib: 16 * gib } })
+      })
+    )
+  )
+
+  it.live('ends a program that ran out a third time, with the memory it had', () =>
+    run(
+      Effect.gen(function* () {
+        const { admit, programRunsOut } = yield* place({ large: 64 })
+        const store = yield* ProgramRunStore
+        const { lease } = yield* admit()
+        yield* store.release(lease)
+        yield* programRunsOut('large', 1)
+        yield* programRunsOut('large', 2)
+
+        expect(yield* programRunsOut('large', 4)).toMatchObject({
+          released: {
+            exhausted: true,
+            failureSummary:
+              'The program ran out of memory 3 times, the last with 4 GiB; the most any Runner has is 64 GiB'
+          }
         })
       })
     )

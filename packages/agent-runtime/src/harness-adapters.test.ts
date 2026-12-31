@@ -139,7 +139,9 @@ describe('harness adapters', () => {
   })
 
   test('start codex without its daemon, approvals or hook trust prompts and Kitman MCP as config overrides that forward the step variables', () => {
-    expect(resolve('codex')).toEqual({
+    const launch = resolve('codex')
+
+    expect(launch).toEqual({
       binary: 'codex',
       args: [
         '--no-daemon',
@@ -157,8 +159,40 @@ describe('harness adapters', () => {
         'mcp_servers.kitman.tool_timeout_sec=86400'
       ],
       env: {},
-      files: []
+      files: [],
+      sandboxed: {
+        env: {},
+        vmArgs: [
+          '-c',
+          'model_provider="kitman"',
+          '-c',
+          'model_providers.kitman.name="OpenAI"',
+          '-c',
+          'model_providers.kitman.base_url="https://api.openai.com/v1"',
+          '-c',
+          'model_providers.kitman.env_key="OPENAI_API_KEY"',
+          '-c',
+          'model_providers.kitman.wire_api="responses"',
+          '-c',
+          'model_providers.kitman.supports_websockets=false'
+        ],
+        vmSubscriptionArgs: ['-c', 'cli_auth_credentials_store="file"']
+      }
     })
+    expect(sandboxedLaunch(launch, 'vm').args).toEqual(
+      expect.arrayContaining([
+        'model_provider="kitman"',
+        'model_providers.kitman.base_url="https://api.openai.com/v1"',
+        'model_providers.kitman.env_key="OPENAI_API_KEY"',
+        'model_providers.kitman.wire_api="responses"',
+        'model_providers.kitman.supports_websockets=false'
+      ])
+    )
+    const subscriptionArgs = sandboxedLaunch(launch, 'vm', { wayIn: 'subscription' }).args
+    expect(subscriptionArgs).toContain('cli_auth_credentials_store="file"')
+    expect(subscriptionArgs).not.toContain('model_provider="kitman"')
+    expect(subscriptionArgs).not.toContain('model_providers.kitman.env_key="OPENAI_API_KEY"')
+    expect(sandboxedLaunch(launch, 'docker')).toBe(launch)
   })
 
   test("start pi in an agent directory of the attempt's own, ignoring the repository's and the operator's setup", () => {
@@ -207,7 +241,8 @@ describe('harness adapters', () => {
             hosts: piLoginHosts,
             referenceName: 'pi-provider'
           }
-        }
+        },
+        sandboxed: { env: {}, vmArgs: ['--offline'] }
       }
     )
   })
@@ -432,6 +467,53 @@ describe('harness adapters', () => {
     expect(launch.args).toEqual(['--dangerously-skip-permissions', '--model', 'gemini-pro-orchestrator-neon'])
   })
 
+  test.each(['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh'])(
+    'start antigravity with effort-suffixed model %s without --effort, which agy 1.6.6 rejects',
+    model => {
+      const adapter = harnessAdapter('antigravity')
+
+      if (adapter === undefined) throw new Error('missing antigravity')
+
+      const launch = resolveHarnessLaunch({
+        adapter,
+        model,
+        effort: 'medium',
+        mcp,
+        configDir: '/run/kitman',
+        home: '/home/r',
+        workspace: '/work/tree'
+      })
+
+      expect(launch.args).toEqual(['--dangerously-skip-permissions', '--model', model])
+    }
+  )
+
+  test('keep antigravity --model and --effort behavior for unsuffixed and omitted models', () => {
+    const adapter = harnessAdapter('antigravity')
+
+    if (adapter === undefined) throw new Error('missing antigravity')
+
+    const launch = (options: { readonly model?: string; readonly effort?: 'medium' }) =>
+      resolveHarnessLaunch({
+        adapter,
+        ...options,
+        mcp,
+        configDir: '/run/kitman',
+        home: '/home/r',
+        workspace: '/work/tree'
+      }).args
+
+    expect(launch({ model: 'gemini-4-neon', effort: 'medium' })).toEqual([
+      '--dangerously-skip-permissions',
+      '--model',
+      'gemini-4-neon',
+      '--effort',
+      'medium'
+    ])
+    expect(launch({ model: 'gemini-4-neon' })).toEqual(['--dangerously-skip-permissions', '--model', 'gemini-4-neon'])
+    expect(launch({})).toEqual(['--dangerously-skip-permissions'])
+  })
+
   type ReadFileArgs = {
     readonly Path: string
     readonly StartLine?: number
@@ -586,10 +668,17 @@ describe('harness adapters', () => {
     ])
   })
 
-  test('mark the harnesses with no resume form as continuing from the workspace checkpoint', () => {
-    expect(HarnessAdapters.filter(adapter => adapter.session === undefined).map(adapter => adapter.id)).toEqual([
-      'opencode'
-    ])
+  test('give opencode a database session resume form and allow models.opencode.ai without sending keys there', () => {
+    const adapter = harnessAdapter('opencode')
+
+    if (adapter === undefined) throw new Error('missing opencode')
+
+    expect(adapter.providerHosts).toContain('models.opencode.ai')
+    expect(adapter.session).toEqual({
+      location: { root: 'data/opencode', layout: 'database', inConfigDir: true },
+      resume: ['--session', '{session}']
+    })
+    expect(HarnessAdapters.filter(row => row.session === undefined)).toEqual([])
   })
 
   // pi --help; claude --help; codex config reference (model_reasoning_effort).
@@ -761,6 +850,22 @@ describe('harness adapters', () => {
     test.each(['pi', 'opencode'])('%s has no web search of its own, so it launches the same', id => {
       expect(harnessAdapter(id)?.webSearchOff).toBeUndefined()
       expect(launch(id, true)).toEqual(launch(id, false))
+    })
+
+    // Antigravity is intentionally left out of `vm`: KIT-1409 recorded it as staying on host.
+    test('fitting a launch to vm keeps webSearchOff args, env and config files for Claude Code and Codex', () => {
+      const claude = launch('claude', true)
+      const claudeVm = sandboxedLaunch(claude, 'vm')
+      expect(claudeVm.args[claudeVm.args.indexOf('--disallowedTools') + 1]).toBe('WebSearch')
+      expect(claudeVm.env).toEqual(claude.env)
+      expect(claudeVm.files).toEqual(claude.files)
+
+      const codex = launch('codex', true)
+      const codexVm = sandboxedLaunch(codex, 'vm')
+      expect(codexVm.args[codexVm.args.indexOf('web_search="disabled"') - 1]).toBe('-c')
+      expect(codexVm.args).toContain('model_provider="kitman"')
+      expect(codexVm.env).toEqual(codex.env)
+      expect(codexVm.files).toEqual(codex.files)
     })
   })
 

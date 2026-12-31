@@ -406,3 +406,26 @@ const bangProviders = new Set<RepoBindingProvider>(['gitlab', 'azure-devops', 'g
 /** A ChangeRequest's number as its forge writes it: `!42` on GitLab, Azure DevOps and Gitee, `#42` elsewhere. */
 export const changeRequestReference = (changeRequest: Pick<ReleaseChangeRequest, 'provider' | 'number'>) =>
   `${bangProviders.has(changeRequest.provider) ? '!' : '#'}${changeRequest.number}`
+
+/** What a repository's `kitman.config.ts` declares for `commands.release`, read from the forge on its default branch. */
+export const RepositoryReleaseCommand = Schema.Union([
+  Schema.Struct({ status: Schema.Literal('none') }),
+  Schema.Struct({
+    status: Schema.Literal('configured'),
+    command: Schema.String,
+    directory: Schema.optionalKey(Schema.String),
+    configFile: Schema.String
+  }),
+  Schema.Struct({ status: Schema.Literal('unread'), reason: Schema.String })
+])
+
+export type RepositoryReleaseCommand = typeof RepositoryReleaseCommand.Type
+
+/** A repository's configured `commands.release`, for disclosing what a `tag` or `deploy` delivery grant permits. */
+export const RepoReleaseCommand = Schema.Struct({
+  repoBindingId: Schema.String,
+  repository: Schema.String,
+  releaseCommand: RepositoryReleaseCommand
+})
+
+export type RepoReleaseCommand = typeof RepoReleaseCommand.Type

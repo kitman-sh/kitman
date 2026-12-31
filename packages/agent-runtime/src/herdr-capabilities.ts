@@ -67,10 +67,19 @@ const notOffered = (harness: DetectedHarnessId, sandbox: RunnerExecutionBackend 
     : `${harness} cannot run in ${sandbox} yet; set the Runner's sandbox to host to offer it`
 }
 
+/** The Harnesses offered in `vm`: Claude Code when `waysInVm` is unspecified (legacy callers), otherwise only those with a way in. */
+const vmHarnessesOf = ({ waysInVm }: HerdrRunnerProfile) =>
+  DetectedHarnessIds.filter(harness => {
+    if (!harnessRunsInVm(harness)) return false
+
+    return waysInVm === undefined ? harness === 'claude' : (waysInVm[harness]?.length ?? 0) > 0
+  })
+
 /** The Harnesses this Runner can launch, and why the others are unavailable. */
-const launchableHarnesses = ({ harnesses: detected, agentSandbox, agentsInVm = false }: HerdrRunnerProfile) => {
+const launchableHarnesses = (profile: HerdrRunnerProfile) => {
+  const { harnesses: detected, agentSandbox, agentsInVm = false } = profile
   // An Environment brings its Harness along, whatever the machine has.
-  const inVm = agentsInVm ? DetectedHarnessIds.filter(harnessRunsInVm) : []
+  const inVm = agentsInVm ? vmHarnessesOf(profile) : []
 
   const refused = detected.harnesses.filter(harness => {
     if (inVm.includes(harness) || agentSandbox === undefined) return false
@@ -95,7 +104,7 @@ const harnessesByRunSandbox = (
   profile: HerdrRunnerProfile
 ) => ({
   agents: {
-    ...(agents.includes('vm') ? { vm: DetectedHarnessIds.filter(harnessRunsInVm) } : undefined),
+    ...(agents.includes('vm') ? { vm: vmHarnessesOf(profile) } : undefined),
     ...(agents.includes('current')
       ? { current: launchableHarnesses({ ...profile, agentsInVm: false }).harnesses }
       : undefined)
@@ -230,6 +239,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     resourceLimits: { maxRunSeconds: 86400 },
     measure: true,
     resolve: true,
+    releaseBuild: true,
     resolveBesideSlots: true,
     deploy: true,
     deployBesideSlots: true,

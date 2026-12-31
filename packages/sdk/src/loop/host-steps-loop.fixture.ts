@@ -9,6 +9,8 @@ import {
   childRuns,
   changeRequest,
   closeChangeRequest,
+  comparisonTasks,
+  deleteBranch,
   discardBranch,
   comment,
   createTasks,
@@ -88,6 +90,8 @@ import {
   recordDeploy,
   recordRevert,
   recordRelease,
+  prepareCommandRelease,
+  verifyCommandRelease,
   release,
   reportPipeline,
   rerunPipeline,
@@ -96,6 +100,7 @@ import {
   taskCriteria,
   taskSplit,
   pmStanding,
+  runTelemetry,
   transcripts,
   writeBack
 } from './index'
@@ -167,6 +172,7 @@ export const hostStepsLoop = defineLoop({
         approved: yield* approveChangeRequest('approve', { changeRequestId: opened.id, head: 'head', summary: 'Fine' }),
         closed: yield* closeChangeRequest('close', { number: '2', head: 'head', note: 'Superseded' }),
         discarded: yield* discardBranch('discarded', { reason: 'It changes a check' }),
+        deleted: yield* deleteBranch('deleted', { branch: 'compare/cmp-1/task-1/vm', repoBindingId: 'repo' }),
         branchChecks: yield* branchPipeline('branchChecks', { branch: 'main' }),
         queue: yield* mergeQueue('queue', { changeRequestId: opened.id }),
         enqueued: yield* enqueueChangeRequest('enqueued', { changeRequestId: opened.id, head: 'head' }),
@@ -180,7 +186,24 @@ export const hostStepsLoop = defineLoop({
           title: '0.9.0',
           notes: 'By hand'
         }),
+        preparedRelease: yield* prepareCommandRelease('prepared-release', {
+          tag: '1.0.0',
+          revision: '1111111111111111111111111111111111111111'
+        }),
+        verifiedRelease: yield* verifyCommandRelease('verified-release', {
+          tag: '1.0.0',
+          revision: '1111111111111111111111111111111111111111',
+          branch: 'main',
+          preRunBranchHead: null,
+          preRunTags: {},
+          commandStatus: 'succeeded',
+          commandStep: 'publish',
+          title: '1.0.0',
+          notes: 'First'
+        }),
         transcripts: yield* transcripts('transcripts', { days: 7 }),
+        telemetry: yield* runTelemetry('telemetry', { runIds: ['run-1'] }),
+        comparisonTasks: yield* comparisonTasks('comparisonTasks', { count: 10 }),
         proposed: yield* propose('propose', {
           kind: 'memory',
           teamId: 'team',

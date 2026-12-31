@@ -114,6 +114,25 @@ describe("agentStepSandboxPolicy's network", () => {
     )
   })
 
+  it('lets a Claude Code subscription Step in vm reach only api.anthropic.com and platform.claude.com', () => {
+    const { network } = agentStepSandboxPolicy(
+      {
+        ...work,
+        brief: { ...work.brief, harness: 'claude' },
+        wayIn: 'subscription'
+      },
+      'https://kitman.test',
+      runner,
+      'vm'
+    )
+
+    const hosts = network === 'open' ? [] : network.hosts
+
+    expect(hosts).toEqual(expect.arrayContaining(['api.anthropic.com', 'platform.claude.com']))
+    expect(hosts).not.toContain('claude.ai')
+    expect(hosts).not.toContain('console.anthropic.com')
+  })
+
   it("lets each login its Harness carries reach its provider's hosts", () => {
     const { network } = agentStepSandboxPolicy(work, 'https://kitman.test', runner, 'srt')
 

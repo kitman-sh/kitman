@@ -32,7 +32,13 @@ import {
 import { nativeExtensionIdentity } from './extension'
 import type { DeliveryMode } from './team-context'
 import type { ControlCommandList } from './run'
-import { HarnessWayIn, HarnessWayInKinds, RunnerExecutionBackend, RunSandbox } from './execution-backend'
+import {
+  HarnessWayIn,
+  HarnessWayInKinds,
+  RunnerExecutionBackend,
+  RunnerHarnessUsageEntry,
+  RunSandbox
+} from './execution-backend'
 import { WorkUnitLeaseProjection } from './work-unit'
 import { PersonalDevelopmentProfileName } from './personal-development-profile'
 import { RunnerProjectedStatus, RunProjectedStatus } from './projected-status'
@@ -452,6 +458,70 @@ export type HarnessWaysIn = (typeof HarnessWaysIn)['Type']
 
 export const dockerBuildReasonLimit = 500
 
+/** Maximum vector dimensions allowed by pgvector's HNSW `halfvec` index (ADR-0146). */
+export const MaxEmbedderDimensions = 4000
+
+/** Fixed probe input a Runner sends to each configured embedder to learn its dimensions. */
+export const EmbedderProbeString = 'kitman embedder probe'
+
+export const RunnerEmbedderRouteKind = Schema.Literals(['runner_host', 'network'])
+
+export type RunnerEmbedderRouteKind = (typeof RunnerEmbedderRouteKind)['Type']
+
+export const RunnerEmbedderRoute = Schema.Struct({
+  kind: RunnerEmbedderRouteKind,
+  /** Loopback or bare network host name (no scheme, path, port, query, or credentials). */
+  host: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))
+})
+
+export type RunnerEmbedderRoute = (typeof RunnerEmbedderRoute)['Type']
+
+export const RunnerEmbedderStatus = Schema.Literals(['available', 'unavailable'])
+
+export type RunnerEmbedderStatus = (typeof RunnerEmbedderStatus)['Type']
+
+export const EmbedderSpaceKey = Schema.String.check(Schema.isPattern(new RegExp('^[a-f0-9]{64}$', 'u')))
+
+const EmbedderReason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
+
+/** One embedder configured on a Runner, as the Runner reports it in `RunnerCapabilities.embedders`. */
+export const RunnerEmbedderReport = Schema.Struct({
+  spaceKey: EmbedderSpaceKey,
+  model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  dimensions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  maxInputs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  route: RunnerEmbedderRoute,
+  status: RunnerEmbedderStatus,
+  reason: Schema.optionalKey(EmbedderReason)
+})
+
+export type RunnerEmbedderReport = (typeof RunnerEmbedderReport)['Type']
+
+export const RunnerReplicaEmbedderReport = Schema.Struct({
+  ...RunnerEmbedderReport.fields,
+  reportedAt: Timestamp
+})
+
+export type RunnerReplicaEmbedderReport = (typeof RunnerReplicaEmbedderReport)['Type']
+
+export const RunnerReplicaEmbedders = Schema.Struct({
+  replicaId: Id,
+  replicaName: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  online: Schema.Boolean,
+  lastHeartbeatAt: Schema.optionalKey(Timestamp),
+  embedders: Schema.Array(RunnerReplicaEmbedderReport)
+})
+
+export type RunnerReplicaEmbedders = (typeof RunnerReplicaEmbedders)['Type']
+
+export const RunnerEmbedderStatusList = Schema.Struct({
+  runnerId: Id,
+  replicas: Schema.Array(RunnerReplicaEmbedders)
+})
+
+export type RunnerEmbedderStatusList = (typeof RunnerEmbedderStatusList)['Type']
+
 /** Where a Runner runs one Run's agents and checks when a person chose it, whatever its settings say. */
 export const RunnerRunSandboxes = Schema.Struct({
   /** The Harnesses it starts agents on in each; none where left out. */
@@ -514,7 +584,7 @@ export const RunnerCapabilities = Schema.Struct({
   measure: Schema.optionalKey(Schema.Boolean),
   /** It resolves a verification's revisions to commits; a Runner without it is offered none. */
   resolve: Schema.optionalKey(Schema.Boolean),
-  /** It claims `resolveRevisions` Steps beside its slots, so its slots' claims are offered none. */
+  /** It claims `resolveRevisions` and `releaseBuild` Steps beside its slots, so its slots' claims are offered none. */
   resolveBesideSlots: Schema.optionalKey(Schema.Boolean),
   /**
    * It looks for a repository's `deploy` command for a tag, and runs it when the Deploy Target names it, or when it is the
@@ -549,6 +619,8 @@ export const RunnerCapabilities = Schema.Struct({
   capture: Schema.optionalKey(Schema.Boolean),
   /** It reads how a Repository Profile differs between two revisions, beside its slots; a Runner without it is offered none. */
   profileChange: Schema.optionalKey(Schema.Boolean),
+  /** It reads a release tag's platforms for a `releaseBuild` Step; a Runner without it is offered none. */
+  releaseBuild: Schema.optionalKey(Schema.Boolean),
   /** It runs a repository's command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /**
@@ -578,7 +650,9 @@ export const RunnerCapabilities = Schema.Struct({
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(dockerBuildReasonLimit))
   ),
   /** Where it runs a Run's work when a person chose it; a Runner without it is offered no agents or checks of such a Run. */
-  runSandboxes: Schema.optionalKey(RunnerRunSandboxes)
+  runSandboxes: Schema.optionalKey(RunnerRunSandboxes),
+  /** Embedders configured on this Runner and probed on start and heartbeat; absent on older Runners. */
+  embedders: Schema.optionalKey(Schema.Array(RunnerEmbedderReport).check(Schema.isMaxLength(50)))
 })
 
 const mibBytes = 1024 ** 2
@@ -863,7 +937,12 @@ export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
 export type RunnerVmWork = 'agents' | 'checks' | 'programs'
 
 /** The Harnesses whose agents can run in a VM; every other runs in its Runner's other sandbox. */
-export const HarnessesInVm: readonly string[] = ['claude'] satisfies readonly PinnedHarnessId[]
+export const HarnessesInVm: readonly string[] = [
+  'claude',
+  'codex',
+  'pi',
+  'opencode'
+] satisfies readonly PinnedHarnessId[]
 
 export const harnessRunsInVm = (harness: string) => HarnessesInVm.includes(harness)
 
@@ -1195,6 +1274,8 @@ export const RunnerHarnessHoldEntry = Schema.Struct({
   harness: Schema.String,
   /** Empty for the Harness's own default model. */
   model: Schema.String,
+  /** Which way in is held; absent holds both, as holds from before this or without a known way in do. */
+  wayIn: Schema.optionalKey(HarnessWayIn),
   reason: Schema.Literals(HarnessHoldReasons),
   until: Timestamp,
   /** The reset the provider named; absent when `until` is Kitman's backoff. */
@@ -1203,7 +1284,9 @@ export const RunnerHarnessHoldEntry = Schema.Struct({
 })
 
 export const RunnerHarnessHoldList = Schema.Struct({
-  items: Schema.Array(RunnerHarnessHoldEntry)
+  items: Schema.Array(RunnerHarnessHoldEntry),
+  /** Latest rate-limit usage readings per `(harness, model, wayIn)`, with windows past their reset dropped. */
+  usage: Schema.optionalKey(Schema.Array(RunnerHarnessUsageEntry))
 })
 
 export const RunnerHarnessHoldClearResult = Schema.Struct({
@@ -1211,7 +1294,7 @@ export const RunnerHarnessHoldClearResult = Schema.Struct({
 })
 
 /** The makers whose subscription login a personal Runner takes, by the Harness that signs in with it. */
-export const RunnerLoginHarnesses = ['claude'] as const
+export const RunnerLoginHarnesses = ['claude', 'codex'] as const
 
 /** `setup_token` is made for scripts by `claude setup-token`; `normal` is one a person signs in with. */
 export const RunnerLoginKinds = ['setup_token', 'normal'] as const
@@ -1238,7 +1321,7 @@ export const RunnerLoginRemoveResult = Schema.Struct({
 
 /** Why shared Runner `name` takes no subscription login, and what it takes instead. */
 export const sharedRunnerLoginRefusal = (name: string) =>
-  `${name} is a shared Runner, and only a personal Runner takes a subscription login. Shared Runners use API keys: set ANTHROPIC_API_KEY for it instead.`
+  `${name} is a shared Runner, and only a personal Runner takes a subscription login. Shared Runners use API keys: set ANTHROPIC_API_KEY or OPENAI_API_KEY for it instead.`
 
 /** Another Workspace a personal Runner serves, for the Teams its owner can read there, while the owner is a member. */
 export const RunnerWorkspaceAttachment = Schema.Struct({

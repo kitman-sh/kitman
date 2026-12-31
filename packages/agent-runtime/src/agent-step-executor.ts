@@ -14,6 +14,7 @@ import {
   type ForgeAccessPurpose,
   type ForgeTransferPurpose,
   type HeldConstraints,
+  type HarnessUsageReading,
   type ProfileConstraints,
   type ProjectPlatform,
   type RunnerAppliedChange,
@@ -76,8 +77,9 @@ import {
   type Git,
   type RepositoryGit
 } from './checkout-git'
+import type { CommandOutOfMemory } from './agent-backend'
 import { type KeptLogins, LoginInCommit, loginGuard, type LoginGuard } from './login-guard'
-import { ChangeNotBroughtBack, type CheckEnvironmentLost } from './check-environment'
+import { ChangeNotBroughtBack, CheckEnvironmentLost } from './check-environment'
 import { preparing } from './checks-under-way'
 import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing } from './merged-change'
@@ -102,7 +104,15 @@ import {
   worktreeSessionDirectory,
   type TranscriptSource
 } from './harness-sessions'
-import { loggedProviderRefusal, sessionLines, transcriptRelay, type ProviderRefusal } from './transcript-relay'
+import { transcriptJournal } from './transcript-journal'
+import { claudeRateLimitsFileName, usesClaudeSubscription } from './agent-step-attempt'
+import {
+  loggedProviderRefusal,
+  readClaudeStatusLineUsage,
+  sessionLines,
+  transcriptRelay,
+  type ProviderRefusal
+} from './transcript-relay'
 import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnosis'
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
@@ -126,6 +136,7 @@ import {
   noRepositoryNetwork,
   profileAtBaseWhere,
   profileAtHead,
+  profileDeclaresPostgres,
   remoteBranch,
   profileSignsOff,
   readRepositoryProfile,
@@ -431,6 +442,9 @@ export const inClone =
 const liveAttempts = new Map<string, Set<string>>()
 
 const runPermits = new Map<string, Semaphore.Semaphore>()
+
+/** What the name of an attempt's Transcript journal adds to that of its worktree, which it is beside. */
+const journalSuffix = '.transcript.json'
 
 /** One at a time in a Run's directory: an attempt's start and the Run's drop must not interleave. */
 const inRunDirectory =
@@ -867,7 +881,13 @@ export const runCheckouts = (
           Effect.gen(function* () {
             const live = liveAttempts.get(runDir)
             const entries = (yield* fs.exists(runDir)) ? yield* fs.readDirectory(runDir) : []
-            const attempts = live === undefined ? undefined : entries.filter(attempt => !live.has(attempt))
+
+            const attempts =
+              live === undefined
+                ? undefined
+                : entries.filter(
+                    entry => !live.has(entry.endsWith(journalSuffix) ? entry.slice(0, -journalSuffix.length) : entry)
+                  )
 
             for (const key of seededByWorktree.keys())
               if (key.startsWith(`${runDir}/`) && live?.has(key.slice(runDir.length + 1)) !== true)
@@ -1409,10 +1429,16 @@ export type StepSession = {
   readonly checkpointsRead?: (tree: CheckpointTree | undefined) => Effect.Effect<void>
   /** The commit the workspace was checked out at. */
   readonly revision?: string
-  /** The Environment an earlier attempt was parked in, which holds the Step's workspace and session. */
+  /** The merge target's commit that was merged into the workspace since. */
+  readonly merged?: string
+  /** The Environment an earlier attempt was left in, which holds the Step's workspace and session. */
   readonly parkedIn?: ParkedStep
   /** How the agent reaches its repository's forge; only one in an Environment does. */
   readonly forge?: AgentForgeAccess
+  /** What people sent an agent at work there while no Runner was. */
+  readonly steers?: readonly string[]
+  /** Reports providers left out in `vm` because they have only an OAuth login and no API key. */
+  readonly loginOnlyProviders?: (providers: readonly string[]) => Effect.Effect<void>
 }
 
 /** A session with what its attempt runs in, whatever its Runner runs new Steps in meanwhile. */
@@ -1701,6 +1727,7 @@ type StepProfile =
       readonly network?: RepositoryNetwork
       readonly constraints?: ProfileConstraints | undefined
       readonly signOff?: boolean
+      readonly expectsPostgres?: boolean
     }
   | { readonly failed: string }
   | { readonly unreachable: ForgeUnreachable }
@@ -1739,7 +1766,8 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       work: config === undefined ? placed : withProfilePolicies(placed, config.profile),
       network: yield* approvedNetwork(source, checkouts, read),
       constraints,
-      signOff: config !== undefined && profileSignsOff(config.profile)
+      signOff: config !== undefined && profileSignsOff(config.profile),
+      ...(config !== undefined && profileDeclaresPostgres(config.profile) ? { expectsPostgres: true } : undefined)
     }
   }).pipe(
     Effect.catchTags({
@@ -1927,10 +1955,16 @@ const afterMergeLine = (command: AfterMergeCommand, targetCommit: string) =>
  * Merges `origin/<target>` into the worktree on the host, where its git directory is writable, before the agent starts.
  * A conflicted merge stays open for the agent to settle in its files; what came of it is the note the agent is given.
  */
-const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCommand | undefined) =>
+const mergeTarget = (
+  worktree: string,
+  target: string,
+  afterMerge: AfterMergeCommand | undefined,
+  /** The commit to merge, where the target may have moved since. */
+  merged: string | undefined
+) =>
   Effect.gen(function* () {
     const git = gitAt(worktree)
-    const targetCommit = (yield* git('rev-parse', '--verify', `origin/${target}^{commit}`)).trim()
+    const targetCommit = (yield* git('rev-parse', '--verify', `${merged ?? `origin/${target}`}^{commit}`)).trim()
 
     // The captured commit, not the ref: another Step's fetch may move the ref, and the reported target must be what merged.
     const { status, ours } = yield* mergeInto(worktree, targetCommit, {
@@ -2273,7 +2307,7 @@ const stepSince = (work: AgentStepWorkUnit): BundledSince => ({
 })
 
 export type AgentStepRun = (
-  work: AgentStepWorkUnit & WithPrivateHosts,
+  work: AgentStepWorkUnit & WithPrivateHosts & { readonly expectsPostgres?: boolean },
   worktree: string,
   session: PlacedSession,
   /** Records a steer the agent was given in the Step's Transcript. */
@@ -2281,7 +2315,9 @@ export type AgentStepRun = (
   /** Records in the Step's Transcript a request its proxy refused for carrying a Secret reference. */
   refused: (refusal: SecretRefusal) => Effect.Effect<void>,
   /** Marks that the Harness started. */
-  launched: Effect.Effect<void>
+  launched: Effect.Effect<void>,
+  /** Records in the Step's Transcript a command of the agent that its Environment had no memory for. */
+  outOfMemory: (ended: CommandOutOfMemory) => Effect.Effect<void>
 ) => Effect.Effect<
   | { readonly status: 'finished' }
   | {
@@ -2309,9 +2345,13 @@ type AgentStepExecutorInput = {
   readonly heartbeat: (work: AgentStepWorkUnit) => Effect.Effect<WorkUnitHeartbeatResult, Error>
   /** Tells Kitman, under the Step's lease, that its Harness started. */
   readonly harnessStarted?: (work: AgentStepWorkUnit, ranIn: RunnerExecutionBackend) => Effect.Effect<void, Error>
+  /** Reports the latest rate-limit usage reading (only shares, windows, and times) under the Step's lease. */
+  readonly reportUsage?: (work: AgentStepWorkUnit, reading: HarnessUsageReading) => Effect.Effect<void, Error>
   readonly checkpoints?: StepCheckpoints
   /** Resumes the Environment an earlier attempt was parked in; with it, a Step in `vm` is parked without a checkpoint. */
   readonly parkedStep?: (attemptId: string) => Effect.Effect<ParkedStep | undefined, Error, Scope.Scope>
+  /** Whether the agent of a Step whose attempt ended works on in its Environment, for the next claim of the Step. */
+  readonly leftAtWork?: (attemptId: string) => boolean
   readonly askAboutRefusedPush?: AskAboutRefusedPush
   readonly transcripts?: (
     work: AgentStepWorkUnit,
@@ -2684,12 +2724,22 @@ const deliverHeldWork = (
     )
   })
 
-/** Where the workspace of a Step that was parked starts: as then, unless its Run shares a branch that may have moved. */
-const startingWhere = (work: AgentStepWorkUnit, parked: ParkedStep | undefined) =>
-  parked?.checkout === undefined || sharedBranch(work) ? work : { ...work, baseRevision: parked.checkout.revision }
+/**
+ * Where the workspace of a Step that was left starts: as then, unless it was parked and its Run shares a branch that may
+ * have moved. An agent at work goes on whatever moved.
+ */
+const startingWhere = (work: AgentStepWorkUnit, parked: ParkedStep | undefined) => {
+  if (parked?.checkout === undefined || (sharedBranch(work) && !parked.isWorking)) return work
+  const { runBaseRevision, ...pinned } = { ...work, baseRevision: parked.checkout.revision }
+
+  return parked.isWorking || runBaseRevision === undefined ? pinned : { ...pinned, runBaseRevision }
+}
+
+/** What an attempt gives when the Environment it was to carry on in could not be used: the Step starts over. */
+const startsOver = 'starts_over'
 
 /**
- * The session to carry on in the Environment its Step was parked in. Undefined once the Step cannot, such as when its
+ * The session to carry on in the Environment its Step was left in. Undefined once the Step cannot, such as when its
  * branch or merge target moved: that Environment is deleted, and the Step starts over.
  */
 const carriedOnIn = (
@@ -2708,7 +2758,7 @@ const carriedOnIn = (
   }
 ) =>
   Effect.gen(function* () {
-    const from = parked.checkout
+    const { isWorking, checkout: from } = parked
     const treeNow = Effect.flatMap(isCheckout(worktree), is => (is ? checkoutTree(worktree) : Effect.undefined))
     let tree = yield* treeNow
 
@@ -2717,7 +2767,7 @@ const carriedOnIn = (
       isPlain &&
       from !== undefined &&
       tree !== from.tree &&
-      (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim() === from.revision
+      (isWorking || (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim() === from.revision)
     ) {
       yield* Effect.ignore(takeTree(worktree, from.tree))
       tree = yield* treeNow
@@ -2729,9 +2779,20 @@ const carriedOnIn = (
 
     const home = dockerHome(configDir)
 
-    yield* parked.copySessions(home)
+    yield* parked.copySessions(home, configDir)
 
-    const transcript = yield* findSession(adapter, { home, confinedTo: configDir, worktree, id: parked.sessionId })
+    const transcript = yield* findSession(
+      adapter,
+      adapter.session?.location.inConfigDir === true
+        ? {
+            home: configDir,
+            confinedTo: configDir,
+            worktree,
+            id: parked.sessionId,
+            ...(adapter.session.location.layout === 'database' ? { inConfigDir: true } : undefined)
+          }
+        : { home, confinedTo: configDir, worktree, id: parked.sessionId }
+    )
 
     if (transcript === undefined) return yield* Effect.as(parked.discard('its session is not in it'), undefined)
 
@@ -2783,6 +2844,14 @@ const stepAttempt =
           ? yield* input.parkedStep(work.id)
           : undefined
 
+      const isWorking = parkedBefore?.isWorking === true
+
+      /** An agent at work does not wait for the forge, so its Runner does. */
+      const onceForgeAnswers = <A, E, R>(ask: Effect.Effect<A, E, R>, isUnreached: (answer: A) => boolean) =>
+        isWorking
+          ? Effect.repeat(ask, { until: answer => !isUnreached(answer), schedule: Schedule.spaced('10 seconds') })
+          : ask
+
       const checkedOutFrom = (checkpoint: typeof saved) =>
         Effect.gen(function* () {
           const restored =
@@ -2813,7 +2882,10 @@ const stepAttempt =
         }).pipe(Effect.catchTag('ForgeUnreachable', Effect.succeed))
 
       // The Environment a Step was parked in has newer work than its checkpoint, over the files it began with.
-      let checkedOut = yield* checkedOutFrom(parkedBefore === undefined ? saved : undefined)
+      let checkedOut = yield* onceForgeAnswers(
+        checkedOutFrom(parkedBefore === undefined ? saved : undefined),
+        answer => answer instanceof ForgeUnreachable
+      )
 
       if (checkedOut instanceof ForgeUnreachable) return unstartedOutcome(checkedOut)
 
@@ -2823,21 +2895,30 @@ const stepAttempt =
       const hosted: StepProfile =
         repoBinding === undefined
           ? yield* policiesOfStep(runCheckouts(input.rootDir, input.repositoryAccess, { home }), work)
-          : yield* profileOfStep(checkouts, work, repoBinding, worktree)
+          : yield* onceForgeAnswers(
+              profileOfStep(checkouts, work, repoBinding, worktree),
+              answer => 'unreachable' in answer
+            )
 
       if ('unreachable' in hosted) return unstartedOutcome(hosted.unreachable)
 
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
       const { network = noRepositoryNetwork } = hosted
-      const agentWork = withHosts(hosted.work, network)
+
+      const agentWork = {
+        ...withHosts(hosted.work, network),
+        ...(hosted.expectsPostgres === true ? { expectsPostgres: true } : undefined)
+      }
+
       const signOff = hosted.signOff === true
       const holding = yield* holdProfileConstraints(input, work, hosted.constraints)
 
       if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
+      // The agent at work was told of its merge, and of the command after it, as it began.
       const afterMerge =
-        merging === undefined || repoBinding === undefined
+        merging === undefined || repoBinding === undefined || isWorking
           ? { command: undefined, setup: undefined }
           : yield* afterMergeAtTarget(checkouts, work, repoBinding, worktree, merging)
 
@@ -2846,7 +2927,15 @@ const stepAttempt =
       if ('failed' in afterMerge)
         return { status: 'failed', failureSummary: afterMerge.failed } satisfies WorkUnitOutcome
 
-      const merge = merging === undefined ? undefined : yield* mergeTarget(worktree, merging, afterMerge.command)
+      const merge =
+        merging === undefined
+          ? undefined
+          : yield* mergeTarget(
+              worktree,
+              merging,
+              afterMerge.command,
+              isWorking ? parkedBefore?.checkout?.merged : undefined
+            )
 
       const fetchCommit = (commit: string) =>
         Effect.flatMap(checkouts.transferAccess(repoBinding, 'fetch'), access =>
@@ -2895,10 +2984,10 @@ const stepAttempt =
         } satisfies WorkUnitOutcome
 
       // A change that applied cleanly, or was there already, leaves no agent anything to do.
-      if (appliedChange !== undefined && work.branch !== undefined) return yield* deliver(work.branch)
+      if (appliedChange !== undefined && work.branch !== undefined && !isWorking) return yield* deliver(work.branch)
 
       // A merge with nothing to settle, and nothing left to do after it, needs no agent.
-      if (merge?.clean !== undefined && afterMergeFailed === undefined && work.branch !== undefined)
+      if (merge?.clean !== undefined && afterMergeFailed === undefined && work.branch !== undefined && !isWorking)
         return yield* deliver(work.branch)
 
       if (merge !== undefined && work.leavesConflicts === true) {
@@ -2937,8 +3026,10 @@ const stepAttempt =
               adapter,
               configDir,
               worktree,
-              isPlain: merging === undefined && applying === undefined
+              isPlain: (merging === undefined && applying === undefined) || (isWorking && merge?.clean !== undefined)
             })
+
+      if (isWorking && parkedIn === undefined) return startsOver
 
       if (parkedBefore !== undefined && parkedIn === undefined && saved !== undefined)
         checkedOut = yield* checkedOutFrom(saved)
@@ -2984,27 +3075,34 @@ const stepAttempt =
       // In srt the agent writes its sessions, so the directory starts empty and the Runner reads it only through real files.
       if (backend === 'srt' && writableSessions !== undefined) yield* freshDirectory(writableSessions)
 
-      const sessions =
-        adapter?.session?.location.inConfigDir === true
-          ? { home: configDir }
-          : backend === 'docker' || backend === 'vm'
-            ? { home: dockerHome(configDir), confinedTo: configDir }
-            : backend === 'srt' && writableSessions !== undefined
-              ? { home, confinedTo: writableSessions }
-              : { home }
+      const usesConfigDirSessions =
+        adapter?.session?.location.inConfigDir === true && (adapter.sessionDatabase === undefined || backend === 'vm')
+
+      const sessions = usesConfigDirSessions
+        ? { home: configDir, ...(adapter?.session?.location.layout === 'database' ? { inConfigDir: true } : undefined) }
+        : backend === 'docker' || backend === 'vm'
+          ? { home: dockerHome(configDir), confinedTo: configDir }
+          : backend === 'srt' && writableSessions !== undefined
+            ? { home, confinedTo: writableSessions }
+            : { home }
 
       // A conversation without the workspace it left would tell the agent its work is there when it is not.
       const storedSession =
         point?.ref !== undefined && !isRestored && parkedIn === undefined ? undefined : point?.session
 
+      const sessionWorktree = backend === 'vm' ? stepCheckout : worktree
+
       const transcript =
         parkedIn?.transcript ??
-        (storedSession === undefined || adapter?.session?.resume === undefined || storedSession.harness !== adapter.id
+        (storedSession === undefined ||
+        adapter?.session?.resume === undefined ||
+        storedSession.harness !== adapter.id ||
+        (adapter.session.location.layout === 'database' && backend !== 'vm')
           ? undefined
           : yield* restoreSession(adapter, {
               ...sessions,
               // Where the Harness writes the session on, as it works there.
-              worktree: backend === 'vm' ? stepCheckout : worktree,
+              worktree: sessionWorktree,
               session: storedSession
             }).pipe(
               Effect.catch(error =>
@@ -3015,6 +3113,10 @@ const stepAttempt =
       let isParking = isReplyTurn && backend === 'vm' && input.parkedStep !== undefined
       let treeInEnvironment: CheckpointTree | undefined
 
+      // A paused Codex subscription VM would keep the writable auth.json mount and a stale refresh token in memory.
+      const codexSubscription = backend === 'vm' && work.wayIn === 'subscription' && work.brief.harness === 'codex'
+      let relayRef: ReturnType<typeof transcriptRelay> | undefined
+
       const session: PlacedSession = {
         id: transcript?.id ?? (yield* newSessionId),
         sandbox: backend,
@@ -3023,16 +3125,30 @@ const stepAttempt =
         configDir,
         ...(notes.length === 0 ? undefined : { notes }),
         ...(work.questionReply === undefined ? undefined : { questionReply: work.questionReply }),
-        ...(backend === 'vm' && input.parkedStep !== undefined
+        ...(backend === 'vm' && input.parkedStep !== undefined && !codexSubscription
           ? { parks: Effect.sync(() => isParking), ...(revision === undefined ? undefined : { revision }) }
           : undefined),
+        ...(merge === undefined ? undefined : { merged: merge.target }),
         ...(backend === 'vm'
           ? {
               checkpointsRead: (tree: CheckpointTree | undefined) => Effect.sync(() => void (treeInEnvironment = tree))
             }
           : undefined),
         ...(parkedIn === undefined ? undefined : { parkedIn: parkedIn.step }),
-        ...(forge?.access === undefined ? undefined : { forge: forge.access })
+        ...(forge?.access === undefined ? undefined : { forge: forge.access }),
+        ...(isWorking && work.steers !== undefined ? { steers: work.steers } : undefined),
+        ...(backend === 'vm' && adapter !== undefined
+          ? {
+              loginOnlyProviders: (providers: readonly string[]) =>
+                relayRef === undefined || providers.length === 0
+                  ? Effect.void
+                  : relayRef.recordOnce({
+                      kind: 'login_only_providers_ignored',
+                      harness: adapter.id,
+                      providers: [...providers]
+                    })
+            }
+          : undefined)
       }
 
       // A Harness that names its own sessions is found by its worktree until it resumes one Kitman restored.
@@ -3135,7 +3251,11 @@ const stepAttempt =
               ? undefined
               : yield* sessionFiles.find(
                   adapter,
-                  { ...sessions, worktree, ...(sessionId === undefined ? undefined : { id: sessionId }) },
+                  {
+                    ...sessions,
+                    worktree: sessionWorktree,
+                    ...(sessionId === undefined ? undefined : { id: sessionId })
+                  },
                   rolloutDirectories
                 )
 
@@ -3161,6 +3281,9 @@ const stepAttempt =
             sameSessionStamp(last.sessionStamp, yield* sessionStamp(file).pipe(Effect.orElseSucceed(() => undefined)))
 
           // The workspace is pushed by now, so a session the Runner refuses to read still leaves it recorded.
+          // In `vm`, `opencode-backup` clears auth tables before copying out; byte redaction would corrupt SQLite pages.
+          const isDatabase = backend === 'vm' && adapter?.session?.location.layout === 'database'
+
           const packed: { readonly content: Uint8Array; readonly stamp?: SessionStamp } | undefined = keepsConversation
             ? conversation === undefined
               ? undefined
@@ -3168,7 +3291,7 @@ const stepAttempt =
             : file === undefined || unchanged
               ? undefined
               : yield* sessionFiles
-                  .pack(file, logins.bytes())
+                  .pack(file, isDatabase ? undefined : logins.bytes())
                   .pipe(
                     Effect.catch(error =>
                       Effect.as(Effect.logWarning('runner_session_unread', error.message), undefined)
@@ -3253,11 +3376,26 @@ const stepAttempt =
               )
             )
 
+      const endCheckpointing = checkpointing === undefined ? Effect.void : Fiber.interrupt(checkpointing)
+
+      // The retry continues from a last checkpoint, which Kitman records only while this attempt holds its lease.
+      const lastCheckpoint = Effect.uninterruptible(checkpoint(true)).pipe(
+        Effect.catch(error =>
+          controlFailureKind(error) === 'stale_lease'
+            ? Effect.logDebug('runner_last_checkpoint_skipped', error.message)
+            : Effect.logWarning('runner_last_checkpoint_failed', error.message)
+        )
+      )
+
       const transcripts = input.transcripts
       const earlierSend = resending.get(work.id)
       resending.delete(work.id)
       const sentTo = earlierSend === undefined ? 0 : yield* Fiber.join(earlierSend)
-      const startedAt = yield* Clock.currentTimeMillis
+      const now = yield* Clock.currentTimeMillis
+      const journal = transcriptJournal(`${input.rootDir}/runs/${work.runId}/${work.id}${journalSuffix}`)
+      const continues = isWorking ? yield* journal.read : undefined
+      const startedAt = continues?.startedAt ?? now
+      const local = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
 
       const relay =
         transcripts === undefined || adapter === undefined
@@ -3266,13 +3404,21 @@ const stepAttempt =
               harness: adapter.id,
               send: entries => transcripts(work, entries),
               skipLines:
-                transcript === undefined ? 0 : yield* sessionLines(transcript).pipe(Effect.orElseSucceed(() => 0)),
+                transcript === undefined || adapter.session?.location.layout === 'database'
+                  ? 0
+                  : yield* sessionLines(transcript).pipe(Effect.orElseSucceed(() => 0)),
               sequence: Math.max(work.transcriptSequence ?? 0, sentTo),
               startedAt,
-              redact: logins.json
+              redact: logins.json,
+              ...(continues === undefined ? undefined : { continues }),
+              ...(backend === 'vm' && input.parkedStep !== undefined
+                ? { noted: noted => Effect.provideContext(journal.write(noted), local) }
+                : undefined)
             })
 
-      if (relay !== undefined) logins.tellThrough(relay.record([{ kind: 'login_removed' }]))
+      relayRef = relay
+
+      if (relay !== undefined) logins.tellThrough(relay.recordOnce({ kind: 'login_removed' }))
 
       let source: TranscriptSource | undefined
       let tokens: AttemptTokens | undefined
@@ -3281,7 +3427,36 @@ const stepAttempt =
       /** What the Harness said of the error state it stopped in, which the Transcript records. */
       let harnessErrorSaid: string | undefined
       let loggedRefusal: ProviderRefusal | undefined
+      let lastUsageReading: HarnessUsageReading | undefined
+      let reportedUsageReadAt: string | undefined
       const attemptScope = yield* Effect.scope
+
+      const readUsage =
+        adapter === undefined || work.wayIn === 'api_key'
+          ? Effect.undefined
+          : adapter.id === 'codex'
+            ? relay === undefined
+              ? Effect.undefined
+              : relay.usage
+            : adapter.id === 'claude' && usesClaudeSubscription(agentWork)
+              ? readClaudeStatusLineUsage(`${configDir}/${claudeRateLimitsFileName}`)
+              : Effect.undefined
+
+      const refreshUsage = Effect.gen(function* () {
+        const reading = yield* readUsage
+
+        if (reading === undefined) return
+        lastUsageReading = reading
+
+        if (input.reportUsage === undefined || reading.readAt === reportedUsageReadAt) return
+        yield* input.reportUsage(work, reading).pipe(
+          Effect.tap(() => Effect.sync(() => (reportedUsageReadAt = reading.readAt))),
+          Effect.catch(error => Effect.logDebug('runner_usage_report_failed', error.message))
+        )
+      })
+
+      const withUsage = (outcome: WorkUnitOutcome): WorkUnitOutcome =>
+        lastUsageReading === undefined ? outcome : { ...outcome, usageReading: lastUsageReading }
 
       const relayed =
         relay === undefined || adapter === undefined
@@ -3290,13 +3465,14 @@ const stepAttempt =
               yield* logins.refresh
               source ??= yield* transcriptSource(adapter, {
                 ...sessions,
-                worktree,
+                worktree: sessionWorktree,
                 startedAt,
                 configDir,
                 ...(sessionId === undefined ? undefined : { id: sessionId })
               })
 
               yield* relay.read(source)
+              yield* refreshUsage
               yield* logins.tell
             }).pipe(
               Effect.catchTag('RunnerLoginInvalid', error => Effect.logDebug('runner_transcript_unread', error.message))
@@ -3317,7 +3493,8 @@ const stepAttempt =
       const webSearchBlock = agentWork.policies?.webSearch
       const { privateHosts } = network
 
-      if (relay !== undefined)
+      if (continues !== undefined) yield* Effect.ignore(relayed)
+      else if (relay !== undefined)
         yield* relay.record([
           { kind: 'lifecycle', state: transcript === undefined ? 'started' : 'resumed' },
           ...(webSearchBlock !== undefined && hasNoWebSearch(adapter)
@@ -3353,7 +3530,8 @@ const stepAttempt =
         })
       )
 
-      const canPark = backend === 'vm' ? input.parkedStep !== undefined : checkpoints !== undefined
+      const canPark =
+        backend === 'vm' ? input.parkedStep !== undefined && !codexSubscription : checkpoints !== undefined
 
       // Stopping an agent to park it is the Runner's choice, so it stays running until a checkpoint holds its work. In
       // `vm` its Environment holds it, and the checkpoint is for the loss of that.
@@ -3542,14 +3720,12 @@ const stepAttempt =
         refusal =>
           relay === undefined
             ? Effect.void
-            : relay.record([
-                {
-                  kind: 'secret_refused',
-                  ...(refusal.reference === undefined ? undefined : { reference: refusal.reference.slice(0, 300) }),
-                  host: refusal.host.slice(0, 300),
-                  reason: refusal.reason.slice(0, 500)
-                }
-              ]),
+            : relay.recordOnce({
+                kind: 'secret_refused',
+                ...(refusal.reference === undefined ? undefined : { reference: refusal.reference.slice(0, 300) }),
+                host: refusal.host.slice(0, 300),
+                reason: refusal.reason.slice(0, 500)
+              }),
         Effect.andThen(
           Effect.sync(() => {
             launched = true
@@ -3565,7 +3741,11 @@ const stepAttempt =
                   attemptScope
                 )
               )
-        )
+        ),
+        ({ command, memoryMib }) =>
+          relay === undefined
+            ? Effect.void
+            : relay.record([{ kind: 'command_out_of_memory', command: command.slice(0, 1_000), memoryMib }])
       )
 
       const runTurn = invokeAgent.pipe(
@@ -3601,6 +3781,11 @@ const stepAttempt =
 
             // A session the agent made slow to read still gets its lifecycle entry, which has a limit of its own.
             yield* relayed.pipe(Effect.timeout('5 seconds'), Effect.ignore)
+            yield* refreshUsage.pipe(Effect.timeout('2 seconds'), Effect.ignore)
+
+            // Its Transcript, and what it spends, are told on by the claim that takes the Step again.
+            if (input.leftAtWork?.(work.id) === true)
+              return yield* relay.lastFlush.pipe(Effect.timeout('5 seconds'), Effect.ignore)
 
             if (Exit.isSuccess(exit) && 'restart' in exit.value && exit.value.restart?.reason === 'harness_error') {
               const sessionError = yield* relay.harnessError
@@ -3641,6 +3826,8 @@ const stepAttempt =
               Effect.ignore
             )
 
+            yield* journal.remove
+
             // A settled Step has no later attempt to send what is left.
             const sending = yield* Effect.forkIn(relay.sendRest, input.runnerScope ?? Scope.makeUnsafe())
             resending.set(work.id, sending)
@@ -3652,16 +3839,22 @@ const stepAttempt =
             // One found from here on, as in the last checkpoint or the push, is told once that send is done.
             logins.tellThrough(
               Effect.gen(function* () {
-                yield* relay.record([{ kind: 'login_removed' }])
+                yield* relay.recordOnce({ kind: 'login_removed' })
                 yield* Fiber.await(sending)
                 yield* relay.lastFlush
               }).pipe(Effect.timeout('5 seconds'), Effect.ignore)
             )
           })
+        ),
+        // Only its Harness may have been ended for memory, and what the agent did is on this machine then.
+        Effect.tapError(error =>
+          error instanceof CheckEnvironmentLost && error.outOfMemoryMib !== undefined
+            ? Effect.andThen(endCheckpointing, lastCheckpoint)
+            : Effect.void
         )
       )
 
-      if (checkpointing !== undefined) yield* Fiber.interrupt(checkpointing)
+      yield* endCheckpointing
 
       const spent =
         tokens === undefined || !launched
@@ -3692,14 +3885,7 @@ const stepAttempt =
       const deliversOutput = refused !== undefined && (yield* outputSubmitted)
 
       if (ran.status !== 'finished' && !deliversOutput) {
-        // The retry continues from a last checkpoint, which Kitman records only while this attempt holds its lease.
-        yield* Effect.uninterruptible(checkpoint(true)).pipe(
-          Effect.catch(error =>
-            controlFailureKind(error) === 'stale_lease'
-              ? Effect.logDebug('runner_last_checkpoint_skipped', error.message)
-              : Effect.logWarning('runner_last_checkpoint_failed', error.message)
-          )
-        )
+        yield* lastCheckpoint
 
         // The host enforces no block, and a provider that names a limit was reached.
         const explained = (summary: string, hold: HarnessHold['reason'] | undefined) => {
@@ -3714,24 +3900,28 @@ const stepAttempt =
         }
 
         if (refused !== undefined)
-          return {
+          return withUsage({
             status: 'failed',
             failureSummary: explained(refused.summary, refused.kind),
             harnessHold: refusalHold(refused),
             ...spent
-          } satisfies WorkUnitOutcome
+          } satisfies WorkUnitOutcome)
 
-        if (backend === 'docker' && 'restart' in ran && ran.restart?.reason === 'login_revoked')
-          return {
+        if (
+          (backend === 'docker' || (backend === 'vm' && work.wayIn === 'subscription')) &&
+          'restart' in ran &&
+          ran.restart?.reason === 'login_revoked'
+        )
+          return withUsage({
             status: 'failed',
             failureSummary: explained(ran.summary, undefined),
             harnessHold: refusalHold({ summary: ran.summary, kind: 'login_refused' }),
             ...spent
-          } satisfies WorkUnitOutcome
+          } satisfies WorkUnitOutcome)
 
         const recordedWhy = ' Its Transcript records what the Harness said of the error.'
 
-        return {
+        return withUsage({
           status: ran.status,
           failureSummary: explained(
             harnessErrorSaid === undefined || ran.summary.length + recordedWhy.length > loopSafeTextMaxLength
@@ -3745,7 +3935,7 @@ const stepAttempt =
           ...('failureClass' in ran && ran.failureClass !== undefined ? { failureClass: ran.failureClass } : undefined),
           ...('hostCause' in ran && ran.hostCause !== undefined ? { hostCause: ran.hostCause } : undefined),
           ...spent
-        } satisfies WorkUnitOutcome
+        } satisfies WorkUnitOutcome)
       }
 
       const state = yield* input.heartbeat(work)
@@ -3753,20 +3943,20 @@ const stepAttempt =
       if (state.settled) return { status: 'settled' as const, ...spent }
 
       if (state.outputSubmitted !== true)
-        return {
+        return withUsage({
           status: 'failed',
           failureSummary: 'The agent finished without submitting its Output',
           ...spent
-        } satisfies WorkUnitOutcome
+        } satisfies WorkUnitOutcome)
 
       if (work.checkout !== 'write' || work.branch === undefined)
-        return { status: 'completed', ...spent } satisfies WorkUnitOutcome
+        return withUsage({ status: 'completed', ...spent } satisfies WorkUnitOutcome)
 
       const unmerged =
         merge === undefined ? undefined : yield* concludeMerge(worktree, merge, state.outputMerged === true)
 
       if (unmerged !== undefined)
-        return { status: 'failed', failureSummary: unmerged, ...spent } satisfies WorkUnitOutcome
+        return withUsage({ status: 'failed', failureSummary: unmerged, ...spent } satisfies WorkUnitOutcome)
 
       const concluded =
         applied?.kind === 'conflict'
@@ -3774,14 +3964,16 @@ const stepAttempt =
           : undefined
 
       if (concluded?.kind === 'failed')
-        return { status: 'failed', failureSummary: concluded.reason, ...spent } satisfies WorkUnitOutcome
+        return withUsage({ status: 'failed', failureSummary: concluded.reason, ...spent } satisfies WorkUnitOutcome)
 
       if (concluded?.kind === 'already') appliedChange = { status: 'already' }
 
       if (concluded?.kind === 'applied')
         appliedChange = { status: 'applied', revision: concluded.revision, clean: false }
 
-      return yield* deliver(work.branch, spent, workCheckpoint)
+      const delivered = yield* deliver(work.branch, spent, workCheckpoint)
+
+      return delivered.status === 'deferred' ? delivered : withUsage(delivered)
     }).pipe(Effect.scoped)
 
 /**
@@ -3807,7 +3999,11 @@ export const agentStepExecutor = (input: AgentStepExecutorInput) => {
         )
 
       return logins.refresh.pipe(
-        Effect.andThen(stepAttempt(input, resending, logins)(work)),
+        Effect.andThen(
+          Effect.repeat(stepAttempt(input, resending, logins)(work), {
+            until: (outcome): outcome is Exclude<typeof outcome, typeof startsOver> => outcome !== startsOver
+          })
+        ),
         Effect.map(logins.json),
         Effect.catchTag('RunnerLoginInvalid', ({ message }) =>
           Effect.succeed({ status: 'failed', failureSummary: message } satisfies WorkUnitOutcome)

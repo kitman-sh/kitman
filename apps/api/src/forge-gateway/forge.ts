@@ -1465,6 +1465,17 @@ export class DeliveryForge {
     }).pipe(forgeFailures)
   }
 
+  /** Every tag on the repository mapped to its peeled commit SHA. */
+  listTags() {
+    return Effect.gen({ self: this }, function* () {
+      const tags = yield* this.client.listTags()
+
+      for (const sha of Object.values(tags)) this.assertProviderSha(sha, 'target')
+
+      return tags
+    }).pipe(forgeFailures)
+  }
+
   /** The release of `tag`; a release Kitman did not publish under `effectMarker` is a conflict. */
   findRelease(input: { readonly tag: string; readonly effectMarker: string }) {
     return Effect.gen({ self: this }, function* () {

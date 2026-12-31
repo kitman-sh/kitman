@@ -2,6 +2,14 @@ import { guard } from './schema'
 import { describe, expect, test } from 'vitest'
 import {
   isTestFilesCommand,
+  platformRefusal,
+  releaseCommandArgs,
+  releaseCommandEnv,
+  releaseCommandName,
+  releasePreviousTagVariable,
+  releaseRevisionVariable,
+  releaseTagVariable,
+  releaseVersionVariable,
   testFilesCheck,
   wholeCheck,
   WorkUnit,
@@ -72,6 +80,31 @@ describe('testFilesCheck', () => {
   })
 })
 
+describe('platformRefusal', () => {
+  test('takes a platform and a tag together for `build`, and digests for `deploy` alone', () => {
+    const digests = { 'linux/amd64': { api: `sha256:${'a'.repeat(64)}` } }
+
+    expect(platformRefusal({ run: 'smoke' })).toBeUndefined()
+    expect(platformRefusal({ run: 'build', platform: 'linux/arm64', tag: 'v1' })).toBeUndefined()
+    expect(platformRefusal({ run: 'deploy', digests })).toBeUndefined()
+    expect(platformRefusal({ run: 'smoke', digests })).toBe(
+      'Only the `deploy` command takes `digests`, and this Step runs `smoke`'
+    )
+    expect(platformRefusal({ run: 'build', platform: 'linux/arm64', tag: 'v1', digests })).toBe(
+      'Only the `deploy` command takes `digests`, and this Step runs `build`'
+    )
+    expect(platformRefusal({ run: 'smoke', platform: 'linux/arm64', tag: 'v1' })).toBe(
+      'Only the `build` command takes a `platform`, and this Step runs `smoke`'
+    )
+    expect(platformRefusal({ run: 'build', platform: 'linux/arm64' })).toBe(
+      'A `platform` needs the `tag` whose images it builds beside it'
+    )
+    expect(platformRefusal({ run: 'build', tag: 'v1' })).toBe(
+      'A `tag` needs the `platform` it builds images for beside it'
+    )
+  })
+})
+
 describe('WorkUnit', () => {
   test('requires frozen repository metadata and a complete lease', () => {
     const validator = guard(WorkUnitClaimResult)
@@ -117,5 +150,56 @@ describe('WorkUnit', () => {
     expect(failed({ restart: { reason: 'harness_error' } })).toBe(true)
     expect(failed({ harnessHold: { reason: 'harness_error' } })).toBe(false)
     expect(failed({ harnessHold: { reason: 'harness_error', scope: 'step' } })).toBe(false)
+  })
+
+  test('carries release command metadata and derives positional args and KITMAN_RELEASE_* env', () => {
+    const revision = 'b'.repeat(40)
+
+    expect(releaseCommandName).toBe('release')
+    expect(releaseCommandArgs({ tag: 'v1.2.3', revision })).toEqual(['v1.2.3', revision])
+    expect(releaseCommandEnv({ tag: 'v1.2.3', revision, previousTag: 'v1.2.2' })).toEqual({
+      [releaseTagVariable]: 'v1.2.3',
+      [releaseVersionVariable]: '1.2.3',
+      [releaseRevisionVariable]: revision,
+      [releasePreviousTagVariable]: 'v1.2.2'
+    })
+    expect(releaseCommandEnv({ tag: '1.2.3', revision })).toEqual({
+      [releaseTagVariable]: '1.2.3',
+      [releaseVersionVariable]: '1.2.3',
+      [releaseRevisionVariable]: revision
+    })
+    expect(releaseCommandEnv({ tag: 'pkg@1.2.3', revision })).toEqual({
+      [releaseTagVariable]: 'pkg@1.2.3',
+      [releaseVersionVariable]: '1.2.3',
+      [releaseRevisionVariable]: revision
+    })
+    expect(releaseCommandEnv({ tag: 'app-v1.2.3', revision })).toEqual({
+      [releaseTagVariable]: 'app-v1.2.3',
+      [releaseVersionVariable]: '1.2.3',
+      [releaseRevisionVariable]: revision
+    })
+    expect(releasePreviousTagVariable in releaseCommandEnv({ tag: '1.2.3', revision })).toBe(false)
+
+    expect(
+      guard(WorkUnit)({
+        ...workUnit,
+        checks: [],
+        command: { run: releaseCommandName, release: { tag: 'v1.2.3', revision, previousTag: 'v1.2.2' } }
+      })
+    ).toBe(true)
+    expect(
+      guard(WorkUnit)({
+        ...workUnit,
+        checks: [],
+        command: { run: releaseCommandName, release: { tag: 'v1.2.3' } }
+      })
+    ).toBe(false)
+    expect(
+      guard(WorkUnit)({
+        ...workUnit,
+        checks: [],
+        command: { run: releaseCommandName, release: { tag: 'v1.2.3', revision: 'abc1234' } }
+      })
+    ).toBe(false)
   })
 })

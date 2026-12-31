@@ -61,7 +61,7 @@ export const isNamedDeploy = (workUnitId: AnyPgColumn | SQL, runnerId?: AnyPgCol
 
 /**
  * The Work Unit runs beside the slots of RunnerReplica `replicaId`: a deploy to a target that names its Runner, or a
- * `resolveRevisions` Step or any other deploy, which an older Runner runs in one.
+ * `resolveRevisions` or `releaseBuild` Step or any other deploy, which an older Runner runs in one.
  */
 export const runsBesideSlots = (workUnitId: AnyPgColumn | SQL, replicaId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
   SELECT 1 FROM ${runnerReplicas} JOIN ${runners} ON ${runners.id} = ${runnerReplicas.runnerId}

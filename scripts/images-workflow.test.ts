@@ -195,6 +195,7 @@ describe('the Kubernetes manifest of a Runner', () => {
     expect(statefulSet).toMatchObject({
       spec: {
         replicas: 0,
+        updateStrategy: { type: 'OnDelete' },
         template: {
           spec: {
             securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: 'RuntimeDefault' } },

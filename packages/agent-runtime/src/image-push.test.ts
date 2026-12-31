@@ -1,7 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import type { ProfileConstraints, RegistryPushAccess } from '@kitman/core'
-import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toIso, wallClockMillis } from '@kitman/core/time'
 import { TestFailure } from '@kitman/core/test-failure'
 import { Compression } from '@kitman/core/compression'
@@ -467,13 +467,14 @@ describe.skipIf(process.platform !== 'linux')('a `build` for one platform', () =
   const says = (
     what: string,
     pushes: Pick<Profile, 'network' | 'constraints' | 'sandbox'> = { sandbox: pushing.sandbox },
-    build: { readonly emulate?: boolean } = {}
+    build: { readonly emulate?: boolean } = {},
+    writes = `echo '{"api":"${digest}"}' >"$KITMAN_BUILD_DIGESTS"`
   ) =>
     config({
       ...pushes,
       commands: {
         build: {
-          command: `echo ${what} for $KITMAN_BUILD_PLATFORM`,
+          command: `${writes}; echo ${what} for $KITMAN_BUILD_PLATFORM`,
           platforms: ['linux/amd64', 'linux/arm64'],
           ...build
         }
@@ -486,7 +487,7 @@ describe.skipIf(process.platform !== 'linux')('a `build` for one platform', () =
     origin: { readonly url: string; readonly main: string },
     revision: string,
     command: { readonly platform: 'linux/amd64' | 'linux/arm64'; readonly emulate?: boolean }
-  ) => ({ ...commanding(origin, 'build'), revision, command: { run: 'build', ...command } })
+  ) => ({ ...commanding(origin, 'build'), revision, command: { run: 'build', tag: 'v1.4.0', ...command } })
 
   it.live('runs as the revision its Step names has it, not the base branch, and is told its platform', () =>
     Effect.gen(function* () {
@@ -501,6 +502,58 @@ describe.skipIf(process.platform !== 'linux')('a `build` for one platform', () =
           })
 
       expect(asked).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('reports the digests it wrote, wherever its Step points the file they go to', () =>
+    Effect.gen(function* () {
+      const { options } = yield* runner()
+      const origin = yield* checkedOrigin({ main: says('base', unpushed), feature: {} })
+      const work = building(origin, origin.main, { platform: 'linux/amd64' })
+
+      const outcome = yield* verifying(options, {
+        ...work,
+        command: { ...work.command, env: { KITMAN_BUILD_DIGESTS: '/dev/null' } }
+      })
+
+      expect(outcome).toMatchObject({ status: 'completed', evidence: { buildDigests: { api: digest } } })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each([
+    ['writes none', ':', /it wrote no file at the path in KITMAN_BUILD_DIGESTS$/u],
+    ['leaves a directory there', 'mkdir "$KITMAN_BUILD_DIGESTS"', /it wrote no file at the path/u],
+    ['writes no JSON', 'echo api >"$KITMAN_BUILD_DIGESTS"', /is no JSON object from image name to digest/u],
+    ['names no image', 'echo \'{}\' >"$KITMAN_BUILD_DIGESTS"', /is no JSON object from image name to digest/u],
+    ['gives a tag for a digest', `echo '{"api":"v1"}' >"$KITMAN_BUILD_DIGESTS"`, /from image name to digest/u],
+    [
+      'writes more than any build names',
+      'head -c 300000 /dev/zero >"$KITMAN_BUILD_DIGESTS"',
+      /the file at KITMAN_BUILD_DIGESTS is larger than 256 KiB$/u
+    ]
+  ] as const)('fails, and says what is wrong with its digests, when it %s', ([, writes, reason]) =>
+    Effect.gen(function* () {
+      const { options } = yield* runner()
+      const origin = yield* checkedOrigin({ main: says('base', unpushed, {}, writes), feature: {} })
+      const outcome = yield* verifying(options, building(origin, origin.main, { platform: 'linux/amd64' }))
+
+      expect(outcome).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/^build exited with 0, but Kitman has no digests of its images: /u)
+      })
+      expect(outcome.failureSummary).toMatch(reason)
+      expect(outcome.evidence).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('that exits with another code than 0 reports that, and no digests', () =>
+    Effect.gen(function* () {
+      const { options } = yield* runner()
+      const origin = yield* checkedOrigin({ main: says('base', unpushed, {}, 'exit 3'), feature: {} })
+      const outcome = yield* verifying(options, building(origin, origin.main, { platform: 'linux/amd64' }))
+
+      expect(outcome.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 3 })
+      expect(outcome.evidence).not.toHaveProperty('buildDigests')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -567,7 +620,7 @@ describe.skipIf(process.platform !== 'linux')('a `build` for one platform', () =
       const work = commanding(origin, 'other')
 
       expect(
-        yield* verifying(options, { ...work, command: { ...work.command, platform: 'linux/amd64' } })
+        yield* verifying(options, { ...work, command: { ...work.command, platform: 'linux/amd64', tag: 'v1.4.0' } })
       ).toMatchObject({
         status: 'failed',
         failureSummary: 'Only the `build` command takes a `platform`, and this Step runs `other`'
@@ -687,6 +740,36 @@ describe.skipIf(process.platform !== 'linux')('a `build` for one platform', () =
       })
       expect(asked).toEqual([])
       expect(here.memory.ran).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives a `deploy` command its Release digests as JSON in the file `KITMAN_BUILD_DIGESTS` names', () =>
+    Effect.gen(function* () {
+      const { options } = yield* runner()
+      const digests = { 'linux/amd64': { api: digest }, 'linux/arm64': { api: `sha256:${'b'.repeat(64)}` } }
+
+      const origin = yield* checkedOrigin({
+        main: config({ commands: { deploy: 'cat "$KITMAN_BUILD_DIGESTS" #' } }),
+        feature: {}
+      })
+
+      const work = commanding(origin, 'deploy')
+
+      const outcome = yield* verifying(options, {
+        ...work,
+        command: { ...work.command, args: ['v1.4.0'], env: { KITMAN_DEPLOY_TARGET: 'production' }, digests }
+      })
+
+      expect(outcome).toMatchObject({
+        status: 'completed',
+        evidence: { commanded: { status: 'exited', exitCode: 0, outputTail: encodeUnknownJsonStringSync(digests) } }
+      })
+      expect(
+        decodeJsonStringSync(
+          outcome.evidence?.commanded?.status === 'exited' ? outcome.evidence.commanded.outputTail : ''
+        )
+      ).toEqual(digests)
+      expect(outcome.evidence).not.toHaveProperty('buildDigests')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

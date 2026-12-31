@@ -281,6 +281,8 @@ export const hostStepHandlersFor = ({
       withHostEffects(options, lease, effects => effects.closeChangeRequest(lease, { step, ...request })),
     discardBranch: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.discardBranch(lease, { step, ...request })),
+    deleteBranch: (request, { lease, step, options }) =>
+      withHostEffects(options, lease, effects => effects.deleteBranch(lease, { step, ...request })),
     // Wider than its Step's request: the older tag may name neither a ChangeRequest nor a ref, which Kitman refuses.
     rerunPipeline: (
       request: Omit<Parameters<HostEffects['Service']['rerunPipeline']>[1], 'step'>,
@@ -294,6 +296,10 @@ export const hostStepHandlersFor = ({
       ),
     recordRelease: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.recordRelease(lease, { step, ...request })),
+    prepareCommandRelease: (request, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.prepareCommandRelease(lease, request)),
+    verifyCommandRelease: (request, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.verifyCommandRelease(lease, request)),
     pipelineStatus: ({ changeRequestId, behind, forgeChecksRequired }, { lease, options }) =>
       withHostEffects(options, lease, effects =>
         effects.pipelineStatus(lease, {
@@ -321,6 +327,20 @@ export const hostStepHandlersFor = ({
             ...(fileIntoMissionId === undefined ? undefined : { fileIntoProjectId: fileIntoMissionId })
           })
         )
+      }),
+    runTelemetry: (request, { lease, options }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(options.clientId)
+        const readRunTelemetry = yield* required(runners.readRunTelemetry)
+
+        return yield* call(readRunTelemetry(program.as, program.runnerId, lease, request))
+      }),
+    comparisonTasks: (request, { lease, options }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(options.clientId)
+        const selectComparisonTasks = yield* required(runners.selectComparisonTasks)
+
+        return yield* call(selectComparisonTasks(program.as, program.runnerId, lease, request))
       }),
     propose: (proposal, { lease, step, options }) =>
       Effect.gen(function* () {
@@ -404,8 +424,10 @@ export const hostStepHandlersFor = ({
         journal(options.clientId, lease, store => store.recordDeploy(lease, { step, ...deploy }))
       ),
     deployTarget: (request, { lease, options }) =>
-      Effect.flatMap(checked(DeployTargetStep.request, request), ({ target }) =>
-        journal(options.clientId, lease, store => store.deployTarget(lease, target))
+      Effect.flatMap(checked(DeployTargetStep.request, request), ({ target, revision }) =>
+        journal(options.clientId, lease, store =>
+          revision === undefined ? store.deployTarget(lease, target) : store.deployTarget(lease, target, { revision })
+        )
       ),
     mergedChangeRequest: (request, { lease, options }) =>
       Effect.flatMap(checked(MergedChangeRequestStep.request, request), ({ changeRequestId }) =>

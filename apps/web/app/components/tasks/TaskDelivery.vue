@@ -1,21 +1,36 @@
 <script setup lang="ts">
 import type { TeamTask } from '@kitman-sh/sdk/effect'
-import { changeDeliveryLead, deliveryIcon, deliveryStatusLabels, prereleasesOf, runsOn } from '~/utils/task-delivery'
+import {
+  changeDeliveryLead,
+  deliveryIcon,
+  deliveryStatusLabel,
+  failedReleaseEnding,
+  latestFailedReleaseOf,
+  prereleasesOf,
+  runsOn
+} from '~/utils/task-delivery'
 import TaskChangeRevert from './TaskChangeRevert.vue'
 
 /** With `workspaceId`, each merged change offers Revert. */
-defineProps<{ task: TeamTask; workspaceId?: string }>()
+const props = defineProps<{ task: TeamTask; workspaceId?: string }>()
+
+const rows = computed(() =>
+  (props.task.delivery?.changeRequests ?? []).map(change => ({
+    change,
+    failedRelease: latestFailedReleaseOf(change)
+  }))
+)
 </script>
 
 <template>
   <section v-if="task.delivery" aria-labelledby="task-delivery" class="space-y-2">
     <div class="flex items-center gap-2">
       <h2 id="task-delivery" class="text-sm font-semibold">Where it is</h2>
-      <span class="text-xs text-muted">{{ deliveryStatusLabels[task.delivery.status] }}</span>
+      <span class="text-xs text-muted">{{ deliveryStatusLabel(task.delivery) }}</span>
     </div>
     <ul class="space-y-2">
       <li
-        v-for="change in task.delivery.changeRequests"
+        v-for="{ change, failedRelease } in rows"
         :key="change.changeRequestId"
         class="space-y-1 text-sm"
         :data-change-delivery="change.status"
@@ -39,6 +54,17 @@ defineProps<{ task: TeamTask; workspaceId?: string }>()
               {{ change.release.version }}
             </a>
             <span v-else>{{ change.release.version }}</span>
+          </template>
+          <template v-else-if="failedRelease">
+            — latest release
+            <NuxtLink
+              :to="`/runs/${encodeURIComponent(failedRelease.runId)}`"
+              class="underline"
+              data-failed-release
+            >
+              {{ failedRelease.tag ?? 'Run' }}
+            </NuxtLink>
+            {{ failedReleaseEnding(failedRelease) }}
           </template>
         </p>
         <p v-if="prereleasesOf(change).length > 0" class="flex flex-wrap items-center gap-1 ps-6 text-xs text-muted">

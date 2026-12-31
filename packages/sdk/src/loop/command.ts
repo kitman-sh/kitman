@@ -1,12 +1,20 @@
+import type { PlatformDigests } from '@kitman/core/build-digests'
 import type { BuildPlatform } from '@kitman/core/build-platform'
 import type { ResourceClass } from '@kitman/core/resource-class'
-import { CommandResult, commandTimeoutMillisLimit, platformRefusal } from '@kitman/core/work-unit'
+import {
+  CommandResult,
+  commandTimeoutMillisLimit,
+  platformRefusal,
+  releaseCommandName,
+  releaseCommandRefusal,
+  type ReleaseCommandSpec
+} from '@kitman/core/work-unit'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import { DurableDeferred } from 'effect/workflow'
 import { CapabilityDenied, launch, LoopRun, resourceClassSent, StepFailed, takeStep, type CommandLaunch } from './steps'
 
-export { CommandResult }
+export { CommandResult, releaseCommandName, type ReleaseCommandSpec }
 
 export const commandDeferred = (step: string) =>
   DurableDeferred.make(`command/${step}`, {
@@ -31,6 +39,14 @@ export const commandDeferred = (step: string) =>
  * take it too, when the `build` also says `emulate: true`. The command and its `platforms` are those of the
  * `kitman.config.ts` at `revision`, not at the base branch; one that does not list `platform` fails the Step. It pushes no
  * change to the Run's branch.
+ *
+ * A `platform` needs the release `tag` it builds for beside it: Kitman refuses a tag it has no Release of, and one whose
+ * Release's commit is not `revision`. The command pushes by digest and writes a JSON object from image name to digest to
+ * the file `KITMAN_BUILD_DIGESTS` names; one that exits 0 without it fails the Step. Kitman keeps those digests on the
+ * tag's Release, where `releaseBuild` reads them, and never overwrites those a platform has.
+ *
+ * `digests` is for `deploy` alone: Kitman checks them against the digests kept on the tag's Release and writes them as
+ * JSON, by platform and image name, to the file `KITMAN_BUILD_DIGESTS` names.
  */
 export const command = (
   name: string,
@@ -47,6 +63,12 @@ export const command = (
     readonly platform?: BuildPlatform
     /** Lets a Runner that emulates `platform` take it. */
     readonly emulate?: boolean
+    /** The release tag whose images it builds, whose Release is at `revision`. */
+    readonly tag?: string
+    /** The image digests kept on the Release being deployed, by platform, for `deploy` in `KITMAN_BUILD_DIGESTS`. */
+    readonly digests?: PlatformDigests
+    /** Metadata for the `release` command: the tag, proved revision, and previous tag when known. */
+    readonly release?: ReleaseCommandSpec
   }
 ) =>
   takeStep(name, 'command', 'run_command', name =>
@@ -77,6 +99,20 @@ export const command = (
       if (request.platform === undefined && request.emulate !== undefined)
         return yield* new StepFailed({ step: name, reason: '`emulate` needs the `platform` to emulate beside it' })
 
+      const releaseRefusal = releaseCommandRefusal(request)
+
+      if (releaseRefusal !== undefined) return yield* new StepFailed({ step: name, reason: releaseRefusal })
+
+      if (
+        request.release !== undefined &&
+        request.revision !== undefined &&
+        request.revision.toLowerCase() !== request.release.revision.toLowerCase()
+      )
+        return yield* new StepFailed({
+          step: name,
+          reason: `\`release\` metadata revision ${request.release.revision} does not match requested revision ${request.revision}`
+        })
+
       const deferred = commandDeferred(name)
 
       const command: CommandLaunch = {
@@ -87,7 +123,10 @@ export const command = (
         ...(request.secrets === undefined ? undefined : { secrets: request.secrets }),
         ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
         ...(request.platform === undefined ? undefined : { platform: request.platform }),
-        ...(request.emulate === undefined ? undefined : { emulate: request.emulate })
+        ...(request.emulate === undefined ? undefined : { emulate: request.emulate }),
+        ...(request.tag === undefined ? undefined : { tag: request.tag }),
+        ...(request.digests === undefined ? undefined : { digests: request.digests }),
+        ...(request.release === undefined ? undefined : { release: request.release })
       }
 
       const inClass = yield* resourceClassSent(request.resourceClass)

@@ -5,6 +5,7 @@ import {
   listReleases,
   listReleaseStatuses,
   MissionReleases,
+  readableRepoBinding,
   releaseDetail,
   unreleasedChanges
 } from '@kitman/application'
@@ -16,6 +17,7 @@ import {
   ReleaseDetail,
   ReleaseList,
   RepositoryReleaseStatusList,
+  RepoReleaseCommand,
   UnreleasedBranches
 } from '@kitman/core'
 import { Numeric, standard, standardResponse } from '@kitman/core/schema'
@@ -28,12 +30,13 @@ import { actorRef } from './lifecycle-support'
 import { requesterOf } from './loops'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
+import { ReleaseCommandReader } from '../services/deploy-files'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 
 type ReleaseRouteContext = {
   readonly actor: ActorContext
-  readonly run: RunEffect<KitmanDb | WorkspaceAccessService | MissionReleases>
+  readonly run: RunEffect<KitmanDb | WorkspaceAccessService | MissionReleases | ReleaseCommandReader>
 }
 
 const parseContext = createAuthenticatedRouteContextParser<ReleaseRouteContext>()
@@ -190,6 +193,39 @@ export const ReleaseRoutes = new Elysia({ tags: ['Releases'] })
       detail: {
         description:
           "What waits for a repository's next Release, per branch: its default branch and each branch it has a Release from or merged ChangeRequests into, with the newest Release cut from it (sinceHidden when that is one the reader may not see) and the merged ChangeRequests no Release contains, with their Tasks; mayBeReleased when some of them merged before a Release whose contents Kitman lacks was published, or before the repository's newest Release was published, while the forge has not said which commit they merged as. It reads Kitman's records of merges and Releases, not the forge. Not found for a repository the reader may not read."
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/repo-bindings/:repoBindingId/release-command',
+    ({ params, ...context }) => {
+      const { actor, run } = contextOf(context)
+
+      return run(
+        Effect.gen(function* () {
+          const reader = yield* readerOf(actor, params.workspaceId)
+          const binding = yield* KitmanDb.use(db => readableRepoBinding(db, reader, params.repoBindingId))
+
+          if (binding === undefined) return yield* new NotFoundError('Repository not found')
+
+          const releaseCommand = yield* Effect.flatMap(ReleaseCommandReader, commandReader =>
+            commandReader.forBinding(binding)
+          )
+
+          return {
+            repoBindingId: binding.id,
+            repository: `${binding.owner}/${binding.name}`,
+            releaseCommand
+          }
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String, repoBindingId: Schema.String })),
+      response: { 200: standardResponse(RepoReleaseCommand) },
+      detail: {
+        description:
+          "Reads the repository's configured commands.release from kitman.config.ts (including relative extends) on its default branch via the forge, so delivery-grant UIs can disclose what a tag or deploy grant permits before activation."
       }
     }
   )

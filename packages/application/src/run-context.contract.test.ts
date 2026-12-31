@@ -334,6 +334,7 @@ contract('A Run’s context, on Postgres', () => {
       const row = yield* run(admit)
 
       expect(row.contextJson).toEqual({
+        runId: row.id,
         task: {
           id: task.id,
           key: task.key,

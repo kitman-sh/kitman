@@ -577,6 +577,72 @@ export function scanDurableSurface<ValueType>(
   }
 }
 
+// One-based and inclusive, as a person counts characters.
+const spanOf = (finding: RedactionFinding) =>
+  finding.span === undefined ? '' : ` at characters ${finding.span.start + 1}–${finding.span.end}`
+
+const ruleHints = new Map([
+  ['private-key', 'a private key block'],
+  ['bearer-token', 'a bearer token'],
+  ['provider-token', 'a provider token such as ghp_ or glpat-'],
+  ['credential-assignment', 'a value after a word such as token, secret or password'],
+  ['credential-url', 'a link with a user, a password or a query']
+])
+
+const credentialRules = new Set(['private-key', 'bearer-token', 'provider-token', 'credential-assignment'])
+
+const ruleHint = (rule: string) => {
+  const hint = ruleHints.get(rule)
+
+  if (hint === undefined) return ''
+
+  return credentialRules.has(rule)
+    ? ` (${rule}: ${hint}). Write a placeholder such as <token> or a secret reference instead, or reword it`
+    : ` (${rule}: ${hint})`
+}
+
+const classificationNames: Record<RedactionFinding['classification'], string> = {
+  secret: 'a secret',
+  credential: 'a credential',
+  pii: 'personal data',
+  source: 'pasted source code',
+  log: 'a pasted log',
+  diff: 'a pasted diff',
+  transcript: 'a pasted transcript',
+  provider_payload: 'a raw provider payload',
+  url: 'a URL with credentials or a query',
+  path: 'a local file path',
+  unknown: 'unsafe content'
+}
+
+/** Names the rule only; the finding's value never goes back to the caller. */
+const redactionFindingReason = (finding: RedactionFinding, maxTextLength: number) =>
+  finding.rule === 'unbounded-text'
+    ? `is longer than ${maxTextLength} characters`
+    : finding.rule === 'unsupported-value'
+      ? 'holds a value that is not text, a number, a boolean or null'
+      : `looks like ${classificationNames[finding.classification]}${spanOf(finding)}${ruleHint(finding.rule)}`
+
+/**
+ * Why `value` cannot be kept at `path` under the durable-surface rule (`scanDurableSurface`), naming each offending
+ * part and rule without echoing its value; undefined when clean.
+ */
+export function durableSurfaceRefusal<ValueType>(
+  value: ValueType,
+  path: string,
+  options: DurableSurfaceScanOptions = {}
+): string | undefined {
+  const scan = scanDurableSurface(value, path, options)
+
+  if (scan.clean) return undefined
+  const maxTextLength = options.maxTextLength ?? durableTextLimit
+
+  return scan.findings
+    .slice(0, 5)
+    .map(finding => `${finding.path} ${redactionFindingReason(finding, maxTextLength)}`)
+    .join('; ')
+}
+
 export function assertDurableSurfaceClean<ValueType>(value: ValueType, path = 'surface'): void {
   const scan = scanDurableSurface(value, path)
 

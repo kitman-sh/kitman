@@ -222,6 +222,7 @@ describe.concurrent('agentStepExecutor reply turns', () => {
       const discarded: string[] = []
 
       const parkedStep: ParkedStep = {
+        isWorking: false,
         environment: 'environment-1',
         sessionId: 'session-1',
         checkout: { revision, tree },

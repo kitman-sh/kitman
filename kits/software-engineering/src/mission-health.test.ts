@@ -44,6 +44,35 @@ describe("a Mission's health", () => {
     expect(healthOf(undated({ parked, leadTimes: {} })).health).toBe('at_risk')
   })
 
+  it('names Tasks needing a person for undeliverable Kitman Feedback, even when also parked', () => {
+    const parked = [{ id: 'task-1', key: 'KIT-1' }]
+
+    expect(
+      healthOf(
+        standing({
+          parked,
+          needingPerson: [{ id: 'task-1', key: 'KIT-1', reason: 'Feedback is not configured on this control plane' }]
+        })
+      )
+    ).toEqual({
+      health: 'at_risk',
+      reason: 'KIT-1 needs a person: its Kitman Feedback could not be delivered'
+    })
+    expect(
+      healthOf(
+        standing({
+          needingPerson: [
+            { id: 'task-1', key: 'KIT-1', reason: 'off' },
+            { id: 'task-2', key: 'KIT-2', reason: 'off' }
+          ]
+        })
+      )
+    ).toEqual({
+      health: 'at_risk',
+      reason: 'KIT-1, KIT-2 need a person: their Kitman Feedback could not be delivered'
+    })
+  })
+
   it('is off track from the end of its target date, unless it completed', () => {
     expect(health({ at: '2026-12-20T23:59:59.999Z', openTasks: 0 })).toBe('on_track')
     expect(healthOf(standing({ at: '2026-12-21T00:00:00.000Z' }))).toEqual({
@@ -84,6 +113,21 @@ describe('a target date at risk', () => {
   })
 
   it('is none while the forecast holds, whatever the PM parked, without a target date, or when not active', () => {
+    expect(
+      deadlineRiskOf(
+        standing({
+          openTasks: 6,
+          needingPerson: [{ id: 'task-1', key: 'KIT-1', reason: 'Feedback is not configured on this control plane' }]
+        })
+      )
+    ).toEqual({
+      targetDate: '2026-12-20',
+      reason: '6 open Tasks at the median lead time finish on 2026-12-22, past its target date 2026-12-20',
+      passed: false,
+      openTasks: 6,
+      fitting: 5,
+      moveTo: '2026-12-29'
+    })
     expect(deadlineRiskOf(standing({ parked: [{ id: 'task-1', key: 'KIT-1' }] }))).toBeUndefined()
     expect(deadlineRiskOf(undated({ openTasks: 60 }))).toBeUndefined()
     expect(deadlineRiskOf(standing({ status: 'paused', openTasks: 60 }))).toBeUndefined()

@@ -12,6 +12,7 @@ import {
   KitStore,
   ProgramRunStore,
   pruneExpiredRunFiles,
+  pruneRunnerRoom,
   pruneRunnerSizes,
   pruneUnclaimedEnvironments,
   pruneExpiredTranscripts,
@@ -241,6 +242,11 @@ export const pruneEnvironments = pruneUnclaimedEnvironments().pipe(
   logDefect('unclaimed_environments_prune_failed')
 )
 
+export const pruneRoom = pruneRunnerRoom().pipe(
+  Effect.catch(error => Effect.logWarning('runner_room_prune_failed', error.message)),
+  logDefect('runner_room_prune_failed')
+)
+
 /** Active Runner replicas silent for this long are reaped so zombie rows do not accumulate. */
 export const staleRunnerReplicaThresholdMs = 15 * 60_000
 
@@ -403,7 +409,7 @@ export function runWorker<Error>(
       yield* Effect.forkScoped(
         Effect.forever(
           Effect.andThen(
-            Effect.all([prunePushOutbox, pruneWorkUnits, pruneRunFiles, pruneSizes, pruneEnvironments], {
+            Effect.all([prunePushOutbox, pruneWorkUnits, pruneRunFiles, pruneSizes, pruneEnvironments, pruneRoom], {
               discard: true
             }),
             Effect.sleep(kitBundlePruneIntervalMs)

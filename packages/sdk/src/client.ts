@@ -59,6 +59,7 @@ import {
   type LoopScopeOptions,
   type SetLoopScheduleInput,
   type SetScheduleVersionEnabledInput,
+  type AgentReportOptions,
   type ReleaseListOptions,
   type DeployListOptions,
   type InputDefaultScopeOptions,
@@ -201,6 +202,7 @@ import type {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerEmbedderStatusList,
   RunnerHarnessHoldClearResult,
   RunnerHarnessHoldList,
   RunnerLogin,
@@ -215,6 +217,9 @@ import type {
   RunnerSettingsHistory,
   RunnerEnvironments,
   RunnerEnvironmentsQuery,
+  RunnerRoom,
+  RunnerRoomQuery,
+  ChoiceExplainResponse,
   RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
@@ -232,6 +237,7 @@ import type {
   DeployList,
   DeployTargets,
   DeployTargetsView,
+  RepoReleaseCommand,
   PersonsDecision,
   MissionReleaseRequest as ProjectReleaseRequest,
   MissionReleaseResult as ProjectReleaseResult,
@@ -306,6 +312,8 @@ import type {
   RunCloseInput,
   RunDrift,
   RunFileList,
+  ReviewFindingList,
+  AgentReport,
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
@@ -438,6 +446,8 @@ import type {
   WorkspaceUpdate,
   WorkspaceAgentFeedback,
   WorkspaceAgentFeedbackSet,
+  WorkspaceEmbedder,
+  WorkspaceEmbedderSet,
   WorkspaceList,
   FeedbackBugSend,
   FeedbackPreview,
@@ -507,6 +517,7 @@ export type {
   LoopScopeOptions,
   SetLoopScheduleInput,
   SetScheduleVersionEnabledInput,
+  AgentReportOptions,
   ReleaseListOptions,
   DeployListOptions,
   InputDefaultScopeOptions,
@@ -680,6 +691,14 @@ export class KitmanClient {
 
   setAgentFeedback(workspaceId: string, input: WorkspaceAgentFeedbackSet): Promise<WorkspaceAgentFeedback> {
     return this.run(this.effectClient.setAgentFeedback(workspaceId, input))
+  }
+
+  getWorkspaceEmbedder(workspaceId: string): Promise<WorkspaceEmbedder> {
+    return this.run(this.effectClient.getWorkspaceEmbedder(workspaceId))
+  }
+
+  setWorkspaceEmbedder(workspaceId: string, input: WorkspaceEmbedderSet): Promise<WorkspaceEmbedder> {
+    return this.run(this.effectClient.setWorkspaceEmbedder(workspaceId, input))
   }
 
   previewFeedback(workspaceId: string, input: FeedbackPreviewRequest): Promise<FeedbackPreview> {
@@ -1661,6 +1680,10 @@ export class KitmanClient {
     return this.run(this.effectClient.getDeployTargetsView(workspaceId, repoBindingId))
   }
 
+  getRepoReleaseCommand(workspaceId: string, repoBindingId: string): Promise<RepoReleaseCommand> {
+    return this.run(this.effectClient.getRepoReleaseCommand(workspaceId, repoBindingId))
+  }
+
   setDeployTargets(workspaceId: string, repoBindingId: string, targets: readonly string[]): Promise<DeployTargets> {
     return this.run(this.effectClient.setDeployTargets(workspaceId, repoBindingId, targets))
   }
@@ -1797,6 +1820,10 @@ export class KitmanClient {
     return this.run(this.effectClient.listStepAttempts(runId))
   }
 
+  explainChoice(attemptId: string): Promise<ChoiceExplainResponse> {
+    return this.run(this.effectClient.explainChoice(attemptId))
+  }
+
   pauseRun(runId: string): Promise<Run> {
     return this.run(this.effectClient.pauseRun(runId))
   }
@@ -1857,6 +1884,15 @@ export class KitmanClient {
     return this.run(this.effectClient.listRunFiles(runId, options))
   }
 
+  listFindings(options: {
+    readonly runId?: string
+    readonly changeRequestId?: string
+    readonly cursor?: string
+    readonly limit?: number
+  }): Promise<ReviewFindingList> {
+    return this.run(this.effectClient.listFindings(options))
+  }
+
   runFileUrls(runId: string, request: RunFileUrlsRequest): Promise<RunFileUrls> {
     return this.run(this.effectClient.runFileUrls(runId, request))
   }
@@ -1913,6 +1949,10 @@ export class KitmanClient {
     return this.run(this.effectClient.requestRunnerUpdate(runnerId))
   }
 
+  drainRunner(runnerId: string): Promise<RunnerUpdateRequested> {
+    return this.run(this.effectClient.drainRunner(runnerId))
+  }
+
   removeRunner(runnerId: string): Promise<RunnerRemoveResult> {
     return this.run(this.effectClient.removeRunner(runnerId))
   }
@@ -1933,6 +1973,10 @@ export class KitmanClient {
     return this.run(this.effectClient.getRunnerEnvironments(runnerId, options))
   }
 
+  getRunnerRoom(runnerId: string, options: RunnerRoomQuery = {}): Promise<RunnerRoom> {
+    return this.run(this.effectClient.getRunnerRoom(runnerId, options))
+  }
+
   setRunnerDefaultHarness(runnerId: string, input: RunnerDefaultHarnessInput): Promise<Runner> {
     return this.run(this.effectClient.setRunnerDefaultHarness(runnerId, input))
   }
@@ -1947,6 +1991,10 @@ export class KitmanClient {
 
   removeRunnerTeamGrant(runnerId: string, teamId: string): Promise<RunnerTeamGrantDeleteResult> {
     return this.run(this.effectClient.removeRunnerTeamGrant(runnerId, teamId))
+  }
+
+  listRunnerEmbedders(runnerId: string): Promise<RunnerEmbedderStatusList> {
+    return this.run(this.effectClient.listRunnerEmbedders(runnerId))
   }
 
   listRunnerHarnessHolds(runnerId: string): Promise<RunnerHarnessHoldList> {
@@ -2095,6 +2143,10 @@ export class KitmanClient {
 
   listProgramAgents(workspaceId: string, options: LoopScopeOptions = {}): Promise<ProgramAgentList> {
     return this.run(this.effectClient.listProgramAgents(workspaceId, options))
+  }
+
+  reportAgents(workspaceId: string, options: AgentReportOptions): Promise<AgentReport> {
+    return this.run(this.effectClient.reportAgents(workspaceId, options))
   }
 
   showRun(runId: string): Promise<RunShow> {

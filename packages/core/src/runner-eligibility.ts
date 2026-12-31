@@ -5,8 +5,11 @@ import {
   claudeSubscriptionVariable,
   HarnessKeyVariables,
   HarnessKeyVariablesInDocker,
+  HarnessUsageExhaustedPercent,
   PiKeyProviders,
+  type HarnessUsageWindow,
   type HarnessWayIn,
+  type RunnerHarnessUsageEntry,
   type RunSandbox
 } from './execution-backend'
 import {
@@ -134,8 +137,66 @@ export function evaluateRunnerEligibility(input: RunnerEligibilityInput): Runner
 export type RunnerHarnessHold = {
   readonly harness: string
   readonly model: string
+  /** Which way in is held; absent holds both, as holds from before this or without a known way in do. */
+  readonly wayIn?: HarnessWayIn | undefined
   readonly reason: PassOverReason
   readonly until?: string
+}
+
+/** The way in carried by a resolved `SignIn`, or `undefined` when it is unknown or refused. */
+export const wayInOfSignIn = (signIn: SignIn | undefined): HarnessWayIn | undefined =>
+  signIn === 'api_key' || signIn === 'subscription' ? signIn : undefined
+
+/** Whether a Harness Hold applies to a Step using `wayIn`; a Hold without a known way in holds both. */
+export const holdAppliesToWayIn = (hold: Pick<RunnerHarnessHold, 'wayIn'>, wayIn: HarnessWayIn | undefined): boolean =>
+  hold.wayIn === undefined || wayIn === undefined || hold.wayIn === wayIn
+
+/**
+ * The way in a Step with `needs` would use for `harness` on `supply`, by the exact rule `login-own-runs` uses for a
+ * claim; `undefined` when it is unknown or refused.
+ */
+export const stepWayIn = (supply: HarnessSupply, needs: StepNeeds, harness: string): HarnessWayIn | undefined =>
+  wayInOfSignIn(harnessesThatCanRun(supply, needs).signIns?.get(harness))
+
+/** The windows of a reading that have not passed their reset at `now`. */
+export const liveUsageWindows = (windows: readonly HarnessUsageWindow[], now: Date): readonly HarnessUsageWindow[] =>
+  windows.filter(window => window.resetsAt === undefined || Date.parse(window.resetsAt) > now.getTime())
+
+/** Whether a reading's live windows at `now` are all strictly below the 95% cutoff. Unknown counts as left. */
+export const windowsHaveUsageLeft = (windows: readonly HarnessUsageWindow[], now: Date): boolean =>
+  liveUsageWindows(windows, now).every(window => window.usedPercent < HarnessUsageExhaustedPercent)
+
+/**
+ * Whether a Runner has usage left for `(harness, model)` with `wayIn` at `now`:
+ * less than 95% used in every live window of its reading for that way in, and no live Harness Hold applying to it.
+ * Unknown counts as having usage left.
+ */
+export const hasHarnessUsageLeft = (input: {
+  readonly harness: string
+  readonly model: string
+  readonly wayIn: HarnessWayIn | undefined
+  readonly readings: readonly RunnerHarnessUsageEntry[]
+  readonly holds: readonly RunnerHarnessHold[]
+  readonly now: Date
+}): boolean => {
+  const { harness, model, wayIn, readings, holds, now } = input
+
+  if (
+    holds.some(
+      hold =>
+        hold.harness === harness &&
+        hold.model === model &&
+        (hold.until === undefined || Date.parse(hold.until) > now.getTime()) &&
+        holdAppliesToWayIn(hold, wayIn)
+    )
+  )
+    return false
+
+  if (wayIn === undefined) return true
+
+  const reading = readings.find(entry => entry.harness === harness && entry.model === model && entry.wayIn === wayIn)
+
+  return reading === undefined ? true : windowsHaveUsageLeft(reading.windows, now)
 }
 
 /** The owner's choice while the Runner offers it, else the first offered of Pi, Claude Code and Codex. */
@@ -353,7 +414,11 @@ export function offeredChoice(
       continue
     }
 
-    const hold = holds.find(held => held.harness === harness && held.model === (choice.model ?? ''))
+    const wayIn = wayInOfSignIn(capabilities.signIns?.get(harness))
+
+    const hold = holds.find(
+      held => held.harness === harness && held.model === (choice.model ?? '') && holdAppliesToWayIn(held, wayIn)
+    )
 
     if (hold === undefined) return { choice: { ...choice, harness }, skipped }
     skipped.push({
@@ -626,7 +691,11 @@ export function firstHoldToEnd(
       isRunnerModelDisabled(harness, choice.model, disabledModels)
     )
       return []
-    const held = holds.filter(hold => hold.harness === harness && hold.model === (choice.model ?? ''))
+    const wayIn = wayInOfSignIn(capabilities.signIns?.get(harness))
+
+    const held = holds.filter(
+      hold => hold.harness === harness && hold.model === (choice.model ?? '') && holdAppliesToWayIn(hold, wayIn)
+    )
 
     const last = held
       .flatMap(({ reason, until }) => (until === undefined ? [] : [{ reason, until }]))

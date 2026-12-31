@@ -56,6 +56,7 @@ import {
   type MeasureLaunch,
   type OtherEvent,
   type ProfileLaunch,
+  type ReleaseBuildLaunch,
   type ResolveLaunch,
   type VersionsLaunch,
   answerDeferred,
@@ -72,6 +73,7 @@ import {
   versionsDeferred,
   compareDeferred,
   profileChangeDeferred,
+  releaseBuildDeferred,
   trainDeferred,
   surfacesDeferred,
   captureDeferred,
@@ -170,6 +172,7 @@ export type ProgramCapabilities = {
     readonly versions?: VersionsLaunch
     readonly compare?: CompareLaunch
     readonly profileChange?: ProfileChangeLaunch
+    readonly releaseBuild?: ReleaseBuildLaunch
     readonly train?: TrainLaunch
     readonly surfaces?: SurfacesLaunch
     readonly command?: Omit<CommandLaunch, 'revision'>
@@ -684,23 +687,25 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
             ? launch.surfaces.kind === 'changed'
               ? changedSurfacesDeferred
               : surfacesDeferred
-            : launch.train !== undefined
-              ? trainDeferred
-              : launch.profileChange !== undefined
-                ? profileChangeDeferred
-                : launch.compare !== undefined
-                  ? compareDeferred
-                  : launch.versions !== undefined
-                    ? versionsDeferred
-                    : launch.deploy !== undefined
-                      ? deployDeferred
-                      : launch.resolve !== undefined
-                        ? resolveDeferred
-                        : launch.profile !== undefined
-                          ? profileDeferred
-                          : launch.measure === undefined
-                            ? verifyDeferred
-                            : measureDeferred)(launch.step).name,
+            : launch.releaseBuild !== undefined
+              ? releaseBuildDeferred
+              : launch.train !== undefined
+                ? trainDeferred
+                : launch.profileChange !== undefined
+                  ? profileChangeDeferred
+                  : launch.compare !== undefined
+                    ? compareDeferred
+                    : launch.versions !== undefined
+                      ? versionsDeferred
+                      : launch.deploy !== undefined
+                        ? deployDeferred
+                        : launch.resolve !== undefined
+                          ? resolveDeferred
+                          : launch.profile !== undefined
+                            ? profileDeferred
+                            : launch.measure === undefined
+                              ? verifyDeferred
+                              : measureDeferred)(launch.step).name,
         ...(revision === undefined ? undefined : { revision }),
         ...(launch.repoBindingId === undefined ? undefined : { repoBindingId: launch.repoBindingId }),
         ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
@@ -718,6 +723,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.versions === undefined ? undefined : { versions: launch.versions }),
         ...(launch.compare === undefined ? undefined : { compare: launch.compare }),
         ...(launch.profileChange === undefined ? undefined : { profileChange: launch.profileChange }),
+        ...(launch.releaseBuild === undefined ? undefined : { releaseBuild: launch.releaseBuild }),
         ...(launch.train === undefined ? undefined : { train: launch.train }),
         ...(launch.surfaces === undefined ? undefined : { surfaces: launch.surfaces }),
         ...(commandLaunch === undefined ? undefined : { command: { run: commandLaunch.run, ...command } })
@@ -1159,6 +1165,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
             }),
         ...(verification.compare === undefined ? undefined : { compare: verification.compare }),
         ...(verification.profileChange === undefined ? undefined : { profileChange: verification.profileChange }),
+        ...(verification.releaseBuild === undefined ? undefined : { releaseBuild: verification.releaseBuild }),
         ...(verification.train === undefined
           ? undefined
           : { train: { ...verification.train, heads: [...verification.train.heads] } }),

@@ -17,10 +17,14 @@ import {
   testFilesAmong,
   testOutcomes,
   testsNotRun,
+  unfilteredTestCommand,
   isTestReportName,
   verificationNetworkAllowlist,
   makeCheckLogNormalizer,
   redactCredentials,
+  BuildDigests,
+  buildDigestsVariable,
+  configErrorLimit,
   redactedOutputTail,
   type AgentSandboxPolicy,
   privateHostsIgnoredLine,
@@ -39,6 +43,13 @@ import {
   type BuildPlatform,
   buildPlatformVariable,
   deployCommandName,
+  releaseCommandArgs,
+  releaseCommandEnv,
+  releaseCommandName,
+  releasePreviousTagVariable,
+  releaseRevisionVariable,
+  releaseTagVariable,
+  releaseVersionVariable,
   type CommandResult,
   type CommandWork,
   type HeldConstraints,
@@ -142,8 +153,10 @@ import {
   CheckEnvironmentLost,
   CheckRanOutOfMemory,
   checkRepository,
+  environmentMemoryMibOf,
   readingLockfile,
   setupScript,
+  runFileVariables,
   takeLeftChecks,
   type CheckEnvironment,
   type CheckEnvironmentSpec,
@@ -204,6 +217,8 @@ import type { DockerSandbox } from './docker-sandbox'
 import { type EngineValue, EnvironmentImage } from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
 import { setupCommandName } from './environment/reported-size'
+import { environmentBudget, mostEnvironmentMemoryMib } from './environment-memory'
+import { afterOutOfMemory } from '@kitman/core/runner-size'
 import {
   type EnvironmentSnapshots,
   secretNamedIn,
@@ -260,6 +275,7 @@ import {
   profileRepositories,
   profileSignsOff,
   readRepositoryProfile,
+  releaseCommand,
   repositoryCommand,
   setupCommand,
   withHosts,
@@ -269,7 +285,7 @@ import {
   type RepositoryNetwork,
   type WithPrivateHosts
 } from './repository-profile'
-import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
+import { ExtendsFetchTries, repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
 /** Evidence Kitman already holds for a tree; that check is not run again. */
 export type KnownEvidence = {
@@ -358,11 +374,11 @@ type ImageBuildPlace = EnvironmentSandbox | { readonly noVmNow: string } | undef
 /** What a command or check holds its Secrets as: values, or references that its sandbox's proxy or its Egress swaps. */
 type SecretsHeld = 'values' | 'for_proxy' | 'for_egress'
 
-/** Tells Kitman that an Environment for `work` is wanted, then waits until the Runner has room for it. */
-const wantedWithRoom = ({ reports, room }: EnvironmentSandbox, work: UnclaimedWork) =>
+/** Tells Kitman that `work` wants an Environment, then waits for room: `memoryMib` if that may exceed its claim's. */
+const wantedWithRoom = ({ reports, room }: EnvironmentSandbox, work: UnclaimedWork, memoryMib?: number) =>
   Effect.gen(function* () {
     const wanted = yield* reports?.want(work) ?? Effect.undefined
-    yield* room?.reserve(work) ?? Effect.void
+    yield* room?.reserve(memoryMib === undefined ? work : { ...work, memoryMib }) ?? Effect.void
 
     return wanted
   })
@@ -411,6 +427,10 @@ type CheckCall = {
   readonly name?: string
   readonly cwd: string
   readonly filesDir: string
+  /** Names of files in `filesDir`, each by the variable that has its path. */
+  readonly fileVariables?: Readonly<Record<string, string>>
+  /** Files to place before the script runs in an Environment, by file name. */
+  readonly inputFiles?: Readonly<Record<string, string>>
   /** Added to the check's environment. */
   readonly env?: Readonly<Record<string, string>>
   readonly timeout?: Duration.Input
@@ -429,9 +449,21 @@ type CheckCall = {
   readonly dockerConfig?: Readonly<Record<string, string>>
   /** Keeps the Runner user's git config, whose credential or `insteadOf` a deploy script clones the repository with. */
   readonly runnerGitConfig?: boolean
+  /** Clears ambient `KITMAN_RELEASE_*` variables from the host process environment before adding the call's own. */
+  readonly clearsReleaseEnv?: boolean
   /** Stops every process the command started once it ends. What a setup starts instead may serve the checks after it. */
   readonly reaped?: boolean
 }
+
+const releaseEnvVariables: ReadonlySet<string> = new Set([
+  releaseTagVariable,
+  releaseVersionVariable,
+  releaseRevisionVariable,
+  releasePreviousTagVariable
+])
+
+const withoutReleaseEnv = (env: Readonly<Record<string, string | undefined>>) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !releaseEnvVariables.has(name)))
 
 /**
  * The half-close encoder on `listenPort`, through `$HTTP_PROXY` to the Runner's decoder on `relayPort`. `encoder` is
@@ -874,6 +906,8 @@ const checkRunner =
     name,
     cwd,
     filesDir,
+    fileVariables,
+    inputFiles,
     env: added,
     timeout = checkTimeout,
     secretRegistry,
@@ -885,6 +919,7 @@ const checkRunner =
     usesEnvironmentDocker = false,
     dockerConfig,
     runnerGitConfig,
+    clearsReleaseEnv,
     reaped = false
   }: CheckCall) =>
     Effect.scoped(
@@ -921,7 +956,7 @@ const checkRunner =
             processesId,
             workUnitProcessEnvironment(processes.runnerId, work.id)
           ),
-          KITMAN_RUN_FILES_DIR: filesDir
+          ...runFileVariables(filesDir, fileVariables)
         }
 
         const output = onOutput === undefined ? undefined : { onOutput }
@@ -957,6 +992,8 @@ const checkRunner =
             processesId,
             reaped,
             filesDir,
+            fileVariables,
+            inputFiles,
             timeout,
             onOutput,
             stall,
@@ -978,12 +1015,15 @@ const checkRunner =
             systemdScope === undefined ? undefined : { ...systemdScope, unit }
           )
 
+          const effectiveHostEnv =
+            clearsReleaseEnv === true && hostEnv !== undefined ? withoutReleaseEnv(hostEnv) : hostEnv
+
           return yield* asCheck(
             runProcess(argv, {
               cwd,
               extendEnv: false,
               env: {
-                ...hostEnv,
+                ...effectiveHostEnv,
                 ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir)),
                 ...placedDocker,
                 ...env,
@@ -2642,6 +2682,83 @@ const judgedByBoth = (
   }
 }
 
+/**
+ * A filtered check's evidence once its file ran without its title filter for `newSkipped` (new tests it skipped that
+ * no other check at the head reported on). Only outcomes for `newSkipped` are applied: passing ones move to
+ * `ranDigests`, failing ones fail the check with them named in `failedTests` (never in `skippedRerun.failedTests`,
+ * which is only for baseline-run tests), and ones still skipped stay in `skippedTests` and are noted in
+ * `skippedRerun.skippedTests` so a later verify of the held evidence does not run them again.
+ */
+const withNewSkippedRerun = (first: RanCheck, again: RanCheck, newSkipped: readonly string[]): RanCheck['evidence'] => {
+  const ranAgain = new Set(again.evidence.tests.ranDigests)
+  const againHasReports = again.evidence.tests.reports > 0
+  const unreportedAgain = printedNotReported([...again.statuses.keys()], again.printed)
+
+  const failedPrintedInAgain = (id: string) =>
+    !again.statuses.has(id) && printedNotReported([id], unreportedAgain).length < unreportedAgain.length
+
+  const failedInAgain = (id: string) => again.statuses.get(id) === 'failed' || failedPrintedInAgain(id)
+
+  const ranInAgain = (id: string) =>
+    again.statuses.get(id) === 'passed' || failedInAgain(id) || (againHasReports && ranAgain.has(testDigest(id)))
+
+  const newlyPassed = newSkipped.filter(id => ranInAgain(id) && !failedInAgain(id))
+  const newlyFailed = newSkipped.filter(failedInAgain)
+
+  const stillSkipped = againHasReports
+    ? newSkipped.filter(id => !ranInAgain(id) && again.statuses.get(id) === 'skipped')
+    : []
+
+  const cleared = new Set([...newlyPassed, ...newlyFailed])
+  const clearedDigests = [...newlyPassed, ...newlyFailed].map(testDigest)
+  const firstTests = first.evidence.tests
+  const firstSkippedAll = skippedIn(first)
+  const remainingSkipped = firstSkippedAll.filter(id => !cleared.has(id))
+  const skippedTests = boundOrdered(maxSkippedTests, remainingSkipped)
+
+  const skippedCount = Math.max(
+    skippedTests.length,
+    firstTests.skipped - (firstSkippedAll.length - remainingSkipped.length)
+  )
+
+  const firstPassed = first.evidence.status === 'passed'
+  const showAgain = firstPassed && newlyFailed.length > 0
+
+  const mergedFailed =
+    newlyFailed.length === 0
+      ? firstTests.failedTests
+      : failedTestsOf([...(firstTests.failedTests ?? []), ...newlyFailed], [])
+
+  const skippedRerun =
+    stillSkipped.length === 0
+      ? firstTests.skippedRerun
+      : {
+          ...firstTests.skippedRerun,
+          skippedTests: boundOrdered(maxSkippedTests, firstTests.skippedRerun?.skippedTests ?? [], stillSkipped)
+        }
+
+  const exitCode = showAgain ? (again.evidence.exitCode ?? 1) : first.evidence.exitCode
+
+  return {
+    ...first.evidence,
+    status: newlyFailed.length > 0 ? 'failed' : first.evidence.status,
+    ...(exitCode === undefined ? undefined : { exitCode }),
+    durationMs: first.evidence.durationMs + again.evidence.durationMs,
+    outputTail: showAgain ? again.evidence.outputTail : first.evidence.outputTail,
+    ...bothFileIds(showAgain ? again.evidence : first.evidence, showAgain ? first.evidence : again.evidence),
+    tests: {
+      ...firstTests,
+      passed: firstTests.passed + newlyPassed.length,
+      failed: firstTests.failed + newlyFailed.length,
+      skipped: skippedCount,
+      skippedTests,
+      ranDigests: boundOrdered(maxRanDigests, clearedDigests, firstTests.ranDigests),
+      ...(mergedFailed === undefined || mergedFailed.length === 0 ? undefined : { failedTests: mergedFailed }),
+      ...(skippedRerun === undefined ? undefined : { skippedRerun })
+    }
+  }
+}
+
 const timesMarker = '__kitman_times__'
 
 const rssMarker = '__kitman_peak_rss_kb__'
@@ -3026,6 +3143,43 @@ const profileChanged = (
     })
   )
 
+/** How often a tag's `extends` entry is fetched before its config counts as one that does not evaluate. */
+const tagExtendsTries = 3
+
+/** The commit the release tag names and the platforms its own Repository Profile builds, or why that does not evaluate. */
+const readTagBuild = (work: VerificationWorkUnit, tag: string, checkouts: RunCheckouts) =>
+  Effect.gen(function* () {
+    const { checkout, completed } = yield* checkoutWithTags(work, checkouts)
+    const git = gitAt(checkout)
+    const ref = `refs/tags/${tag}`
+    // Compared whole, as git also reads the name as a pattern, and `v1.0.0~1` as another commit.
+    const named = (yield* git('for-each-ref', '--format=%(refname)', ref)).split('\n').includes(ref)
+
+    const commit = named
+      ? yield* Effect.option(git('rev-parse', '--verify', '--quiet', `${ref}^{commit}`))
+      : Option.none()
+
+    if (Option.isNone(commit))
+      return {
+        status: 'failed',
+        failureSummary: named
+          ? `The tag \`${tag}\` names no commit in ${work.repoBinding.id}'s clone`
+          : `There is no tag \`${tag}\` in ${work.repoBinding.id}'s clone`
+      } satisfies WorkUnitOutcome
+
+    const tagCommit = commit.value.trim()
+
+    const built = yield* profileAtHeadOf(work, checkouts, tag, tagCommit).pipe(
+      Effect.provideService(ExtendsFetchTries, tagExtendsTries),
+      Effect.map(({ read }) => ({ platforms: profileImageBuild(read)?.platforms ?? [] })),
+      Effect.catchTag('RepositoryConfigInvalid', error =>
+        Effect.succeed({ platforms: [], configError: redactCredentials(error.message).slice(0, configErrorLimit) })
+      )
+    )
+
+    return yield* completed({ tagBuild: { ...built, tagCommit } })
+  })
+
 /** A verification given back while a person is asked about its push: Kitman offers it again once they answer. */
 export type HeldBack = { readonly status: 'deferred' } & {
   readonly [Field in Exclude<keyof WorkUnitOutcome, 'status'>]?: never
@@ -3233,12 +3387,23 @@ const removeUntracked = (worktree: string, files: readonly string[]) =>
     { discard: true }
   )
 
+/** What an Environment for `after-merge` may have of the machine's memory. */
+type AfterMergeMemory = {
+  /** What Kitman expects it to need for a repository; undefined while it does not say. */
+  readonly expectedMemoryMib: (repoBindingId: string) => Effect.Effect<number | undefined>
+  readonly machineMemoryBytes: number
+}
+
+/** An `after-merge` command that runs out of memory this many times counts as failed. */
+const afterMergeOutOfMemoryLimit = 3
+
 /**
  * Runs a base sync's `after-merge` command in its agent Step's worktree, in the sandbox and network a check gets, after
  * preparing it with the target's `setup` command or its own devcontainer or lockfiles, as `verify` does. Tracked files
  * the install changed are put back before the command, and what else it left that git does not ignore is removed after,
  * so the push commits only what the command changed. A shared Runner without a sandbox refuses it, as it refuses checks.
- * In an Environment all of that happens to a copy of the worktree, which gets only what a command that exits 0 changed.
+ * In an Environment all of that happens to a copy of the worktree, which gets only what a command that exits 0 changed. One
+ * that runs out of memory there runs again in another with more, as far as this machine has it.
  */
 export const afterMergeRunner =
   (
@@ -3248,124 +3413,152 @@ export const afterMergeRunner =
     budget?: VerificationBudget,
     systemdScope?: VerificationSystemdOptions,
     processes?: WorkProcesses,
-    followHosts?: FollowNetworkHosts
+    followHosts?: FollowNetworkHosts,
+    memory?: AfterMergeMemory
   ): AfterMergeRun =>
-  (work, repositoryNetwork, worktree, command, args, setup) =>
-    Effect.gen(function* () {
-      const { repoBinding } = work
+  (work, repositoryNetwork, worktree, command, args, setup) => {
+    const { repoBinding } = work
 
-      if (repoBinding === undefined) return yield* new AfterMergeUnrun({ message: 'The Step has no repository' })
+    if (repoBinding === undefined) return new AfterMergeUnrun({ message: 'The Step has no repository' })
 
-      const inEnvironment = vmOf(chosen)
-      const sandbox = inEnvironment === undefined ? outsideEnvironment(chosen) : undefined
+    const inEnvironment = vmOf(chosen)
 
-      if (sandbox !== undefined && sandbox.backend === undefined)
-        return yield* new AfterMergeUnrun({ message: 'A shared Runner runs commands only in `srt` or `docker`.' })
+    const ranWith = (budget: VerificationBudget | undefined, ranOut: boolean) =>
+      Effect.gen(function* () {
+        const sandbox = inEnvironment === undefined ? outsideEnvironment(chosen) : undefined
 
-      const fs = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const cache = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-cache-' })
-      const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-files-' })
-      const inherited = yield* inheritedEnvironment(srtInheritedEnv)
+        if (sandbox !== undefined && sandbox.backend === undefined)
+          return yield* new AfterMergeUnrun({ message: 'A shared Runner runs commands only in `srt` or `docker`.' })
 
-      const { hosts, privateHosts } = withHosts(work, repositoryNetwork)
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const cache = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-cache-' })
+        const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-files-' })
+        const inherited = yield* inheritedEnvironment(srtInheritedEnv)
 
-      const sandboxedWork = {
-        id: work.id,
-        runId: work.runId,
-        repoBinding,
-        ...(work.storageOrigin === undefined ? undefined : { storageOrigin: work.storageOrigin }),
-        ...(hosts === undefined ? undefined : { hosts }),
-        ...(privateHosts === undefined ? undefined : { privateHosts }),
-        ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
-      }
+        const { hosts, privateHosts } = withHosts(work, repositoryNetwork)
 
-      const wanted =
-        inEnvironment === undefined
-          ? undefined
-          : yield* wantedWithRoom(inEnvironment, {
-              kind: 'after_merge',
-              workUnitId: work.id,
-              repoBindingId: repoBinding.id
-            })
+        const sandboxedWork = {
+          id: work.id,
+          runId: work.runId,
+          repoBinding,
+          ...(work.storageOrigin === undefined ? undefined : { storageOrigin: work.storageOrigin }),
+          ...(hosts === undefined ? undefined : { hosts }),
+          ...(privateHosts === undefined ? undefined : { privateHosts }),
+          ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
+        }
 
-      const opened =
-        inEnvironment === undefined
-          ? undefined
-          : yield* openEnvironment(
-              inEnvironment,
-              'after_merge',
-              { ...work, repoBinding },
-              repositoryNetwork,
-              followHosts,
-              budget,
-              {
-                clone: (yield* gitAt(worktree)('rev-parse', '--path-format=absolute', '--git-common-dir')).trim(),
-                worktrees: [worktree],
-                branches: [
-                  repoBinding.defaultTargetBranch,
-                  ...(work.mergeTarget === undefined ? [] : [work.mergeTarget])
-                ]
-              },
-              { onStarted: wanted?.started }
-            )
+        const wanted =
+          inEnvironment === undefined
+            ? undefined
+            : yield* wantedWithRoom(
+                inEnvironment,
+                { kind: 'after_merge', workUnitId: work.id, repoBindingId: repoBinding.id },
+                ranOut && budget !== undefined ? environmentMemoryMibOf(budget) : undefined
+              )
 
-      const run = checkRunner(
-        sandboxedWork,
-        processes ?? (yield* workProcessesByEnvironment),
-        opened ?? sandbox,
-        cache,
-        inherited,
-        threadBudget,
-        hostDocker,
-        budget,
-        systemdScope
-      )(worktree)
+        const opened =
+          inEnvironment === undefined
+            ? undefined
+            : yield* openEnvironment(
+                inEnvironment,
+                'after_merge',
+                { ...work, repoBinding },
+                repositoryNetwork,
+                followHosts,
+                budget,
+                {
+                  clone: (yield* gitAt(worktree)('rev-parse', '--path-format=absolute', '--git-common-dir')).trim(),
+                  worktrees: [worktree],
+                  branches: [
+                    repoBinding.defaultTargetBranch,
+                    ...(work.mergeTarget === undefined ? [] : [work.mergeTarget])
+                  ]
+                },
+                { onStarted: wanted?.started }
+              )
 
-      const { script, env } = commandScript(command.command, args)
+        const run = checkRunner(
+          sandboxedWork,
+          processes ?? (yield* workProcessesByEnvironment),
+          opened ?? sandbox,
+          cache,
+          inherited,
+          threadBudget,
+          hostDocker,
+          budget,
+          systemdScope
+        )(worktree)
 
-      const afterMerge = run({
-        command: script,
-        cwd: path.join(worktree, command.workingDirectory ?? '.'),
-        filesDir,
-        env,
-        timeout: Duration.millis(commandTimeoutMillisDefault)
-      })
+        const { script, env } = commandScript(command.command, args)
 
-      if (opened !== undefined) {
-        const { environment } = opened
-        yield* setUp(worktree, run, setup, directoriesOf([command]), environment)
-        yield* environment.startChange(worktree)
+        const afterMerge = run({
+          command: script,
+          cwd: path.join(worktree, command.workingDirectory ?? '.'),
+          filesDir,
+          env,
+          timeout: Duration.millis(commandTimeoutMillisDefault)
+        })
+
+        if (opened !== undefined) {
+          const { environment } = opened
+          yield* setUp(worktree, run, setup, directoriesOf([command]), environment)
+          yield* environment.startChange(worktree)
+          const ran = yield* afterMerge
+
+          if (ran.exitCode === 0) yield* environment.bringChange(worktree)
+
+          return ran
+        }
+
+        yield* installIn(worktree, run, setup)
+        yield* gitAt(worktree)('reset', '--hard', '--quiet', 'HEAD')
+
+        const installed = yield* untrackedFiles(worktree)
         const ran = yield* afterMerge
 
-        if (ran.exitCode === 0) yield* environment.bringChange(worktree)
+        const left = new Set(yield* untrackedFiles(worktree))
+        yield* removeUntracked(
+          worktree,
+          installed.filter(file => left.has(file))
+        )
 
         return ran
+      }).pipe(
+        Effect.scoped,
+        Effect.mapError(error =>
+          error instanceof AfterMergeUnrun ||
+          error instanceof ChangeNotBroughtBack ||
+          error instanceof CheckEnvironmentLost ||
+          error instanceof CheckRanOutOfMemory
+            ? error
+            : new AfterMergeUnrun({ message: error.message })
+        )
+      )
+
+    if (inEnvironment === undefined) return Effect.catchTag(ranWith(budget, false), 'CheckRanOutOfMemory', Effect.die)
+
+    return Effect.gen(function* () {
+      let expected = yield* memory?.expectedMemoryMib(repoBinding.id) ?? Effect.undefined
+
+      for (let times = 1; ; times += 1) {
+        const given =
+          budget === undefined || memory === undefined
+            ? budget
+            : environmentBudget(budget, { expectedMemoryMib: expected, machineMemoryBytes: memory.machineMemoryBytes })
+
+        const ran = yield* ranWith(given, times > 1).pipe(Effect.catchTag('CheckRanOutOfMemory', Effect.succeed))
+
+        if (!(ran instanceof CheckRanOutOfMemory)) return ran
+        const mostMib = memory === undefined ? 0 : mostEnvironmentMemoryMib(memory.machineMemoryBytes)
+
+        if (times === afterMergeOutOfMemoryLimit || mostMib <= ran.memoryMib)
+          return { exitCode: undefined, output: ran.message }
+        yield* Effect.logWarning('after_merge_out_of_memory', { workUnitId: work.id, memoryMib: ran.memoryMib })
+        expected = afterOutOfMemory({ memoryMib: 0 }, ran.memoryMib).memoryMib
       }
-
-      yield* installIn(worktree, run, setup)
-      yield* gitAt(worktree)('reset', '--hard', '--quiet', 'HEAD')
-
-      const installed = yield* untrackedFiles(worktree)
-      const ran = yield* afterMerge
-
-      const left = new Set(yield* untrackedFiles(worktree))
-      yield* removeUntracked(
-        worktree,
-        installed.filter(file => left.has(file))
-      )
-
-      return ran
-    }).pipe(
-      Effect.scoped,
-      Effect.mapError(error =>
-        error instanceof AfterMergeUnrun ||
-        error instanceof ChangeNotBroughtBack ||
-        error instanceof CheckEnvironmentLost
-          ? error
-          : new AfterMergeUnrun({ message: error.message })
-      )
-    )
+    })
+  }
 
 /** Interpreters whose first operand is the file they run, and the options that give them code to run instead. */
 const interpreterInlineOptions = new Map<string, readonly string[]>([
@@ -3443,8 +3636,8 @@ const watchRevocations = (
   )
 }
 
-/** What running a `command` Step came to: its result, or why the Step fails. */
-type CommandRan = { readonly result: CommandResult } | NotStarted
+/** What running a `command` Step came to: its result, with a tag's build the digests it wrote, or why the Step fails. */
+type CommandRan = { readonly result: CommandResult; readonly buildDigests?: BuildDigests } | NotStarted
 
 const commandRan = (ran: CommandRan) => ran
 
@@ -3588,6 +3781,9 @@ const runApprovedCommand = <E, R>(
         yield* Effect.forkScoped(images.push.renewing(registry.hold))
 
       const output = path.join(yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-output-' }), 'output')
+      const inputDigests = command.digests === undefined ? undefined : encodeUnknownJsonStringSync(command.digests)
+
+      if (inputDigests !== undefined) yield* fs.writeFileString(path.join(filesDir, buildDigestsFile), inputDigests)
 
       return {
         cwd,
@@ -3595,6 +3791,7 @@ const runApprovedCommand = <E, R>(
         output,
         sink: yield* fs.open(output, { flag: 'w' }),
         repositories,
+        inputDigests,
         env: { ...command.env, ...secretEnv, ...repositories?.env },
         registry: registry?.given
       }
@@ -3602,23 +3799,41 @@ const runApprovedCommand = <E, R>(
 
     if ('result' in prepared || 'failed' in prepared) return prepared
 
-    const { cwd, filesDir, output, sink, repositories, registry } = prepared
+    const { cwd, filesDir, output, sink, repositories, inputDigests, registry } = prepared
     const { script, env } = commandScript(command.command, command.args ?? [])
     const timeoutMillis = command.timeoutMillis ?? commandTimeoutMillisDefault
     yield* ready
     const startedAt = yield* Clock.currentTimeMillis
 
+    const isReleaseCommand = command.run === releaseCommandName
+
     const ran = yield* run(repositories?.hosts ?? [])({
       command: script,
       cwd,
       filesDir,
-      env: {
-        ...prepared.env,
-        ...env,
-        ...(command.platform === undefined ? undefined : { [buildPlatformVariable]: command.platform })
-      },
+      env: isReleaseCommand
+        ? {
+            ...withoutReleaseEnv(prepared.env),
+            ...env,
+            ...(command.release === undefined ? undefined : releaseCommandEnv(command.release))
+          }
+        : {
+            ...prepared.env,
+            ...env,
+            ...(command.platform === undefined ? undefined : { [buildPlatformVariable]: command.platform })
+          },
+      // A build writes its digests here (reaped so an Environment copies them back); a deploy reads its tag's here.
+      ...(command.platform !== undefined
+        ? { fileVariables: { [buildDigestsVariable]: buildDigestsFile }, reaped: true }
+        : inputDigests !== undefined
+          ? {
+              fileVariables: { [buildDigestsVariable]: buildDigestsFile },
+              inputFiles: { [buildDigestsFile]: inputDigests }
+            }
+          : undefined),
       timeout: Duration.millis(timeoutMillis),
       ...registry,
+      ...(isReleaseCommand ? { clearsReleaseEnv: true } : undefined),
       ...(images === undefined ? undefined : { usesEnvironmentDocker: true }),
       ...(images?.push === undefined ? undefined : { dockerConfig: images.push.dockerConfig }),
       onOutput: chunk => sink.writeAll(chunk)
@@ -3648,7 +3863,18 @@ const runApprovedCommand = <E, R>(
     const redacted = redactedWith(hidden)
     const printed = redacted(ran.printed ?? ran.output)
 
+    const written =
+      command.platform === undefined || ran.exitCode !== 0
+        ? undefined
+        : yield* Effect.result(writtenBuildDigests(filesDir))
+
+    if (written !== undefined && Result.isFailure(written))
+      return commandRan({
+        failed: `${command.run} exited with 0, but Kitman has no digests of its images: ${redacted(written.failure).slice(0, buildDigestsReasonLimit)}${alreadyPushed(pushedImages)}`
+      })
+
     return commandRan({
+      ...(written === undefined ? undefined : { buildDigests: written.success }),
       result: {
         status: 'exited',
         exitCode: ran.exitCode,
@@ -3663,6 +3889,33 @@ const runApprovedCommand = <E, R>(
 
 const withImages = ({ work, memoryMib }: CheckRanOutOfMemory, images: readonly PushedImage[] = []) =>
   new CheckRanOutOfMemory({ work, memoryMib, ...(images.length === 0 ? undefined : { images }) })
+
+const buildDigestsFile = 'kitman-build-digests.json'
+
+const buildDigestsLimitBytes = 256 * 1024
+
+const buildDigestsReasonLimit = 2_000
+
+const decodeBuildDigests = Schema.decodeEffect(Schema.fromJsonString(BuildDigests))
+
+/** The digests a `build` wrote to the file `KITMAN_BUILD_DIGESTS` names, or why they cannot be read. */
+const writtenBuildDigests = (filesDir: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const file = (yield* Path.Path).join(filesDir, buildDigestsFile)
+
+    if (!(yield* regularFiles(filesDir)).includes(buildDigestsFile))
+      return yield* Effect.fail(`it wrote no file at the path in ${buildDigestsVariable}`)
+
+    if ((yield* fs.stat(file)).size > buildDigestsLimitBytes)
+      return yield* Effect.fail(`the file at ${buildDigestsVariable} is larger than 256 KiB`)
+
+    return yield* decodeBuildDigests(yield* fs.readFileString(file)).pipe(
+      Effect.mapError(
+        error => `the file at ${buildDigestsVariable} is no JSON object from image name to digest: ${error.message}`
+      )
+    )
+  }).pipe(Effect.mapError(error => (Predicate.isString(error) ? error : error.message)))
 
 /** Far below what a failure's summary may hold. */
 const alreadyPushedLimit = 3_000
@@ -4132,6 +4385,74 @@ const buildAtRevision = (
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
+/** Why a `release` command could not start from the work unit it was given. */
+class ReleaseCommandRefused extends Data.TaggedError('ReleaseCommandRefused')<{ readonly message: string }> {}
+
+/**
+ * The `release` command as the proved revision itself has it, never from the base branch. It is `kitman.config.ts`-only
+ * (conventional task runners are ignored), pushes no Run branch change, and holds the Run to the constraints and
+ * network of its base branch's Profile.
+ */
+const releaseAtRevision = (
+  work: VerificationWorkUnit,
+  { branch: _branch, ...command }: CommandWork,
+  checkouts: RunCheckouts
+) =>
+  Effect.gen(function* () {
+    const { read, at } = yield* profileAtHeadOf(work, checkouts, work.revision, work.revision)
+    const base = yield* profileAtBaseWhere(work, checkouts)
+    const line = yield* releaseCommand(read)
+
+    const from = {
+      // The commit its Profile was read at, as a branch or tag can move meanwhile.
+      revision: at.revision ?? work.revision,
+      platform: profileAtHead(read, work.revision).platform,
+      constraints: profileAtHead(base.read, base.at.branch),
+      seeds: false
+    }
+
+    if (line === undefined) return { missing: true as const, ...from }
+
+    const release = command.release
+
+    if (release === undefined)
+      return yield* new ReleaseCommandRefused({
+        message: `\`${releaseCommandName}\` requires release metadata with \`tag\` and \`revision\``
+      })
+
+    const resolvedRevision = at.revision ?? work.revision
+
+    if (release.revision.toLowerCase() !== resolvedRevision.toLowerCase())
+      return yield* new ReleaseCommandRefused({
+        message: `\`${releaseCommandName}\` metadata revision ${release.revision} does not match checked-out revision ${resolvedRevision}`
+      })
+
+    const resolved = runnable(
+      {
+        ...command,
+        args: releaseCommandArgs(release),
+        release
+      },
+      line
+    )
+
+    // An unmerged or non-base revision may not choose the hosts it reaches.
+    const network = yield* approvedNetwork(work, checkouts, base.read)
+
+    return {
+      resolved,
+      network,
+      approved: undefined,
+      signOff: false,
+      ...from
+    }
+  }).pipe(
+    Effect.catchTags({
+      RepositoryConfigInvalid: error => Effect.succeed({ failed: error.message }),
+      ReleaseCommandRefused: error => Effect.succeed({ failed: error.message })
+    })
+  )
+
 /**
  * The `deploy` command as the released tag that supplies its script has it. It pushes no change, and holds the Run to no
  * constraints of that tag's Profile, which may be older than the base branch's.
@@ -4375,6 +4696,8 @@ export const verificationExecutor =
 
       if (work.profileChange !== undefined) return yield* profileChanged(work, work.profileChange, checkouts)
 
+      if (work.releaseBuild !== undefined) return yield* readTagBuild(work, work.releaseBuild.tag, checkouts)
+
       if (work.train !== undefined) return yield* buildTrain(work, work.train, checkouts, input.holdRefusedPush)
 
       if (work.deploy !== undefined) {
@@ -4452,18 +4775,27 @@ export const verificationExecutor =
 
               if (misplaced !== undefined) return notStartedOutcome({ failed: misplaced })
 
+              if (work.command.run === releaseCommandName && released !== undefined)
+                return notStartedOutcome({
+                  failed: `\`${releaseCommandName}\` does not take \`released\` deploy metadata`
+                })
+
               const declared =
                 released !== undefined
                   ? yield* commandAtRelease(work, work.command, released, checkouts).pipe(
                       Effect.catch(notStarted(work.command.run))
                     )
-                  : buildsFor !== undefined
-                    ? yield* buildAtRevision(work, work.command, buildsFor, checkouts).pipe(
+                  : work.command.run === releaseCommandName
+                    ? yield* releaseAtRevision(work, work.command, checkouts).pipe(
                         Effect.catch(notStarted(work.command.run))
                       )
-                    : yield* commandAtBase(work, work.command, checkouts).pipe(
-                        Effect.catch(notStarted(work.command.run))
-                      )
+                    : buildsFor !== undefined
+                      ? yield* buildAtRevision(work, work.command, buildsFor, checkouts).pipe(
+                          Effect.catch(notStarted(work.command.run))
+                        )
+                      : yield* commandAtBase(work, work.command, checkouts).pipe(
+                          Effect.catch(notStarted(work.command.run))
+                        )
 
               if ('failed' in declared) return notStartedOutcome(declared)
 
@@ -4476,9 +4808,11 @@ export const verificationExecutor =
 
               const images = 'images' in declared ? declared.images : undefined
 
-              // A deploy stays a process of the Runner's user. Credentials for further repositories are swapped as Secrets are.
+              // A deploy or release stays a process of the Runner's user. Credentials for further repositories are swapped as Secrets are.
               const staysOutside =
-                work.command.run === deployCommandName || ('approved' in declared && declared.approved !== undefined)
+                work.command.run === deployCommandName ||
+                work.command.run === releaseCommandName ||
+                ('approved' in declared && declared.approved !== undefined)
 
               const place: ImageBuildPlace = staysOutside
                 ? undefined
@@ -4589,8 +4923,11 @@ export const verificationExecutor =
                     )
 
               const sandbox = opened ?? (yield* runnableSandbox(outsideEnvironment(chosen)))
-              // The API hands a full deploy command only to a Runner its Deploy Target names, or the Run owner's personal one.
-              const deploysAsOwner = input.runsDeployScripts === true && command.run === deployCommandName
+
+              // The API hands a full deploy or release command only to an authorized Runner or the Run owner's personal one.
+              const runsAsOwner =
+                input.runsDeployScripts === true &&
+                (command.run === deployCommandName || command.run === releaseCommandName)
 
               const run = (hosts: readonly string[]) =>
                 hostedRunner({ ...network, hosts: [...network.hosts, ...hosts] }, sandbox, declared.seeds)(head)
@@ -4600,7 +4937,7 @@ export const verificationExecutor =
                 command,
                 head,
                 opened === undefined ? (sandbox === undefined ? 'values' : 'for_proxy') : 'for_egress',
-                deploysAsOwner ? hosts => (call: CheckCall) => run(hosts)({ ...call, runnerGitConfig: true }) : run,
+                runsAsOwner ? hosts => (call: CheckCall) => run(hosts)({ ...call, runnerGitConfig: true }) : run,
                 input.runFiles,
                 revocations,
                 approved === undefined
@@ -4628,7 +4965,12 @@ export const verificationExecutor =
 
               if ('failed' in commanded) return notStartedOutcome(commanded)
 
-              const evidence: VerificationEvidence = { head: ranAt, commanded: commanded.result }
+              const evidence: VerificationEvidence = {
+                head: ranAt,
+                commanded: commanded.result,
+                ...(commanded.buildDigests === undefined ? undefined : { buildDigests: commanded.buildDigests })
+              }
+
               const { branch } = command
 
               // A command that failed leaves the Run's branch as it was.
@@ -5435,11 +5777,83 @@ export const verificationExecutor =
                 const settledBefore = new Set(ran.evidence.tests.skippedRerun?.skippedTests)
                 const unsettled = skippedOnHead.some(id => !settledBefore.has(id))
 
-                if (!judgesFailure && setupFailed.length === 0 && !unsettled) return ran.evidence
+                const unfiltered =
+                  check.pipeline === true || check.fullCommand !== undefined
+                    ? undefined
+                    : unfilteredTestCommand(check.command)
 
-                const skippedOnlyRerun = !judgesFailure && setupFailed.length === 0
+                const newSkippedOnHead = (() => {
+                  if (unfiltered === undefined || !comparable || ran.evidence.tests.reports === 0) return []
+                  const headSkipped = skippedIn(ran)
+
+                  if (headSkipped.length === 0) return []
+                  const before = ran.evidence.tests.skipsSince
+
+                  if (askOf(ran.evidence)?.asks === 'nothing' && before?.baselineTree === baselineTree) {
+                    const since = new Set(before.newNotRun)
+
+                    return headSkipped.filter(id => since.has(id) && !ranInAnyHead(id))
+                  }
+
+                  if (atBaseline !== undefined) {
+                    if (atBaseline.evidence.tests.reports === 0) return []
+
+                    return (
+                      testsNotRun(
+                        storableTests(ran.evidence.tests),
+                        storableTests(atBaseline.evidence.tests),
+                        ranAtHead
+                      )?.newNotRun.map(reportedTestId) ?? []
+                    )
+                  }
+
+                  if (
+                    knownBaseline?.skippedTests === undefined ||
+                    knownBaseline.ranDigests === undefined ||
+                    knownBaseline.ranDigests.length >= maxRanDigests
+                  )
+                    return []
+
+                  const skippedOnBaseline = new Set(knownBaseline.skippedTests.map(reportedTestId))
+                  const ranOnBaseline = new Set(knownBaseline.ranDigests)
+
+                  return headSkipped.filter(
+                    id => !skippedOnBaseline.has(id) && !ranInAnyHead(id) && !ranOnBaseline.has(testDigest(id))
+                  )
+                })()
+
+                const unsettledNew = newSkippedOnHead.filter(id => !settledBefore.has(id))
+
+                if (!judgesFailure && setupFailed.length === 0 && !unsettled && unsettledNew.length === 0)
+                  return ran.evidence
 
                 const onPostgres = ran.onPostgres || atBaseline?.onPostgres === true
+
+                const runUnfiltered = (current: RanCheck['evidence'], targets: readonly string[]) =>
+                  Effect.gen(function* () {
+                    if (unfiltered === undefined || targets.length === 0) return current
+                    const unfilteredCheck = { ...check, command: unfiltered }
+
+                    const again = yield* onFreshService(unfilteredCheck, `${attempt}-unfiltered`, onPostgres).pipe(
+                      Effect.catchIf(
+                        error => !(error instanceof CheckRanOutOfMemory),
+                        () => Effect.undefined
+                      )
+                    )
+
+                    return again === undefined
+                      ? current
+                      : withNewSkippedRerun(
+                          current === ran.evidence ? ran : { ...ran, evidence: current, statuses: new Map() },
+                          again,
+                          targets
+                        )
+                  })
+
+                if (!judgesFailure && setupFailed.length === 0 && !unsettled)
+                  return yield* runUnfiltered(ran.evidence, unsettledNew)
+
+                const skippedOnlyRerun = !judgesFailure && setupFailed.length === 0
                 const files = yield* filesToRejudge(check, ran, skippedOnHead)
 
                 const rerun = Effect.gen(function* () {
@@ -5460,22 +5874,29 @@ export const verificationExecutor =
                     )
                   : rerun
 
-                if (again === undefined)
-                  return skippedOnHead.length === 0
-                    ? ran.evidence
-                    : {
-                        ...ran.evidence,
-                        tests: {
-                          ...ran.evidence.tests,
-                          skippedRerun: { ...ran.evidence.tests.skippedRerun, rerunFailed: true }
+                const settled =
+                  again === undefined
+                    ? skippedOnHead.length === 0
+                      ? ran.evidence
+                      : {
+                          ...ran.evidence,
+                          tests: {
+                            ...ran.evidence.tests,
+                            skippedRerun: { ...ran.evidence.tests.skippedRerun, rerunFailed: true }
+                          }
                         }
-                      }
+                    : afterFreshService(
+                        heldHead.includes(ran) ? withOutcomesOf(ran, again) : ran,
+                        again,
+                        judgesFailure ? undefined : { reported: setupFailed, printed: [] },
+                        skippedOnHead
+                      )
 
-                return afterFreshService(
-                  heldHead.includes(ran) ? withOutcomesOf(ran, again) : ran,
-                  again,
-                  judgesFailure ? undefined : { reported: setupFailed, printed: [] },
-                  skippedOnHead
+                const settledRan = new Set(settled.tests.ranDigests)
+
+                return yield* runUnfiltered(
+                  settled,
+                  unsettledNew.filter(id => !settledRan.has(testDigest(id)))
                 )
               })
 

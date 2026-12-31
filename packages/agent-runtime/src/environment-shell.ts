@@ -26,6 +26,8 @@ export class CheckEnvironmentLost extends Data.TaggedError('CheckEnvironmentLost
   readonly engineRefused?: true
   /** The Environment was open for an agent, so what the agent did in it since the last checkpoint is lost too. */
   readonly opened?: true
+  /** The memory it had, when the agent's Harness or its whole VM was ended for want of more. */
+  readonly outOfMemoryMib?: number
 }> {
   override get message() {
     return `The work lost its Environment: ${this.reason}`

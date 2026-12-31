@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { createId } from '@kitman/core'
+import { createId, releaseCommandName, type ReleaseShippedCommits } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
@@ -22,17 +22,19 @@ import {
   runnerReplicas,
   runners,
   runs,
+  runVerifications,
   tasks,
   teamDeliverySettings,
   users,
-  visions
+  visions,
+  workUnits
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import type { Notifications } from '@kitman/tasks/application'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -41,15 +43,17 @@ import * as Redacted from 'effect/Redacted'
 import * as Result from 'effect/Result'
 import { KitmanDb, KitmanDbLive } from './db'
 import { deployedLoop } from './deployed-loop.test-support'
-import { DeliveryGrantRequired } from './errors'
+import { ApplicationError, DeliveryGrantRequired } from './errors'
 import { EventServiceLive } from './event.service'
 import { ExternalEffectLedgerLive } from './external-effect-ledger'
 import { ForgeProviderError, type RunRelease } from './forge-errors'
 import { ForgeWrites, HostEffects, HostEffectsLive, type RunReleases } from './host-effect'
 import { MissionReleases, MissionReleasesLive } from './mission-delivery'
-import { releaseCarriesOtherMissionsIn } from './mission-delivery-grant'
+import { releaseCarriesOtherMissionsIn, settleCommandReleaseTagActIn } from './mission-delivery-grant'
+import { verifyCommandRelease } from './program-run/forge-effects'
 import { ProgramEventsLive } from './program-events'
 import { ProgramRunStore, ProgramRunStoreLive, type ProgramLease } from './program-run.store'
+import { releaseFinishedIn } from './release-events'
 import { ReleaseHistories, type ReleaseHistory } from './release-records'
 import { RunOperations, RunOperationsLive } from './run-operations'
 
@@ -81,7 +85,7 @@ const ago = (minutes: number) => toDate(wallClockMillis() - minutes * 60_000)
 const releaseManifest = {
   id: 'release',
   title: 'Release',
-  capabilities: ['ask', 'publish_release'],
+  capabilities: ['ask', 'publish_release', 'run_command'],
   checkout: 'none',
   input: {
     type: 'object',
@@ -219,7 +223,12 @@ const forge = (seen: Effect.Effect<void, Error>) => {
         const revision = byHand.get(tag)
 
         return revision === undefined ? null : { revision }
-      })
+      }),
+    listTags: () =>
+      Effect.sync(() =>
+        Object.fromEntries([...byHand.entries(), ...published.map(entry => [entry.tag, entry.revision] as const)])
+      ),
+    releaseCommand: () => Effect.succeed({ status: 'none' as const })
   }
 
   return {
@@ -1524,6 +1533,771 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
         yield* answered(setId, { step: 'setApproved/ask', by: byAuto })
         expectRefused(yield* tagWith(lease), host.published.length)
       })
+    )
+  })
+
+  describe('completing merge on a completed Mission', () => {
+    const setupCompletingMerge = (grantValues: Partial<typeof missionDeliveryGrants.$inferInsert> = {}) =>
+      Effect.gen(function* () {
+        const repoBindingId = yield* repositoryOf
+        const missionId = yield* missionOf({ status: 'completed', releaseTrigger: 'manual' })
+        const grantId = yield* grantOf(missionId, { ceiling: 'tag', ...grantValues })
+        const taskId = yield* taskOf(missionId)
+
+        yield* mergedInto(repoBindingId, { revision: head, source: 'feat/final', minutesAgo: 1, taskId })
+
+        const admitted = yield* releaseOf({
+          missionId,
+          repoBindingId,
+          input: { revision: head }
+        })
+
+        const pmId = yield* runBeside(admitted.runId, { loopId: 'pm-mission', inputJson: {} })
+
+        yield* inDb(db =>
+          db
+            .update(runs)
+            .set({
+              purpose: 'pm:release',
+              startedByRunId: pmId,
+              startKey: `owner:${person}:pm-release:${missionId}:${repoBindingId}:${head}`
+            })
+            .where(eq(runs.id, admitted.runId))
+        )
+
+        return { repoBindingId, missionId, grantId, pmId, ...admitted }
+      })
+
+    it.effect('allows the completing-merge pm:release to tag its revision and closes the grant when it finishes', () =>
+      Effect.gen(function* () {
+        const { missionId, grantId, runId, lease, repoBindingId } = yield* setupCompletingMerge()
+
+        expect(yield* tagWith(lease, { revision: head })).toMatchObject({ success: { revision: head } })
+        expect(yield* actsOf(missionId)).toMatchObject([
+          { act: 'tag', grantId, runId, outcome: 'tagged', repoBindingId }
+        ])
+
+        const now = toDate(wallClockMillis())
+
+        const ended = yield* inDb(db =>
+          db
+            .update(runs)
+            .set({ status: 'completed', outputJson: { status: 'published', tag: '1.1.0' }, completedAt: now })
+            .where(eq(runs.id, runId))
+            .returning()
+        )
+
+        const [finishedRun] = ended
+
+        if (finishedRun === undefined) throw new Error('Release run missing')
+
+        yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => releaseFinishedIn(tx, finishedRun))))
+
+        const [closed] = yield* inDb(db =>
+          db.select().from(missionDeliveryGrants).where(eq(missionDeliveryGrants.id, grantId))
+        )
+
+        expect(closed).toMatchObject({ revokedByUserId: null, revokedReason: 'The Mission ended' })
+        expect(closed?.revokedAt).not.toBeNull()
+      })
+    )
+
+    it.effect('refuses a completing-merge pm:release tagging a different revision or an unrelated release Run', () =>
+      Effect.gen(function* () {
+        const { repoBindingId, missionId, lease } = yield* setupCompletingMerge()
+        const otherRevision = sha('other')
+
+        expectRefused(
+          yield* tagWith(lease, { revision: otherRevision }),
+          host.published.length,
+          'the Mission is completed'
+        )
+
+        const unrelated = yield* releaseOf({ missionId, repoBindingId, input: { revision: head } })
+
+        expectRefused(
+          yield* tagWith(unrelated.lease, { revision: head }),
+          host.published.length,
+          'the Mission is completed'
+        )
+      })
+    )
+
+    it.effect('refuses a forged/suffixed startKey and a pm-mission starter belonging to a different Mission', () =>
+      Effect.gen(function* () {
+        const forged = yield* setupCompletingMerge()
+
+        yield* inDb(db =>
+          db
+            .update(runs)
+            .set({
+              startKey: `owner:other-user:spoofed:pm-release:${forged.missionId}:${forged.repoBindingId}:${head}`
+            })
+            .where(eq(runs.id, forged.runId))
+        )
+        expectRefused(
+          yield* tagWith(forged.lease, { revision: head }),
+          host.published.length,
+          'the Mission is completed'
+        )
+
+        const wrongMission = yield* setupCompletingMerge()
+        const otherMissionId = yield* missionOf({ status: 'active' })
+
+        yield* inDb(db =>
+          db
+            .update(runs)
+            .set({
+              contextJson: sql`jsonb_set(${runs.contextJson}, '{mission}', ${JSON.stringify({ id: otherMissionId, name: 'Other' })}::jsonb)`
+            })
+            .where(eq(runs.id, wrongMission.pmId))
+        )
+        expectRefused(
+          yield* tagWith(wrongMission.lease, { revision: head }),
+          host.published.length,
+          'the Mission is completed'
+        )
+      })
+    )
+
+    it.effect(
+      'closes the grant when store.stop cancels the completing-merge pm:release or when pm-mission exits with none',
+      () =>
+        Effect.gen(function* () {
+          const stopped = yield* setupCompletingMerge()
+
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(stopped.runId, 'Canceled by operator')))
+
+          const [closedStopped] = yield* inDb(db =>
+            db.select().from(missionDeliveryGrants).where(eq(missionDeliveryGrants.id, stopped.grantId))
+          )
+
+          expect(closedStopped).toMatchObject({ revokedByUserId: null, revokedReason: 'The Mission ended' })
+          expect(closedStopped?.revokedAt).not.toBeNull()
+
+          // pm-mission ending with no unsettled pm:release closes the grant immediately.
+          const noRelease = yield* setupCompletingMerge()
+
+          yield* inDb(db =>
+            db
+              .update(runs)
+              .set({ status: 'canceled', completedAt: toDate(wallClockMillis()) })
+              .where(eq(runs.id, noRelease.runId))
+          )
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(noRelease.pmId, 'PM drained and exited')))
+
+          const [closedByPm] = yield* inDb(db =>
+            db.select().from(missionDeliveryGrants).where(eq(missionDeliveryGrants.id, noRelease.grantId))
+          )
+
+          expect(closedByPm).toMatchObject({ revokedByUserId: null, revokedReason: 'The Mission ended' })
+          expect(closedByPm?.revokedAt).not.toBeNull()
+        })
+    )
+
+    it.effect('refuses immediately when the completed Mission is canceled, or the grant is revoked or expired', () =>
+      Effect.gen(function* () {
+        const canceled = yield* setupCompletingMerge()
+
+        yield* inDb(db => db.update(missions).set({ status: 'canceled' }).where(eq(missions.id, canceled.missionId)))
+        expectRefused(
+          yield* tagWith(canceled.lease, { revision: head }),
+          host.published.length,
+          'the Mission is canceled'
+        )
+
+        const revoked = yield* setupCompletingMerge()
+
+        yield* revoke(revoked.grantId)
+        expectRefused(
+          yield* tagWith(revoked.lease, { revision: head }),
+          host.published.length,
+          "the Mission's delivery grant was revoked"
+        )
+
+        const expired = yield* setupCompletingMerge({ expiresAt: ago(1) })
+
+        expectRefused(
+          yield* tagWith(expired.lease, { revision: head }),
+          host.published.length,
+          "the Mission's delivery grant has expired"
+        )
+      })
+    )
+  })
+
+  describe('commands.release transactional act: tag lease check and post-run violation revocation', () => {
+    const startReleaseCommand = (
+      lease: ProgramLease,
+      options: {
+        readonly step?: string
+        readonly tag?: string
+        readonly revision?: string
+        readonly previousTag?: string
+        readonly releaseShips?: ReleaseShippedCommits
+      } = {}
+    ) => {
+      const step = options.step ?? 'publish-command'
+      const tag = options.tag ?? '1.1.0'
+      const revision = options.revision ?? head
+
+      return run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step,
+            deferredName: `command/${step}`,
+            revision,
+            command: {
+              run: releaseCommandName,
+              release: {
+                tag,
+                revision,
+                ...(options.previousTag === undefined ? undefined : { previousTag: options.previousTag })
+              }
+            },
+            releaseShips: options.releaseShips ?? { branches: ['main'], commits: [revision], complete: true }
+          })
+        )
+      )
+    }
+
+    const claimReleaseCommand = (targetVerificationId: string, now?: Date) =>
+      run(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+
+          for (let tries = 0; tries < 30; tries++) {
+            const claim = yield* store.claimVerification({
+              workspaceId,
+              teamIds: [gatedTeam],
+              everyTeam: true,
+              runnerId,
+              runnerReplicaId: replicaId,
+              pool: 'compute',
+              capacitySlot: createId(),
+              idempotencyKey: createId(),
+              leaseDurationSeconds: 60,
+              runsCommands: true,
+              readsProfiles: true,
+              ...(now === undefined ? undefined : { now })
+            })
+
+            if (claim === undefined) return undefined
+
+            if (claim.verification.id === targetVerificationId) return claim
+
+            if (
+              claim.unit.leaseOwnerId === null ||
+              claim.unit.leaseRunnerReplicaId === null ||
+              claim.unit.fencingToken === null
+            )
+              return yield* Effect.die('Claimed verification has no lease owner')
+
+            yield* store.releaseVerification({
+              workUnitId: claim.unit.id,
+              leaseOwnerId: claim.unit.leaseOwnerId,
+              runnerReplicaId: claim.unit.leaseRunnerReplicaId,
+              leaseId: claim.unit.leaseId ?? '',
+              attempt: claim.unit.leaseAttempt,
+              fencingToken: claim.unit.fencingToken,
+              capacitySlot: claim.unit.capacitySlot ?? ''
+            })
+          }
+
+          return undefined
+        })
+      )
+
+    const grantRow = (grantId: string) =>
+      Effect.map(
+        inDb(db => db.select().from(missionDeliveryGrants).where(eq(missionDeliveryGrants.id, grantId))),
+        ([row]) => {
+          if (row === undefined) throw new Error(`No grant ${grantId}`)
+
+          return row
+        }
+      )
+
+    const verificationRow = (verificationId: string) =>
+      Effect.map(
+        inDb(db => db.select().from(runVerifications).where(eq(runVerifications.id, verificationId))),
+        ([row]) => {
+          if (row === undefined) throw new Error(`No verification ${verificationId}`)
+
+          return row
+        }
+      )
+
+    it.effect('refuses lease when grant is revoked between Release start and Runner lease', () =>
+      Effect.gen(function* () {
+        const { repoBindingId, missionId, grantId, lease, runId } = yield* granted()
+        const { verificationId } = yield* startReleaseCommand(lease)
+
+        yield* revoke(grantId)
+
+        expect(yield* claimReleaseCommand(verificationId)).toBeUndefined()
+
+        const verification = yield* verificationRow(verificationId)
+
+        expect(verification.status).toBe('failed')
+        expect(verification.failureSummary).toContain('revoked')
+
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({
+            grantId: null,
+            runId,
+            stepKey: 'publish-command',
+            act: 'tag',
+            outcome: 'refused',
+            repoBindingId,
+            tag: '1.1.0',
+            detail: expect.stringContaining('revoked')
+          })
+        ])
+      })
+    )
+
+    it.effect('writes an atomic started row before leasing commands.release', () =>
+      Effect.gen(function* () {
+        const { repoBindingId, missionId, grantId, lease, runId } = yield* granted()
+        const { verificationId } = yield* startReleaseCommand(lease)
+        const claimed = yield* claimReleaseCommand(verificationId)
+
+        expect(claimed?.verification.id).toBe(verificationId)
+        expect(claimed?.verification.commandJson?.release).toEqual({ tag: '1.1.0', revision: head })
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({
+            grantId,
+            runId,
+            stepKey: 'publish-command',
+            act: 'tag',
+            outcome: 'started',
+            repoBindingId,
+            tag: '1.1.0'
+          })
+        ])
+      })
+    )
+
+    it.effect.each([
+      [
+        'wrong-revision',
+        [{ kind: 'wrong-revision' as const, tag: '1.1.0', expectedRevision: head, actualRevision: sha('bad') }],
+        'tag "1.1.0" points at wrong commit'
+      ],
+      [
+        'branch-moved',
+        [{ kind: 'branch-moved' as const, branch: 'main', expectedHead: head, actualHead: sha('moved') }],
+        'branch "main" moved'
+      ],
+      [
+        'extra-tag',
+        [{ kind: 'extra-tag' as const, tags: [{ name: '1.1.0-dup', revision: head }] }],
+        'unexpected extra tag(s): 1.1.0-dup'
+      ]
+    ] as const)('records violation detail and revokes the live grant on %s', ([label, violations, reason]) =>
+      Effect.gen(function* () {
+        const { missionId, grantId, lease, runId } = yield* granted()
+        const { verificationId } = yield* startReleaseCommand(lease, { step: `publish-${label}` })
+
+        expect((yield* claimReleaseCommand(verificationId))?.verification.id).toBe(verificationId)
+
+        const settled = yield* inDb(db =>
+          db.transaction(tx =>
+            settleCommandReleaseTagActIn(tx, {
+              runId,
+              stepKey: `publish-${label}`,
+              outcome: { status: 'violation', tag: '1.1.0', violations, reason }
+            })
+          )
+        )
+
+        expect(settled).toEqual({ settled: true, revoked: true })
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({
+            grantId,
+            runId,
+            stepKey: `publish-${label}`,
+            act: 'tag',
+            outcome: 'failed',
+            detail: reason
+          })
+        ])
+
+        const grant = yield* grantRow(grantId)
+
+        expect(grant.revokedAt).not.toBeNull()
+        expect(grant.revokedByUserId).toBeNull()
+        expect(grant.revokedReason).toBe(reason)
+      })
+    )
+
+    it.effect('does not revoke on unrelated new tag or tag-missing failure', () =>
+      Effect.gen(function* () {
+        const { missionId, grantId, lease, runId } = yield* granted()
+        const olderCommit = sha('older-existing')
+
+        const { verificationId: missingId } = yield* startReleaseCommand(lease, { step: 'publish-missing' })
+
+        expect((yield* claimReleaseCommand(missingId))?.verification.id).toBe(missingId)
+
+        const missingOutcome = yield* verifyCommandRelease(
+          {
+            tag: '1.1.0',
+            expectedRevision: head,
+            branch: 'main',
+            preRunBranchHead: head,
+            preRunTags: { '1.0.0': sha('1.0.0') },
+            commandStatus: 'failed'
+          },
+          {
+            releases: {
+              tagged: () => Effect.succeed(null),
+              listTags: () => Effect.succeed({ '1.0.0': sha('1.0.0'), 'unrelated-tag': olderCommit })
+            },
+            changeRequests: {
+              branchHead: () => Effect.succeed(head),
+              contains: ({ ancestor }) => Effect.succeed(ancestor === olderCommit)
+            },
+            recordRelease: () => Effect.void
+          }
+        )
+
+        if (missingOutcome.status !== 'tag-missing')
+          return yield* Effect.die(`Expected tag-missing, got ${missingOutcome.status}`)
+
+        const missingSettled = yield* inDb(db =>
+          db.transaction(tx =>
+            settleCommandReleaseTagActIn(tx, { runId, stepKey: 'publish-missing', outcome: missingOutcome })
+          )
+        )
+
+        expect(missingSettled).toEqual({ settled: true, revoked: false })
+        expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({ stepKey: 'publish-missing', outcome: 'failed', detail: missingOutcome.reason })
+        ])
+
+        const { verificationId: unrelatedId } = yield* startReleaseCommand(lease, {
+          step: 'publish-unrelated',
+          tag: '1.1.1'
+        })
+
+        expect((yield* claimReleaseCommand(unrelatedId))?.verification.id).toBe(unrelatedId)
+
+        const publishedOutcome = yield* verifyCommandRelease(
+          {
+            tag: '1.1.1',
+            expectedRevision: head,
+            branch: 'main',
+            preRunBranchHead: head,
+            preRunTags: { '1.0.0': sha('1.0.0') },
+            commandStatus: 'succeeded'
+          },
+          {
+            releases: {
+              tagged: () => Effect.succeed({ revision: head }),
+              listTags: () => Effect.succeed({ '1.0.0': sha('1.0.0'), '1.1.1': head, 'unrelated-tag': olderCommit })
+            },
+            changeRequests: {
+              branchHead: () => Effect.succeed(head),
+              contains: ({ ancestor }) => Effect.succeed(ancestor === olderCommit)
+            },
+            recordRelease: () => Effect.void
+          }
+        )
+
+        expect(publishedOutcome.status).toBe('published')
+
+        const publishedSettled = yield* inDb(db =>
+          db.transaction(tx =>
+            settleCommandReleaseTagActIn(tx, { runId, stepKey: 'publish-unrelated', outcome: publishedOutcome })
+          )
+        )
+
+        expect(publishedSettled).toEqual({ settled: true, revoked: false })
+        expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+      })
+    )
+
+    it.effect('leaves started unsettled and does not revoke when verification is unverifiable', () =>
+      Effect.gen(function* () {
+        const { missionId, grantId, lease, runId } = yield* granted()
+        const { verificationId } = yield* startReleaseCommand(lease, { step: 'publish-unverifiable' })
+
+        expect((yield* claimReleaseCommand(verificationId))?.verification.id).toBe(verificationId)
+
+        const outcome = yield* inDb(db =>
+          db.transaction(tx =>
+            settleCommandReleaseTagActIn(tx, {
+              runId,
+              stepKey: 'publish-unverifiable',
+              outcome: {
+                status: 'unverifiable',
+                tag: '1.1.0',
+                reason: 'Unable to verify release tag "1.1.0" on the forge',
+                detail: 'network unreachable'
+              }
+            })
+          )
+        )
+
+        expect(outcome).toEqual({ settled: false, revoked: false })
+        expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({
+            grantId,
+            runId,
+            stepKey: 'publish-unverifiable',
+            act: 'tag',
+            outcome: 'started',
+            detail: null
+          })
+        ])
+      })
+    )
+
+    it.effect('marks a lost Runner interrupted without re-running commands.release and leaves act started', () =>
+      Effect.gen(function* () {
+        const { missionId, grantId, lease, runId } = yield* granted()
+        const { verificationId } = yield* startReleaseCommand(lease, { step: 'publish-lost' })
+        const claimed = yield* claimReleaseCommand(verificationId)
+
+        if (claimed === undefined) return yield* Effect.die('Expected release command claim')
+
+        // Simulate Runner lease expiry and a subsequent Runner claim arriving.
+        const past = ago(10)
+
+        yield* inDb(db => db.update(workUnits).set({ leaseExpiresAt: past }).where(eq(workUnits.id, verificationId)))
+
+        expect(yield* claimReleaseCommand(verificationId)).toBeUndefined()
+
+        const verification = yield* verificationRow(verificationId)
+
+        expect(verification.status).toBe('completed')
+        expect(verification.resultJson).toEqual({ status: 'interrupted' })
+        expect(verification.attempt).toBe(1)
+        expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({
+            grantId,
+            runId,
+            stepKey: 'publish-lost',
+            act: 'tag',
+            outcome: 'started'
+          })
+        ])
+      })
+    )
+
+    it.effect('fails closed with ReleaseCommandRefused when release metadata is missing', () =>
+      Effect.gen(function* () {
+        const { missionId, grantId, lease } = yield* granted()
+
+        const error = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, {
+              step: 'publish-no-metadata',
+              deferredName: 'command/publish-no-metadata',
+              revision: head,
+              command: { run: releaseCommandName }
+            })
+          ).pipe(Effect.flip)
+        )
+
+        expect(error).toBeInstanceOf(ApplicationError)
+        expect(error).toMatchObject({ code: 'step_refused' })
+        expect(error.message).toContain('requires release metadata')
+        expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+        expect(yield* actsOf(missionId)).toEqual([])
+      })
+    )
+
+    it.effect('fails closed with DeliveryGrantRequired and records refused when releaseShips is missing', () =>
+      Effect.gen(function* () {
+        const { repoBindingId, missionId, grantId, lease, runId } = yield* granted()
+
+        const { verificationId } = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, {
+              step: 'publish-no-ships',
+              deferredName: 'command/publish-no-ships',
+              revision: head,
+              command: { run: releaseCommandName, release: { tag: '1.1.0', revision: head } }
+            })
+          )
+        )
+
+        expect(yield* claimReleaseCommand(verificationId)).toBeUndefined()
+
+        const verification = yield* verificationRow(verificationId)
+
+        expect(verification.status).toBe('failed')
+        expect(verification.failureSummary).toContain('could not tell which commits it ships')
+        expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({
+            grantId,
+            runId,
+            stepKey: 'publish-no-ships',
+            act: 'tag',
+            outcome: 'refused',
+            repoBindingId,
+            tag: '1.1.0',
+            detail: expect.stringContaining('could not tell which commits it ships')
+          })
+        ])
+      })
+    )
+
+    it.effect('does not revoke a live grant on violation when the act has grantId === null', () =>
+      Effect.gen(function* () {
+        const { missionId, grantId, lease, runId } = yield* granted()
+        const { verificationId } = yield* startReleaseCommand(lease, { step: 'publish-no-grant' })
+
+        expect((yield* claimReleaseCommand(verificationId))?.verification.id).toBe(verificationId)
+
+        // Simulate an act recorded without a grant (e.g. auto / human-approved path).
+        yield* inDb(db =>
+          db
+            .update(missionDeliveryGrantActs)
+            .set({ grantId: null })
+            .where(
+              and(
+                eq(missionDeliveryGrantActs.runId, runId),
+                eq(missionDeliveryGrantActs.stepKey, 'publish-no-grant'),
+                eq(missionDeliveryGrantActs.act, 'tag')
+              )
+            )
+        )
+
+        const settled = yield* inDb(db =>
+          db.transaction(tx =>
+            settleCommandReleaseTagActIn(tx, {
+              runId,
+              stepKey: 'publish-no-grant',
+              outcome: {
+                status: 'violation',
+                tag: '1.1.0',
+                violations: [{ kind: 'wrong-revision' }],
+                reason: 'tag "1.1.0" points at wrong commit'
+              }
+            })
+          )
+        )
+
+        expect(settled).toEqual({ settled: true, revoked: false })
+        expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({ stepKey: 'publish-no-grant', grantId: null, outcome: 'failed' })
+        ])
+      })
+    )
+
+    it.effect('does not revoke a newer replacement grant G2 when an act authorized under G1 violates', () =>
+      Effect.gen(function* () {
+        const { missionId, grantId: oldGrantId, lease, runId } = yield* granted()
+        const { verificationId } = yield* startReleaseCommand(lease, { step: 'publish-replaced-grant' })
+
+        expect((yield* claimReleaseCommand(verificationId))?.verification.id).toBe(verificationId)
+
+        // Replace G1 with a new live grant G2 after the Runner already leased under G1.
+        yield* revoke(oldGrantId)
+        const replacementGrantId = yield* grantOf(missionId)
+
+        const settled = yield* inDb(db =>
+          db.transaction(tx =>
+            settleCommandReleaseTagActIn(tx, {
+              runId,
+              stepKey: 'publish-replaced-grant',
+              outcome: {
+                status: 'violation',
+                tag: '1.1.0',
+                violations: [{ kind: 'branch-moved' }],
+                reason: 'branch "main" moved'
+              }
+            })
+          )
+        )
+
+        expect(settled).toEqual({ settled: true, revoked: false })
+        expect((yield* grantRow(replacementGrantId)).revokedAt).toBeNull()
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({
+            stepKey: 'publish-replaced-grant',
+            grantId: oldGrantId,
+            outcome: 'failed',
+            detail: 'branch "main" moved'
+          })
+        ])
+      })
+    )
+
+    it.effect(
+      'settles command-failed-after-push as tagged with revision and detail without revoking, and is idempotent',
+      () =>
+        Effect.gen(function* () {
+          const { missionId, grantId, lease, runId } = yield* granted()
+          const { verificationId } = yield* startReleaseCommand(lease, { step: 'publish-failed-after-push' })
+
+          expect((yield* claimReleaseCommand(verificationId))?.verification.id).toBe(verificationId)
+
+          const reason = `The release command failed after pushing tag "1.1.0" at ${head}`
+
+          const first = yield* inDb(db =>
+            db.transaction(tx =>
+              settleCommandReleaseTagActIn(tx, {
+                runId,
+                stepKey: 'publish-failed-after-push',
+                outcome: {
+                  status: 'command-failed-after-push',
+                  tag: '1.1.0',
+                  revision: head,
+                  reason
+                }
+              })
+            )
+          )
+
+          expect(first).toEqual({ settled: true, revoked: false })
+          expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+          expect(yield* actsOf(missionId)).toEqual([
+            expect.objectContaining({
+              stepKey: 'publish-failed-after-push',
+              grantId,
+              outcome: 'tagged',
+              revision: head,
+              detail: reason
+            })
+          ])
+
+          // Second call (including a later violation report) is a safe no-op.
+          const second = yield* inDb(db =>
+            db.transaction(tx =>
+              settleCommandReleaseTagActIn(tx, {
+                runId,
+                stepKey: 'publish-failed-after-push',
+                outcome: {
+                  status: 'violation',
+                  tag: '1.1.0',
+                  violations: [{ kind: 'wrong-revision' }],
+                  reason: 'late violation'
+                }
+              })
+            )
+          )
+
+          expect(second).toEqual({ settled: false, revoked: false })
+          expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+          expect(yield* actsOf(missionId)).toEqual([
+            expect.objectContaining({
+              stepKey: 'publish-failed-after-push',
+              outcome: 'tagged',
+              revision: head,
+              detail: reason
+            })
+          ])
+        })
     )
   })
 })

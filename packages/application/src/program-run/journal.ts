@@ -29,7 +29,7 @@ import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError } from '../errors'
 import { expireEventWaits, expiredWaitWhere } from '../event-waits'
-import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
+import { closeCompletedMissionGrantIfDoneIn, settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { notifySettled } from '../notifications'
 import { insertOrchestration, offerResume, resolveDeferred, settleChild, type Transaction } from '../program-journal'
 import { recordRunDisplays } from '../run-display-record'
@@ -38,6 +38,7 @@ import { runFinishedIn, runSettledIn } from '../oversight'
 import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
 import { runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
+import { indexReviewRunFindingsIn } from '../review-findings'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
 import { claimsSettledIn } from './claims'
@@ -215,9 +216,14 @@ export const endRunIn = (tx: Transaction, runId: string, { status, ...ended }: E
     yield* settleDeploysOfEndedRunIn(tx, settled)
     yield* deployFinishedIn(tx, settled)
     yield* releaseFinishedIn(tx, settled)
+    yield* closeCompletedMissionGrantIfDoneIn(tx, settled, now)
     yield* runFailedIn(tx, settled)
     yield* runPartialIn(tx, settled)
     yield* runSettledEventIn(tx, settled)
+
+    if (status === 'completed' && settled.role === 'review' && 'outputJson' in ended)
+      yield* indexReviewRunFindingsIn(tx, settled, ended.outputJson, now)
+
     // Last: it takes the Run's Intent lock, after every Task row this transaction locks.
     yield* status === 'completed' ? runFinishedIn(tx, settled.id) : runSettledIn(tx, settled.id)
   })

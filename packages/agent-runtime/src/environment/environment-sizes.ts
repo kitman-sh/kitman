@@ -120,7 +120,9 @@ const sameWork = (a: Work, b: Work) => a.kind === b.kind && a.runId === b.runId 
 /** Checks are sized one by one, so their Environment has no size of its own beside theirs. */
 const sizedWhole = ({ kind }: Work) => kind !== 'other' && kind !== 'spare' && kind !== 'check'
 
-const isRunAgainWithMore = ({ kind }: Work) => kind === 'check' || kind === 'measure' || kind === 'command'
+/** One Loop's program says nothing of another's, so what it ran out of is not learned from. */
+const goesOnWithMore = ({ kind }: Work) =>
+  kind !== 'program' && kind !== 'preparation' && kind !== 'spare' && kind !== 'other'
 
 const begun = (environment: SeenEnvironment, at: number, name?: string): OpenSize => ({
   id: SecureRandom.uuidV4Unsafe(),
@@ -335,7 +337,7 @@ export const sizesFrom = (from: SizeRecord = { environments: [], finished: [] })
       const environment = environments.get(id)
       const outOfMemoryMib = environment?.givenMemoryMib
 
-      if (environment === undefined || outOfMemoryMib === undefined || !isRunAgainWithMore(environment.work)) return
+      if (environment === undefined || outOfMemoryMib === undefined || !goesOnWithMore(environment.work)) return
 
       environments.set(id, {
         ...environment,

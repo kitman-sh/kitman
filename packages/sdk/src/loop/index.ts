@@ -292,6 +292,16 @@ export {
   RecordReleaseRequest,
   RecordReleaseResult,
   RecordReleaseStep,
+  prepareCommandRelease,
+  PrepareCommandReleaseRequest,
+  PrepareCommandReleaseResult,
+  PrepareCommandReleaseStep,
+  verifyCommandRelease,
+  VerifyCommandReleaseRequest,
+  VerifyCommandReleaseStep,
+  CommandReleaseStatus,
+  CommandReleaseViolation,
+  CommandReleaseVerificationResult,
   reportPipeline,
   ReportPipelineRequest,
   ReportPipelineResult,
@@ -490,6 +500,19 @@ export {
   ReleaseBacklogStep,
   ReleaseBacklogRequest,
   BacklogReleased,
+  deleteBranch,
+  DeleteBranchRequest,
+  DeleteBranchResult,
+  DeleteBranchStep,
+  runTelemetry,
+  RunTelemetryRequest,
+  RunTelemetryResult,
+  RunTelemetryStep,
+  comparisonTasks,
+  ComparisonTask,
+  ComparisonTasksRequest,
+  ComparisonTasksResult,
+  ComparisonTasksStep,
   TranscriptPoint,
   transcripts,
   TranscriptsRequest,
@@ -597,7 +620,9 @@ export { capture, captureBaseline, CaptureResult } from './capture'
 
 export { ProfileChange, profileChange } from './profile-change'
 
-export { command, CommandResult } from './command'
+export { releaseBuild, ReleaseBuild } from './release-build'
+
+export { command, CommandResult, releaseCommandName, type ReleaseCommandSpec } from './command'
 
 export * from './version-scheme'
 
@@ -638,5 +663,7 @@ export {
 } from '@kitman/core/release-trigger'
 
 export { DeliveryTarget, EpicDelivery, ResolvedDeliveryTarget } from '@kitman/core/delivery-target'
+
+export { DeployedByRelease } from '@kitman/core/deploy'
 
 export { CallableLoop, LoopEnd } from '@kitman/core/kit-declarations'

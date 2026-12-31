@@ -24,6 +24,7 @@ import {
   type QuestionAdvice,
   type QuestionRecommendation,
   questionAdvice,
+  questionOptionsProblem,
   recommendationProblem,
   recommendedDefault,
   runFileReferences,
@@ -544,19 +545,22 @@ export const RunServiceLive = Layer.effect(
           .where(and(eq(stepAttempts.id, input.attemptId), leaseHolderServes(workUnits)))
           .limit(1)
 
+        if (leased === undefined || leased.leaseId === null || leased.fencingToken === null)
+          return yield* new ApplicationError('forbidden', 'The credential does not belong to this StepAttempt')
+
+        const current = { leaseId: leased.leaseId, fencingToken: leased.fencingToken }
+
+        // The agent of a Step its Runner took again uses an earlier lease's credential until that Runner follows it.
+        const usable = [current, ...(leased.attempt.launchJson?.earlierLeases ?? [])]
+
         if (
-          leased === undefined ||
-          leased.leaseId === null ||
-          leased.fencingToken === null ||
-          !stepCredentialMatches(input.secret, input.credential, {
-            stepAttemptId: leased.attempt.id,
-            leaseId: leased.leaseId,
-            fencingToken: leased.fencingToken
-          })
+          !usable.some(lease =>
+            stepCredentialMatches(input.secret, input.credential, { stepAttemptId: leased.attempt.id, ...lease })
+          )
         )
           return yield* new ApplicationError('forbidden', 'The credential does not belong to this StepAttempt')
 
-        return { ...leased.attempt, leaseId: leased.leaseId, fencingToken: leased.fencingToken }
+        return { ...leased.attempt, ...current }
       })
 
     const runningAttempt = (input: StepCredentialInput) =>
@@ -1146,6 +1150,12 @@ export const RunServiceLive = Layer.effect(
 
             return yield* new ApplicationError(needsDecisionCode, reason)
           }
+
+          const optionsRefusal =
+            'question' in input || input.options === undefined ? undefined : questionOptionsProblem(input.options)
+
+          if (optionsRefusal !== undefined)
+            return yield* new ApplicationError('question_declaration_invalid', `Question not asked. ${optionsRefusal}`)
 
           const refused = 'question' in input ? undefined : recommendationProblem(input)
 

@@ -1984,13 +1984,14 @@ export const startReadyGate = (name: string, missionId: string, at?: string) =>
 type Refusal = { reason?: string }
 
 /**
- * Moves the Mission's unblocked Backlog Tasks to pickup, journaling released for each, or not_released with Kitman's
- * refusal when it differs from the last one.
+ * Moves the Mission's unblocked Backlog Tasks to pickup, as many as the Runners have room for, journaling released for
+ * each, or not_released with Kitman's refusal when it differs from the last one. Succeeds with when to do so again with
+ * no Event, while some wait for room.
  */
 const releaseUnblocked = (missionId: string, round: number, refusal: Refusal) =>
   releaseBacklog(`release:${round}`, missionId).pipe(
     Effect.tap(() => Effect.sync(() => delete refusal.reason)),
-    Effect.flatMap(({ released }) =>
+    Effect.flatMap(({ released, againAt }) =>
       Effect.forEach(released, task =>
         action(`released:${round}:${task.taskId}`, {
           v: 1,
@@ -1998,10 +1999,10 @@ const releaseUnblocked = (missionId: string, round: number, refusal: Refusal) =>
           subject: { type: 'task', id: task.taskId },
           fact: movedFact(task, { kind: 'nothing-blocks' }, 'released')
         })
-      )
+      ).pipe(Effect.as(againAt))
     ),
     Effect.catchTag('StepFailed', refused => {
-      if (refused.reason === refusal.reason) return Effect.void
+      if (refused.reason === refusal.reason) return Effect.undefined
 
       refusal.reason = refused.reason
 
@@ -2010,7 +2011,7 @@ const releaseUnblocked = (missionId: string, round: number, refusal: Refusal) =>
         kind: 'not_released',
         subject: { type: 'mission', id: missionId },
         fact: { kind: 'not_released', missionId, cause: refusedCause(refused) }
-      })
+      }).pipe(Effect.as(undefined))
     })
   )
 
@@ -2255,7 +2256,13 @@ export default defineLoop({
               reason: `Nothing to do: ${settledWords(standing)}`
             })
 
-          const question = yield* askAboutFailedRelease(key, missionId, failedRelease, event.occurredAt)
+          const question = yield* askAboutFailedRelease(
+            key,
+            missionId,
+            failedRelease,
+            event.occurredAt,
+            standing.deployedBy
+          )
 
           if (question !== undefined) askedReleases.set(question.questionId, question)
         })
@@ -2432,9 +2439,8 @@ export default defineLoop({
       let ahead: EventsRead = { events: [], cursor: 0 }
 
       for (let round = 1; ; round++) {
-        yield* releaseUnblocked(missionId, round, refusal)
-
-        const until = earliest(reporting.until, landings.due())
+        const releaseAgainAt = yield* releaseUnblocked(missionId, round, refusal)
+        const until = earliest(earliest(reporting.until, landings.due()), releaseAgainAt)
 
         const read = yield* nextEvents(`events:${round}`, {
           types: missionEventTypes,
@@ -2475,12 +2481,27 @@ export default defineLoop({
           landings.later
         )
 
-        for (const event of read.events) {
+        for (const [index, event] of read.events.entries()) {
           yield* handleEvent(event)
           yield* followHealth(`${event.sequence}:${event.type}`, { _tag: 'Event', event })
 
-          if (event.type === 'mission.completed')
+          if (event.type === 'mission.completed') {
+            for (const trailing of read.events.slice(index + 1))
+              if (trailing.type === 'mission.land_merged')
+                yield* releaseLanded(missionId, trailing, releasedRevisions, { journalSkipped: true })
+
+            const landed = yield* nextEvents(`landed:${event.sequence}`, {
+              types: ['mission.land_merged'],
+              correlate: { missionId },
+              after,
+              until: event.occurredAt
+            })
+
+            for (const merged of landed.events)
+              yield* releaseLanded(missionId, merged, releasedRevisions, { journalSkipped: true })
+
             return { missionId, status: 'completed' as const, reason: 'Its Mission completed' }
+          }
         }
       }
     })

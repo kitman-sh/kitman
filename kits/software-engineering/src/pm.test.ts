@@ -932,6 +932,7 @@ describe('pm-mission classifying a finished Release', () => {
     expect(agentSteps(ran).map(step => step.kind)).toEqual([
       'failure_standing',
       'run_result',
+      'run_result',
       'agent_work',
       'open_question'
     ])
@@ -962,6 +963,7 @@ describe('pm-mission classifying a finished Release', () => {
     expect(classified(ran)).toEqual([deployFailed])
     expect(agentSteps(ran).map(step => step.kind)).toEqual([
       'failure_standing',
+      'run_result',
       'run_result',
       'agent_work',
       'open_question'

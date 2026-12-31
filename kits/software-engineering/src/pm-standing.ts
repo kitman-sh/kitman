@@ -1,5 +1,6 @@
-import { failureStanding, type FailureStanding } from '@kitman-sh/sdk/loop'
+import { failureStanding, type DeployedByRelease, type FailureStanding } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
+import { deployedByWords } from './deployed-by'
 
 /** Whether stalled work still needs the PM; needed when Kitman cannot tell. */
 export const standingOf = (name: string, failure: Parameters<typeof failureStanding>[1]) =>
@@ -11,15 +12,21 @@ export const taskClosed = ({ why }: FailureStanding) => why === 'task_done' || w
 
 export const settledWords = ({
   why,
-  byRunId
-}: Pick<FailureStanding, 'why'> & { readonly byRunId?: string | undefined }) => {
+  byRunId,
+  deployedBy
+}: Pick<FailureStanding, 'why'> & {
+  readonly byRunId?: string | undefined
+  readonly deployedBy?: DeployedByRelease | undefined
+}) => {
   switch (why) {
     case 'task_done':
       return 'its Task is Done'
     case 'task_canceled':
       return 'its Task is canceled'
     case 'superseded':
-      return `a later Run${byRunId === undefined ? '' : ` ${byRunId}`} took its work on`
+      return deployedBy !== undefined
+        ? deployedByWords(deployedBy)
+        : `a later Run${byRunId === undefined ? '' : ` ${byRunId}`} took its work on`
     case 'before_version':
       return 'it failed before this PM moved to its Loop version, and the version before had read it'
     case undefined:

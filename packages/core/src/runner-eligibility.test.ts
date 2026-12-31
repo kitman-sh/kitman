@@ -568,3 +568,29 @@ describe('a choice’s provider', () => {
     expect(firstHoldToEnd(signedIn('opencode-go'), [google], held)).toBeUndefined()
   })
 })
+
+describe('Codex subscription login eligibility with an API key', () => {
+  const codexChoice = { harness: 'codex', model: 'gpt-5' } as const
+
+  const supplyFor = (ways: readonly ('api_key' | 'subscription')[]) => ({
+    harnesses: ['codex'] as const,
+    vmLogins: { waysIn: { codex: ways }, ownerUserId: 'ada', recorded: ['codex'] }
+  })
+
+  test('uses the login for the owner and the API key for a teammate, never offering the login', () => {
+    const both = supplyFor(['api_key', 'subscription'])
+
+    const own = harnessesThatCanRun(both, { login: { requestedByUserId: 'ada', secrets: [] } })
+    expect(own.signIns?.get('codex')).toBe('subscription')
+    expect(choiceLack(own, codexChoice)).toBeUndefined()
+
+    const teammate = harnessesThatCanRun(both, { login: { requestedByUserId: 'bob', secrets: [] } })
+    expect(teammate.signIns?.get('codex')).toBe('api_key')
+    expect(choiceLack(teammate, codexChoice)).toBeUndefined()
+
+    const loginOnly = supplyFor(['subscription'])
+    const teammateWithoutKey = harnessesThatCanRun(loginOnly, { login: { requestedByUserId: 'bob', secrets: [] } })
+    expect(teammateWithoutKey.signIns?.get('codex')).toBe('refused')
+    expect(choiceLack(teammateWithoutKey, codexChoice)).toEqual({ kind: 'subscription', harness: 'codex' })
+  })
+})

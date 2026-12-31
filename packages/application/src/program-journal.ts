@@ -44,10 +44,23 @@ const orchestrationRank = (runId: string) => sql`(
   FROM ${runs} WHERE ${runs.id} = ${runId}
 )`
 
+/**
+ * What the Run's last program ran out of memory with, for the next one to start with more. Its `times` carry on, as the
+ * Run's program may run out three times in all, until the Run is `retried`.
+ */
+const earlierOutOfMemory = (runId: string, retried: boolean) => sql`(
+  SELECT ${retried ? sql`jsonb_set(earlier.out_of_memory_json, '{times}', '0')` : sql`earlier.out_of_memory_json`}
+  FROM work_units earlier
+  WHERE earlier.run_id = ${runId} AND earlier.kind = 'orchestration' AND earlier.out_of_memory_json IS NOT NULL
+  ORDER BY earlier.created_at DESC, earlier.id DESC
+  LIMIT 1
+)`
+
 export const insertOrchestration = (
   tx: Transaction,
   run: { readonly id: string; readonly workspaceId: string; readonly teamId: string | null },
-  now: Date
+  now: Date,
+  { retried = false }: { readonly retried?: boolean } = {}
 ) =>
   tx
     .insert(workUnits)
@@ -58,6 +71,7 @@ export const insertOrchestration = (
       runId: run.id,
       kind: 'orchestration',
       claimRank: orchestrationRank(run.id),
+      outOfMemoryJson: earlierOutOfMemory(run.id, retried),
       rootRunCreatedAt: rootRunCreatedAt(run.id),
       createdAt: now,
       updatedAt: now
@@ -75,7 +89,15 @@ export const insertAgentStepUnit = (
     readonly launchJson: Pick<ProgramStepLaunch, 'resourceClass'> | null
     readonly createdAt: Date
   },
-  { fencingToken = null, wakeAt }: { readonly fencingToken?: string | null; readonly wakeAt?: Date | undefined } = {}
+  {
+    fencingToken = null,
+    wakeAt,
+    outOfMemoryJson = null
+  }: {
+    readonly fencingToken?: string | null
+    readonly wakeAt?: Date | undefined
+    readonly outOfMemoryJson?: (typeof workUnits.$inferSelect)['outOfMemoryJson']
+  } = {}
 ) =>
   tx
     .insert(workUnits)
@@ -87,6 +109,7 @@ export const insertAgentStepUnit = (
       kind: 'agent_step',
       resourceClass: attempt.launchJson?.resourceClass ?? 'io',
       fencingToken,
+      outOfMemoryJson,
       ...(wakeAt === undefined ? undefined : { wakeAt }),
       rootRunCreatedAt: rootRunCreatedAt(attempt.runId),
       createdAt: attempt.createdAt,

@@ -8,9 +8,11 @@
 export {
   copyRunnerSetting,
   DetectedHarnessIds,
+  environmentWorkOf,
   matchRunnerToLoopStep,
   RunnerSettingNames,
   sameRunnerSetting,
+  servesTeam,
   shownRunnerSetting,
   RunnerFlightDeckLiveSnapshot,
   RunnerOperationsLiveSnapshot,
@@ -61,9 +63,16 @@ export {
 
 export { noWebSearchLine } from './policy'
 
+export { commandOutOfMemoryLine } from './run-queue'
+
 export { loginRemovedLine } from './transcript'
 
-export { openNetworkIgnoredLine, privateHostsIgnoredLine, refusedNetworkHostText } from './network-host'
+export {
+  loginOnlyProvidersIgnoredLine,
+  openNetworkIgnoredLine,
+  privateHostsIgnoredLine,
+  refusedNetworkHostText
+} from './network-host'
 
 export { changeDiscarded, writtenFromText } from './notification'
 

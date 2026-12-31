@@ -12,6 +12,8 @@ export * from './unclaimed-environments'
 
 export * from './expected-size'
 
+export * from './runner-room'
+
 export { ProgramEvents, ProgramEventsLive, type ProgramStart } from './program-events'
 
 export { AdmissionsHeld } from './admission-hold'
@@ -69,6 +71,10 @@ export { DeployFileReader } from './deploy-file-reader'
 export * from './steering'
 
 export * from './review-recipient'
+
+export * from './agent-report'
+
+export * from './review-findings'
 
 export * from './transcript.store'
 
@@ -165,6 +171,10 @@ export { recordDeployNeedsSshAgent } from './deploy-ssh-agents'
 
 export * from './owner'
 
+export * from './embedder-index'
+
+export * from './embedding-store'
+
 export * from './kit.store'
 
 export * from './deploy-binding.store'
@@ -246,3 +256,9 @@ export * from './approved-revision'
 export * from './task-delivery'
 
 export { missionDelivery, MissionReleases, MissionReleasesLive, releaseMission } from './mission-delivery'
+
+export { settleCommandReleaseTagActIn, type CommandReleaseOutcome } from './mission-delivery-grant'
+
+export * from './choice-explanation'
+
+export { liveHarnessUsage, liveHolds, recordHarnessUsage, runnerHarnessUsageLeft } from './program-run/quota-wait'

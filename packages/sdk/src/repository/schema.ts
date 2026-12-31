@@ -107,7 +107,7 @@ export const RepositoryCommand = Schema.Union([
 
 export type RepositoryCommand = typeof RepositoryCommand.Type
 
-export const reservedCommandNames = ['setup', 'after-merge', 'deploy'] as const
+export const reservedCommandNames = ['setup', 'after-merge', 'deploy', 'release'] as const
 
 /** As many as Kitman reads from the forge when a deploy starts. */
 const deployFilesMax = 100
@@ -177,6 +177,7 @@ export const RepositoryCommands = Schema.StructWithRest(
     setup: Schema.optionalKey(RepositoryCommand),
     'after-merge': Schema.optionalKey(RepositoryCommand),
     deploy: Schema.optionalKey(RepositoryDeployCommand),
+    release: Schema.optionalKey(RepositoryCommand),
     build: Schema.optionalKey(RepositoryBuildCommand)
   }),
   [Schema.Record(CommandName, RepositoryCommand)]
@@ -252,11 +253,14 @@ export const RepositoryAccess = Schema.Struct({
   access: FurtherRepository.fields.access,
   /** The name of the command in `commands`. */
   command: FurtherRepository.fields.command.check(
-    Schema.makeFilter(
-      name =>
+    Schema.makeFilter(name => {
+      if (name === 'release') return 'commands.release does not support further repositories yet; name another command'
+
+      return (
         !sharedCommandNames.has(name) ||
         `Kitman runs ${name} for agent Steps and checks, which get no further repository; name another command`
-    )
+      )
+    })
   )
 })
 
@@ -395,6 +399,7 @@ export interface RepositoryCommandsConfig {
   readonly setup?: RepositoryCommand
   readonly 'after-merge'?: RepositoryCommand
   readonly deploy?: RepositoryDeployCommand
+  readonly release?: RepositoryCommand
   readonly build?: RepositoryCommand | RepositoryImageBuild
   readonly [name: string]: RepositoryCommand | RepositoryDeployCommand | RepositoryImageBuild | undefined
 }

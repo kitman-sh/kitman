@@ -1,5 +1,15 @@
 import { describe, expect, test } from 'vitest'
-import { changeDeliveryWords, deliveryChips, revertable, revertLaunch, type ChangeDelivery } from './task-delivery'
+import {
+  changeDeliveryLead,
+  changeDeliveryWords,
+  deliveryChips,
+  deliveryStatusLabel,
+  failedReleaseEnding,
+  latestFailedReleaseOf,
+  revertable,
+  revertLaunch,
+  type ChangeDelivery
+} from './task-delivery'
 
 const change = (overrides: Partial<ChangeDelivery> = {}): ChangeDelivery => ({
   changeRequestId: 'cr-1',
@@ -20,6 +30,69 @@ const rc = { id: 'release-rc', tag: 'v1.0.0-rc.1', version: '1.0.0-rc.1' }
 describe('Where a Task’s change is, in words', () => {
   test('a change on a branch no Release has reached is merged there and not released', () => {
     expect(changeDeliveryWords(change())).toBe('merged to feature/KIT-493, not released')
+  })
+
+  test('says not released yet for a repository with Releases and names a failed latest Release', () => {
+    const failed = { runId: 'run-1', status: 'completed', outcome: 'deploy_failed', tag: 'v1.0.0' }
+
+    expect(changeDeliveryWords(change({ hasReleases: true }))).toBe('merged to feature/KIT-493, not released yet')
+    expect(changeDeliveryLead(change({ hasReleases: true }))).toBe('merged to feature/KIT-493, not released yet')
+    expect(changeDeliveryWords(change({ hasReleases: true, latestFailedRelease: failed }))).toBe(
+      'merged to feature/KIT-493, not released yet, latest release failed (deploy failed)'
+    )
+    expect(
+      deliveryChips({
+        status: 'unreleased',
+        changeRequests: [change({ hasReleases: true, latestFailedRelease: failed })]
+      })
+    ).toEqual([
+      {
+        id: 'cr-1',
+        status: 'merged',
+        words: 'merged to feature/KIT-493, not released yet, latest release failed (deploy failed)'
+      }
+    ])
+    expect(failedReleaseEnding({ runId: 'r1', status: 'failed' })).toBe('failed')
+    expect(failedReleaseEnding({ runId: 'r1', status: 'completed' })).toBe('failed')
+    expect(failedReleaseEnding({ runId: 'r1', status: 'canceled' })).toBe('canceled')
+    expect(deliveryStatusLabel({ status: 'unreleased', changeRequests: [change({ hasReleases: true })] })).toBe(
+      'Merged, not released yet'
+    )
+  })
+
+  test('hides unreleased wording and failed Release for a repository without Releases or once released', () => {
+    const failed = { runId: 'run-1', status: 'failed' }
+
+    expect(changeDeliveryWords(change({ hasReleases: false, latestFailedRelease: failed }))).toBe(
+      'merged to feature/KIT-493'
+    )
+    expect(changeDeliveryLead(change({ hasReleases: false, latestFailedRelease: failed }))).toBe(
+      'merged to feature/KIT-493'
+    )
+    expect(latestFailedReleaseOf(change({ hasReleases: false, latestFailedRelease: failed }))).toBeUndefined()
+    expect(deliveryStatusLabel({ status: 'unreleased', changeRequests: [change({ hasReleases: false })] })).toBe(
+      'Merged'
+    )
+    expect(
+      changeDeliveryWords(
+        change({
+          status: 'released',
+          hasReleases: true,
+          release: { id: 'release', tag: 'v1.0.0', version: '1.0.0' },
+          latestFailedRelease: failed
+        })
+      )
+    ).toBe('merged to feature/KIT-493, released in 1.0.0')
+    expect(
+      latestFailedReleaseOf(
+        change({
+          status: 'released',
+          hasReleases: true,
+          release: { id: 'release', tag: 'v1.0.0', version: '1.0.0' },
+          latestFailedRelease: failed
+        })
+      )
+    ).toBeUndefined()
   })
 
   test('a change Kitman cannot place in a version says so, not that it is not released', () => {

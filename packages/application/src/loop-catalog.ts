@@ -5,6 +5,7 @@ import {
   LoopDescription,
   LoopLayers,
   resolveAgent,
+  resolveAgentWithProvenance,
   resolveLayered,
   RoutingRoles,
   WorkDomains,
@@ -56,7 +57,7 @@ export type LoopListing = {
 
 type KitLoop = LoopListing & { readonly kit: string }
 
-type KitAgent = AgentListing & { readonly kit: string }
+type KitAgent = AgentListing & { readonly kit: string; readonly kitVersion: string }
 
 export type LoopScope = {
   readonly workspaceId: string
@@ -154,7 +155,10 @@ const devAgents = (db: Reader, scope: LoopScope) =>
     if (scope.pinnedVersionId === undefined || scope.pinnedVersionId === null) return []
 
     const [version] = yield* db
-      .select({ agents: sql<JsonValue | null>`${kitVersions.declarationsJson} -> 'agents'` })
+      .select({
+        id: kitVersions.id,
+        agents: sql<JsonValue | null>`${kitVersions.declarationsJson} -> 'agents'`
+      })
       .from(kitVersions)
       .where(
         and(
@@ -167,8 +171,10 @@ const devAgents = (db: Reader, scope: LoopScope) =>
 
     const agents = version?.agents
 
+    if (version === undefined) return []
+
     return Object.entries(RuntimeType.isJsonObject(agents) ? agents : {}).flatMap(([id, agent]): KitAgent[] =>
-      RuntimeType.isJsonObject(agent) ? [{ ...agentFields(agent), id, kit: 'dev' }] : []
+      RuntimeType.isJsonObject(agent) ? [{ ...agentFields(agent), id, kit: 'dev', kitVersion: version.id }] : []
     )
   })
 
@@ -502,7 +508,9 @@ export const agentListings = (db: Reader, scope: LoopScope): Effect.Effect<Layer
           carried: row.carried,
           entries: Object.entries(RuntimeType.isJsonObject(row.declared) ? row.declared : {}).flatMap(
             ([id, agent]): KitAgent[] =>
-              RuntimeType.isJsonObject(agent) ? [{ ...agentFields(agent), id, kit: row.name }] : []
+              RuntimeType.isJsonObject(agent)
+                ? [{ ...agentFields(agent), id, kit: row.name, kitVersion: row.versionId }]
+                : []
           )
         })),
         'agents'
@@ -517,13 +525,21 @@ export const agentListings = (db: Reader, scope: LoopScope): Effect.Effect<Layer
     }
   })
 
-/** The Agent an id resolves to, merged with what it extends. */
-export const resolveProgramAgent = (db: Reader, input: LoopScope & { readonly agent: string }) =>
+/** The Agent an id resolves to, merged with what it extends and keeping field/extends-chain provenance. */
+export const resolveProgramAgentWithProvenance = (db: Reader, input: LoopScope & { readonly agent: string }) =>
   Effect.flatMap(agentListings(db, input), listings =>
     Effect.try({
-      try: () => resolveAgent(input.agent, listings),
+      try: () => resolveAgentWithProvenance(input.agent, listings),
       catch: error => new ApplicationError('agent_unresolved', error instanceof Error ? error.message : String(error))
     })
+  )
+
+/** The Agent an id resolves to, merged with what it extends. */
+export const resolveProgramAgent = (db: Reader, input: LoopScope & { readonly agent: string }) =>
+  Effect.map(resolveProgramAgentWithProvenance(db, input), resolved =>
+    resolved === undefined
+      ? undefined
+      : { layer: resolved.layer, agent: resolved.agent, fieldLayers: resolved.fieldLayers }
   )
 
 /** Each Agent as it resolves for a Workspace and Team, merged with the chain it extends. */
