@@ -8693,7 +8693,7 @@ contract('Runner RPC group against Postgres', () => {
   )
 
   it.live(
-    'migration 20261231165504 closes open legacy PutQuestion rows as withdrawn and records question.settled',
+    'migration 20261231165954 closes open legacy PutQuestion rows as withdrawn and records question.settled',
     () =>
       Effect.gen(function* () {
         const runner = yield* inRuntime(ownRunner('legacy-q-mig', 'workspace'))
@@ -8703,7 +8703,7 @@ contract('Runner RPC group against Postgres', () => {
         const path = yield* Path.Path
 
         const migrationSql = yield* fs.readFileString(
-          path.resolve('packages/db/drizzle/20261231165504_close_legacy_put_questions/migration.sql')
+          path.resolve('packages/db/drizzle/20261231165954_close_legacy_put_questions/migration.sql')
         )
 
         const deploy = (loopSlug: string) =>
@@ -8900,6 +8900,7 @@ contract('Runner RPC group against Postgres', () => {
         )
 
         expect(dispatches).toHaveLength(2)
+        expect(dispatches.every(dispatch => dispatch.queuedAt !== null && dispatch.dispatchedAt === null)).toBe(true)
       }).pipe(Effect.provide(BunServices.layer)),
     30_000
   )

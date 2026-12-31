@@ -157,6 +157,6 @@ inserted_events AS (
   ON CONFLICT ("workspace_id", "dedupe_scope", "dedupe_key_digest") DO NOTHING
   RETURNING "id"
 )
-INSERT INTO "event_dispatches" ("event_id")
-SELECT "id" FROM inserted_events
+INSERT INTO "event_dispatches" ("event_id", "queued_at")
+SELECT "id", now() FROM inserted_events
 ON CONFLICT DO NOTHING;
