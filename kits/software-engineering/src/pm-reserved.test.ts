@@ -303,7 +303,7 @@ const shipping = (attended: boolean) =>
           ({ status }) => ({ status })
         )
     }),
-    { input: {}, attended }
+    { input: {}, attended, answers: { 'released/ship': 'not_now' } }
   )
 
 const releaseQuestions: readonly (Asked & {
@@ -333,10 +333,9 @@ const releaseQuestions: readonly (Asked & {
     what: "Conductor's ship",
     loop: 'conductor',
     name: 'released/ship',
-    options: ['Release', 'Not now'],
-    recommended: 'Release',
-    asking: () => shipping(true),
-    default: 'Not now'
+    options: ['release', 'not_now'],
+    recommended: 'release',
+    asking: () => shipping(true)
   },
   {
     what: "Deploy's take-away",
@@ -692,24 +691,26 @@ describe('a Question that tags or deploys', () => {
     }
   )
 
-  it('waits on take-away and still takes "Not now" on ship when nobody answers', async () => {
-    const keptWaits = await Effect.runPromise(
-      Effect.gen(function* () {
-        const running = yield* Effect.forkChild(takingAway(false))
+  it('waits on take-away and on ship when nobody answers', async () => {
+    const waits = (effect: Effect.Effect<unknown, unknown>) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const running = yield* Effect.forkChild(effect)
 
-        yield* Effect.sleep('20 millis')
-        const polled = running.pollUnsafe()
+          yield* Effect.sleep('20 millis')
+          const polled = running.pollUnsafe()
 
-        if (polled === undefined) yield* Fiber.interrupt(running)
+          if (polled === undefined) yield* Fiber.interrupt(running)
 
-        return polled === undefined
-      })
-    )
+          return polled === undefined
+        })
+      )
+
+    expect(await waits(takingAway(false))).toBe(true)
 
     const merged = await Effect.runPromise(shipping(false))
 
-    expect(keptWaits).toBe(true)
-    expect(merged.answers).toEqual([{ step: 'released/ship', value: 'Not now' }])
+    expect(merged.questions[0]?.decision?.unanswered).toEqual({ waits: true })
     expect(merged.childLaunches).toEqual([])
     expect(merged.result).toEqual(Exit.succeed({ status: 'merged' }))
   })

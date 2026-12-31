@@ -244,7 +244,7 @@ describe('land-epic', () => {
         input: { taskId: 'task-epic', deliversTo, epic: { ...epic, subTasksDone: true } },
         outputs: { 'sync-default': merged },
         refusedChildren: { conductor: notPublished },
-        answers: { 'relanded/unpublished': 'Taken over' },
+        answers: { 'relanded/unpublished': 'taken_over' },
         activities: host().activities
       })
     )

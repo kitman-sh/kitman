@@ -553,9 +553,9 @@ describe('land', () => {
         })
       )
 
-    const takenOver = await landing('Taken over')
-    const again = await landing('Try again')
-    const busy = await landing('Try again', { 'relanded/land': { code: 'task_branch_busy', reason: 'Run run-7' } })
+    const takenOver = await landing('taken_over')
+    const again = await landing('try_again')
+    const busy = await landing('try_again', { 'relanded/land': { code: 'task_branch_busy', reason: 'Run run-7' } })
 
     expect(output(takenOver.result)).toMatchObject({ status: 'needs_you', unsettled: leftOpen })
     expect(output(again.result)).toMatchObject({ status: 'ready' })

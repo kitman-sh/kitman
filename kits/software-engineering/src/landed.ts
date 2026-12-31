@@ -5,10 +5,7 @@ import * as Struct from 'effect/Struct'
 import conductor from './conductor'
 import { ConductorInput } from './conductor-input'
 import { ConductorOutput } from './conductor-output'
-
-const tryAgainAnswer = 'Try again'
-
-const takenOverAnswer = 'Taken over'
+import { decisionTable } from './decision-table'
 
 /** Kitman found no Conductor to start, for `reason`. */
 export class ConductorUnpublished extends Schema.TaggedClass<ConductorUnpublished>()('ConductorUnpublished', {
@@ -37,30 +34,50 @@ export const relanded = step('relanded', {
   run: ({ landing, reason }) =>
     Effect.gen(function* () {
       const answer = yield* ask('unpublished', {
-        prompt: `The ChangeRequest is finished and open, but nothing lands it: ${reason}.`,
+        question: `The ChangeRequest is finished and open, but nothing lands it: ${reason}.`,
+        body: [
+          decisionTable(
+            ['Field', 'Value'],
+            [
+              ['ChangeRequest', landing.changeRequestId],
+              ['Reason', reason]
+            ]
+          )
+        ],
         options: [
-          { value: takenOverAnswer, description: 'A person merges it from here; this Run ends and leaves it open.' },
           {
-            value: tryAgainAnswer,
-            description: 'Starts Conductor again, once a Kit that has it is installed or deployed.'
+            id: 'taken_over',
+            label: 'Taken over',
+            consequence: 'A person merges it from here; this Run ends and leaves it open.'
+          },
+          {
+            id: 'try_again',
+            label: 'Try again',
+            action: 'Start Conductor',
+            consequence: 'Starts Conductor again, once a Kit that has it is installed or deployed.'
           }
         ],
-        recommended: takenOverAnswer,
-        recommendationReason: 'The work is done, and Conductor cannot start until someone publishes a Kit that has it.',
+        recommendation: {
+          option: 'taken_over',
+          why: 'The work is done, and Conductor cannot start until someone publishes a Kit that has it.'
+        },
         // No default and no full-auto answer: either would leave the ChangeRequest open with nobody told.
-        default: null
+        unanswered: { waits: true }
       })
 
-      if (answer === tryAgainAnswer) return yield* started('land', landing)
-
-      return {
-        status: 'needs_you',
-        reason: `Conductor could not start: ${reason}`,
-        fixRounds: 0,
-        replies: 0,
-        notStarted: reason,
-        unsettled: [`The ChangeRequest is open for a person to merge, as Conductor could not start: ${reason}`]
-      } satisfies typeof ConductorOutput.Type
+      switch (answer) {
+        case 'try_again':
+          return yield* started('land', landing)
+        case 'taken_over':
+          return {
+            status: 'needs_you',
+            reason: `Conductor could not start: ${reason}`,
+            fixRounds: 0,
+            replies: 0,
+            notStarted: reason,
+            unsettled: [`The ChangeRequest is open for a person to merge, as Conductor could not start: ${reason}`]
+          } satisfies typeof ConductorOutput.Type
+      }
     })
 })
 
@@ -78,16 +95,30 @@ export const conducted = (name: string, landing: ConductorInput) =>
   })
 
 const Landing = Schema.Struct(
-  Struct.pick(ConductorInput.fields, ['changeRequestId', 'notRun', 'taskId', 'branch', 'deliveryTarget'])
+  Struct.pick(ConductorInput.fields, [
+    'changeRequestId',
+    'changeRequestNumber',
+    'builtHead',
+    'look',
+    'findings',
+    'notRun',
+    'taskId',
+    'branch',
+    'deliveryTarget'
+  ])
 )
 
 /** Has Conductor see a ChangeRequest through to merge, as `conducted` does. */
 export const landed = step('landed', {
   payload: Landing.fields,
   success: ConductorOutput,
-  run: ({ changeRequestId, notRun, taskId, branch, deliveryTarget }) =>
+  run: ({ changeRequestId, changeRequestNumber, builtHead, look, findings, notRun, taskId, branch, deliveryTarget }) =>
     conducted('land', {
       changeRequestId,
+      ...(changeRequestNumber === undefined ? undefined : { changeRequestNumber }),
+      ...(builtHead === undefined ? undefined : { builtHead }),
+      ...(look === undefined ? undefined : { look }),
+      ...(findings === undefined ? undefined : { findings }),
       ...(notRun === undefined ? undefined : { notRun }),
       ...(taskId === undefined ? undefined : { taskId }),
       ...(branch === undefined ? undefined : { branch }),

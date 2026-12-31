@@ -1,11 +1,37 @@
 import { ReleaseTrigger } from '@kitman-sh/sdk/loop'
 import * as Schema from 'effect/Schema'
 import { DeliveryFields } from './delivery'
+import { SurfaceLook } from './look'
+
+/** A Look or review finding passed into Conductor's merge decision, with severity and how it was settled. */
+export const SettledFinding = Schema.Struct({
+  id: Schema.String,
+  severity: Schema.String,
+  source: Schema.Literals(['look', 'review']),
+  detail: Schema.String,
+  settlement: Schema.String
+})
+
+export type SettledFinding = typeof SettledFinding.Type
 
 /** Conductor's Input, outside conductor.ts so `relanded` can keep it while the Loops Conductor calls load. */
 export const ConductorInput = Schema.Struct({
   changeRequestId: Schema.String.annotate({
     description: 'The open ChangeRequest to see through to merge; the Run works on its branch.'
+  }),
+  changeRequestNumber: Schema.optional(Schema.String).annotate({
+    description: "The forge's number for the ChangeRequest, used in the merge decision question and action label."
+  }),
+  builtHead: Schema.optional(Schema.String).annotate({
+    description:
+      'The head revision built by the calling Build; `look` pairs and `findings` are shown in the merge decision only while the ChangeRequest is at this head.'
+  }),
+  look: Schema.optional(Schema.Array(SurfaceLook)).annotate({
+    description:
+      "What the calling Build's last review round saw of each Surface the change touches, before and after it, as Run Files."
+  }),
+  findings: Schema.optional(Schema.Array(SettledFinding)).annotate({
+    description: 'Look and review findings from the calling Build, with severity and how each was settled.'
   }),
   taskId: Schema.optional(Schema.String).annotate({
     description: 'The Task the ChangeRequest delivers, whose release trigger and delivery target the Run uses.'

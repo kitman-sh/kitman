@@ -383,8 +383,8 @@ describe('revert', () => {
         })
       )
 
-    const takenOver = await reverting({ 'relanded/unpublished': 'Taken over' })
-    const again = await reverting({ 'relanded/unpublished': 'Try again' }, { 'relanded/land': merged })
+    const takenOver = await reverting({ 'relanded/unpublished': 'taken_over' })
+    const again = await reverting({ 'relanded/unpublished': 'try_again' }, { 'relanded/land': merged })
 
     expect(output(takenOver.result)).toMatchObject({
       status: 'opened',
