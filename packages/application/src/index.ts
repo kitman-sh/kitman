@@ -101,6 +101,8 @@ export * from './signal-producers'
 
 export * from './signals-catch-up'
 
+export * from './neighbour-context'
+
 export * from './review-findings'
 
 export * from './transcript.store'
