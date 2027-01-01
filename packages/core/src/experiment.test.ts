@@ -510,3 +510,35 @@ describe('experiment core', () => {
     expect(classifierSection?.items[0]?.detail).toContain('arm: examples-off')
   })
 })
+
+describe('ReplayExperiment sample validation', () => {
+  it('accepts a valid replay sample with explicit limit and optional until', async () => {
+    const { validateReplayExperimentSample } = await import('./experiment')
+
+    expect(
+      validateReplayExperimentSample('replay', {
+        since: '2027-01-01T00:00:00.000Z',
+        until: '2027-01-02T00:00:00.000Z',
+        limit: 5
+      })
+    ).toBeUndefined()
+  })
+
+  it('rejects sample on non-replay designs and invalid limits or inverted ranges', async () => {
+    const { validateReplayExperimentSample } = await import('./experiment')
+
+    expect(validateReplayExperimentSample('paired', { since: '2027-01-01T00:00:00.000Z', limit: 5 })).toContain(
+      'only allowed when design is "replay"'
+    )
+    expect(validateReplayExperimentSample('replay', { since: '2027-01-01T00:00:00.000Z', limit: 0 })).toContain(
+      'sample.limit'
+    )
+    expect(
+      validateReplayExperimentSample('replay', {
+        since: '2027-01-02T00:00:00.000Z',
+        until: '2027-01-01T00:00:00.000Z',
+        limit: 5
+      })
+    ).toContain('sample.until')
+  })
+})

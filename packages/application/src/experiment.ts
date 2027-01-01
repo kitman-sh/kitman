@@ -17,6 +17,7 @@ import {
   PinnedHarnessIds,
   validateAgentRuleFactsAgainstClassifiers,
   validateExperimentArms,
+  validateReplayExperimentSample,
   validateSimilarExperimentUnit,
   type AgentRuleCandidate,
   type AgentRuleInlineChoiceInput,
@@ -46,7 +47,9 @@ import {
   type ExperimentUnit,
   type FactSnapshot,
   type ModelProfile,
-  type ModelProfileHarness
+  type ModelProfileHarness,
+  type ReplayProgress,
+  type ReplaySample
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
@@ -64,6 +67,7 @@ import {
   similarExperimentCallSiteUnit,
   type SimilarExperimentArmResolution
 } from './experiment-assignment'
+import { replayProgressIn } from './experiment-replay'
 import { cancelExperimentSideAttemptsIn } from './experiment-side-attempts'
 import type { Transaction } from './program-journal'
 
@@ -310,6 +314,7 @@ const toExperiment = (row: typeof experiments.$inferSelect): Experiment => ({
   arms: row.armsJson,
   baseline: row.baseline,
   design: row.design,
+  ...(row.sampleJson === null ? undefined : { sample: row.sampleJson }),
   unit: row.unit,
   measure: row.measureJson,
   errorRate: row.errorRate,
@@ -325,11 +330,15 @@ const toExperiment = (row: typeof experiments.$inferSelect): Experiment => ({
 
 const toExperimentShow = (
   experiment: Experiment,
-  servedModes?: readonly ExperimentServedModeCount[]
+  extras?: {
+    readonly servedModes?: readonly ExperimentServedModeCount[] | undefined
+    readonly replay?: ReplayProgress | undefined
+  }
 ): ExperimentShow => ({
   ...experiment,
   perInterval: experimentPerIntervalErrorRate(experiment),
-  ...(servedModes === undefined ? undefined : { servedModes })
+  ...(extras?.servedModes === undefined ? undefined : { servedModes: extras.servedModes }),
+  ...(extras?.replay === undefined ? undefined : { replay: extras.replay })
 })
 
 const toExperimentRevision = (row: typeof experimentRevisions.$inferSelect): ExperimentRevision => ({
@@ -343,6 +352,7 @@ const toExperimentRevision = (row: typeof experimentRevisions.$inferSelect): Exp
   arms: row.armsJson,
   baseline: row.baseline,
   design: row.design,
+  ...(row.sampleJson === null ? undefined : { sample: row.sampleJson }),
   unit: row.unit,
   measure: row.measureJson,
   errorRate: row.errorRate,
@@ -371,6 +381,7 @@ const writeRevision = (
     armsJson: row.armsJson,
     baseline: row.baseline,
     design: row.design,
+    sampleJson: row.sampleJson,
     unit: row.unit,
     measureJson: row.measureJson,
     errorRate: row.errorRate,
@@ -409,7 +420,11 @@ export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): 
 
     const experiment = toExperiment(row)
 
-    if (!experimentHasSimilarModeArm(experiment.arms)) return toExperimentShow(experiment)
+    const replay =
+      experiment.design === 'replay' ? yield* replayProgressIn(db, owner, row.id, experiment.arms) : undefined
+
+    if (!experimentHasSimilarModeArm(experiment.arms))
+      return toExperimentShow(experiment, replay === undefined ? undefined : { replay })
 
     const modeRows = yield* db
       .select({
@@ -458,7 +473,7 @@ export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): 
         return (left.lexicalReason ?? '').localeCompare(right.lexicalReason ?? '')
       })
 
-    return toExperimentShow(experiment, servedModes)
+    return toExperimentShow(experiment, { servedModes, ...(replay === undefined ? undefined : { replay }) })
   })
 
 /** Creates a draft Experiment, storing `errorRate` explicitly (0.05 when omitted), and writes revision 1. */
@@ -471,6 +486,7 @@ export const createExperiment = (
     readonly arms: readonly ExperimentArmInput[]
     readonly baseline: string
     readonly design: ExperimentDesign
+    readonly sample?: ReplaySample | undefined
     readonly unit: ExperimentUnit
     readonly measure: ExperimentMeasure
     readonly errorRate?: number | undefined
@@ -493,6 +509,10 @@ export const createExperiment = (
 
         if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
 
+        const sampleError = validateReplayExperimentSample(input.design, input.sample)
+
+        if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
+
         const id = createId()
 
         const [row] = yield* tx
@@ -506,6 +526,7 @@ export const createExperiment = (
             armsJson: arms,
             baseline: input.baseline,
             design: input.design,
+            sampleJson: input.sample ?? null,
             unit: input.unit,
             measureJson: input.measure,
             errorRate,
@@ -541,6 +562,7 @@ export const updateExperiment = (
     readonly arms?: readonly ExperimentArmInput[] | undefined
     readonly baseline?: string | undefined
     readonly design?: ExperimentDesign | undefined
+    readonly sample?: ReplaySample | undefined
     readonly unit?: ExperimentUnit | undefined
     readonly measure?: ExperimentMeasure | undefined
     readonly errorRate?: number | undefined
@@ -583,6 +605,12 @@ export const updateExperiment = (
 
         if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
 
+        const design = input.design ?? current.design
+        const sample = input.sample ?? current.sampleJson ?? undefined
+        const sampleError = validateReplayExperimentSample(design, sample)
+
+        if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
+
         const revision = current.revision + 1
 
         const [row] = yield* tx
@@ -592,7 +620,8 @@ export const updateExperiment = (
             matchJson: match,
             armsJson: arms,
             baseline,
-            design: input.design ?? current.design,
+            design,
+            sampleJson: sample ?? null,
             unit: input.unit ?? current.unit,
             measureJson: input.measure ?? current.measureJson,
             errorRate,

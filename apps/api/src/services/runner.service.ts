@@ -165,15 +165,14 @@ import {
   type VisionRecordQuery,
   type StepFailedCheck,
   type StepOutputSubmissionResult,
+  buildStepBriefFromLaunch,
   mintProgramCredential,
   mintStepCredential,
   programCredentialMatches,
   programStepContext,
-  programStepInstruction,
   type AgentStepWorkUnit,
   type VerificationWorkUnit,
   type CommandWork,
-  renderStepBriefPrompt,
   type WorkUnitReleaseInput,
   type WorkUnitClaimResult,
   type RunnerRegistrationResult,
@@ -2826,33 +2825,22 @@ export const RunnerServiceLive = Layer.effect(
       Effect.gen(function* () {
         const { attempt, run, launch } = claimed
 
+        const outputSchema = RuntimeType.isJsonObject(launch.outputSchema) ? launch.outputSchema : {}
+
         // A Judgement's brief is its Intent and its evidence alone, and the untrusted evidence goes last.
-        if (launch.untrustedEvidence !== undefined) {
-          const outputSchema = RuntimeType.isJsonObject(launch.outputSchema) ? launch.outputSchema : {}
-
-          return {
+        if (launch.untrustedEvidence !== undefined || launch.toolless === true) {
+          return buildStepBriefFromLaunch({
             stepAttemptId: attempt.id,
-            harness: launch.harness,
-            ...(launch.model === undefined ? undefined : { model: launch.model }),
-            ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
-            prompt: `${renderStepBriefPrompt({ instruction: launch.prompt, outputSchema })}\n\n${launch.untrustedEvidence}`,
-            outputSchema,
-            toolless: true
-          } satisfies StepBrief
-        }
-
-        if (launch.toolless === true) {
-          const outputSchema = RuntimeType.isJsonObject(launch.outputSchema) ? launch.outputSchema : {}
-
-          return {
-            stepAttemptId: attempt.id,
-            harness: launch.harness,
-            ...(launch.model === undefined ? undefined : { model: launch.model }),
-            ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
-            prompt: renderStepBriefPrompt({ instruction: launch.prompt, outputSchema }),
-            outputSchema,
-            toolless: true
-          } satisfies StepBrief
+            launch: {
+              harness: launch.harness,
+              ...(launch.model === undefined ? undefined : { model: launch.model }),
+              ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
+              prompt: launch.prompt,
+              outputSchema,
+              ...(launch.toolless === true ? { toolless: true } : undefined),
+              ...(launch.untrustedEvidence === undefined ? undefined : { untrustedEvidence: launch.untrustedEvidence })
+            }
+          })
         }
 
         const taskContext =
@@ -2888,8 +2876,6 @@ export const RunnerServiceLive = Layer.effect(
           steering: claimed.steering
         })
 
-        const outputSchema = RuntimeType.isJsonObject(launch.outputSchema) ? launch.outputSchema : {}
-
         const kits =
           run.kitPinsJson === null || run.kitPinsJson.length === 0
             ? undefined
@@ -2902,26 +2888,23 @@ export const RunnerServiceLive = Layer.effect(
 
         const installed = new Set(archives.flatMap(archive => (archive.setup.skills ?? []).map(skill => skill.name)))
 
-        return {
+        return buildStepBriefFromLaunch({
           stepAttemptId: attempt.id,
-          harness: launch.harness,
-          ...(launch.model === undefined ? undefined : { model: launch.model }),
-          ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
-          tools: launch.tools ?? [],
-          listedSkills,
-          prompt: renderStepBriefPrompt({
-            instruction: programStepInstruction(launch.prompt, {
-              missingSkills: listedSkills.filter(skill => !installed.has(skill)),
-              ...(launch.skill === undefined
-                ? undefined
-                : { runSkill: { name: launch.skill, skill: skillFile(archives, launch.skill) } })
-            }),
-            ...(contextMarkdown === undefined ? undefined : { contextPackMarkdown: contextMarkdown }),
-            outputSchema
-          }),
-          outputSchema,
-          ...(kits === undefined ? undefined : { kits })
-        } satisfies StepBrief
+          launch: {
+            harness: launch.harness,
+            ...(launch.model === undefined ? undefined : { model: launch.model }),
+            ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
+            prompt: launch.prompt,
+            outputSchema,
+            ...(launch.tools === undefined ? undefined : { tools: launch.tools }),
+            ...(launch.skills === undefined ? undefined : { skills: launch.skills }),
+            ...(launch.skill === undefined ? undefined : { skill: launch.skill })
+          },
+          ...(kits === undefined ? undefined : { kits }),
+          installedSkills: installed,
+          ...(launch.skill === undefined ? undefined : { runSkillFile: skillFile(archives, launch.skill) }),
+          ...(contextMarkdown === undefined ? undefined : { contextMarkdown })
+        })
       })
 
     /** The setup archives of a brief's Kits that this control plane holds, highest priority first. */

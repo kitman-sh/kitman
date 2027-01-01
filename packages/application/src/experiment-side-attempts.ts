@@ -11,7 +11,8 @@ import {
   type ExperimentSideAttempt,
   type ExperimentSideAttemptCheckout,
   type ExperimentSideAttemptGrant,
-  type ResolveWithArmStep
+  type ResolveWithArmStep,
+  type StepBrief
 } from '@kitman/core'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -119,6 +120,9 @@ export interface EnqueueExperimentSideAttemptInput {
   readonly seat?: string | undefined
   readonly round?: number | undefined
   readonly prompt: string
+  readonly contextPackId?: string | undefined
+  readonly skill?: string | undefined
+  readonly brief?: StepBrief | undefined
   readonly outputSchema: JsonValue
   readonly step: ResolveWithArmStep
   readonly fallbackChoices?: readonly AgentChoice[] | undefined
@@ -140,6 +144,8 @@ const buildSideLaunch = (input: {
   readonly role: string
   readonly agentId: string
   readonly prompt: string
+  readonly contextPackId?: string | undefined
+  readonly skill?: string | undefined
   readonly outputSchema: JsonValue
   readonly choices: readonly AgentChoice[]
   readonly effort?: AgentEffort | undefined
@@ -164,6 +170,8 @@ const buildSideLaunch = (input: {
   ...(input.toolless === true ? { toolless: true as const } : undefined),
   ...(input.timeoutMillis === undefined ? undefined : { timeoutMillis: input.timeoutMillis }),
   prompt: input.prompt,
+  ...(input.contextPackId === undefined ? undefined : { contextPackId: input.contextPackId }),
+  ...(input.skill === undefined ? undefined : { skill: input.skill }),
   outputSchema: input.outputSchema,
   experimentSide: {
     experimentId: input.experimentId,
@@ -305,6 +313,8 @@ export const enqueueExperimentSideAttemptIn = (
       role: input.role,
       agentId: input.step.agent.id,
       prompt: input.prompt,
+      ...(input.contextPackId === undefined ? undefined : { contextPackId: input.contextPackId }),
+      ...(input.skill === undefined ? undefined : { skill: input.skill }),
       outputSchema: input.outputSchema,
       choices,
       effort: resolved.effort,
@@ -352,6 +362,7 @@ export const enqueueExperimentSideAttemptIn = (
           }
         },
         launchJson,
+        ...(input.brief === undefined ? undefined : { briefJson: input.brief }),
         createdAt: now,
         updatedAt: now
       },
@@ -626,6 +637,9 @@ export const settleExperimentSideAttemptIn = (
           inputManifestJson: attempt.inputManifestJson,
           executionJson: attempt.executionJson,
           launchJson: nextLaunch,
+          ...(attempt.briefJson === null
+            ? undefined
+            : { briefJson: { ...attempt.briefJson, stepAttemptId: nextStepAttemptId } }),
           createdAt: now,
           updatedAt: now
         },

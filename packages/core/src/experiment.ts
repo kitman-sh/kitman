@@ -261,6 +261,82 @@ export const experimentPerIntervalErrorRate = (experiment: {
   return denom === 0 ? null : experiment.errorRate / denom
 }
 
+/** Window and sample cap for a Replay Experiment (`design: 'replay'`). There is no default `limit`. */
+export const ReplaySample = Schema.Struct({
+  since: Timestamp,
+  until: Schema.optionalKey(Timestamp),
+  limit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+export type ReplaySample = (typeof ReplaySample)['Type']
+
+export const ReplaySkipReasons = [
+  'no_record',
+  'no_output',
+  'no_launch',
+  'no_pinned_head',
+  'kit_version_gone',
+  'not_readable',
+  'repo_gone',
+  'commit_gone'
+] as const
+
+export const ReplaySkipReason = Schema.Literals(ReplaySkipReasons)
+
+export type ReplaySkipReason = (typeof ReplaySkipReason)['Type']
+
+/** Per-arm completion progress shown for a Replay Experiment. */
+export const ReplayArmProgress = Schema.Struct({
+  arm: ExperimentArmName,
+  done: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  total: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type ReplayArmProgress = (typeof ReplayArmProgress)['Type']
+
+/** Count of Replay attempts skipped for a given reason. */
+export const ReplaySkipCount = Schema.Struct({
+  reason: ReplaySkipReason,
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type ReplaySkipCount = (typeof ReplaySkipCount)['Type']
+
+/** Progress summary returned on `experiments.show` for Replay Experiments. */
+export const ReplayProgress = Schema.Struct({
+  arms: Schema.Array(ReplayArmProgress),
+  skips: Schema.Array(ReplaySkipCount)
+})
+
+export type ReplayProgress = (typeof ReplayProgress)['Type']
+
+/** Validates a Replay Experiment sample window and explicit `limit`. */
+export const validateReplayExperimentSample = (
+  design: ExperimentDesign,
+  sample: ReplaySample | undefined
+): string | undefined => {
+  if (sample === undefined) return undefined
+
+  if (design !== 'replay') return `sample is only allowed when design is "replay" (got "${design}").`
+
+  if (!Number.isInteger(sample.limit) || sample.limit < 1)
+    return 'sample.limit must be an integer greater than or equal to 1.'
+
+  const sinceMs = Date.parse(sample.since)
+
+  if (!Number.isFinite(sinceMs)) return 'sample.since must be a valid ISO timestamp.'
+
+  if (sample.until !== undefined) {
+    const untilMs = Date.parse(sample.until)
+
+    if (!Number.isFinite(untilMs)) return 'sample.until must be a valid ISO timestamp.'
+
+    if (untilMs < sinceMs) return 'sample.until must be greater than or equal to sample.since.'
+  }
+
+  return undefined
+}
+
 /** An Experiment owned by a Workspace or Team, with immutable revisions (ADR-0145). */
 export const Experiment = Schema.Struct({
   id: Id,
@@ -270,6 +346,7 @@ export const Experiment = Schema.Struct({
   arms: Schema.Array(ExperimentArm).check(Schema.isMinLength(2)),
   baseline: ExperimentArmName,
   design: ExperimentDesign,
+  sample: Schema.optionalKey(ReplaySample),
   unit: ExperimentUnit,
   measure: ExperimentMeasure,
   errorRate: ExperimentErrorRate,
@@ -296,11 +373,12 @@ export const ExperimentServedModeCount = Schema.Struct({
 
 export type ExperimentServedModeCount = (typeof ExperimentServedModeCount)['Type']
 
-/** Returned by `experiments.show`: the Experiment together with its Bonferroni `perInterval` error rate and optional served-mode counts. */
+/** Returned by `experiments.show`: the Experiment together with its Bonferroni `perInterval` error rate, optional served-mode counts, and optional replay progress. */
 export const ExperimentShow = Schema.Struct({
   ...Experiment.fields,
   perInterval: Schema.NullOr(Schema.Finite),
-  servedModes: Schema.optionalKey(Schema.Array(ExperimentServedModeCount))
+  servedModes: Schema.optionalKey(Schema.Array(ExperimentServedModeCount)),
+  replay: Schema.optionalKey(ReplayProgress)
 })
 
 export type ExperimentShow = (typeof ExperimentShow)['Type']
@@ -317,6 +395,7 @@ export const ExperimentRevision = Schema.Struct({
   arms: Schema.Array(ExperimentArm).check(Schema.isMinLength(2)),
   baseline: ExperimentArmName,
   design: ExperimentDesign,
+  sample: Schema.optionalKey(ReplaySample),
   unit: ExperimentUnit,
   measure: ExperimentMeasure,
   errorRate: ExperimentErrorRate,
@@ -746,6 +825,7 @@ export const ExperimentCreate = Schema.Struct({
   ),
   baseline: ExperimentArmName,
   design: ExperimentDesign,
+  sample: Schema.optionalKey(ReplaySample),
   unit: ExperimentUnit,
   measure: ExperimentMeasure,
   errorRate: Schema.optionalKey(ExperimentErrorRate),
@@ -753,6 +833,9 @@ export const ExperimentCreate = Schema.Struct({
 }).check(
   Schema.makeFilter(exp => validateSimilarExperimentUnit(exp.arms, exp.unit) === undefined, {
     expected: 'unit "person" or "task" for similar mode Experiments'
+  }),
+  Schema.makeFilter(exp => validateReplayExperimentSample(exp.design, exp.sample) === undefined, {
+    expected: 'a valid sample for replay Experiments'
   })
 )
 
@@ -772,6 +855,7 @@ export const ExperimentUpdate = Schema.Struct({
   ),
   baseline: Schema.optionalKey(ExperimentArmName),
   design: Schema.optionalKey(ExperimentDesign),
+  sample: Schema.optionalKey(ReplaySample),
   unit: Schema.optionalKey(ExperimentUnit),
   measure: Schema.optionalKey(ExperimentMeasure),
   errorRate: Schema.optionalKey(ExperimentErrorRate),
