@@ -248,6 +248,7 @@ describe('section tabs', () => {
     ])
     expect(page('loops/-/agents/index.vue')).toBe(true)
     expect(page('loops/-/agents/[agentId].vue')).toBe(true)
+    expect(page('loops/-/agents/experiments/[id].vue')).toBe(true)
   })
 
   test('keeps Agents off the paths of Loops, where any slug can be a Loop', () => {
@@ -302,6 +303,7 @@ describe('section tabs', () => {
     ['/loops/build', {}, ['Loops']],
     ['/loops/agents', {}, ['Loops']],
     ['/loops/-/agents/reviewer', {}, ['Agents']],
+    ['/loops/-/agents/experiments/exp-1', {}, ['Agents']],
     ['/schedules', {}, ['Schedules']],
     ['/knowledge', {}, ['Memory']],
     ['/knowledge', { tab: 'memory' }, ['Memory']],

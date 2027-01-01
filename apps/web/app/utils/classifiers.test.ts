@@ -118,6 +118,20 @@ describe('classifier model stage helpers (KIT-831)', () => {
       { kind: 'human' },
       { kind: 'model', mode: 'shadow', inputs: ['task.title'], agreementErrorRate: 0.1 }
     ])
+
+    // Hidden agreementErrorRate is ignored in live mode so an invalid or stale shadow value never blocks submit
+    draft.modelStage = { mode: 'live', inputs: ['task.title'], agreementErrorRate: '0' }
+    expect(validateClassifierDraft(draft, { requireName: true })).toEqual({})
+    expect(toClassifierCreatePayload(draft).stages).toEqual([
+      { kind: 'human' },
+      { kind: 'model', mode: 'live', inputs: ['task.title'] }
+    ])
+
+    draft.modelStage = { mode: 'live', inputs: ['task.title'], agreementErrorRate: '0.1' }
+    expect(toClassifierCreatePayload(draft).stages).toEqual([
+      { kind: 'human' },
+      { kind: 'model', mode: 'live', inputs: ['task.title'] }
+    ])
   })
 
   test('evaluateClassifierToollessSupport checks toollessRunners, model offerings, unknown lists, and fallbacks', () => {

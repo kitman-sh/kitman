@@ -73,6 +73,8 @@ let activeSubmitId = 0
 
 const draft = reactive<ExperimentDraft>(emptyExperimentDraft())
 
+const baselineArmKey = ref('')
+
 const fieldErrors = ref<ExperimentFieldErrors>({})
 
 const submitError = ref('')
@@ -121,6 +123,10 @@ const errorRateDisplay = computed(() =>
 
 const perIntervalDisplay = computed(() => formatPerIntervalDisplay(perIntervalRate.value))
 
+const syncBaselineName = () => {
+  draft.baseline = draft.arms.find(arm => arm.key === baselineArmKey.value)?.name ?? ''
+}
+
 const resetFromProps = () => {
   const next = props.experiment ? draftFromExperiment(props.experiment) : emptyExperimentDraft()
 
@@ -134,11 +140,17 @@ const resetFromProps = () => {
   draft.errorRate = next.errorRate
   draft.baseline = next.baseline
   draft.arms = next.arms
+  baselineArmKey.value = next.arms.find(arm => arm.name === next.baseline)?.key ?? next.arms[0]?.key ?? ''
+  syncBaselineName()
   fieldErrors.value = {}
   submitError.value = ''
   submitErrorIsAA.value = false
   saving.value = false
 }
+
+watch(baselineArmKey, () => {
+  syncBaselineName()
+})
 
 watch(
   () => [open.value, props.workspaceId, props.teamId, props.experiment?.id] as const,
@@ -167,11 +179,10 @@ const toggleSignal = (signal: SignalName, event: Event) => {
 
 const onArmNameInput = (arm: ExperimentArmDraft, event: Event) => {
   const nextName = event.target instanceof HTMLInputElement ? event.target.value : arm.name
-  const wasBaseline = draft.baseline === arm.name
 
   arm.name = nextName
 
-  if (wasBaseline) draft.baseline = nextName
+  if (baselineArmKey.value === arm.key) draft.baseline = nextName
 }
 
 const addArm = () => {
@@ -187,8 +198,9 @@ const removeArm = (index: number) => {
   if (draft.arms.length <= 2) return
   const [removed] = draft.arms.splice(index, 1)
 
-  if (removed && draft.baseline === removed.name) {
-    draft.baseline = draft.arms[0]?.name ?? ''
+  if (removed && baselineArmKey.value === removed.key) {
+    baselineArmKey.value = draft.arms[0]?.key ?? ''
+    syncBaselineName()
   }
 }
 
@@ -245,6 +257,7 @@ const removeInstructionPatch = (arm: ExperimentArmDraft, index: number) => {
 const onSubmit = async () => {
   if (saving.value || hasNonRuleArms.value) return
 
+  syncBaselineName()
   fieldErrors.value = validateExperimentDraft(draft, {
     catalogue: factCatalogue.value,
     tagOptions: tagOptions.value,
@@ -586,11 +599,11 @@ const onSubmit = async () => {
 
           <UFormField label="Baseline arm" :error="fieldErrors.baseline">
             <select
-              v-model="draft.baseline"
+              v-model="baselineArmKey"
               aria-label="Baseline arm"
               class="w-full max-w-xs rounded-md border border-default bg-default px-2.5 py-1.5 text-sm text-default"
             >
-              <option v-for="arm in draft.arms" :key="arm.key" :value="arm.name">
+              <option v-for="arm in draft.arms" :key="arm.key" :value="arm.key">
                 {{ arm.name.trim() || '(unnamed arm)' }}
               </option>
             </select>
@@ -604,7 +617,7 @@ const onSubmit = async () => {
           >
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex min-w-0 flex-1 items-center gap-2">
-                <UBadge v-if="draft.baseline === arm.name" color="info" variant="subtle" size="xs">Baseline</UBadge>
+                <UBadge v-if="baselineArmKey === arm.key" color="info" variant="subtle" size="xs">Baseline</UBadge>
                 <UBadge v-else color="neutral" variant="subtle" size="xs">Challenger</UBadge>
                 <UInput
                   :model-value="arm.name"

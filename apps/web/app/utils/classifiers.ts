@@ -326,7 +326,7 @@ export const validateClassifierDraft = (
       errors.modelStage = 'Select at least one input for the model stage.'
     } else if (draft.modelStage.inputs.some(input => !validInputs.has(input))) {
       errors.modelStage = 'Model stage inputs must come from the closed input list.'
-    } else {
+    } else if (draft.modelStage.mode === 'shadow') {
       const rawRate = draft.modelStage.agreementErrorRate
       const trimmedRate = RuntimeType.isString(rawRate) ? rawRate.trim() : ''
       const hasRate = RuntimeType.isNumber(rawRate) || trimmedRate.length > 0
@@ -371,7 +371,8 @@ const buildStages = (draft: ClassifierDraft): ClassifierStage[] => {
   }
 
   if (draft.modelStage !== undefined) {
-    const rawRate = draft.modelStage.agreementErrorRate
+    const isShadow = draft.modelStage.mode === 'shadow'
+    const rawRate = isShadow ? draft.modelStage.agreementErrorRate : undefined
     const trimmedRate = RuntimeType.isString(rawRate) ? rawRate.trim() : ''
 
     const parsedRate = RuntimeType.isNumber(rawRate)
@@ -384,7 +385,7 @@ const buildStages = (draft: ClassifierDraft): ClassifierStage[] => {
       kind: 'model',
       mode: draft.modelStage.mode,
       inputs: normalizeClassifierModelInputs(draft.modelStage.inputs),
-      ...(parsedRate !== undefined && isValidExperimentErrorRate(parsedRate)
+      ...(isShadow && parsedRate !== undefined && isValidExperimentErrorRate(parsedRate)
         ? { agreementErrorRate: parsedRate }
         : undefined)
     })

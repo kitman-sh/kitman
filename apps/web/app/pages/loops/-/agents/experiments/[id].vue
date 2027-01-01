@@ -25,12 +25,11 @@ import {
   formatPerIntervalDisplay,
   formatVerdictInterval,
   isExperimentAARequiredError,
-  proposalQueuePath,
   sortExperimentRevisionsNewestFirst,
   verdictBadgeMeta
 } from '~/utils/experiments'
 import { programCatalogPath } from '~/utils/program-catalog'
-import { linkKeepingRouteTeam } from '~/utils/route-team'
+import { linkKeepingRouteTeam, routeTeamKey, routeTeamQuery } from '~/utils/route-team'
 import { agentsPath } from '~~/shared/types/route-contract'
 import { isWorkspaceAdmin } from '~~/shared/types/settings'
 
@@ -54,10 +53,18 @@ const canEdit = computed(() =>
   teamId.value ? authSession.data.value?.workspaceRole !== undefined : isWorkspaceAdmin(authSession.data.value)
 )
 
-const experimentsTabLink = computed(() => linkKeepingRouteTeam(`${agentsPath}?tab=experiments`, route.query))
+const experimentsTabLink = computed(() => ({
+  path: agentsPath,
+  query: routeTeamQuery({ tab: 'experiments' }, routeTeamKey(route.query))
+}))
+
+const proposalLink = computed(() => ({
+  path: '/knowledge',
+  query: routeTeamQuery({ tab: 'proposals' }, routeTeamKey(route.query))
+}))
 
 const detailQuery = useQuery<ExperimentShow | null>({
-  queryKey: computed(() => ['kitman', 'experiments', 'detail', workspaceId.value, teamId.value, experimentId.value]),
+  queryKey: computed(() => ['kitman', 'experiments', workspaceId.value, 'detail', teamId.value, experimentId.value]),
   enabled: useHydratedQueryEnabled(() => Boolean(workspaceId.value) && Boolean(experimentId.value) && !teamPending.value),
   retry: false,
   queryFn: async ({ signal }) => {
@@ -80,7 +87,7 @@ const detailQuery = useQuery<ExperimentShow | null>({
 })
 
 const historyQuery = useQuery<ExperimentHistory>({
-  queryKey: computed(() => ['kitman', 'experiments', 'history', workspaceId.value, teamId.value, experimentId.value]),
+  queryKey: computed(() => ['kitman', 'experiments', workspaceId.value, 'history', teamId.value, experimentId.value]),
   enabled: useHydratedQueryEnabled(() => Boolean(workspaceId.value) && Boolean(experimentId.value) && !teamPending.value),
   retry: false,
   queryFn: ({ signal }) =>
@@ -204,9 +211,12 @@ const actingKind = ref<'start' | 'stop' | 'delete' | ''>('')
 
 const proposingArm = ref('')
 
+let targetEpoch = 0
+
 watch(
   () => [workspaceId.value, teamId.value, experimentId.value],
   () => {
+    targetEpoch += 1
     editorOpen.value = false
     actionError.value = ''
     actionErrorIsAA.value = false
@@ -218,12 +228,17 @@ watch(
 )
 
 const invalidateAll = (targetWorkspaceId = workspaceId.value) =>
-  queryClient.invalidateQueries({ queryKey: ['kitman', 'experiments', targetWorkspaceId] }).then(() =>
-    Promise.all([detailQuery.refetch(), historyQuery.refetch()])
-  )
+  queryClient.invalidateQueries({ queryKey: ['kitman', 'experiments', targetWorkspaceId] })
 
 const onSaved = async (saved: Experiment) => {
-  actionNotice.value = `Updated draft "${saved.name}" (r${saved.revision}).`
+  if (
+    saved.owner.workspaceId === workspaceId.value &&
+    (saved.owner.teamId ?? '') === teamId.value &&
+    saved.id === experimentId.value
+  ) {
+    actionNotice.value = `Updated draft "${saved.name}" (r${saved.revision}).`
+  }
+
   await invalidateAll(saved.owner.workspaceId)
 }
 
@@ -239,31 +254,51 @@ const runLifecycle = async (kind: 'start' | 'stop' | 'delete') => {
 
   const targetWorkspaceId = workspaceId.value
   const targetTeamId = teamId.value
+  const targetExperimentId = current.id
+  const startEpoch = targetEpoch
   const teamQuery = targetTeamId ? { teamId: targetTeamId } : {}
+
+  const isSameTarget = () =>
+    targetEpoch === startEpoch &&
+    workspaceId.value === targetWorkspaceId &&
+    teamId.value === targetTeamId &&
+    experimentId.value === targetExperimentId
 
   try {
     const client = createKitmanClient(apiBaseUrl)
 
     if (kind === 'start') {
-      const started = await kitmanRequest('startExperiment', client.startExperiment(targetWorkspaceId, current.id, teamQuery))
+      const started = await kitmanRequest(
+        'startExperiment',
+        client.startExperiment(targetWorkspaceId, targetExperimentId, teamQuery)
+      )
 
-      actionNotice.value = `Started "${started.name}".`
+      if (isSameTarget()) actionNotice.value = `Started "${started.name}".`
       await invalidateAll(targetWorkspaceId)
     } else if (kind === 'stop') {
-      const stopped = await kitmanRequest('stopExperiment', client.stopExperiment(targetWorkspaceId, current.id, teamQuery))
+      const stopped = await kitmanRequest(
+        'stopExperiment',
+        client.stopExperiment(targetWorkspaceId, targetExperimentId, teamQuery)
+      )
 
-      actionNotice.value = `Stopped "${stopped.name}".`
+      if (isSameTarget()) actionNotice.value = `Stopped "${stopped.name}".`
       await invalidateAll(targetWorkspaceId)
     } else {
-      await kitmanRequest('deleteExperiment', client.deleteExperiment(targetWorkspaceId, current.id, teamQuery))
-      await queryClient.invalidateQueries({ queryKey: ['kitman', 'experiments', targetWorkspaceId] })
-      await router.push(experimentsTabLink.value)
+      await kitmanRequest(
+        'deleteExperiment',
+        client.deleteExperiment(targetWorkspaceId, targetExperimentId, teamQuery)
+      )
+      await invalidateAll(targetWorkspaceId)
+
+      if (isSameTarget()) await router.push(experimentsTabLink.value)
     }
   } catch (error) {
-    actionErrorIsAA.value = kind === 'start' && isExperimentAARequiredError(error)
-    actionError.value = experimentErrorMessage(error, `Could not ${kind} Experiment "${current.name}".`)
+    if (isSameTarget()) {
+      actionErrorIsAA.value = kind === 'start' && isExperimentAARequiredError(error)
+      actionError.value = experimentErrorMessage(error, `Could not ${kind} Experiment "${current.name}".`)
+    }
   } finally {
-    actingKind.value = ''
+    if (isSameTarget()) actingKind.value = ''
   }
 }
 
@@ -280,23 +315,36 @@ const onProposeArm = async (armName: string) => {
 
   const targetWorkspaceId = workspaceId.value
   const targetTeamId = teamId.value
+  const targetExperimentId = current.id
+  const startEpoch = targetEpoch
+
+  const isSameTarget = () =>
+    targetEpoch === startEpoch &&
+    workspaceId.value === targetWorkspaceId &&
+    teamId.value === targetTeamId &&
+    experimentId.value === targetExperimentId
 
   try {
     const proposal = await kitmanRequest(
       'proposeExperiment',
-      createKitmanClient(apiBaseUrl).proposeExperiment(targetWorkspaceId, current.id, {
+      createKitmanClient(apiBaseUrl).proposeExperiment(targetWorkspaceId, targetExperimentId, {
         ...(targetTeamId ? { teamId: targetTeamId } : undefined),
         arm: armName
       })
     )
 
-    openedProposal.value = proposal
-    actionNotice.value = `Opened Proposal ${proposal.id} for arm "${armName}".`
+    if (isSameTarget()) {
+      openedProposal.value = proposal
+      actionNotice.value = `Opened Proposal ${proposal.id} for arm "${armName}".`
+    }
+
     await invalidateAll(targetWorkspaceId)
   } catch (error) {
-    actionError.value = experimentErrorMessage(error, `Could not open Proposal for arm "${armName}".`)
+    if (isSameTarget()) {
+      actionError.value = experimentErrorMessage(error, `Could not open Proposal for arm "${armName}".`)
+    }
   } finally {
-    proposingArm.value = ''
+    if (isSameTarget()) proposingArm.value = ''
   }
 }
 
@@ -395,7 +443,7 @@ definePageMeta({ layout: 'dashboard' })
           @update:open="actionNotice = ''"
         >
           <template v-if="openedProposal" #description>
-            <NuxtLink :to="proposalQueuePath" class="font-medium underline">
+            <NuxtLink :to="proposalLink" class="font-medium underline">
               Open Proposal {{ openedProposal.id }} in Proposals
             </NuxtLink>
           </template>
@@ -478,7 +526,7 @@ definePageMeta({ layout: 'dashboard' })
               <template v-if="experiment.verdicts?.proposalId">
                 <dt>Opened Proposal</dt>
                 <dd data-experiment-proposal>
-                  <NuxtLink :to="proposalQueuePath" class="font-medium text-primary hover:underline">
+                  <NuxtLink :to="proposalLink" class="font-medium text-primary hover:underline">
                     Proposal {{ experiment.verdicts.proposalId }}
                   </NuxtLink>
                 </dd>
@@ -649,7 +697,7 @@ definePageMeta({ layout: 'dashboard' })
               <h2 class="text-base font-semibold text-highlighted">Verdicts</h2>
               <NuxtLink
                 v-if="experiment.verdicts?.proposalId"
-                :to="proposalQueuePath"
+                :to="proposalLink"
                 class="text-sm font-medium text-primary hover:underline"
               >
                 View Proposal {{ experiment.verdicts.proposalId }}

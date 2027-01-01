@@ -757,6 +757,15 @@ describe('Experiments tab, detail page, and Classifier agreementErrorRate (KIT-8
 
     expect(bodyWrapper().text()).not.toContain('Shadow period skipped')
 
+    // Changing inputs on a live stage resets to shadow; switching back to live in the same edit MUST warn
+    await bodyWrapper().get('input[aria-label="Model input work.paths"]').setValue(true)
+    await settle()
+    expect(bodyWrapper().text()).toContain('Mode reset to shadow')
+
+    await bodyWrapper().get('select[aria-label="Model stage mode"]').setValue('live')
+    await settle()
+    expect(bodyWrapper().text()).toContain('Shadow period skipped')
+
     await bodyWrapper()
       .findAll('button')
       .find(button => button.text().trim() === 'Cancel')
@@ -823,6 +832,232 @@ describe('Experiments tab, detail page, and Classifier agreementErrorRate (KIT-8
           inputs: ['task.title'],
           agreementErrorRate: 0.1
         }
+      ]
+    })
+  })
+
+  test('Team-scoped Experiment detail page preserves ?team=<id> on all Proposal links and avoids double-refetching on mutations', async () => {
+    let detailGets = 0
+    let historyGets = 0
+
+    const show: ExperimentShow = {
+      ...makeExperiment({
+        id: 'exp-team',
+        owner: { workspaceId: 'ws-1', teamId: 'team-1' },
+        status: 'concluded',
+        concludedReason: 'all_decided'
+      }),
+      perInterval: 0.025,
+      verdicts: {
+        errorRate: 0.05,
+        perInterval: 0.025,
+        isAA: false,
+        concludedReason: 'all_decided',
+        measures: [],
+        proposalOutcome: 'proposed',
+        qualifyingArms: ['challenger'],
+        proposalMessage: 'Opened Proposal prop-team-1.',
+        proposalId: 'prop-team-1'
+      }
+    }
+
+    const proposalResponse: Proposal = {
+      id: 'prop-team-2',
+      workspaceId: 'ws-1',
+      target: { type: 'agent_rule' },
+      title: 'Apply challenger arm',
+      summary: 'Manual proposal',
+      status: 'proposed',
+      riskLevel: 'low',
+      approvalPolicy: {
+        mode: 'require_other_team_member',
+        autonomousAgentApprovalAllowed: false,
+        deniedViolationCodes: []
+      },
+      proposedByActorType: 'human',
+      proposedByActorId: 'user-1',
+      createdAt: '2026-12-22T12:05:00.000Z',
+      updatedAt: '2026-12-22T12:05:00.000Z'
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
+      const method = (init?.method ?? 'GET').toUpperCase()
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-team' && method === 'GET') {
+        detailGets += 1
+
+        return Response.json(show)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-team/history' && method === 'GET') {
+        historyGets += 1
+
+        return Response.json({
+          experimentId: 'exp-team',
+          owner: { workspaceId: 'ws-1', teamId: 'team-1' },
+          deleted: false,
+          items: []
+        })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-team/propose' && method === 'POST') {
+        return Response.json(proposalResponse, { status: 201 })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/runners/models') {
+        return Response.json({ workspaceId: 'ws-1', harnesses: [] })
+      }
+
+      return Response.json({ items: [] })
+    })
+
+    const wrapper = await mountSuspended(ExperimentDetailPage, {
+      route: '/loops/-/agents/experiments/exp-team?team=team-1',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(wrapper)
+    await settle()
+
+    expect(wrapper.get('[data-experiment-proposal] a').attributes('href')).toBe('/knowledge?tab=proposals&team=team-1')
+    expect(wrapper.get('[data-experiment-verdicts] a').attributes('href')).toBe('/knowledge?tab=proposals&team=team-1')
+    expect(
+      wrapper
+        .findAll('a')
+        .find(link => link.text().trim() === 'Experiments')
+        ?.attributes('href')
+    ).toBe('/loops/-/agents?tab=experiments&team=team-1')
+
+    detailGets = 0
+    historyGets = 0
+
+    const proposeButton = wrapper
+      .get('[data-experiment-arm="challenger"]')
+      .findAll('button')
+      .find(button => button.text().includes('Propose challenger'))
+
+    await proposeButton?.trigger('click')
+    await settle()
+
+    const noticeLink = wrapper.get('[role="status"] a')
+
+    expect(noticeLink.attributes('href')).toBe('/knowledge?tab=proposals&team=team-1')
+    expect(detailGets).toBe(1)
+    expect(historyGets).toBe(1)
+  })
+
+  test('Experiment editor tracks baseline by arm key so empty or colliding intermediate names do not transfer baseline', async () => {
+    const requests: RecordedRequest[] = []
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const body = parseBody(init)
+
+      requests.push({ method, url, body })
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments' && method === 'GET') {
+        return Response.json({ workspaceId: 'ws-1', items: [] })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments' && method === 'POST') {
+        const parsed = decodeExperimentCreate(body)
+
+        return Response.json(
+          decodeExperiment({
+            ...makeExperiment({
+              id: 'exp-baseline',
+              name: parsed.name,
+              match: parsed.match,
+              baseline: parsed.baseline,
+              design: parsed.design,
+              ...(parsed.sample === undefined ? undefined : { sample: parsed.sample }),
+              unit: parsed.unit,
+              measure: parsed.measure,
+              errorRate: parsed.errorRate ?? 0.05
+            }),
+            arms: parsed.arms
+          }),
+          { status: 201 }
+        )
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/model-profiles') {
+        return Response.json({ workspaceId: 'ws-1', items: [sonnetProfile, opusProfile] })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/classifiers') {
+        return Response.json({ workspaceId: 'ws-1', items: [] })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/program-agents') {
+        return Response.json(programAgents)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/program-loops') {
+        return Response.json(programLoops)
+      }
+
+      return Response.json({ items: [] })
+    })
+
+    const wrapper = await mountSuspended(AgentsPage, {
+      route: '/loops/-/agents?tab=experiments',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(wrapper)
+    await settle()
+
+    await wrapper
+      .findAll('button')
+      .find(button => button.text().includes('New experiment'))
+      ?.trigger('click')
+    await settle()
+
+    const body = bodyWrapper()
+
+    await body.get('input[aria-label="Experiment name"]').setValue('Baseline rename test')
+    await body.get('select[aria-label="Design"]').setValue('live')
+    await settle()
+
+    const arm1Name = body.get<HTMLInputElement>('input[aria-label="Arm 1 name"]')
+    const arm2Name = body.get<HTMLInputElement>('input[aria-label="Arm 2 name"]')
+
+    // Rename baseline through empty and colliding intermediate names
+    await arm1Name.setValue('')
+    await arm2Name.setValue('')
+    await arm2Name.setValue('variant-b')
+    await arm1Name.setValue('variant-a')
+    await settle()
+
+    // Arm 1 must remain Baseline; Arm 2 must remain Challenger
+    expect(body.get('[data-arm-index="0"]').text()).toContain('Baseline')
+    expect(body.get('[data-arm-index="1"]').text()).toContain('Challenger')
+
+    // Also test direct collision: rename baseline to match arm 2, then rename arm 2
+    await arm1Name.setValue('variant-b')
+    await arm2Name.setValue('variant-c')
+    await settle()
+
+    expect(body.get('[data-arm-index="0"]').text()).toContain('Baseline')
+    expect(body.get('[data-arm-index="1"]').text()).toContain('Challenger')
+
+    await body.get('#experiment-editor-form').trigger('submit')
+    await settle()
+
+    const createReq = requests.find(
+      req => req.method === 'POST' && req.url.pathname === '/v1/workspaces/ws-1/experiments'
+    )
+
+    expect(createReq?.body).toMatchObject({
+      baseline: 'variant-b',
+      arms: [
+        { name: 'variant-b', set: {} },
+        { name: 'variant-c', set: {} }
       ]
     })
   })

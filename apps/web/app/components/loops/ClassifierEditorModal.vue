@@ -600,7 +600,7 @@ const onSubmit = async () => {
             />
 
             <UAlert
-              v-if="draft.modelStage.mode === 'live' && originalModelMode !== 'live'"
+              v-if="draft.modelStage.mode === 'live' && (originalModelMode !== 'live' || resetToShadowOnInputChange)"
               color="warning"
               variant="soft"
               icon="i-lucide-triangle-alert"
