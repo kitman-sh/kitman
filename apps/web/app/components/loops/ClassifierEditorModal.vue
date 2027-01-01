@@ -203,13 +203,15 @@ const addModelStage = () => {
   if (draft.modelStage !== undefined) return
   draft.modelStage = emptyClassifierModelStageDraft()
 
-  if (fieldErrors.value.modelStage) fieldErrors.value = { ...fieldErrors.value, modelStage: undefined }
+  if (fieldErrors.value.modelStage || fieldErrors.value.agreementErrorRate)
+    fieldErrors.value = { ...fieldErrors.value, modelStage: undefined, agreementErrorRate: undefined }
 }
 
 const removeModelStage = () => {
   draft.modelStage = undefined
 
-  if (fieldErrors.value.modelStage) fieldErrors.value = { ...fieldErrors.value, modelStage: undefined }
+  if (fieldErrors.value.modelStage || fieldErrors.value.agreementErrorRate)
+    fieldErrors.value = { ...fieldErrors.value, modelStage: undefined, agreementErrorRate: undefined }
 }
 
 const onModelModeChange = (event: Event) => {
@@ -598,7 +600,7 @@ const onSubmit = async () => {
             />
 
             <UAlert
-              v-if="draft.modelStage.mode === 'live'"
+              v-if="draft.modelStage.mode === 'live' && originalModelMode !== 'live'"
               color="warning"
               variant="soft"
               icon="i-lucide-triangle-alert"
@@ -611,6 +613,7 @@ const onSubmit = async () => {
               v-if="draft.modelStage.mode === 'shadow'"
               label="Agreement error rate"
               :description="ExperimentErrorRateHelp"
+              :error="fieldErrors.agreementErrorRate"
             >
               <UInput
                 v-model="draft.modelStage.agreementErrorRate"

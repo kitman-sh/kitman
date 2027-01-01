@@ -4,6 +4,7 @@ import { settingsSection } from '../../app/utils/settings-sections'
 import {
   agentDetailTabs,
   agentListTabs,
+  experimentPath,
   appDefaultPath,
   movedDestination,
   navigationFor,
@@ -258,12 +259,14 @@ describe('section tabs', () => {
       { value: 'agents', label: 'Agents' },
       { value: 'profiles', label: 'Profiles' },
       { value: 'classifiers', label: 'Classifiers' },
-      { value: 'rules', label: 'Rules' }
+      { value: 'rules', label: 'Rules' },
+      { value: 'experiments', label: 'Experiments' }
     ])
     expect(agentDetailTabs).toEqual([
       { value: 'overview', label: 'Overview' },
       { value: 'report', label: 'Report' }
     ])
+    expect(experimentPath('exp-1')).toBe('/loops/-/agents/experiments/exp-1')
   })
 
   test('opens Knowledge on Memory, with Decisions, Proposals and Transcripts beside it', () => {

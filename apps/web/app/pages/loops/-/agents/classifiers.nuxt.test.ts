@@ -1132,7 +1132,8 @@ describe('Classifiers tab, conditional rules, and Try it resolve panel (KIT-824)
         {
           kind: 'model',
           mode: 'shadow',
-          inputs: ['task.title', 'work.diff.excerpt']
+          inputs: ['task.title', 'work.diff.excerpt'],
+          agreementErrorRate: 0.05
         }
       ]
     })
