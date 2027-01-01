@@ -263,6 +263,7 @@ kitman profile restore reviewer-alt --revision 1 --team platform
 ## Related pages
 
 - [Route](/docs/choose-and-measure-models/route): route Agents with Facts, static Classifiers, conditional Agent Rules, and `kitman agent resolve`.
+- [Dynamic tags](/docs/choose-and-measure-models/dynamic-tags): add Classifier model stages, privacy fencing, `wait auto`, and human tag corrections.
 - [See](/docs/choose-and-measure-models/see): inspect Choice Records, **Why this model**, Review finding fates, and Agent reports.
 - [Agents](/docs/teach/agents): extend Agents, set house rules, and declare `fallbacks` in a Kit.
 - [Agents and effort](/docs/loop-operations#agents-and-effort): layer merging rules, fallback inheritance, and `defineKit` overrides.
