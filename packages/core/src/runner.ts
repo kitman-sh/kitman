@@ -698,6 +698,13 @@ export const RunnerCapabilities = Schema.Struct({
    */
   finishedWork: Schema.optionalKey(Schema.Boolean),
   /**
+   * It runs a tool-less Step inside a host-listed network sandbox with no workspace writes; a Runner without it is
+   * offered no classifier Step (choices skipped with `no_toolless_mode`).
+   */
+  toollessMode: Schema.optionalKey(Schema.Boolean),
+  /** Harnesses whose adapter on this Runner supports tool-less execution; absent on older Runners. */
+  toollessHarnesses: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(20))),
+  /**
    * Docker built an image in an Environment of it, on this CPU architecture; a Runner without it is offered no `build`
    * for a platform.
    */

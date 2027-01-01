@@ -5,6 +5,8 @@ import {
   ClassifierCreate,
   classifierFactDefinition,
   classifierFactName,
+  classifierOutputJsonSchema,
+  classifierOutputSchema,
   classifierResultToFactValue,
   classify,
   effectiveClassifiers,
@@ -12,6 +14,7 @@ import {
   knownSetFact,
   knownStringFact,
   unknownFact,
+  validateAgentOutput,
   validateClassifierDefinition,
   type Classifier,
   type FactSnapshot
@@ -365,5 +368,69 @@ describe('Classifier Team shadowing', () => {
 
     expect(result.value).toEqual({ status: 'known', value: 'design' })
     expect(result.stage).toBe('static')
+  })
+})
+
+describe('classifierOutputSchema', () => {
+  const tags = [
+    { name: 'frontend', description: 'Web UI.' },
+    { name: 'backend', description: 'API and DB.' }
+  ]
+
+  it('validates cardinality "one" with valid tags, unsure, closed tag set, OneSentence reason, and no excess keys', () => {
+    const schema = classifierOutputSchema({ tags, cardinality: 'one' })
+    const jsonSchema = classifierOutputJsonSchema({ tags, cardinality: 'one' })
+    const decode = (value: JsonValue) => Schema.decodeUnknownResult(schema)(value, { onExcessProperty: 'error' })
+
+    expect(decode({ tag: 'frontend', reason: 'Changes are under apps/web.' })).toMatchObject({
+      _tag: 'Success',
+      success: { tag: 'frontend', reason: 'Changes are under apps/web.' }
+    })
+    expect(decode({ tag: 'unsure', reason: 'Inputs do not specify which area changed.' })).toMatchObject({
+      _tag: 'Success',
+      success: { tag: 'unsure', reason: 'Inputs do not specify which area changed.' }
+    })
+    expect(validateAgentOutput(jsonSchema, { tag: 'backend', reason: 'Touches the API service.' }).ok).toBe(true)
+    expect(validateAgentOutput(jsonSchema, { tag: 'unsure', reason: 'Insufficient context.' }).ok).toBe(true)
+
+    expect(decode({ tag: 'mobile', reason: 'Outside the closed tag set.' })._tag).toBe('Failure')
+    expect(validateAgentOutput(jsonSchema, { tag: 'mobile', reason: 'Outside the closed tag set.' }).ok).toBe(false)
+    expect(decode({ tag: 'frontend', reason: 'a'.repeat(301) })._tag).toBe('Failure')
+    expect(validateAgentOutput(jsonSchema, { tag: 'frontend', reason: 'a'.repeat(301) }).ok).toBe(false)
+    expect(decode({ tag: 'frontend', reason: '' })._tag).toBe('Failure')
+    expect(decode({ tag: 'frontend', reason: 'Valid reason.', extra: true })._tag).toBe('Failure')
+    expect(validateAgentOutput(jsonSchema, { tag: 'frontend', reason: 'Valid reason.', extra: true }).ok).toBe(false)
+  })
+
+  it('validates cardinality "many" with valid tags, optional unsure: true, closed tag set, and no excess keys', () => {
+    const schema = classifierOutputSchema({ tags: ['auth', 'billing'], cardinality: 'many' })
+    const jsonSchema = classifierOutputJsonSchema({ tags: ['auth', 'billing'], cardinality: 'many' })
+    const decode = (value: JsonValue) => Schema.decodeUnknownResult(schema)(value, { onExcessProperty: 'error' })
+
+    expect(decode({ tags: ['auth', 'billing'], reason: 'Touches auth and billing.' })).toMatchObject({
+      _tag: 'Success',
+      success: { tags: ['auth', 'billing'], reason: 'Touches auth and billing.' }
+    })
+    expect(decode({ tags: [], unsure: true, reason: 'Inputs do not decide the tags.' })).toMatchObject({
+      _tag: 'Success',
+      success: { tags: [], unsure: true, reason: 'Inputs do not decide the tags.' }
+    })
+    expect(validateAgentOutput(jsonSchema, { tags: ['auth'], reason: 'Auth change.' }).ok).toBe(true)
+    expect(validateAgentOutput(jsonSchema, { tags: [], unsure: true, reason: 'Not enough evidence.' }).ok).toBe(true)
+
+    expect(decode({ tags: ['outside'], reason: 'Outside tag set.' })._tag).toBe('Failure')
+    expect(validateAgentOutput(jsonSchema, { tags: ['outside'], reason: 'Outside tag set.' }).ok).toBe(false)
+    expect(decode({ tags: ['unsure'], reason: 'Unsure is not a tag in many cardinality.' })._tag).toBe('Failure')
+    expect(validateAgentOutput(jsonSchema, { tags: ['unsure'], reason: 'Not allowed.' }).ok).toBe(false)
+    expect(decode({ tags: ['auth'], unsure: false, reason: 'Only unsure: true is valid.' })._tag).toBe('Failure')
+    expect(validateAgentOutput(jsonSchema, { tags: ['auth'], unsure: false, reason: 'Only true.' }).ok).toBe(false)
+    expect(decode({ tags: ['auth'], reason: 'x'.repeat(301) })._tag).toBe('Failure')
+    expect(decode({ tags: ['auth'], reason: 'Ok.', extra: 'nope' })._tag).toBe('Failure')
+    expect(validateAgentOutput(jsonSchema, { tags: ['auth'], reason: 'Ok.', extra: 'nope' }).ok).toBe(false)
+  })
+
+  it('refuses empty tag sets and reserved "unsure" inside the tag set', () => {
+    expect(() => classifierOutputSchema({ tags: [], cardinality: 'one' })).toThrow(/at least one tag/u)
+    expect(() => classifierOutputSchema({ tags: ['unsure'], cardinality: 'one' })).toThrow(/reserved tag/u)
   })
 })

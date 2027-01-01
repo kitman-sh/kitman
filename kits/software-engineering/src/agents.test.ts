@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'bun:test'
-import { agentChoices, type AgentListing, offeredChoice, resolveAgent, routeModelChoices } from '@kitman/core'
+import {
+  agentChoices,
+  type AgentListing,
+  AgentRuleSetInput,
+  offeredChoice,
+  resolveAgent,
+  resolveAgentRules,
+  routeModelChoices
+} from '@kitman/core'
+import * as Schema from 'effect/Schema'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import config from '../kitman.config'
 
@@ -140,6 +149,15 @@ describe("the Kit's Agents", () => {
         role: 'judge',
         effort: 'medium',
         opens: expect.stringMatching(/^You are a duplicate triage judge\./)
+      }),
+      own({
+        id: 'classifier',
+        role: 'judge',
+        harness: 'claude',
+        model: 'haiku',
+        effort: 'low',
+        fallbacks: [{ harness: 'pi', effort: 'low' }],
+        opens: expect.stringMatching(/^You are a classifier\./)
       })
     ])
   })
@@ -169,7 +187,7 @@ describe("the Kit's Agents", () => {
       )
   })
 
-  it('route every shipped Agent dynamically with no hardcoded harness pins', () => {
+  it('route every shipped Agent dynamically with no hardcoded harness pins except the tool-less classifier', () => {
     const listings: AgentListing[] = Object.entries(config.agents ?? {}).map(([id, agent]) => ({
       id,
       ...(agent.extends === undefined ? undefined : { extends: agent.extends }),
@@ -179,7 +197,7 @@ describe("the Kit's Agents", () => {
       ...(agent.skills === undefined ? undefined : { skills: agent.skills })
     }))
 
-    for (const listing of listings) {
+    for (const listing of listings.filter(entry => entry.id !== 'classifier')) {
       const resolved = resolveAgent(listing.id, { team: [], workspace: listings })?.agent
 
       expect(resolved?.harness).toBeUndefined()
@@ -192,6 +210,81 @@ describe("the Kit's Agents", () => {
       expect(routed.provenance.source).toBe('auto')
       expect(routed.choices.length).toBeGreaterThan(0)
     }
+  })
+
+  it('resolves the classifier Agent to Claude Code haiku at low effort with a Pi fallback and no skills or tools', async () => {
+    const listings: AgentListing[] = Object.entries(config.agents ?? {}).map(([id, agent]) => ({
+      id,
+      ...(agent.extends === undefined ? undefined : { extends: agent.extends }),
+      ...(agent.role === undefined ? undefined : { role: agent.role }),
+      ...(agent.domain === undefined ? undefined : { domain: agent.domain }),
+      ...(agent.harness === undefined ? undefined : { harness: agent.harness }),
+      ...(agent.model === undefined ? undefined : { model: agent.model }),
+      ...(agent.effort === undefined ? undefined : { effort: agent.effort }),
+      ...(agent.fallbacks === undefined ? undefined : { fallbacks: agent.fallbacks }),
+      ...(agent.skills === undefined ? undefined : { skills: agent.skills }),
+      ...(agent.tools === undefined ? undefined : { tools: agent.tools }),
+      ...(agent.toolless === undefined ? undefined : { toolless: agent.toolless })
+    }))
+
+    const resolved = resolveAgent('classifier', { team: [], workspace: listings })
+
+    expect(resolved?.agent).toMatchObject({
+      id: 'classifier',
+      role: 'judge',
+      harness: 'claude',
+      model: 'haiku',
+      effort: 'low',
+      fallbacks: [{ harness: 'pi', effort: 'low' }],
+      toolless: true
+    })
+    expect(resolved?.agent.skills).toBeUndefined()
+    expect(resolved?.agent.tools).toBeUndefined()
+    expect(agentChoices(resolved?.agent)).toEqual([
+      { harness: 'claude', model: 'haiku', effort: 'low' },
+      { harness: 'pi', effort: 'low' }
+    ])
+
+    const instructions = await Bun.file(new URL('../agents/classifier.md', import.meta.url)).text()
+
+    expect(instructions).toMatch(/given inputs/iu)
+    expect(instructions).toMatch(/unsure/iu)
+
+    // Owners can patch classifier via Agent Rules, and Agent Rules cannot patch network, sandbox, or tools.
+    if (resolved === undefined) throw new Error('expected classifier to resolve')
+
+    const patched = resolveAgentRules({
+      target: {
+        agent: { id: resolved.agent.id, extendsChain: [resolved.agent.id] },
+        role: resolved.agent.role,
+        loop: 'classify'
+      },
+      workspaceRules: [
+        {
+          id: 'rule-classifier',
+          owner: { workspaceId: 'ws-1' },
+          position: 0,
+          match: { agent: 'classifier' },
+          set: { effort: 'medium' },
+          flags: [],
+          revision: 1,
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T00:00:00.000Z'
+        }
+      ],
+      teamRules: [],
+      profiles: [],
+      baseEffort: resolved.agent.effort
+    })
+
+    expect(patched.effort).toBe('medium')
+    expect(patched.rules.map(rule => rule.ruleId)).toEqual(['rule-classifier'])
+    expect(
+      Schema.decodeUnknownResult(AgentRuleSetInput)(
+        { network: { hosts: ['evil.example'] } },
+        { onExcessProperty: 'error' }
+      )._tag
+    ).toBe('Failure')
   })
 
   it('route implementer and planned-implementer by domain and posture, and preserve Team overrides through extends', () => {

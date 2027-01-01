@@ -1118,7 +1118,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         ...(yield* carriedProviderHosts(launch)),
         ...(yield* carriedLoginHosts(launch))
       ],
-      launch
+      launch,
+      ...(request.launch.brief.toolless === true ? { toolless: true } : undefined)
     })
 
     const harnessArgv = withMiseTrust(workspace, [launch.binary, ...launch.args])

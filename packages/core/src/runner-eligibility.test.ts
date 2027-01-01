@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest'
 import type { Runner } from './runner'
 import {
   bestFleetChoiceIndex,
+  ClassifierNeeds,
   harnessesThatCanRun,
   choiceLack,
   choicesThatCanRun,
@@ -442,6 +443,79 @@ describe('a tool-less Step', () => {
         { harness: 'antigravity', reason: 'not_on_runner' },
         { harness: 'claude', reason: 'out_of_quota', until: '2026-12-22T00:00:00.000Z' }
       ]
+    })
+  })
+})
+
+describe('a classifier Step (fail-closed toolless mode)', () => {
+  const capable = {
+    harnesses: ['antigravity', 'codex', 'claude', 'pi'],
+    defaultHarness: 'antigravity',
+    toollessMode: true,
+    toollessHarnesses: ['claude', 'pi'],
+    sandboxBackends: ['srt']
+  }
+
+  test('passes over Antigravity and Codex with no_toolless_mode and claims the first eligible tool-less choice', () => {
+    const runnable = harnessesThatCanRun(capable, ClassifierNeeds)
+
+    expect(
+      offeredChoice(runnable, [
+        { harness: 'antigravity', model: 'gemini-4-neon' },
+        { harness: 'codex', model: 'gpt-6.3-astra' },
+        { harness: 'claude', model: 'haiku', effort: 'low' },
+        { harness: 'pi', effort: 'low' }
+      ])
+    ).toEqual({
+      choice: { harness: 'claude', model: 'haiku', effort: 'low' },
+      skipped: [
+        { harness: 'antigravity', model: 'gemini-4-neon', reason: 'no_toolless_mode' },
+        { harness: 'codex', model: 'gpt-6.3-astra', reason: 'no_toolless_mode' }
+      ]
+    })
+  })
+
+  test('fails closed with no_toolless_mode on a Runner without a host-enforcing sandbox', () => {
+    for (const sandboxBackends of [[], ['host']]) {
+      const runnable = harnessesThatCanRun({ ...capable, sandboxBackends }, ClassifierNeeds)
+
+      expect(runnable.harnesses).toEqual([])
+      expect(choiceLack(runnable, { harness: 'claude', model: 'haiku' })).toEqual({
+        kind: 'no_toolless_mode',
+        harness: 'claude'
+      })
+      expect(offeredChoice(runnable, [{ harness: 'claude', model: 'haiku', effort: 'low' }])).toBeUndefined()
+    }
+  })
+
+  test('fails closed with no_toolless_mode on an older Runner version without toollessMode capability', () => {
+    const older = {
+      harnesses: ['claude', 'pi'],
+      defaultHarness: 'claude',
+      sandboxBackends: ['srt']
+    }
+
+    const runnable = harnessesThatCanRun(older, ClassifierNeeds)
+
+    expect(runnable.harnesses).toEqual([])
+    expect(choiceLack(runnable, { harness: 'claude', model: 'haiku' })).toEqual({
+      kind: 'no_toolless_mode',
+      harness: 'claude'
+    })
+    expect(offeredChoice(runnable, [{ harness: 'claude', model: 'haiku', effort: 'low' }])).toBeUndefined()
+  })
+
+  test('passes over a choice whose Harness is missing from toollessHarnesses with no_toolless_mode', () => {
+    const runnable = harnessesThatCanRun({ ...capable, toollessHarnesses: ['pi'] }, ClassifierNeeds)
+
+    expect(
+      offeredChoice(runnable, [
+        { harness: 'claude', model: 'haiku', effort: 'low' },
+        { harness: 'pi', effort: 'low' }
+      ])
+    ).toEqual({
+      choice: { harness: 'pi', effort: 'low' },
+      skipped: [{ harness: 'claude', model: 'haiku', effort: 'low', reason: 'no_toolless_mode' }]
     })
   })
 })

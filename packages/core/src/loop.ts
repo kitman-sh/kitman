@@ -1291,7 +1291,7 @@ export const PassOverReasons = [...HarnessHoldReasons, 'harness_error'] as const
 
 export type PassOverReason = (typeof PassOverReasons)[number]
 
-export const SkippedChoiceReasons = ['not_on_runner', ...PassOverReasons] as const
+export const SkippedChoiceReasons = ['not_on_runner', 'no_toolless_mode', ...PassOverReasons] as const
 
 /** A choice the attempt passed over, and why; a choice that names no Harness needed the Runner's default. */
 export const SkippedChoice = Schema.Struct({

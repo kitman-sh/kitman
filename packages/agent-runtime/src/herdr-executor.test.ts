@@ -1,6 +1,8 @@
 import type { AgentStepWorkUnit } from '@kitman/core'
 import { describe, expect, it } from 'vitest'
 import { agentStepExecutionLimit, agentStepOutOfTime, agentStepSandboxPolicy, homeDirectories } from './herdr-executor'
+import { stepSandboxPolicy } from './agent-step-attempt'
+import { harnessAdapter, harnessNetworkHosts } from './harness-adapters'
 import { profileNetwork, withHosts } from './repository-profile'
 
 const work: AgentStepWorkUnit = {
@@ -283,6 +285,73 @@ describe("agentStepSandboxPolicy's network", () => {
     expect(vmPolicy.network).toEqual({ hosts: ['kitman.test', 'api.anthropic.com', 'claude.ai'] })
     expect(vmPolicy.privateHosts).toEqual(['kitman.test:443'])
   })
+
+  it.each(['claude', 'pi'] as const)(
+    'computes a fenced classifier sandbox policy for %s with checkout none, no Secrets, no workspace write, and exact provider + Kitman hosts',
+    harness => {
+      const adapter = harnessAdapter(harness)
+
+      if (adapter === undefined) throw new Error(`missing adapter ${harness}`)
+
+      const classifierWork: AgentStepWorkUnit = {
+        ...work,
+        checkout: 'none',
+        repoBinding: {
+          id: 'repo-1',
+          provider: 'github',
+          host: 'repo-host.example.com',
+          owner: 'acme',
+          name: 'app',
+          defaultTargetBranch: 'main'
+        },
+        network: 'open',
+        hosts: ['team.example.com', 'repo.example.com', 'secret-dest.example.com'],
+        brief: {
+          ...work.brief,
+          harness,
+          ...(harness === 'claude' ? { model: 'haiku' } : undefined),
+          effort: 'low',
+          toolless: true
+        }
+      }
+
+      const runnerWithCache = { ...runner, packageCache: '/runner/.kitman/cache' }
+      const basePolicy = agentStepSandboxPolicy(classifierWork, 'https://api.kitman.test', runnerWithCache, 'srt')
+
+      expect(classifierWork.checkout).toBe('none')
+      expect(basePolicy.writablePaths).toEqual([])
+      expect(basePolicy.readAllowedPaths).not.toContain('/runner/.kitman/cache/workspace-1')
+      expect(basePolicy.readAllowedPaths.some(path => path.includes('repo-1'))).toBe(false)
+      expect(basePolicy.environment).toEqual({})
+      expect(basePolicy.network).toEqual({
+        hosts: ['api.kitman.test', ...harnessNetworkHosts(adapter)]
+      })
+
+      for (const excluded of [
+        'repo-host.example.com',
+        'team.example.com',
+        'repo.example.com',
+        'secret-dest.example.com'
+      ]) {
+        expect(basePolicy.network === 'open' ? [] : basePolicy.network.hosts).not.toContain(excluded)
+      }
+
+      const effective = stepSandboxPolicy({
+        policy: basePolicy,
+        adapter,
+        workspace: '/tmp/classifier-empty-workspace',
+        configDir: '/tmp/kitman-harness-classifier',
+        environment: { KITMAN_STEP_CREDENTIAL: 'ksa1.cred', KITMAN_STEP_TOOLS: 'output' },
+        toolless: true
+      })
+
+      expect(effective.writablePaths).toEqual(['/tmp/kitman-harness-classifier'])
+      expect(effective.writablePaths).not.toContain('/tmp/classifier-empty-workspace')
+      expect(effective.network).toEqual({
+        hosts: ['api.kitman.test', ...harnessNetworkHosts(adapter)]
+      })
+    }
+  )
 })
 
 describe('agentStepOutOfTime', () => {

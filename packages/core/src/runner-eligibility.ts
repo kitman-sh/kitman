@@ -228,6 +228,9 @@ export function claimCapabilities(
       : {
           ...rest,
           harnesses: enabled(rest.harnesses),
+          ...(rest.toollessHarnesses === undefined
+            ? undefined
+            : { toollessHarnesses: enabled(rest.toollessHarnesses) }),
           ...(runSandboxes === undefined
             ? undefined
             : {
@@ -305,6 +308,14 @@ export interface HarnessSupply {
   readonly defaultHarness?: string | undefined
   /** Which of them start in `srt`, where the Runner reports it. */
   readonly harnessesInSrt?: readonly string[] | undefined
+  /** Whether the Runner version supports fenced tool-less mode (no workspace writes + host-listed network). */
+  readonly toollessMode?: boolean | undefined
+  /** Harnesses whose adapter on this Runner supports tool-less execution; absent on older Runners. */
+  readonly toollessHarnesses?: readonly string[] | undefined
+  /** SandboxBackends reported by this Runner. */
+  readonly sandboxBackends?: readonly string[] | undefined
+  /** True when evaluating a Step that requires fenced tool-less mode (`ClassifierNeeds`). */
+  readonly requiresToollessMode?: boolean | undefined
   readonly harnessProviders?: HarnessProviders | undefined
   /** Where the Runner runs a Run's work when a person chose it. */
   readonly runSandboxes?: RunnerRunSandboxes | undefined
@@ -329,6 +340,7 @@ export type ProviderSignIn = (typeof ProviderSignIn)['Type']
 /** What a Runner lacks to launch a choice; `model` is one that names no provider where its Harness needs one. */
 export type ChoiceLack =
   | { readonly kind: 'default_harness' }
+  | { readonly kind: 'no_toolless_mode'; readonly harness?: string }
   | { readonly kind: 'harness'; readonly harness: string; readonly signIn?: ProviderSignIn }
   | { readonly kind: 'provider'; readonly signIn: ProviderSignIn }
   | { readonly kind: 'subscription'; readonly harness: string }
@@ -356,6 +368,14 @@ export function choiceLack(
   choice: Pick<AgentChoice, 'harness' | 'model'>
 ): ChoiceLack | undefined {
   const harness = choice.harness ?? supply.defaultHarness
+
+  if (supply.requiresToollessMode === true) {
+    if (supply.toollessMode !== true || !hasHostEnforcingSandbox(supply.sandboxBackends))
+      return harness === undefined ? { kind: 'no_toolless_mode' } : { kind: 'no_toolless_mode', harness }
+
+    if (harness !== undefined && !hasToollessAdapter(harness, supply.toollessHarnesses))
+      return { kind: 'no_toolless_mode', harness }
+  }
 
   if (harness === undefined) return { kind: 'default_harness' }
 
@@ -404,13 +424,10 @@ export function offeredChoice(
 
   for (const choice of choices) {
     const harness = choice.harness ?? capabilities.defaultHarness
+    const lack = choiceLack(capabilities, choice)
 
-    if (
-      harness === undefined ||
-      choiceLack(capabilities, choice) !== undefined ||
-      isRunnerModelDisabled(harness, choice.model, disabledModels)
-    ) {
-      skipped.push({ ...choice, reason: 'not_on_runner' })
+    if (lack !== undefined || harness === undefined || isRunnerModelDisabled(harness, choice.model, disabledModels)) {
+      skipped.push({ ...choice, reason: lack?.kind === 'no_toolless_mode' ? 'no_toolless_mode' : 'not_on_runner' })
       continue
     }
 
@@ -435,12 +452,26 @@ export function offeredChoice(
 /** The Harnesses that can start an agent whose only tools are Kitman's: those with a `toolless` launch in agent-runtime. */
 export const ToollessHarnessIds = ['claude', 'pi'] as const
 
+/** SandboxBackends that enforce a host-listed network allowlist (unlike `host`, which enforces none). */
+export const HostEnforcingSandboxBackends = ['srt', 'docker', 'vm'] as const
+
+/** Whether any reported SandboxBackend enforces a host-listed network allowlist. */
+export const hasHostEnforcingSandbox = (sandboxBackends: readonly string[] | undefined): boolean =>
+  sandboxBackends !== undefined &&
+  sandboxBackends.some(backend => HostEnforcingSandboxBackends.some(enforcing => enforcing === backend))
+
+/** Whether `harness` has a tool-less adapter reported by a tool-less-mode-capable Runner. */
+export const hasToollessAdapter = (harness: string, reported: readonly string[] | undefined): boolean =>
+  ToollessHarnessIds.some(toolless => toolless === harness) && reported !== undefined && reported.includes(harness)
+
 /** The Harnesses that cannot run in `srt` yet: Codex writes to ~/.codex, and Antigravity's login is in the OS keyring. */
 export const harnessesUnsupportedInSrt: readonly string[] = ['codex', 'antigravity']
 
 /** What a Step needs of the Harness it runs on. */
 export interface StepNeeds {
   readonly toolless?: boolean
+  /** Requires a Runner version reporting `toollessMode: true`, a tool-less adapter for the Harness, and a host-enforcing SandboxBackend. */
+  readonly toollessMode?: boolean
   /** It runs in `srt` whatever its Runner's settings say, as a macOS project's does. */
   readonly srt?: boolean
   /** Its Run's own choice of where agents run, over what its Runner's settings say. */
@@ -576,8 +607,12 @@ export const projectNeeds = (platform: ProjectPlatform | null): StepNeeds => (pl
 /** A Judgement's brief runs with no tools but Kitman's. */
 export const JudgementNeeds: StepNeeds = { toolless: true }
 
+/** A classifier Step requires tool-less mode, a tool-less adapter for its Harness, and a host-enforcing SandboxBackend. */
+export const ClassifierNeeds: StepNeeds = { toolless: true, toollessMode: true }
+
 export const harnessMeets = (harness: string, needs: StepNeeds) =>
-  (needs.toolless !== true || ToollessHarnessIds.some(toolless => toolless === harness)) &&
+  ((needs.toolless !== true && needs.toollessMode !== true) ||
+    ToollessHarnessIds.some(toolless => toolless === harness)) &&
   (needs.srt !== true || !harnessesUnsupportedInSrt.includes(harness)) &&
   (needs.sandbox !== 'vm' || (needs.srt !== true && harnessRunsInVm(harness)))
 
@@ -603,12 +638,21 @@ export function harnessesThatCanRun(capabilities: HarnessSupply, needs: StepNeed
 
   const startedInSrt = needs.srt === true ? capabilities.harnessesInSrt : undefined
 
-  const harnesses = harnessesWhereChosen(capabilities, needs).filter(
-    harness => harnessMeets(harness, needs) && (startedInSrt === undefined || startedInSrt.includes(harness))
-  )
+  const toollessModeMissing =
+    needs.toollessMode === true &&
+    (capabilities.toollessMode !== true || !hasHostEnforcingSandbox(capabilities.sandboxBackends))
+
+  const harnesses = toollessModeMissing
+    ? []
+    : harnessesWhereChosen(capabilities, needs).filter(
+        harness =>
+          harnessMeets(harness, needs) &&
+          (needs.toollessMode !== true || hasToollessAdapter(harness, capabilities.toollessHarnesses)) &&
+          (startedInSrt === undefined || startedInSrt.includes(harness))
+      )
 
   const defaultHarness =
-    needs.toolless === true || needs.srt === true || needs.sandbox !== undefined
+    needs.toolless === true || needs.toollessMode === true || needs.srt === true || needs.sandbox !== undefined
       ? runnerDefaultHarness(harnesses, capabilities.defaultHarness)
       : capabilities.defaultHarness
 
@@ -617,7 +661,19 @@ export function harnessesThatCanRun(capabilities: HarnessSupply, needs: StepNeed
     ...(defaultHarness === undefined ? undefined : { defaultHarness }),
     ...(harnessProviders === undefined ? undefined : { harnessProviders }),
     ...(signIns === undefined ? undefined : { signIns }),
-    ...(keyOnly === undefined ? undefined : { keyOnly })
+    ...(keyOnly === undefined ? undefined : { keyOnly }),
+    ...(needs.toollessMode === true
+      ? {
+          requiresToollessMode: true,
+          ...(capabilities.toollessMode === undefined ? undefined : { toollessMode: capabilities.toollessMode }),
+          ...(capabilities.toollessHarnesses === undefined
+            ? undefined
+            : { toollessHarnesses: capabilities.toollessHarnesses }),
+          ...(capabilities.sandboxBackends === undefined
+            ? undefined
+            : { sandboxBackends: capabilities.sandboxBackends })
+        }
+      : undefined)
   }
 }
 

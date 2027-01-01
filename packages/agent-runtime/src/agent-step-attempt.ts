@@ -184,6 +184,8 @@ export const stepSandboxPolicy = (input: {
   readonly environment: Readonly<Record<string, string>>
   /** Hosts the Step's Kits' remote MCP servers live on. */
   readonly hosts?: readonly string[]
+  /** When true, the workspace is omitted from `writablePaths` so only the attempt's own directory is writable. */
+  readonly toolless?: boolean
 }): AgentSandboxPolicy => ({
   ...input.policy,
   network:
@@ -195,7 +197,10 @@ export const stepSandboxPolicy = (input: {
             input.policy.blockedHosts
           )
         },
-  writablePaths: [...input.policy.writablePaths, input.workspace, input.configDir],
+  writablePaths:
+    input.toolless === true
+      ? [...input.policy.writablePaths, input.configDir]
+      : [...input.policy.writablePaths, input.workspace, input.configDir],
   readDeniedPaths: [
     ...input.policy.readDeniedPaths,
     ...HarnessAdapters.filter(other => other.id !== input.adapter.id).flatMap(other => other.auth),

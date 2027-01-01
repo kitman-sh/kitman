@@ -4,6 +4,7 @@ import {
   choiceNeedsAcceptance,
   classify,
   classifierResultToFactValue,
+  ClassifierNeeds,
   claudeSubscriptionVariable,
   HarnessesInVm,
   HarnessKeyVariables,
@@ -457,6 +458,10 @@ type StepClaimant = TeamReach &
     readonly appliesChanges?: boolean | undefined
     /** The Runner pushes finished work held for a person; otherwise it is offered none. */
     readonly pushesFinishedWork?: boolean | undefined
+    /** The Runner supports fenced tool-less mode (host-listed network + no workspace writes). */
+    readonly toollessMode?: boolean | undefined
+    /** Harnesses whose adapter on this Runner supports tool-less execution. */
+    readonly toollessHarnesses?: readonly string[] | undefined
     /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
     readonly readsProfiles?: boolean | undefined
     /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
@@ -743,6 +748,7 @@ const lostItHere = ({ runnerId, carriesOn }: AwaitedClaim) =>
 
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
   const toolless = sql`(${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL OR (${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`
+  const classifierStep = sql`(${toolless} AND ${stepAttempts.launchJson}->>'agentId' = 'classifier')`
   const platforms = projectPlatformsOf(input)
 
   const inProject = (where: SQL | undefined) =>
@@ -761,6 +767,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     and(not(agentStepNeedColumns.finishedWork), inProject(eq(runs.sandbox, sandbox)))
 
   const suppliesWhere = (when: SQL | undefined, chosen: StepNeeds) => [
+    { when: and(when, classifierStep), supply: harnessesThatCanRun(input, { ...chosen, ...ClassifierNeeds }) },
     { when: and(when, toolless), supply: harnessesThatCanRun(input, { ...chosen, ...JudgementNeeds }) },
     { when: and(when, forcedIntoSrt), supply: harnessesThatCanRun(input, { ...chosen, srt: true }) }
   ]
