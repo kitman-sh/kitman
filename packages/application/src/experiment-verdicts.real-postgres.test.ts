@@ -34,13 +34,19 @@ import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
+import * as Logger from 'effect/Logger'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Result from 'effect/Result'
 import { KitmanDb, KitmanDbLive } from './db'
 import { UnchangedDeployFiles } from './deploy-approvals.test-support'
 import { createExperiment, showExperiment, startExperiment } from './experiment'
+import { ApplicationError } from './errors'
 import { drawReplaySample } from './experiment-replay'
-import { evaluateExperimentAutoStop } from './experiment-verdicts'
+import {
+  evaluateAutoStopForExperimentIds,
+  evaluateAutoStopForRunCluster,
+  evaluateExperimentAutoStop
+} from './experiment-verdicts'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
 
 const client = scratchDatabase('exp-verdicts')
@@ -1749,6 +1755,125 @@ describe('KIT-841 Experiment verdicts, A/A floor, and auto stop (real Postgres)'
         expect(qVerdict?.excluded.missingData).toBe(0)
         expect(qVerdict?.interval.low).toBeCloseTo(expectedCi.low, 4)
         expect(qVerdict?.interval.high).toBeCloseTo(expectedCi.high, 4)
+      })
+  )
+
+  it.live(
+    'post-tx auto-stop helpers swallow and log transient errors while direct evaluateExperimentAutoStop propagates them',
+    () =>
+      Effect.gen(function* () {
+        const fx = yield* run(seedOwner())
+
+        const exp = yield* run(
+          KitmanDb.use(db =>
+            Effect.flatMap(
+              createExperiment(db, fx.owner, {
+                name: 'Auto-stop error handling',
+                match: { agent: 'auto-stop-error-agent' },
+                arms: [
+                  { name: 'control', set: {} },
+                  { name: 'chal', set: { effort: 'low' } }
+                ],
+                baseline: 'control',
+                design: 'paired',
+                unit: 'run',
+                measure: { signals: ['tokens.input'] },
+                errorRate: 0.05,
+                userId: fx.userId
+              }),
+              created => startExperiment(db, fx.owner, created.id, { userId: fx.userId })
+            )
+          )
+        )
+
+        const runId = yield* run(
+          KitmanDb.use(db =>
+            seedRun(db, {
+              workspaceId: fx.workspaceId,
+              teamId: fx.teamId,
+              status: 'completed',
+              completedAt: atOffset(5)
+            })
+          )
+        )
+
+        const warnings: unknown[] = []
+
+        const captureLogger = Logger.layer(
+          [
+            Logger.make(({ logLevel, message }) => {
+              if (logLevel === 'Warn') warnings.push(message)
+            })
+          ],
+          { mergeWithExisting: false }
+        )
+
+        const transientTxError = new ApplicationError('transient_failure', 'transient auto-stop transaction failure')
+        const transientExecuteError = new ApplicationError('transient_failure', 'transient auto-stop execute failure')
+
+        const failMethod = (db: typeof KitmanDb.Service, method: 'transaction' | 'execute', error: ApplicationError) =>
+          new Proxy(db, {
+            get(target, prop) {
+              if (prop === method) return () => Effect.fail(error)
+
+              if (prop === 'select') return target.select.bind(target)
+
+              if (prop === 'selectDistinct') return target.selectDistinct.bind(target)
+
+              if (prop === 'execute') return target.execute.bind(target)
+
+              if (prop === 'transaction') return target.transaction.bind(target)
+
+              return undefined
+            }
+          })
+
+        // Direct evaluateExperimentAutoStop must still propagate non-NotFound errors.
+        const directExit = yield* run(
+          KitmanDb.use(db =>
+            Effect.exit(evaluateExperimentAutoStop(failMethod(db, 'transaction', transientTxError), fx.owner, exp.id))
+          )
+        )
+
+        expect(Exit.isFailure(directExit)).toBe(true)
+
+        if (Exit.isFailure(directExit)) {
+          expect(Cause.squash(directExit.cause)).toBe(transientTxError)
+        }
+
+        // evaluateAutoStopForExperimentIds swallows and logs non-NotFound errors per Experiment.
+        const idResults = yield* run(
+          KitmanDb.use(db =>
+            evaluateAutoStopForExperimentIds(failMethod(db, 'transaction', transientTxError), fx.workspaceId, [
+              exp.id
+            ]).pipe(Effect.provide(captureLogger))
+          )
+        )
+
+        expect(idResults).toEqual([])
+        expect(warnings).toContainEqual([
+          'experiment_auto_stop_failed',
+          { workspaceId: fx.workspaceId, experimentId: exp.id },
+          'transient auto-stop transaction failure'
+        ])
+
+        warnings.length = 0
+
+        // evaluateAutoStopForRunCluster swallows and logs query failures without rejecting.
+        const clusterResults = yield* run(
+          KitmanDb.use(db =>
+            evaluateAutoStopForRunCluster(failMethod(db, 'execute', transientExecuteError), fx.workspaceId, runId).pipe(
+              Effect.provide(captureLogger)
+            )
+          )
+        )
+
+        expect(clusterResults).toEqual([])
+        expect(warnings).toContainEqual([
+          'experiment_auto_stop_failed',
+          { workspaceId: fx.workspaceId, runId },
+          'transient auto-stop execute failure'
+        ])
       })
   )
 })

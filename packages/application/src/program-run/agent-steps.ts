@@ -2559,7 +2559,7 @@ export const agentStepsStore = ({
                     },
                     now
                   )
-                )
+                ).pipe(Effect.as(sideAutoStopTargetOf(attempt)))
               }
 
               const summary = !passed.untried

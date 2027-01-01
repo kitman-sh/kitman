@@ -38,7 +38,7 @@ import {
   stepAttempts,
   type ProgramStepLaunch
 } from '@kitman/db'
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
@@ -135,6 +135,7 @@ export const findConcludedAAExperimentIn = (
           ownerWhere(owner),
           eq(experiments.status, 'concluded'),
           isNotNull(experiments.aaFloor),
+          lt(experiments.aaFloor, 1),
           isNull(experiments.deletedAt)
         )
       )
@@ -1335,21 +1336,24 @@ export const evaluateExperimentAutoStop = (
     )
   })
 
+const emptyAutoStopResults: readonly EvaluateExperimentAutoStopResult[] = []
+
 /**
  * Finds running Experiments that have recorded a side attempt or live pair element on `runId`
  * (or on any descendant Run whose root Run is `runId`) and evaluates auto-stop for each one.
+ * Best-effort post-commit: ignores `ApplicationNotFoundError` and logs any other failure without rejecting.
  */
 export const evaluateAutoStopForExperimentIds = (
   db: KitmanDbValue,
   workspaceId: string,
   experimentIds: readonly string[],
   options?: { readonly now?: Date | undefined }
-): Effect.Effect<readonly EvaluateExperimentAutoStopResult[], Error> =>
-  Effect.gen(function* () {
-    const uniqueIds = [...new Set(experimentIds)]
+): Effect.Effect<readonly EvaluateExperimentAutoStopResult[]> => {
+  const uniqueIds = [...new Set(experimentIds)]
 
-    if (uniqueIds.length === 0) return []
+  if (uniqueIds.length === 0) return Effect.succeed([])
 
+  return Effect.gen(function* () {
     const rows = yield* db
       .select({
         id: experiments.id,
@@ -1370,9 +1374,13 @@ export const evaluateAutoStopForExperimentIds = (
 
     for (const row of rows) {
       const evaluated = yield* evaluateExperimentAutoStop(db, ownerOfRow(row), row.id, options).pipe(
-        Effect.catchIf(
-          error => error instanceof ApplicationNotFoundError,
-          () => Effect.undefined
+        Effect.catch(error =>
+          error instanceof ApplicationNotFoundError
+            ? Effect.undefined
+            : Effect.as(
+                Effect.logWarning('experiment_auto_stop_failed', { workspaceId, experimentId: row.id }, error.message),
+                undefined
+              )
         )
       )
 
@@ -1380,18 +1388,27 @@ export const evaluateAutoStopForExperimentIds = (
     }
 
     return results
-  })
+  }).pipe(
+    Effect.catch(error =>
+      Effect.as(
+        Effect.logWarning('experiment_auto_stop_failed', { workspaceId, experimentIds: uniqueIds }, error.message),
+        emptyAutoStopResults
+      )
+    )
+  )
+}
 
 /**
  * Finds all running Experiments touching `runId`'s root-Run cluster (via side attempts, pair elements,
  * or finding pairings) and evaluates auto-stop for each one outside the settlement transaction.
+ * Best-effort post-commit: logs any failure without rejecting.
  */
 export const evaluateAutoStopForRunCluster = (
   db: KitmanDbValue,
   workspaceId: string,
   runId: string,
   options?: { readonly now?: Date | undefined }
-): Effect.Effect<readonly EvaluateExperimentAutoStopResult[], Error> =>
+): Effect.Effect<readonly EvaluateExperimentAutoStopResult[]> =>
   Effect.gen(function* () {
     const rootMap = yield* resolveRootRunsMapIn(db, workspaceId, [runId])
     const rootRunId = rootMap.get(runId)?.id ?? runId
@@ -1462,4 +1479,11 @@ export const evaluateAutoStopForRunCluster = (
     if (experimentIds.length === 0) return []
 
     return yield* evaluateAutoStopForExperimentIds(db, workspaceId, experimentIds, options)
-  })
+  }).pipe(
+    Effect.catch(error =>
+      Effect.as(
+        Effect.logWarning('experiment_auto_stop_failed', { workspaceId, runId }, error.message),
+        emptyAutoStopResults
+      )
+    )
+  )
