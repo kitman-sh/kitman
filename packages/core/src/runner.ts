@@ -569,7 +569,9 @@ export type RunnerHarnessUnknownModels = (typeof RunnerHarnessUnknownModels)['Ty
 export const RunnerHarnessModelsSummary = Schema.Struct({
   harness: RuntimeImplementationId,
   models: Schema.Array(RunnerModelOffering),
-  unknownOn: Schema.Array(RunnerHarnessUnknownModels)
+  unknownOn: Schema.Array(RunnerHarnessUnknownModels),
+  /** Online Runners eligible for this Owner that can run a tool-less classifier Step on this Harness. */
+  toollessRunners: Schema.optionalKey(Schema.Array(RunnerModelsOfferer))
 })
 
 export type RunnerHarnessModelsSummary = (typeof RunnerHarnessModelsSummary)['Type']

@@ -60,6 +60,8 @@ export {
 export {
   ClassifierCardinalities,
   ClassifierFactCatalogue,
+  ClassifierModelInputs,
+  ClassifierModelModes,
   classifierFactDefinition,
   defaultClassifierStages,
   validateClassifierPredicate

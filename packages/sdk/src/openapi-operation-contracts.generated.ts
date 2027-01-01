@@ -78108,6 +78108,28 @@ true
 ],
 "additionalProperties": false
 }
+},
+"toollessRunners": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"runnerId": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+}
+},
+"required": [
+"runnerId",
+"name"
+],
+"additionalProperties": false
+}
 }
 },
 "required": [

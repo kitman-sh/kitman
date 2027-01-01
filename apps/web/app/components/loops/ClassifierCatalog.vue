@@ -1,17 +1,27 @@
 <script setup lang="ts">
-import type { Classifier, ClassifierList, ModelProfileDeletedRuleRef } from '@kitman/core'
+import type {
+  Classifier,
+  ClassifierList,
+  ModelProfileDeletedRuleRef,
+  ResolvedProgramAgent,
+  RunnerModelsList
+} from '@kitman/core'
 import ClassifierEditorModal, { type ClassifierEditorMode } from '~/components/loops/ClassifierEditorModal.vue'
 import ClassifierHistoryModal from '~/components/loops/ClassifierHistoryModal.vue'
 import { agentMarks } from '~/utils/agent-catalog'
-import { kitmanRequest } from '~/utils/browser-request'
+import { BrowserRequestError, kitmanRequest } from '~/utils/browser-request'
 import {
   classifierErrorMessage,
+  classifierModelStageOf,
   classifierScopeLabel,
   classifierStaticEntriesOf,
+  evaluateClassifierToollessSupport,
   formatClassifierStaticSummary,
   isTeamOwnedClassifier,
   isTeamShadowClassifier
 } from '~/utils/classifiers'
+import { linkKeepingRouteTeam } from '~/utils/route-team'
+import { agentPath } from '~~/shared/types/route-contract'
 import { isWorkspaceAdmin } from '~~/shared/types/settings'
 
 const props = defineProps<{
@@ -19,6 +29,8 @@ const props = defineProps<{
   teamId: string
   teamName?: string | undefined
 }>()
+
+const route = useRoute()
 
 const apiBaseUrl = useKitmanApiBaseUrl()
 
@@ -57,6 +69,70 @@ const workspaceClassifiersQuery = useQuery<ClassifierList>({
   queryFn: ({ signal }) =>
     kitmanRequest('listClassifiers', createKitmanClient(apiBaseUrl).listClassifiers(props.workspaceId), signal)
 })
+
+const classifierAgentQuery = useQuery<ResolvedProgramAgent | null>({
+  queryKey: computed(() => ['kitman', 'agent-resolved', props.workspaceId, props.teamId, 'classifier']),
+  enabled: useHydratedQueryEnabled(() => Boolean(props.workspaceId)),
+  retry: false,
+  queryFn: async ({ signal }) => {
+    try {
+      return await kitmanRequest(
+        'resolvedAgent',
+        createKitmanClient(apiBaseUrl).resolvedAgent(props.workspaceId, {
+          agent: 'classifier',
+          ...(props.teamId ? { teamId: props.teamId } : undefined)
+        }),
+        signal
+      )
+    } catch (error) {
+      if (error instanceof BrowserRequestError && error.kind === 'not_found') return null
+
+      throw error
+    }
+  }
+})
+
+const runnerModelsQuery = useQuery<RunnerModelsList>({
+  queryKey: computed(() => ['kitman', 'runner-models', props.workspaceId, props.teamId]),
+  enabled: useHydratedQueryEnabled(() => Boolean(props.workspaceId)),
+  retry: false,
+  queryFn: ({ signal }) =>
+    kitmanRequest(
+      'listRunnerModels',
+      createKitmanClient(apiBaseUrl).listRunnerModels(
+        props.workspaceId,
+        props.teamId ? { teamId: props.teamId } : {}
+      ),
+      signal
+    )
+})
+
+const classifierAgent = computed(() => classifierAgentQuery.data.value ?? undefined)
+
+const toollessEvaluation = computed(() =>
+  evaluateClassifierToollessSupport(classifierAgent.value, runnerModelsQuery.data.value)
+)
+
+const classifierAgentLink = computed(() => linkKeepingRouteTeam(agentPath('classifier'), route.query))
+
+const modelStageOf = (classifier: Classifier) => classifierModelStageOf(classifier)
+
+const noToollessRunner = computed(
+  () =>
+    Boolean(classifierAgent.value) &&
+    !classifierAgentQuery.isPending.value &&
+    !classifierAgentQuery.isError.value &&
+    !runnerModelsQuery.isPending.value &&
+    !runnerModelsQuery.isError.value &&
+    runnerModelsQuery.data.value !== undefined &&
+    !toollessEvaluation.value.canRunToolless
+)
+
+const toollessWarningText = computed(() =>
+  noToollessRunner.value
+    ? 'Model stages require an online eligible Runner reporting toollessMode, a tool-less adapter for claude or pi, and a host-enforcing sandbox (srt, docker, or vm) that offers a resolved classifier Agent candidate.'
+    : undefined
+)
 
 const items = computed(() => classifiersQuery.data.value?.items ?? [])
 
@@ -362,6 +438,116 @@ const openDeletedHistory = () => {
       :actions="[{ label: 'Retry', color: 'warning', variant: 'soft', onClick: () => workspaceClassifiersQuery.refetch() }]"
     />
 
+    <section
+      class="space-y-3 rounded-lg border border-default bg-default p-4"
+      aria-labelledby="classifier-agent-heading"
+      data-classifier-agent-status
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="space-y-0.5">
+          <h2 id="classifier-agent-heading" class="m-0 text-sm font-semibold text-highlighted">
+            Model stage runtime (<code>classifier</code> Agent)
+          </h2>
+          <p class="text-xs text-muted">
+            Resolved candidates and counted online Runners able to run a model stage toolless.
+          </p>
+        </div>
+        <NuxtLink
+          v-if="classifierAgent"
+          :to="classifierAgentLink"
+          class="text-xs font-medium text-primary hover:underline"
+        >
+          View classifier Agent
+        </NuxtLink>
+      </div>
+
+      <div
+        v-if="classifierAgentQuery.isPending.value || runnerModelsQuery.isPending.value"
+        class="space-y-2"
+        aria-label="Loading classifier Agent status"
+        aria-busy="true"
+      >
+        <USkeleton class="h-5 w-72 max-w-full" />
+        <USkeleton class="h-4 w-56 max-w-full" />
+      </div>
+
+      <template v-else>
+        <UAlert
+          v-if="classifierAgentQuery.isError.value"
+          color="warning"
+          variant="soft"
+          icon="i-lucide-triangle-alert"
+          title="Could not resolve classifier Agent"
+          :description="classifierAgentQuery.error.value?.message"
+          role="alert"
+          :actions="[{ label: 'Retry', color: 'warning', variant: 'soft', onClick: () => classifierAgentQuery.refetch() }]"
+        />
+
+        <UAlert
+          v-else-if="!classifierAgent"
+          color="warning"
+          variant="soft"
+          icon="i-lucide-triangle-alert"
+          title="No classifier Agent declared"
+          description="Model stages cannot run until a Kit deployed here declares the classifier Agent."
+          role="status"
+        />
+
+        <template v-else>
+          <UAlert
+            v-if="runnerModelsQuery.isError.value"
+            color="warning"
+            variant="soft"
+            icon="i-lucide-triangle-alert"
+            title="Could not check Runner toolless capability"
+            :description="runnerModelsQuery.error.value?.message"
+            role="alert"
+            :actions="[{ label: 'Retry', color: 'warning', variant: 'soft', onClick: () => runnerModelsQuery.refetch() }]"
+          />
+
+          <UAlert
+            v-else-if="noToollessRunner"
+            color="warning"
+            variant="soft"
+            icon="i-lucide-triangle-alert"
+            title="No counted Runner can run the classifier Agent toolless"
+            :description="toollessWarningText"
+            role="alert"
+          />
+
+          <div v-else-if="toollessEvaluation.eligibleRunners.length > 0" class="flex flex-wrap items-center gap-2 text-xs text-muted">
+            <UBadge color="success" variant="subtle" size="xs">Toolless ready</UBadge>
+            <span>
+              Counted Runners:
+              <strong class="text-default">{{ toollessEvaluation.eligibleRunners.map(runner => runner.name).join(', ') }}</strong>
+            </span>
+          </div>
+
+          <ul class="space-y-1.5 text-xs" aria-label="Classifier Agent candidates">
+            <li
+              v-for="(entry, index) in toollessEvaluation.candidates"
+              :key="`${index}-${entry.label}`"
+              class="flex flex-wrap items-center gap-2"
+              :data-classifier-candidate="index"
+            >
+              <UBadge :color="entry.candidate.isFallback ? 'neutral' : 'info'" variant="subtle" size="xs">
+                {{ entry.candidate.isFallback ? 'Fallback' : 'Primary' }}
+              </UBadge>
+              <span class="font-medium text-default">{{ entry.label }}</span>
+              <template v-if="!runnerModelsQuery.isError.value && runnerModelsQuery.data.value !== undefined">
+                <UBadge v-if="entry.canRunToolless" color="success" variant="outline" size="xs">
+                  Toolless on {{ entry.runners.map(runner => runner.name).join(', ') }}
+                </UBadge>
+                <UBadge v-else color="warning" variant="outline" size="xs">
+                  {{ entry.reason === 'model_not_offered' ? 'Model not offered on toolless Runner' : 'No toolless Runner' }}
+                </UBadge>
+              </template>
+            </li>
+          </ul>
+        </template>
+      </template>
+    </section>
+
     <div v-if="classifiersQuery.isPending.value" class="space-y-3" aria-label="Loading Classifiers" aria-busy="true">
       <USkeleton v-for="index in 3" :key="index" class="h-24" />
     </div>
@@ -409,6 +595,18 @@ const openDeletedHistory = () => {
             </span>
             <span class="kitman-resource-fact">
               Static entries <strong>{{ classifierStaticEntriesOf(classifier).length }}</strong>
+            </span>
+            <span v-if="modelStageOf(classifier)" class="kitman-resource-fact">
+              Model stage
+              <UBadge
+                :color="modelStageOf(classifier)?.mode === 'live' ? 'info' : 'neutral'"
+                variant="subtle"
+                size="xs"
+                class="ml-1"
+              >
+                {{ modelStageOf(classifier)?.mode }}
+              </UBadge>
+              <strong class="ml-1">{{ modelStageOf(classifier)?.inputs.join(', ') }}</strong>
             </span>
           </div>
 
@@ -470,6 +668,7 @@ const openDeletedHistory = () => {
       :team-name="teamName"
       :mode="editorMode"
       :classifier="editorClassifier"
+      :toolless-warning="toollessWarningText"
       @saved="onSaved"
       @after-leave="restoreEditorFocus"
     />
