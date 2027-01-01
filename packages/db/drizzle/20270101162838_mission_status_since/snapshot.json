@@ -2,9 +2,9 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "9dae1db0-4490-46cf-8ba1-1d42407a5d0a",
+  "id": "f980a124-c43c-481e-b16d-cd1faf762197",
   "prevIds": [
-    "68a5f586-ea2f-47a5-8c17-a49bc9d0a934"
+    "af055528-dfb4-4471-a7ad-cbebfda103cf"
   ],
   "footprints": [
     {
@@ -405,6 +405,24 @@
       ]
     },
     {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "schedule_versions",
+        "repo_binding_id"
+      ],
+      "writes": [
+        "s|col|public.schedule_versions.repo_binding_id",
+        "n|col|public.schedule_versions.repo_binding_id",
+        "e|col|public.schedule_versions.repo_binding_id"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_versions",
+        "n|sch|public"
+      ]
+    },
+    {
       "statementType": "create_index",
       "statementTarget": [
         "index",
@@ -445,6 +463,27 @@
         "n|tbl|public.task_evidence",
         "n|sch|public",
         "n|col|public.task_evidence.run_file_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "events",
+        "events_mission_idx"
+      ],
+      "writes": [
+        "s|idx|public.events_mission_idx",
+        "n|idx|public.events_mission_idx",
+        "e|idx|public.events_mission_idx",
+        "n|rel|public.events_mission_idx"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public",
+        "n|col|public.events.workspace_id",
+        "n|col|public.events.sequence"
       ]
     },
     {
@@ -491,6 +530,29 @@
         "n|col|public.task_evidence.run_file_id",
         "n|col|public.run_files.id",
         "e|uniqueness|public.run_files.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "schedule_versions"
+      ],
+      "writes": [
+        "s|fk|public.schedule_versions.schedule_versions_repo_binding_id_repo_bindings_id_fkey",
+        "n|fk|public.schedule_versions.schedule_versions_repo_binding_id_repo_bindings_id_fkey",
+        "e|fk|public.schedule_versions.schedule_versions_repo_binding_id_repo_bindings_id_fkey",
+        "n|con|public.schedule_versions.schedule_versions_repo_binding_id_repo_bindings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_versions",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.schedule_versions.repo_binding_id",
+        "n|col|public.repo_bindings.id",
+        "e|uniqueness|public.repo_bindings.id"
       ]
     },
     {
@@ -943,6 +1005,22 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "schedule_versions",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "runs",
         "name": "runs_workspace_loop_created_idx",
         "nameExplicit": true,
@@ -1012,6 +1090,44 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "events",
+        "name": "events_mission_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "(\"correlation_json\"->>'missionId')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sequence",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "(\"correlation_json\"->>'missionId') is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "task_evidence",
         "name": "task_evidence_task_id_tasks_id_fkey",
         "nameExplicit": false,
@@ -1045,6 +1161,26 @@
         ],
         "onUpdate": "NO ACTION",
         "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_repo_binding_id_repo_bindings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_binding_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
         "entityType": "fks"
       }
     },

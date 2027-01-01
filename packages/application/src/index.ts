@@ -345,6 +345,8 @@ export * from './experiment'
 
 export * from './experiment-side-attempts'
 
+export * from './experiment-finding-pairings'
+
 export * from './agent-resolve'
 
 export * from './classifier'

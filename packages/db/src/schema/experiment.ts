@@ -9,7 +9,9 @@ import type {
   ExperimentSideAttemptStatus,
   ExperimentStatus,
   ExperimentStop,
-  ExperimentUnit
+  ExperimentUnit,
+  ReviewPairedReferenceEntry,
+  ReviewUnmatchedSideFinding
 } from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { sql } from 'drizzle-orm'
@@ -261,5 +263,70 @@ export const experimentSideAttempts = pgTable(
       'experiment_side_attempts_yielded_overhead_check',
       sql`${table.status} <> 'yielded' OR ${table.overhead} IS TRUE`
     )
+  ]
+)
+
+/**
+ * Stored pairing of an Experiment side attempt's Review seat findings against the reference Review's
+ * indexed findings (KIT-838). Feeds the `finding_fates` quality measure in s3-verdicts.
+ */
+export const experimentFindingPairings = pgTable(
+  'experiment_finding_pairings',
+  {
+    id: text('id').primaryKey(),
+    experimentId: text('experiment_id').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    sideAttemptId: text('side_attempt_id')
+      .notNull()
+      .references(() => experimentSideAttempts.id, { onDelete: 'cascade' }),
+    referenceRunId: text('reference_run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    rootRunId: text('root_run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    pairElementId: text('pair_element_id').notNull(),
+    arm: text('arm').notNull(),
+    seat: text('seat'),
+    round: integer('round'),
+    referenceCount: integer('reference_count').notNull(),
+    foundCount: integer('found_count').notNull(),
+    unmatchedCount: integer('unmatched_count').notNull(),
+    referencesJson: jsonb('references_json').$type<readonly ReviewPairedReferenceEntry[]>().notNull(),
+    unmatchedJson: jsonb('unmatched_json').$type<readonly ReviewUnmatchedSideFinding[]>().notNull(),
+    pairedAt: timestamp('paired_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    unique('experiment_finding_pairings_side_attempt_unique').on(table.sideAttemptId),
+    unique('experiment_finding_pairings_experiment_pair_arm_unique').on(
+      table.experimentId,
+      table.pairElementId,
+      table.arm
+    ),
+    index('experiment_finding_pairings_experiment_root_arm_idx').on(table.experimentId, table.rootRunId, table.arm),
+    index('experiment_finding_pairings_workspace_reference_run_idx').on(table.workspaceId, table.referenceRunId),
+    foreignKey({
+      name: 'experiment_finding_pairings_experiment_workspace_fkey',
+      columns: [table.experimentId, table.workspaceId],
+      foreignColumns: [experiments.id, experiments.workspaceId]
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'experiment_finding_pairings_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('cascade'),
+    check('experiment_finding_pairings_reference_count_check', sql`${table.referenceCount} >= 0`),
+    check(
+      'experiment_finding_pairings_found_count_check',
+      sql`${table.foundCount} >= 0 AND ${table.foundCount} <= ${table.referenceCount}`
+    ),
+    check('experiment_finding_pairings_unmatched_count_check', sql`${table.unmatchedCount} >= 0`),
+    check('experiment_finding_pairings_round_check', sql`${table.round} IS NULL OR ${table.round} >= 1`),
+    check('experiment_finding_pairings_references_array_check', sql`jsonb_typeof(${table.referencesJson}) = 'array'`),
+    check('experiment_finding_pairings_unmatched_array_check', sql`jsonb_typeof(${table.unmatchedJson}) = 'array'`)
   ]
 )
