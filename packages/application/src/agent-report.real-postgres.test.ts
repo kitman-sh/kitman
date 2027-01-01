@@ -2,17 +2,29 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import { createId, type ChoiceRecord, type ReviewFindingFate } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { members, organizations, reviewFindings, runs, stepAttempts, teamMembers, teams, users } from '@kitman/db'
+import {
+  members,
+  organizations,
+  reviewFindings,
+  runs,
+  signals,
+  stepAttempts,
+  teamMembers,
+  teams,
+  users
+} from '@kitman/db'
 import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import { reportAgents } from './agent-report'
+import { buildAgentReport, reportAgents } from './agent-report'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationError } from './errors'
+import { supersedeAttemptTokenSignalsIn, supersedeRefusedAttemptSignalsIn } from './signal-producers'
+import { catchUpSignals } from './signals-catch-up'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -81,7 +93,7 @@ const insertAttempt = (input: {
   readonly runId: string
   readonly stepKey: string
   readonly attempt: number
-  readonly status: 'completed' | 'failed' | 'pending' | 'waiting'
+  readonly status: 'completed' | 'failed' | 'canceled' | 'pending' | 'waiting'
   readonly choiceRecord: ChoiceRecord | null
   readonly ranModel?: string
   readonly tokens?: readonly [number, number, number] | 'unreported'
@@ -167,7 +179,7 @@ const kitCandidate = (harness: string, model: string, effort: 'low' | 'medium' |
   source: { kind: 'kit_agent' as const, kit: '@kitman-sh/software-engineering', agent: 'reviewer', fields: {} }
 })
 
-const seedWorkspace = (suffix: string) =>
+const seedWorkspace = (suffix: string, options?: { readonly signalsStartedAt?: Date }) =>
   Effect.gen(function* () {
     const db = yield* KitmanDb
     const now = toDate(wallClockMillis())
@@ -177,7 +189,13 @@ const seedWorkspace = (suffix: string) =>
     const memberId = `ar-mem-${suffix}-${createId()}`
     const outsiderId = `ar-out-${suffix}-${createId()}`
 
-    yield* db.insert(organizations).values({ id: workspaceId, name: 'Report', slug: workspaceId, createdAt: now })
+    yield* db.insert(organizations).values({
+      id: workspaceId,
+      name: 'Report',
+      slug: workspaceId,
+      createdAt: now,
+      ...(options?.signalsStartedAt === undefined ? undefined : { signalsStartedAt: options.signalsStartedAt })
+    })
     yield* db.insert(users).values([
       { id: memberId, name: 'Member', email: `${memberId}@example.test` },
       { id: outsiderId, name: 'Outsider', email: `${outsiderId}@example.test` }
@@ -1032,6 +1050,683 @@ contract('agents.report', () => {
             fallbackRate: 0,
             attemptsToServe: { median: 2, p90: 2, mean: 2, reported: 1 },
             skipsByReason: {}
+          }
+        ])
+      }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live(
+    'KIT-834 AC1: returns the exact same numbers as S0 across pre- and post-signals_started_at attempts and Steps',
+    () =>
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const stamp = toDate(Date.parse('2026-12-20T12:00:00.000Z'))
+        const { workspaceId, publicTeamId, memberId } = yield* seedWorkspace('kit834-ac1', { signalsStartedAt: stamp })
+        const runId = `run-kit834-ac1-${createId()}`
+        const since = toDate(Date.parse('2026-12-20T00:00:00.000Z'))
+        const until = toDate(Date.parse('2026-12-20T23:59:59.000Z'))
+
+        const { taskId } = yield* seedRunWithTask({
+          workspaceId,
+          teamId: publicTeamId,
+          teamKey: 'PUB',
+          taskNumber: 1,
+          loopId: 'review',
+          runId,
+          createdAt: since
+        })
+
+        const agentRef = {
+          id: 'code-reviewer',
+          kit: '@kitman-sh/software-engineering',
+          kitVersion: '1.0.0',
+          extendsChain: ['code-reviewer', 'reviewer']
+        }
+
+        const makeRecord = (
+          candidates: readonly ReturnType<typeof kitCandidate>[],
+          claim?: ChoiceRecord['claim']
+        ): ChoiceRecord => ({
+          version: 1,
+          agent: agentRef,
+          candidates: [...candidates],
+          ...(claim === undefined ? undefined : { claim })
+        })
+
+        const at = (offsetMs: number) => toDate(stamp.getTime() + offsetMs)
+        const sol = kitCandidate('codex', 'gpt-6.2-sol', 'high')
+        const opus = kitCandidate('claude', 'claude-opus-5-5', 'high')
+        const sonnet = kitCandidate('claude', 'claude-sonnet-5', 'medium')
+
+        // 1. Pre-stamp fallback Step: a1 fails out_of_quota, a2 serves on Opus.
+        yield* insertAttempt({
+          id: `${runId}-pre-fb-a1`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'pre:fallback',
+          attempt: 1,
+          status: 'failed',
+          choiceRecord: makeRecord([sol, opus], {
+            chosenIndex: 0,
+            chosen: { harness: 'codex', model: 'gpt-6.2-sol', effort: 'high' },
+            skipped: [],
+            runnerId: 'r-1',
+            claimedAt: at(-60_000).toISOString()
+          }),
+          tokens: 'unreported',
+          failureSummary: 'codex with model gpt-6.2-sol is out of quota',
+          createdAt: at(-60_000),
+          completedAt: at(-50_000)
+        })
+        yield* insertAttempt({
+          id: `${runId}-pre-fb-a2`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'pre:fallback',
+          attempt: 2,
+          status: 'completed',
+          choiceRecord: makeRecord([sol, opus], {
+            chosenIndex: 1,
+            chosen: { harness: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            skipped: [{ harness: 'codex', model: 'gpt-6.2-sol', effort: 'high', reason: 'out_of_quota' }],
+            runnerId: 'r-1',
+            claimedAt: at(-45_000).toISOString()
+          }),
+          tokens: [1000, 200, 300],
+          createdAt: at(-50_000),
+          completedAt: at(-30_000)
+        })
+
+        // 2. Step straddling signals_started_at: a1 pre-stamp (failed), a2 post-stamp (completed).
+        yield* insertAttempt({
+          id: `${runId}-straddle-a1`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'straddle:step',
+          attempt: 1,
+          status: 'failed',
+          choiceRecord: makeRecord([sol, sonnet], {
+            chosenIndex: 0,
+            chosen: { harness: 'codex', model: 'gpt-6.2-sol', effort: 'high' },
+            skipped: [],
+            runnerId: 'r-1',
+            claimedAt: at(-20_000).toISOString()
+          }),
+          tokens: [50, 10, 0],
+          failureSummary: 'rate_limited',
+          createdAt: at(-20_000),
+          completedAt: at(-10_000)
+        })
+        yield* insertAttempt({
+          id: `${runId}-straddle-a2`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'straddle:step',
+          attempt: 2,
+          status: 'completed',
+          choiceRecord: makeRecord([sol, sonnet], {
+            chosenIndex: 1,
+            chosen: { harness: 'claude', model: 'claude-sonnet-5', effort: 'medium' },
+            skipped: [{ harness: 'codex', model: 'gpt-6.2-sol', effort: 'high', reason: 'rate_limited' }],
+            runnerId: 'r-1',
+            claimedAt: at(10_000).toISOString()
+          }),
+          tokens: [400, 100, 50],
+          createdAt: at(5_000),
+          completedAt: at(25_000)
+        })
+
+        // 3. Exact boundary attempt: claimed AT signals_started_at (must be Signal half).
+        yield* insertAttempt({
+          id: `${runId}-exact-stamp`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'post:exact',
+          attempt: 1,
+          status: 'completed',
+          choiceRecord: makeRecord([opus], {
+            chosenIndex: 0,
+            chosen: { harness: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            skipped: [],
+            runnerId: 'r-1',
+            claimedAt: stamp.toISOString()
+          }),
+          ranModel: 'claude-opus-5-5-snapshot',
+          tokens: [500, 150, 100],
+          createdAt: stamp,
+          completedAt: at(12_000)
+        })
+
+        // 4. Post-stamp fallback Step with unreported tokens, unknown failure reason, and canceled attempt.
+        yield* insertAttempt({
+          id: `${runId}-post-fb-a1`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'post:fallback',
+          attempt: 1,
+          status: 'failed',
+          choiceRecord: makeRecord([sol, opus], {
+            chosenIndex: 0,
+            chosen: { harness: 'codex', model: 'gpt-6.2-sol', effort: 'high' },
+            skipped: [],
+            runnerId: 'r-1',
+            claimedAt: at(30_000).toISOString()
+          }),
+          tokens: 'unreported',
+          createdAt: at(30_000),
+          completedAt: at(35_000)
+        })
+        yield* insertAttempt({
+          id: `${runId}-post-fb-a2`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'post:fallback',
+          attempt: 2,
+          status: 'completed',
+          choiceRecord: makeRecord([sol, opus], {
+            chosenIndex: 1,
+            chosen: { harness: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            skipped: [{ harness: 'codex', model: 'gpt-6.2-sol', effort: 'high', reason: 'rate_limited' }],
+            runnerId: 'r-1',
+            claimedAt: at(40_000).toISOString()
+          }),
+          tokens: [0, 0, 0],
+          createdAt: at(35_000),
+          completedAt: at(40_000)
+        })
+
+        // 5. Post-stamp canceled attempt and unclaimed waiting attempt.
+        yield* insertAttempt({
+          id: `${runId}-post-canceled`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'post:canceled',
+          attempt: 1,
+          status: 'canceled',
+          choiceRecord: makeRecord([sonnet], {
+            chosenIndex: 0,
+            chosen: { harness: 'claude', model: 'claude-sonnet-5', effort: 'medium' },
+            skipped: [],
+            runnerId: 'r-1',
+            claimedAt: at(50_000).toISOString()
+          }),
+          tokens: [10, 5, 0],
+          createdAt: at(50_000),
+          completedAt: at(55_000)
+        })
+        yield* insertAttempt({
+          id: `${runId}-post-waiting`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'post:waiting',
+          attempt: 1,
+          status: 'waiting',
+          choiceRecord: makeRecord([sonnet]),
+          createdAt: at(60_000)
+        })
+
+        // 6. Post-stamp attempt claimed inside [since, until] and completed AFTER until.
+        yield* insertAttempt({
+          id: `${runId}-post-after-until`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'post:after-until',
+          attempt: 1,
+          status: 'completed',
+          choiceRecord: makeRecord([sonnet], {
+            chosenIndex: 0,
+            chosen: { harness: 'claude', model: 'claude-sonnet-5', effort: 'medium' },
+            skipped: [],
+            runnerId: 'r-1',
+            claimedAt: toDate(until.getTime() - 10_000).toISOString()
+          }),
+          tokens: [250, 75, 25],
+          createdAt: toDate(until.getTime() - 10_000),
+          completedAt: toDate(until.getTime() + 60_000)
+        })
+
+        yield* insertFinding({
+          lineage: runId,
+          findingId: 'f-cross',
+          workspaceId,
+          reviewRunId: runId,
+          raisedBy: [`${runId}-pre-fb-a2`, `${runId}-exact-stamp`, `${runId}-straddle-a2`],
+          fate: 'fixed',
+          now: at(40_000)
+        })
+
+        yield* catchUpSignals(db)
+
+        // Confirm catch-up emitted Signals for the post-stamp attempts and Steps.
+        const emitted = yield* db
+          .select({ subjectKind: signals.subjectKind, subjectId: signals.subjectId })
+          .from(signals)
+          .where(eq(signals.workspaceId, workspaceId))
+
+        expect(emitted.some(row => row.subjectKind === 'attempt' && row.subjectId === `${runId}-exact-stamp`)).toBe(
+          true
+        )
+        expect(emitted.some(row => row.subjectKind === 'step' && row.subjectId === `${runId}:post:fallback`)).toBe(true)
+        expect(emitted.some(row => row.subjectKind === 'attempt' && row.subjectId === `${runId}-pre-fb-a1`)).toBe(false)
+
+        const rawAttempts = yield* db
+          .select({
+            id: stepAttempts.id,
+            runId: stepAttempts.runId,
+            stepKey: stepAttempts.stepKey,
+            attempt: stepAttempts.attempt,
+            status: stepAttempts.status,
+            choiceRecordJson: stepAttempts.choiceRecordJson,
+            ranModel: sql<string | null>`${stepAttempts.launchJson}->>'ranModel'`,
+            tokensReported: stepAttempts.tokensReported,
+            inputTokens: stepAttempts.inputTokens,
+            outputTokens: stepAttempts.outputTokens,
+            cachedTokens: stepAttempts.cachedTokens,
+            failureSummary: stepAttempts.failureSummary,
+            createdAt: stepAttempts.createdAt,
+            completedAt: stepAttempts.completedAt
+          })
+          .from(stepAttempts)
+          .where(eq(stepAttempts.workspaceId, workspaceId))
+
+        const rawFindings = yield* db
+          .select({ raisedBy: reviewFindings.raisedBy, fate: reviewFindings.fate })
+          .from(reviewFindings)
+          .where(eq(reviewFindings.workspaceId, workspaceId))
+
+        for (const by of [['model'], ['agent', 'harness', 'model', 'effort']] as const) {
+          const actual = yield* reportAgents(db, {
+            workspaceId,
+            since: since.toISOString(),
+            until: until.toISOString(),
+            by,
+            reader: { person: memberId }
+          })
+
+          const expectedS0 = buildAgentReport({
+            since,
+            until,
+            by,
+            attempts: rawAttempts,
+            findings: rawFindings
+          })
+
+          expect(actual).toEqual(expectedS0)
+        }
+      }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live(
+    'KIT-834 AC2: counts an attempt claimed just before signals_started_at and completed after it exactly once',
+    () =>
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const stamp = toDate(Date.parse('2026-12-21T12:00:00.000Z'))
+        const { workspaceId, publicTeamId, memberId } = yield* seedWorkspace('kit834-ac2', { signalsStartedAt: stamp })
+        const runId = `run-kit834-ac2-${createId()}`
+        const claimedAt = toDate(stamp.getTime() - 1)
+        const completedAt = toDate(stamp.getTime() + 5_000)
+
+        const { taskId } = yield* seedRunWithTask({
+          workspaceId,
+          teamId: publicTeamId,
+          teamKey: 'PUB',
+          taskNumber: 1,
+          loopId: 'review',
+          runId,
+          createdAt: claimedAt
+        })
+
+        yield* insertAttempt({
+          id: `${runId}-straddle`,
+          workspaceId,
+          teamId: publicTeamId,
+          taskId,
+          runId,
+          stepKey: 'review:code',
+          attempt: 1,
+          status: 'completed',
+          choiceRecord: {
+            version: 1,
+            agent: { id: 'code-reviewer', kit: 'k', kitVersion: '1.0.0', extendsChain: ['code-reviewer', 'reviewer'] },
+            candidates: [kitCandidate('claude', 'claude-opus-5-5', 'high')],
+            claim: {
+              chosenIndex: 0,
+              chosen: { harness: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+              skipped: [],
+              runnerId: 'r-1',
+              claimedAt: claimedAt.toISOString()
+            }
+          },
+          tokens: [300, 120, 60],
+          createdAt: claimedAt,
+          completedAt
+        })
+
+        yield* catchUpSignals(db)
+
+        // Confirm catch-up DID emit Signals (since completedAt >= signals_started_at).
+        const attemptSignals = yield* db
+          .select({ name: signals.name })
+          .from(signals)
+          .where(
+            and(
+              eq(signals.workspaceId, workspaceId),
+              eq(signals.subjectKind, 'attempt'),
+              eq(signals.subjectId, `${runId}-straddle`)
+            )
+          )
+
+        expect(attemptSignals.length).toBeGreaterThan(0)
+
+        const report = yield* reportAgents(db, {
+          workspaceId,
+          since: toDate(stamp.getTime() - 60_000).toISOString(),
+          until: toDate(stamp.getTime() + 60_000).toISOString(),
+          by: ['model'],
+          reader: { person: memberId }
+        })
+
+        expect(report.groups).toEqual([
+          {
+            key: { model: 'claude-opus-5-5' },
+            attempts: 1,
+            served: 1,
+            failed: 0,
+            failedByReason: {},
+            tokens: { input: 300, output: 120, cached: 60, reported: 1, unknown: 0 },
+            latency: { medianMs: 5_001, p90Ms: 5_001, reported: 1, unknown: 0 },
+            reportedModels: [],
+            findingFates: {}
+          }
+        ])
+        expect(report.steps).toEqual([
+          {
+            key: { model: 'claude-opus-5-5' },
+            steps: 1,
+            servedSteps: 1,
+            fallenBackSteps: 0,
+            fallbackUnknownSteps: 0,
+            fallbackRate: 0,
+            attemptsToServe: { median: 1, p90: 1, mean: 1, reported: 1 },
+            skipsByReason: {}
+          }
+        ])
+      }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live(
+    'reads unsuperseded Signals after signals_started_at, respects missing Signals, and isolates Workspace cutovers',
+    () =>
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const stampA = toDate(Date.parse('2026-12-22T12:00:00.000Z'))
+        const stampB = toDate(Date.parse('2026-12-22T14:00:00.000Z'))
+        const wsA = yield* seedWorkspace('kit834-sup-a', { signalsStartedAt: stampA })
+        const wsB = yield* seedWorkspace('kit834-sup-b', { signalsStartedAt: stampB })
+        const runA = `run-kit834-sup-a-${createId()}`
+        const runB = `run-kit834-sup-b-${createId()}`
+        const tA = toDate(stampA.getTime() + 10_000)
+        const tB = toDate(stampA.getTime() + 10_000)
+
+        const { taskId: taskA } = yield* seedRunWithTask({
+          workspaceId: wsA.workspaceId,
+          teamId: wsA.publicTeamId,
+          teamKey: 'PUB',
+          taskNumber: 1,
+          loopId: 'review',
+          runId: runA,
+          createdAt: tA
+        })
+
+        const { taskId: taskB } = yield* seedRunWithTask({
+          workspaceId: wsB.workspaceId,
+          teamId: wsB.publicTeamId,
+          teamKey: 'PUB',
+          taskNumber: 1,
+          loopId: 'review',
+          runId: runB,
+          createdAt: tB
+        })
+
+        const makeRecord = (model: string, claimedAt: Date): ChoiceRecord => ({
+          version: 1,
+          agent: { id: 'reviewer', kit: 'k', kitVersion: '1.0.0', extendsChain: ['reviewer'] },
+          candidates: [kitCandidate('claude', model, 'medium')],
+          claim: {
+            chosenIndex: 0,
+            chosen: { harness: 'claude', model, effort: 'medium' },
+            skipped: [],
+            runnerId: 'r-1',
+            claimedAt: claimedAt.toISOString()
+          }
+        })
+
+        // Workspace A: attempt 1 has superseded token Signals; attempt 2 has refused output Signals; attempt 3 has NO Signals.
+        yield* insertAttempt({
+          id: `${runA}-tokens`,
+          workspaceId: wsA.workspaceId,
+          teamId: wsA.publicTeamId,
+          taskId: taskA,
+          runId: runA,
+          stepKey: 's-tokens',
+          attempt: 1,
+          status: 'completed',
+          choiceRecord: makeRecord('tokens-model', tA),
+          tokens: [10, 20, 30],
+          createdAt: tA,
+          completedAt: toDate(tA.getTime() + 4_000)
+        })
+        yield* insertAttempt({
+          id: `${runA}-refused`,
+          workspaceId: wsA.workspaceId,
+          teamId: wsA.publicTeamId,
+          taskId: taskA,
+          runId: runA,
+          stepKey: 's-refused',
+          attempt: 1,
+          status: 'completed',
+          choiceRecord: makeRecord('refused-model', tA),
+          tokens: [100, 50, 0],
+          createdAt: tA,
+          completedAt: toDate(tA.getTime() + 3_000)
+        })
+
+        // Workspace B: same timestamp as Workspace A, but BEFORE wsB.signalsStartedAt (Choice Record half).
+        yield* insertAttempt({
+          id: `${runB}-pre`,
+          workspaceId: wsB.workspaceId,
+          teamId: wsB.publicTeamId,
+          taskId: taskB,
+          runId: runB,
+          stepKey: 's-pre',
+          attempt: 1,
+          status: 'completed',
+          choiceRecord: makeRecord('wsb-model', tB),
+          tokens: [77, 33, 11],
+          createdAt: tB,
+          completedAt: toDate(tB.getTime() + 2_000)
+        })
+
+        yield* catchUpSignals(db)
+
+        // Supersede wsA token Signals with new numbers (must win over step_attempts columns 10/20/30).
+        yield* supersedeAttemptTokenSignalsIn(
+          db,
+          {
+            id: `${runA}-tokens`,
+            workspaceId: wsA.workspaceId,
+            teamId: wsA.publicTeamId,
+            tokensReported: true,
+            inputTokens: 111,
+            outputTokens: 222,
+            cachedTokens: 333,
+            completedAt: toDate(tA.getTime() + 4_000)
+          },
+          toDate(tA.getTime() + 8_000)
+        )
+
+        // Flip wsA refused attempt to failed via Signals only (step_attempts row stays 'completed').
+        yield* db
+          .update(stepAttempts)
+          .set({ status: 'failed', failureSummary: 'Output rejected' })
+          .where(eq(stepAttempts.id, `${runA}-refused`))
+        yield* supersedeRefusedAttemptSignalsIn(
+          db,
+          {
+            id: `${runA}-refused`,
+            workspaceId: wsA.workspaceId,
+            teamId: wsA.publicTeamId,
+            runId: runA,
+            stepKey: 's-refused',
+            failureSummary: 'Output rejected'
+          },
+          toDate(tA.getTime() + 9_000)
+        )
+        // Restore step_attempts row status to 'completed' to prove reportAgents reads Signals, not step_attempts.status.
+        yield* db
+          .update(stepAttempts)
+          .set({ status: 'completed' })
+          .where(eq(stepAttempts.id, `${runA}-refused`))
+
+        // Insert a post-stamp completed attempt AFTER catch-up with NO Signals at all.
+        yield* insertAttempt({
+          id: `${runA}-no-sig`,
+          workspaceId: wsA.workspaceId,
+          teamId: wsA.publicTeamId,
+          taskId: taskA,
+          runId: runA,
+          stepKey: 's-no-sig',
+          attempt: 1,
+          status: 'completed',
+          choiceRecord: makeRecord('missing-signal-model', tA),
+          tokens: [999, 999, 999],
+          createdAt: tA,
+          completedAt: toDate(tA.getTime() + 1_000)
+        })
+
+        const reportA = yield* reportAgents(db, {
+          workspaceId: wsA.workspaceId,
+          since: toDate(stampA.getTime() - 60_000).toISOString(),
+          until: toDate(stampA.getTime() + 60_000).toISOString(),
+          by: ['model'],
+          reader: { person: wsA.memberId }
+        })
+
+        expect(reportA.groups).toEqual([
+          {
+            key: { model: 'missing-signal-model' },
+            attempts: 1,
+            served: 0,
+            failed: 0,
+            failedByReason: {},
+            tokens: { reported: 0, unknown: 1 },
+            latency: { reported: 0, unknown: 1 },
+            reportedModels: [],
+            findingFates: {}
+          },
+          {
+            key: { model: 'refused-model' },
+            attempts: 1,
+            served: 0,
+            failed: 1,
+            failedByReason: { other: 1 },
+            tokens: { input: 100, output: 50, cached: 0, reported: 1, unknown: 0 },
+            latency: { reported: 0, unknown: 1 },
+            reportedModels: [],
+            findingFates: {}
+          },
+          {
+            key: { model: 'tokens-model' },
+            attempts: 1,
+            served: 1,
+            failed: 0,
+            failedByReason: {},
+            tokens: { input: 111, output: 222, cached: 333, reported: 1, unknown: 0 },
+            latency: { medianMs: 4_000, p90Ms: 4_000, reported: 1, unknown: 0 },
+            reportedModels: [],
+            findingFates: {}
+          }
+        ])
+
+        expect(reportA.steps).toEqual([
+          {
+            key: { model: 'missing-signal-model' },
+            steps: 1,
+            servedSteps: 0,
+            fallenBackSteps: 0,
+            fallbackUnknownSteps: 0,
+            attemptsToServe: { reported: 0 },
+            skipsByReason: {}
+          },
+          {
+            key: { model: 'refused-model' },
+            steps: 1,
+            servedSteps: 0,
+            fallenBackSteps: 0,
+            fallbackUnknownSteps: 0,
+            attemptsToServe: { reported: 0 },
+            skipsByReason: {}
+          },
+          {
+            key: { model: 'tokens-model' },
+            steps: 1,
+            servedSteps: 1,
+            fallenBackSteps: 0,
+            fallbackUnknownSteps: 0,
+            fallbackRate: 0,
+            attemptsToServe: { median: 1, p90: 1, mean: 1, reported: 1 },
+            skipsByReason: {}
+          }
+        ])
+
+        // Workspace B still uses Choice Record half (no Signals for wsB).
+        const wsBSignals = yield* db
+          .select({ id: signals.id })
+          .from(signals)
+          .where(eq(signals.workspaceId, wsB.workspaceId))
+
+        expect(wsBSignals).toEqual([])
+
+        const reportB = yield* reportAgents(db, {
+          workspaceId: wsB.workspaceId,
+          since: toDate(stampA.getTime() - 60_000).toISOString(),
+          until: toDate(stampA.getTime() + 60_000).toISOString(),
+          by: ['model'],
+          reader: { person: wsB.memberId }
+        })
+
+        expect(reportB.groups).toEqual([
+          {
+            key: { model: 'wsb-model' },
+            attempts: 1,
+            served: 1,
+            failed: 0,
+            failedByReason: {},
+            tokens: { input: 77, output: 33, cached: 11, reported: 1, unknown: 0 },
+            latency: { medianMs: 2_000, p90Ms: 2_000, reported: 1, unknown: 0 },
+            reportedModels: [],
+            findingFates: {}
           }
         ])
       }).pipe(Effect.provide(testLayer))
