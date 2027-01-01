@@ -413,12 +413,13 @@ describe('experiment finding pairings (KIT-838)', () => {
         ],
         baseline: 'control',
         design: 'replay',
+        sample: { since: '2026-01-01T00:00:00.000Z', limit: 1 },
         unit: 'step',
         measure: { signals: ['tokens.input'], quality: 'finding_fates' },
         userId
       })
 
-      return yield* startExperiment(db, owner, exp.id, { userId })
+      return yield* startExperiment(db, owner, exp.id, { userId, deferReplayDraw: true })
     })
 
   const seedIndexedReferenceReview = (

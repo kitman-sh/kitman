@@ -17,6 +17,7 @@ import {
   PinnedHarnessIds,
   validateAgentRuleFactsAgainstClassifiers,
   validateExperimentArms,
+  validateReplayExperimentSample,
   validateSimilarExperimentUnit,
   type AgentRuleCandidate,
   type AgentRuleInlineChoiceInput,
@@ -46,11 +47,14 @@ import {
   type ExperimentUnit,
   type FactSnapshot,
   type ModelProfile,
-  type ModelProfileHarness
+  type ModelProfileHarness,
+  type ReplayProgress,
+  type ReplaySample
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import { classifiers, experimentRevisions, experiments, modelProfiles, similarImpressions } from '@kitman/db'
+import { TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
@@ -64,6 +68,7 @@ import {
   similarExperimentCallSiteUnit,
   type SimilarExperimentArmResolution
 } from './experiment-assignment'
+import { drawReplaySample, replayProgressIn, type ReplayCommitChecker } from './experiment-replay'
 import { cancelExperimentSideAttemptsIn } from './experiment-side-attempts'
 import type { Transaction } from './program-journal'
 
@@ -310,6 +315,7 @@ const toExperiment = (row: typeof experiments.$inferSelect): Experiment => ({
   arms: row.armsJson,
   baseline: row.baseline,
   design: row.design,
+  ...(row.sampleJson === null ? undefined : { sample: row.sampleJson }),
   unit: row.unit,
   measure: row.measureJson,
   errorRate: row.errorRate,
@@ -325,11 +331,15 @@ const toExperiment = (row: typeof experiments.$inferSelect): Experiment => ({
 
 const toExperimentShow = (
   experiment: Experiment,
-  servedModes?: readonly ExperimentServedModeCount[]
+  extras?: {
+    readonly servedModes?: readonly ExperimentServedModeCount[] | undefined
+    readonly replay?: ReplayProgress | undefined
+  }
 ): ExperimentShow => ({
   ...experiment,
   perInterval: experimentPerIntervalErrorRate(experiment),
-  ...(servedModes === undefined ? undefined : { servedModes })
+  ...(extras?.servedModes === undefined ? undefined : { servedModes: extras.servedModes }),
+  ...(extras?.replay === undefined ? undefined : { replay: extras.replay })
 })
 
 const toExperimentRevision = (row: typeof experimentRevisions.$inferSelect): ExperimentRevision => ({
@@ -343,6 +353,7 @@ const toExperimentRevision = (row: typeof experimentRevisions.$inferSelect): Exp
   arms: row.armsJson,
   baseline: row.baseline,
   design: row.design,
+  ...(row.sampleJson === null ? undefined : { sample: row.sampleJson }),
   unit: row.unit,
   measure: row.measureJson,
   errorRate: row.errorRate,
@@ -371,6 +382,7 @@ const writeRevision = (
     armsJson: row.armsJson,
     baseline: row.baseline,
     design: row.design,
+    sampleJson: row.sampleJson,
     unit: row.unit,
     measureJson: row.measureJson,
     errorRate: row.errorRate,
@@ -409,7 +421,11 @@ export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): 
 
     const experiment = toExperiment(row)
 
-    if (!experimentHasSimilarModeArm(experiment.arms)) return toExperimentShow(experiment)
+    const replay =
+      experiment.design === 'replay' ? yield* replayProgressIn(db, owner, row.id, experiment.arms) : undefined
+
+    if (!experimentHasSimilarModeArm(experiment.arms))
+      return toExperimentShow(experiment, replay === undefined ? undefined : { replay })
 
     const modeRows = yield* db
       .select({
@@ -458,7 +474,7 @@ export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): 
         return (left.lexicalReason ?? '').localeCompare(right.lexicalReason ?? '')
       })
 
-    return toExperimentShow(experiment, servedModes)
+    return toExperimentShow(experiment, { servedModes, ...(replay === undefined ? undefined : { replay }) })
   })
 
 /** Creates a draft Experiment, storing `errorRate` explicitly (0.05 when omitted), and writes revision 1. */
@@ -471,6 +487,7 @@ export const createExperiment = (
     readonly arms: readonly ExperimentArmInput[]
     readonly baseline: string
     readonly design: ExperimentDesign
+    readonly sample?: ReplaySample | undefined
     readonly unit: ExperimentUnit
     readonly measure: ExperimentMeasure
     readonly errorRate?: number | undefined
@@ -493,6 +510,10 @@ export const createExperiment = (
 
         if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
 
+        const sampleError = validateReplayExperimentSample(input.design, input.sample)
+
+        if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
+
         const id = createId()
 
         const [row] = yield* tx
@@ -506,6 +527,7 @@ export const createExperiment = (
             armsJson: arms,
             baseline: input.baseline,
             design: input.design,
+            sampleJson: input.sample ?? null,
             unit: input.unit,
             measureJson: input.measure,
             errorRate,
@@ -541,6 +563,7 @@ export const updateExperiment = (
     readonly arms?: readonly ExperimentArmInput[] | undefined
     readonly baseline?: string | undefined
     readonly design?: ExperimentDesign | undefined
+    readonly sample?: ReplaySample | null | undefined
     readonly unit?: ExperimentUnit | undefined
     readonly measure?: ExperimentMeasure | undefined
     readonly errorRate?: number | undefined
@@ -583,6 +606,12 @@ export const updateExperiment = (
 
         if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
 
+        const design = input.design ?? current.design
+        const sample = input.sample === undefined ? (current.sampleJson ?? undefined) : (input.sample ?? undefined)
+        const sampleError = validateReplayExperimentSample(design, sample)
+
+        if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
+
         const revision = current.revision + 1
 
         const [row] = yield* tx
@@ -592,7 +621,8 @@ export const updateExperiment = (
             matchJson: match,
             armsJson: arms,
             baseline,
-            design: input.design ?? current.design,
+            design,
+            sampleJson: sample ?? null,
             unit: input.unit ?? current.unit,
             measureJson: input.measure ?? current.measureJson,
             errorRate,
@@ -707,12 +737,18 @@ export const startExperiment = (
   db: KitmanDbValue,
   owner: ExperimentOwner,
   id: string,
-  input: { readonly userId: string; readonly now?: Date }
+  input: {
+    readonly userId: string
+    readonly now?: Date
+    readonly isCommitReachable?: ReplayCommitChecker | undefined
+    readonly reader?: TeamReaderValue | undefined
+    readonly deferReplayDraw?: boolean | undefined
+  }
 ): Effect.Effect<Experiment, Error> =>
   Effect.gen(function* () {
     const now = input.now ?? (yield* currentDate)
 
-    return yield* db.transaction(tx =>
+    const started = yield* db.transaction(tx =>
       Effect.gen(function* () {
         yield* lockExperimentOwner(tx, owner)
 
@@ -739,6 +775,16 @@ export const startExperiment = (
         const unitError = validateSimilarExperimentUnit(current.armsJson, current.unit)
 
         if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
+
+        if (current.design === 'replay' && current.sampleJson === null)
+          return yield* new ApplicationError(
+            'experiment_invalid',
+            `Replay Experiment "${current.name}" requires an explicit sample { since, until?, limit } before starting.`
+          )
+
+        const sampleError = validateReplayExperimentSample(current.design, current.sampleJson ?? undefined)
+
+        if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
 
         const running = yield* tx
           .select({ id: experiments.id, name: experiments.name, matchJson: experiments.matchJson })
@@ -842,6 +888,17 @@ export const startExperiment = (
         return toExperiment(row)
       })
     )
+
+    if (started.design === 'replay' && input.deferReplayDraw !== true) {
+      const drawEffect = drawReplaySample(db, owner, started.id, {
+        ...(input.isCommitReachable === undefined ? undefined : { isCommitReachable: input.isCommitReachable }),
+        ...(input.now === undefined ? undefined : { now: input.now })
+      })
+
+      yield* input.reader === undefined ? drawEffect : drawEffect.pipe(Effect.provideService(TeamReader, input.reader))
+    }
+
+    return started
   })
 
 /** Stops a running Experiment and writes a `stopped` revision. */

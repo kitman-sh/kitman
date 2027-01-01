@@ -1,6 +1,8 @@
 import { Compile } from 'typebox/schema'
 import { hmacSha256, timingSafeEqualText } from './crypto'
 import { encodeJsonStringSync } from './json'
+import type { StepBrief } from './loop'
+import type { AgentCapability, AgentEffort } from './loop-layers'
 import { durableSurfaceRefusal } from './redaction'
 import { runFileReferences, type CitedRunFile } from './run-file'
 import type { JsonObject } from './runtime-type'
@@ -191,6 +193,84 @@ export const programStepInstruction = (
   ]
     .filter(part => part !== undefined)
     .join('\n\n')
+
+export interface BuildStepBriefFromLaunchInput {
+  readonly stepAttemptId: string
+  readonly launch: {
+    readonly harness: string
+    readonly model?: string | undefined
+    readonly effort?: AgentEffort | undefined
+    readonly prompt: string
+    readonly outputSchema: JsonObject
+    readonly toolless?: boolean | undefined
+    readonly untrustedEvidence?: string | undefined
+    readonly tools?: readonly AgentCapability[] | undefined
+    readonly skills?: readonly string[] | undefined
+    readonly skill?: string | undefined
+  }
+  readonly kits?: StepBrief['kits']
+  readonly installedSkills?: ReadonlySet<string>
+  readonly runSkillFile?: string | undefined
+  readonly contextMarkdown?: string | undefined
+  readonly contextPack?: StepBrief['contextPack']
+}
+
+/**
+ * Shared brief builder used both when a Runner claims a live agent Step and when a Replay
+ * Experiment rebuilds each arm's brief from the stored launch and pinned Kit versions.
+ */
+export function buildStepBriefFromLaunch(input: BuildStepBriefFromLaunchInput): StepBrief {
+  const { launch, stepAttemptId } = input
+  const outputSchema = launch.outputSchema
+
+  // A Judgement's brief is its Intent and its evidence alone, and the untrusted evidence goes last.
+  if (launch.untrustedEvidence !== undefined) {
+    return {
+      stepAttemptId,
+      harness: launch.harness,
+      ...(launch.model === undefined ? undefined : { model: launch.model }),
+      ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
+      prompt: `${renderStepBriefPrompt({ instruction: launch.prompt, outputSchema })}\n\n${launch.untrustedEvidence}`,
+      outputSchema,
+      toolless: true
+    }
+  }
+
+  if (launch.toolless === true) {
+    return {
+      stepAttemptId,
+      harness: launch.harness,
+      ...(launch.model === undefined ? undefined : { model: launch.model }),
+      ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
+      prompt: renderStepBriefPrompt({ instruction: launch.prompt, outputSchema }),
+      outputSchema,
+      toolless: true
+    }
+  }
+
+  const listedSkills = launch.skills ?? []
+  const installed = input.installedSkills ?? new Set<string>()
+
+  return {
+    stepAttemptId,
+    harness: launch.harness,
+    ...(launch.model === undefined ? undefined : { model: launch.model }),
+    ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
+    tools: launch.tools ?? [],
+    listedSkills,
+    prompt: renderStepBriefPrompt({
+      instruction: programStepInstruction(launch.prompt, {
+        missingSkills: listedSkills.filter(skill => !installed.has(skill)),
+        ...(launch.skill === undefined ? undefined : { runSkill: { name: launch.skill, skill: input.runSkillFile } })
+      }),
+      ...(input.contextMarkdown === undefined ? undefined : { contextPackMarkdown: input.contextMarkdown }),
+      outputSchema
+    }),
+    ...(input.contextPack === undefined ? undefined : { contextPack: input.contextPack }),
+    outputSchema,
+    ...(input.kits === undefined ? undefined : { kits: input.kits })
+  }
+}
 
 type StepCredentialLease = {
   readonly stepAttemptId: string

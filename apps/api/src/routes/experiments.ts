@@ -26,7 +26,7 @@ import { standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
-import type { ActorContext } from '../auth/actor-context'
+import { teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
@@ -139,6 +139,7 @@ export const ExperimentRoutes = new Elysia({ tags: ['Experiments'] })
               arms: body.arms,
               baseline: body.baseline,
               design: body.design,
+              ...(body.sample === undefined ? undefined : { sample: body.sample }),
               unit: body.unit,
               measure: body.measure,
               ...(body.errorRate === undefined ? undefined : { errorRate: body.errorRate }),
@@ -210,6 +211,7 @@ export const ExperimentRoutes = new Elysia({ tags: ['Experiments'] })
               ...(body.arms === undefined ? undefined : { arms: body.arms }),
               ...(body.baseline === undefined ? undefined : { baseline: body.baseline }),
               ...(body.design === undefined ? undefined : { design: body.design }),
+              ...(body.sample === undefined ? undefined : { sample: body.sample }),
               ...(body.unit === undefined ? undefined : { unit: body.unit }),
               ...(body.measure === undefined ? undefined : { measure: body.measure }),
               ...(body.errorRate === undefined ? undefined : { errorRate: body.errorRate }),
@@ -305,7 +307,9 @@ export const ExperimentRoutes = new Elysia({ tags: ['Experiments'] })
           )
 
           // SAFETY: Elysia validates this body against the route's declared response schema; nominal types match.
-          return (yield* KitmanDb.use(db => startExperiment(db, owner, params.id, { userId }))) as never
+          return (yield* KitmanDb.use(db =>
+            startExperiment(db, owner, params.id, { userId, reader: teamReaderOf(actor) })
+          )) as never
         })
       )
     },

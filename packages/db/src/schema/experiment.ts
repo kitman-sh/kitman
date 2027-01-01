@@ -10,6 +10,8 @@ import type {
   ExperimentStatus,
   ExperimentStop,
   ExperimentUnit,
+  ReplaySample,
+  ReplaySkipReason,
   ReviewPairedReferenceEntry,
   ReviewUnmatchedSideFinding
 } from '@kitman/core'
@@ -52,6 +54,7 @@ export const experiments = pgTable(
     armsJson: jsonb('arms_json').$type<readonly ExperimentArm[]>().notNull(),
     baseline: text('baseline').notNull(),
     design: text('design').$type<ExperimentDesign>().notNull(),
+    sampleJson: jsonb('sample_json').$type<ReplaySample>(),
     unit: text('unit').$type<ExperimentUnit>().notNull(),
     measureJson: jsonb('measure_json').$type<ExperimentMeasure>().notNull(),
     errorRate: doublePrecision('error_rate').notNull(),
@@ -111,6 +114,7 @@ export const experimentRevisions = pgTable(
     armsJson: jsonb('arms_json').$type<readonly ExperimentArm[]>().notNull(),
     baseline: text('baseline').notNull(),
     design: text('design').$type<ExperimentDesign>().notNull(),
+    sampleJson: jsonb('sample_json').$type<ReplaySample>(),
     unit: text('unit').$type<ExperimentUnit>().notNull(),
     measureJson: jsonb('measure_json').$type<ExperimentMeasure>().notNull(),
     errorRate: doublePrecision('error_rate').notNull(),
@@ -328,5 +332,56 @@ export const experimentFindingPairings = pgTable(
     check('experiment_finding_pairings_round_check', sql`${table.round} IS NULL OR ${table.round} >= 1`),
     check('experiment_finding_pairings_references_array_check', sql`jsonb_typeof(${table.referencesJson}) = 'array'`),
     check('experiment_finding_pairings_unmatched_array_check', sql`jsonb_typeof(${table.unmatchedJson}) = 'array'`)
+  ]
+)
+
+/**
+ * Per-attempt skip records written when a Replay Experiment draws its sample or attempts to create
+ * a side attempt for an arm (KIT-839).
+ */
+export const experimentReplaySkips = pgTable(
+  'experiment_replay_skips',
+  {
+    id: text('id').primaryKey(),
+    experimentId: text('experiment_id').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    sourceStepAttemptId: text('source_step_attempt_id')
+      .notNull()
+      .references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    arm: text('arm'),
+    stage: text('stage').$type<'sample' | 'enqueue'>().notNull(),
+    reason: text('reason').$type<ReplaySkipReason>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    index('experiment_replay_skips_experiment_reason_idx').on(table.experimentId, table.reason),
+    index('experiment_replay_skips_workspace_run_idx').on(table.workspaceId, table.runId),
+    uniqueIndex('experiment_replay_skips_sample_uidx')
+      .on(table.experimentId, table.sourceStepAttemptId)
+      .where(sql`${table.arm} IS NULL`),
+    uniqueIndex('experiment_replay_skips_arm_uidx')
+      .on(table.experimentId, table.sourceStepAttemptId, table.arm)
+      .where(sql`${table.arm} IS NOT NULL`),
+    foreignKey({
+      name: 'experiment_replay_skips_experiment_workspace_fkey',
+      columns: [table.experimentId, table.workspaceId],
+      foreignColumns: [experiments.id, experiments.workspaceId]
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'experiment_replay_skips_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('cascade'),
+    check('experiment_replay_skips_stage_check', sql`${table.stage} IN ('sample', 'enqueue')`),
+    check(
+      'experiment_replay_skips_reason_check',
+      sql`${table.reason} IN ('no_record', 'no_output', 'no_launch', 'no_pinned_head', 'kit_version_gone', 'not_readable', 'repo_gone', 'commit_gone')`
+    )
   ]
 )

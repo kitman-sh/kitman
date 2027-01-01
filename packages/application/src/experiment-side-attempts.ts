@@ -11,7 +11,9 @@ import {
   type ExperimentSideAttempt,
   type ExperimentSideAttemptCheckout,
   type ExperimentSideAttemptGrant,
-  type ResolveWithArmStep
+  type ResolveWithArmResult,
+  type ResolveWithArmStep,
+  type StepBrief
 } from '@kitman/core'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -119,8 +121,15 @@ export interface EnqueueExperimentSideAttemptInput {
   readonly seat?: string | undefined
   readonly round?: number | undefined
   readonly prompt: string
+  readonly contextPackId?: string | undefined
+  readonly skill?: string | undefined
+  readonly brief?: StepBrief | undefined
   readonly outputSchema: JsonValue
   readonly step: ResolveWithArmStep
+  readonly resolvedArm?: {
+    readonly resolved: ResolveWithArmResult
+    readonly choices: readonly AgentChoice[]
+  }
   readonly fallbackChoices?: readonly AgentChoice[] | undefined
   readonly repoBindingId?: string | null | undefined
   readonly tools?: readonly AgentCapability[] | undefined
@@ -140,6 +149,8 @@ const buildSideLaunch = (input: {
   readonly role: string
   readonly agentId: string
   readonly prompt: string
+  readonly contextPackId?: string | undefined
+  readonly skill?: string | undefined
   readonly outputSchema: JsonValue
   readonly choices: readonly AgentChoice[]
   readonly effort?: AgentEffort | undefined
@@ -164,6 +175,8 @@ const buildSideLaunch = (input: {
   ...(input.toolless === true ? { toolless: true as const } : undefined),
   ...(input.timeoutMillis === undefined ? undefined : { timeoutMillis: input.timeoutMillis }),
   prompt: input.prompt,
+  ...(input.contextPackId === undefined ? undefined : { contextPackId: input.contextPackId }),
+  ...(input.skill === undefined ? undefined : { skill: input.skill }),
   outputSchema: input.outputSchema,
   experimentSide: {
     experimentId: input.experimentId,
@@ -263,12 +276,13 @@ export const enqueueExperimentSideAttemptIn = (
     if (input.owner.teamId !== undefined && run.teamId !== input.owner.teamId)
       return yield* new ApplicationNotFoundError(`Run "${input.runId}" not found`)
 
-    const resolved = resolveWithArm(input.step, { id: experiment.id }, arm)
+    const resolved = input.resolvedArm?.resolved ?? resolveWithArm(input.step, { id: experiment.id }, arm)
 
     const choices: readonly AgentChoice[] =
-      resolved.candidates !== undefined && resolved.candidates.length > 0
+      input.resolvedArm?.choices ??
+      (resolved.candidates !== undefined && resolved.candidates.length > 0
         ? resolved.candidates.map(candidate => candidate.choice)
-        : (input.fallbackChoices ?? [])
+        : (input.fallbackChoices ?? []))
 
     if (choices.length === 0)
       return yield* new ApplicationError(
@@ -294,6 +308,8 @@ export const enqueueExperimentSideAttemptIn = (
     const sideAttemptId = createId()
     const stepAttemptId = createId()
     const attemptNumber = 1
+    const effectiveEffort = resolved.effort ?? firstChoice(choices).effort
+    const briefJson = input.brief === undefined ? undefined : { ...input.brief, stepAttemptId }
 
     const launchJson = buildSideLaunch({
       experimentId: experiment.id,
@@ -305,9 +321,11 @@ export const enqueueExperimentSideAttemptIn = (
       role: input.role,
       agentId: input.step.agent.id,
       prompt: input.prompt,
+      ...(input.contextPackId === undefined ? undefined : { contextPackId: input.contextPackId }),
+      ...(input.skill === undefined ? undefined : { skill: input.skill }),
       outputSchema: input.outputSchema,
       choices,
-      effort: resolved.effort,
+      effort: effectiveEffort,
       skills: resolved.skills,
       instructions: resolved.instructions,
       tools: input.tools,
@@ -352,6 +370,7 @@ export const enqueueExperimentSideAttemptIn = (
           }
         },
         launchJson,
+        ...(briefJson === undefined ? undefined : { briefJson }),
         createdAt: now,
         updatedAt: now
       },
@@ -626,6 +645,9 @@ export const settleExperimentSideAttemptIn = (
           inputManifestJson: attempt.inputManifestJson,
           executionJson: attempt.executionJson,
           launchJson: nextLaunch,
+          ...(attempt.briefJson === null
+            ? undefined
+            : { briefJson: { ...attempt.briefJson, stepAttemptId: nextStepAttemptId } }),
           createdAt: now,
           updatedAt: now
         },

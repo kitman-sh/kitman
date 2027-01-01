@@ -256,6 +256,8 @@ export type ProgramStepLaunch = {
   /** How often earlier attempts of this Step started again because their Harness was slow to start. */
   readonly slowStarts?: number
   readonly prompt: string
+  /** The ContextPack id captured for the Step, used by Replay Experiments to rebuild the brief. */
+  readonly contextPackId?: string
   /** The skill the Step runs. */
   readonly skill?: string
   readonly outputSchema: JsonValue

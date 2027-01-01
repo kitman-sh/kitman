@@ -21923,6 +21923,29 @@ false
 "bandit"
 ]
 },
+"sample": {
+"type": "object",
+"properties": {
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"since",
+"limit"
+],
+"additionalProperties": false
+},
 "unit": {
 "type": "string",
 "enum": [
@@ -22310,6 +22333,29 @@ false
 "canary",
 "bandit"
 ]
+},
+"sample": {
+"type": "object",
+"properties": {
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"since",
+"limit"
+],
+"additionalProperties": false
 },
 "unit": {
 "type": "string",
@@ -37772,6 +37818,29 @@ true
 "canary",
 "bandit"
 ]
+},
+"sample": {
+"type": "object",
+"properties": {
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"since",
+"limit"
+],
+"additionalProperties": false
 },
 "unit": {
 "type": "string",
@@ -67172,6 +67241,29 @@ true
 "canary",
 "bandit"
 ]
+},
+"sample": {
+"type": "object",
+"properties": {
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"since",
+"limit"
+],
+"additionalProperties": false
 },
 "unit": {
 "type": "string",
@@ -144103,6 +144195,29 @@ null
 "bandit"
 ]
 },
+"sample": {
+"type": "object",
+"properties": {
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"since",
+"limit"
+],
+"additionalProperties": false
+},
 "unit": {
 "type": "string",
 "enum": [
@@ -144232,6 +144347,76 @@ null
 ],
 "additionalProperties": false
 }
+},
+"replay": {
+"type": "object",
+"properties": {
+"arms": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"arm": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"done": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"total": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"arm",
+"done",
+"total"
+],
+"additionalProperties": false
+}
+},
+"skips": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"reason": {
+"type": "string",
+"enum": [
+"no_record",
+"no_output",
+"no_launch",
+"no_pinned_head",
+"kit_version_gone",
+"not_readable",
+"repo_gone",
+"commit_gone"
+]
+},
+"count": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"reason",
+"count"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"arms",
+"skips"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -161271,6 +161456,29 @@ false
 "bandit"
 ]
 },
+"sample": {
+"type": "object",
+"properties": {
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"since",
+"limit"
+],
+"additionalProperties": false
+},
 "unit": {
 "type": "string",
 "enum": [
@@ -163317,6 +163525,29 @@ false
 "canary",
 "bandit"
 ]
+},
+"sample": {
+"type": "object",
+"properties": {
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"since",
+"limit"
+],
+"additionalProperties": false
 },
 "unit": {
 "type": "string",
@@ -169679,6 +169910,32 @@ null
 "bandit"
 ]
 },
+"sample": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"since",
+"limit"
+],
+"additionalProperties": false
+},
 "unit": {
 "type": "string",
 "enum": [
@@ -170057,6 +170314,29 @@ null
 "canary",
 "bandit"
 ]
+},
+"sample": {
+"type": "object",
+"properties": {
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"limit": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"since",
+"limit"
+],
+"additionalProperties": false
 },
 "unit": {
 "type": "string",

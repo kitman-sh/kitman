@@ -165,15 +165,14 @@ import {
   type VisionRecordQuery,
   type StepFailedCheck,
   type StepOutputSubmissionResult,
+  buildStepBriefFromLaunch,
   mintProgramCredential,
   mintStepCredential,
   programCredentialMatches,
   programStepContext,
-  programStepInstruction,
   type AgentStepWorkUnit,
   type VerificationWorkUnit,
   type CommandWork,
-  renderStepBriefPrompt,
   type WorkUnitReleaseInput,
   type WorkUnitClaimResult,
   type RunnerRegistrationResult,
@@ -481,6 +480,136 @@ const skillFile = (archives: readonly SetupArchive[], name: string) =>
 
     return file !== undefined && 'utf8' in file ? [file.utf8] : []
   })[0]
+
+/** Who a Run acts as: its requester, or for an automatic start the subject of the activating Proposal. */
+const runAuthority = (run: ClaimedAgentStep['run']) => {
+  const userId = run.triggerJson.metadata.requestedByUserId
+
+  return RuntimeType.isString(userId)
+    ? Effect.succeed<ActorContext>({ actorType: 'human', actorId: userId, userId, workspaceId: run.workspaceId })
+    : Effect.fail(new ForbiddenError('The Run has no requester to read its Task as'))
+}
+
+/**
+ * The brief a program's agent Step launches with: the program's prompt, its Task's ContextPack
+ * (including `contextPack.contextPackId` for Replay Experiments) and the Output's schema.
+ */
+export const buildProgramStepBrief = (
+  deps: {
+    readonly contextPacks: {
+      readonly generate: (
+        actor: ActorContext,
+        taskId: string,
+        input: { readonly mode: 'implementation' },
+        run: {
+          readonly repoBindingId?: string | undefined
+          readonly loopId?: string | undefined
+          readonly runId?: string | undefined
+        }
+      ) => Effect.Effect<
+        { readonly contextPackId: string; readonly mode: string; readonly contentMarkdown: string },
+        Error
+      >
+    }
+    readonly standingOrdersOfRun: (runId: string) => Effect.Effect<Parameters<typeof renderStandingOrders>[0], Error>
+    readonly kitArchivesOf: (workspaceId: string, kits: StepBrief['kits']) => Effect.Effect<readonly SetupArchive[]>
+  },
+  store: Pick<ProgramRunStoreValue, 'lineageArtifacts' | 'taskArtifacts' | 'lineageAnswers'>,
+  claimed: ClaimedAgentStep
+) =>
+  Effect.gen(function* () {
+    const { attempt, run, launch } = claimed
+
+    const outputSchema = RuntimeType.isJsonObject(launch.outputSchema) ? launch.outputSchema : {}
+
+    // A Judgement's brief is its Intent and its evidence alone, and the untrusted evidence goes last.
+    if (launch.untrustedEvidence !== undefined || launch.toolless === true) {
+      return buildStepBriefFromLaunch({
+        stepAttemptId: attempt.id,
+        launch: {
+          harness: launch.harness,
+          ...(launch.model === undefined ? undefined : { model: launch.model }),
+          ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
+          prompt: launch.prompt,
+          outputSchema,
+          ...(launch.toolless === true ? { toolless: true } : undefined),
+          ...(launch.untrustedEvidence === undefined ? undefined : { untrustedEvidence: launch.untrustedEvidence })
+        }
+      })
+    }
+
+    const taskPack =
+      run.taskId === null
+        ? undefined
+        : yield* deps.contextPacks.generate(
+            yield* runAuthority(run),
+            run.taskId,
+            { mode: 'implementation' },
+            { repoBindingId: run.repoBindingId ?? undefined, loopId: run.loopId, runId: run.id }
+          )
+
+    const taskContext = taskPack?.contentMarkdown
+
+    const standingOrders =
+      run.taskId === null ? renderStandingOrders(yield* deps.standingOrdersOfRun(run.id)) : undefined
+
+    const contextMarkdown = programStepContext({
+      ...(taskContext === undefined ? undefined : { taskContext }),
+      ...(standingOrders === undefined ? undefined : { standingOrders }),
+      runArtifacts: yield* store.lineageArtifacts(run.id),
+      earlierArtifacts:
+        run.taskId === null
+          ? []
+          : yield* store.taskArtifacts({
+              workspaceId: run.workspaceId,
+              taskId: run.taskId,
+              excludeLineageOf: run.id
+            }),
+      handoff: claimed.handoff,
+      answers: yield* store.lineageAnswers(run.id),
+      ...(claimed.intent === undefined ? undefined : { intent: claimed.intent }),
+      steering: claimed.steering
+    })
+
+    const kits =
+      run.kitPinsJson === null || run.kitPinsJson.length === 0
+        ? undefined
+        : run.kitPinsJson.map(({ name, version, setupDigest }) => ({ name, version, setupDigest }))
+
+    const listedSkills = launch.skills ?? []
+
+    const archives =
+      listedSkills.length === 0 && launch.skill === undefined ? [] : yield* deps.kitArchivesOf(run.workspaceId, kits)
+
+    const installed = new Set(archives.flatMap(archive => (archive.setup.skills ?? []).map(skill => skill.name)))
+
+    return buildStepBriefFromLaunch({
+      stepAttemptId: attempt.id,
+      launch: {
+        harness: launch.harness,
+        ...(launch.model === undefined ? undefined : { model: launch.model }),
+        ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
+        prompt: launch.prompt,
+        outputSchema,
+        ...(launch.tools === undefined ? undefined : { tools: launch.tools }),
+        ...(launch.skills === undefined ? undefined : { skills: launch.skills }),
+        ...(launch.skill === undefined ? undefined : { skill: launch.skill })
+      },
+      ...(kits === undefined ? undefined : { kits }),
+      installedSkills: installed,
+      ...(launch.skill === undefined ? undefined : { runSkillFile: skillFile(archives, launch.skill) }),
+      ...(contextMarkdown === undefined ? undefined : { contextMarkdown }),
+      ...(taskPack === undefined
+        ? undefined
+        : {
+            contextPack: {
+              contextPackId: taskPack.contextPackId,
+              mode: taskPack.mode,
+              contentMarkdown: taskPack.contentMarkdown
+            }
+          })
+    })
+  })
 
 interface RunnerListValue {
   readonly items: Runner[]
@@ -2812,118 +2941,6 @@ export const RunnerServiceLive = Layer.effect(
         return run
       })
 
-    /** Who a Run acts as: its requester, or for an automatic start the subject of the activating Proposal. */
-    const runAuthority = (run: ClaimedAgentStep['run']) => {
-      const userId = run.triggerJson.metadata.requestedByUserId
-
-      return RuntimeType.isString(userId)
-        ? Effect.succeed<ActorContext>({ actorType: 'human', actorId: userId, userId, workspaceId: run.workspaceId })
-        : Effect.fail(new ForbiddenError('The Run has no requester to read its Task as'))
-    }
-
-    /** The brief a program's agent Step launches with: the program's prompt, its Task's ContextPack and the Output's schema. */
-    const buildProgramStepBrief = (store: ProgramRunStoreValue, claimed: ClaimedAgentStep) =>
-      Effect.gen(function* () {
-        const { attempt, run, launch } = claimed
-
-        // A Judgement's brief is its Intent and its evidence alone, and the untrusted evidence goes last.
-        if (launch.untrustedEvidence !== undefined) {
-          const outputSchema = RuntimeType.isJsonObject(launch.outputSchema) ? launch.outputSchema : {}
-
-          return {
-            stepAttemptId: attempt.id,
-            harness: launch.harness,
-            ...(launch.model === undefined ? undefined : { model: launch.model }),
-            ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
-            prompt: `${renderStepBriefPrompt({ instruction: launch.prompt, outputSchema })}\n\n${launch.untrustedEvidence}`,
-            outputSchema,
-            toolless: true
-          } satisfies StepBrief
-        }
-
-        if (launch.toolless === true) {
-          const outputSchema = RuntimeType.isJsonObject(launch.outputSchema) ? launch.outputSchema : {}
-
-          return {
-            stepAttemptId: attempt.id,
-            harness: launch.harness,
-            ...(launch.model === undefined ? undefined : { model: launch.model }),
-            ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
-            prompt: renderStepBriefPrompt({ instruction: launch.prompt, outputSchema }),
-            outputSchema,
-            toolless: true
-          } satisfies StepBrief
-        }
-
-        const taskContext =
-          run.taskId === null
-            ? undefined
-            : yield* contextPacks
-                .generate(
-                  yield* runAuthority(run),
-                  run.taskId,
-                  { mode: 'implementation' },
-                  { repoBindingId: run.repoBindingId ?? undefined, loopId: run.loopId, runId: run.id }
-                )
-                .pipe(Effect.map(pack => pack.contentMarkdown))
-
-        const standingOrders =
-          run.taskId === null ? renderStandingOrders(yield* standingOrdersModule.ofRun(run.id)) : undefined
-
-        const contextMarkdown = programStepContext({
-          ...(taskContext === undefined ? undefined : { taskContext }),
-          ...(standingOrders === undefined ? undefined : { standingOrders }),
-          runArtifacts: yield* store.lineageArtifacts(run.id),
-          earlierArtifacts:
-            run.taskId === null
-              ? []
-              : yield* store.taskArtifacts({
-                  workspaceId: run.workspaceId,
-                  taskId: run.taskId,
-                  excludeLineageOf: run.id
-                }),
-          handoff: claimed.handoff,
-          answers: yield* store.lineageAnswers(run.id),
-          ...(claimed.intent === undefined ? undefined : { intent: claimed.intent }),
-          steering: claimed.steering
-        })
-
-        const outputSchema = RuntimeType.isJsonObject(launch.outputSchema) ? launch.outputSchema : {}
-
-        const kits =
-          run.kitPinsJson === null || run.kitPinsJson.length === 0
-            ? undefined
-            : run.kitPinsJson.map(({ name, version, setupDigest }) => ({ name, version, setupDigest }))
-
-        const listedSkills = launch.skills ?? []
-
-        const archives =
-          listedSkills.length === 0 && launch.skill === undefined ? [] : yield* kitArchivesOf(run.workspaceId, kits)
-
-        const installed = new Set(archives.flatMap(archive => (archive.setup.skills ?? []).map(skill => skill.name)))
-
-        return {
-          stepAttemptId: attempt.id,
-          harness: launch.harness,
-          ...(launch.model === undefined ? undefined : { model: launch.model }),
-          ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
-          tools: launch.tools ?? [],
-          listedSkills,
-          prompt: renderStepBriefPrompt({
-            instruction: programStepInstruction(launch.prompt, {
-              missingSkills: listedSkills.filter(skill => !installed.has(skill)),
-              ...(launch.skill === undefined
-                ? undefined
-                : { runSkill: { name: launch.skill, skill: skillFile(archives, launch.skill) } })
-            }),
-            ...(contextMarkdown === undefined ? undefined : { contextPackMarkdown: contextMarkdown }),
-            outputSchema
-          }),
-          outputSchema,
-          ...(kits === undefined ? undefined : { kits })
-        } satisfies StepBrief
-      })
-
     /** The setup archives of a brief's Kits that this control plane holds, highest priority first. */
     const kitArchivesOf = (workspaceId: string, kits: StepBrief['kits']) =>
       Effect.forEach(kits ?? [], (kit): Effect.Effect<readonly SetupArchive[]> =>
@@ -2989,7 +3006,15 @@ export const RunnerServiceLive = Layer.effect(
 
         const brief =
           attempt.briefJson ??
-          (yield* buildProgramStepBrief(store, claimed).pipe(
+          (yield* buildProgramStepBrief(
+            {
+              contextPacks,
+              standingOrdersOfRun: standingOrdersModule.ofRun,
+              kitArchivesOf
+            },
+            store,
+            claimed
+          ).pipe(
             Effect.flatMap(built =>
               runs.recordStepBrief === undefined
                 ? Effect.fail(new InternalError({ message: 'Step briefs are not available' }))
