@@ -1,5 +1,6 @@
 import { createId } from '@kitman/core'
 import { runJudgements, runs } from '@kitman/db'
+import { recordOrSupersedeSignalIn } from '@kitman/db/signals'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { asc, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -80,5 +81,22 @@ export const judgementStoreOn = (db: Queryable) =>
           updatedAt: alignment.judgedAt
         })
         .where(eq(runs.id, runId))
-        .pipe(Effect.asVoid)
+        .returning({ workspaceId: runs.workspaceId, teamId: runs.teamId })
+        .pipe(
+          Effect.flatMap(([updated]) =>
+            updated === undefined
+              ? Effect.void
+              : recordOrSupersedeSignalIn(db, {
+                  workspaceId: updated.workspaceId,
+                  teamId: updated.teamId,
+                  subjectKind: 'run',
+                  subjectId: runId,
+                  name: 'alignment.verdict',
+                  value: { kind: 'enum', value: alignment.verdict },
+                  at: alignment.judgedAt,
+                  source: 'alignment.judged',
+                  key: runId
+                }).pipe(Effect.asVoid)
+          )
+        )
   })

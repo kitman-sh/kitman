@@ -196,6 +196,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/workspaces/{}/saved-views/{}/tasks": {"operation":"savedViews.run","readOnly":true},
   "GET /v1/workspaces/{}/secrets": {"operation":"secrets.list","readOnly":true},
   "GET /v1/workspaces/{}/setup": {"operation":"workspaces.setup","readOnly":true},
+  "GET /v1/workspaces/{}/signals": {"operation":"signals.query","readOnly":true},
   "GET /v1/workspaces/{}/storage": {"operation":"workspaces.storage","readOnly":true},
   "GET /v1/workspaces/{}/task-runs": {"operation":"runs.latestForTasks","readOnly":true},
   "GET /v1/workspaces/{}/task-templates": {"operation":"taskTemplates.list","readOnly":true},

@@ -1,6 +1,7 @@
 import {
   AgentReportDimensions,
   ChoiceRecord,
+  classifyAttemptFailureReason,
   matchesAgentFamily,
   type AgentReport,
   type AgentReportAttemptGroup,
@@ -20,27 +21,6 @@ import { ApplicationError } from './errors'
 import type { Transaction } from './program-journal'
 
 const decodeChoiceRecord = Schema.decodeUnknownOption(ChoiceRecord)
-
-const failureReasonRules: readonly { readonly reason: string; readonly phrases: readonly string[] }[] = [
-  { reason: 'out_of_quota', phrases: ['is out of quota', 'out_of_quota'] },
-  { reason: 'rate_limited', phrases: ['is rate limited', 'rate_limited'] },
-  { reason: 'login_refused', phrases: ['had its login refused', 'login_refused'] },
-  { reason: 'failed_to_start', phrases: ['failed to start', 'failed_to_start'] },
-  { reason: 'harness_error', phrases: ['stopped in its error state', 'harness_error'] },
-  { reason: 'timed_out', phrases: ['timed out', 'time budget', 'timed_out'] }
-]
-
-const classifyAttemptFailureReason = (failureSummary: string | null): string => {
-  if (failureSummary === null) return 'unknown'
-  const normalized = failureSummary.trim().toLowerCase()
-
-  if (normalized.length === 0) return 'unknown'
-
-  for (const rule of failureReasonRules)
-    if (rule.phrases.some(phrase => normalized.includes(phrase))) return rule.reason
-
-  return 'other'
-}
 
 const percentile = (sorted: readonly number[], p: number): number | undefined => {
   if (sorted.length === 0) return undefined

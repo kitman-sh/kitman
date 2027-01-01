@@ -156430,6 +156430,253 @@ false
 ],
 "additionalProperties": true
 },
+"signalsQuery.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"options"
+],
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"signal",
+"since"
+],
+"properties": {
+"signal": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"tokens.input",
+"tokens.output",
+"tokens.cache",
+"latency.ms",
+"served",
+"failed.reason",
+"holds.hit",
+"attempts.to_serve",
+"rounds.to_green",
+"ci.result",
+"alignment.verdict",
+"cr.merged",
+"cr.reverted",
+"rework"
+]
+}
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"agent": {
+"type": "string",
+"minLength": 1
+},
+"exact": {
+"type": "boolean"
+},
+"loop": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"by": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"harness",
+"model",
+"effort",
+"profile",
+"agent",
+"arm",
+"loop"
+]
+}
+}
+}
+}
+}
+},
+"signalsQuery.output": {
+"type": "object",
+"properties": {
+"since": {
+"type": "string",
+"format": "date-time"
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"agent": {
+"type": "string",
+"minLength": 1
+},
+"exact": {
+"type": "boolean"
+},
+"loop": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"signals": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"tokens.input",
+"tokens.output",
+"tokens.cache",
+"latency.ms",
+"served",
+"failed.reason",
+"holds.hit",
+"attempts.to_serve",
+"rounds.to_green",
+"ci.result",
+"alignment.verdict",
+"cr.merged",
+"cr.reverted",
+"rework"
+]
+}
+},
+"by": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"harness",
+"model",
+"effort",
+"profile",
+"agent",
+"arm",
+"loop"
+]
+}
+},
+"groups": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"key": {
+"type": "object",
+"properties": {
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"effort": {
+"type": "string"
+},
+"profile": {
+"type": "string"
+},
+"agent": {
+"type": "string"
+},
+"arm": {
+"type": "string"
+},
+"loop": {
+"type": "string"
+}
+},
+"additionalProperties": false
+},
+"signal": {
+"type": "string",
+"enum": [
+"tokens.input",
+"tokens.output",
+"tokens.cache",
+"latency.ms",
+"served",
+"failed.reason",
+"holds.hit",
+"attempts.to_serve",
+"rounds.to_green",
+"ci.result",
+"alignment.verdict",
+"cr.merged",
+"cr.reverted",
+"rework"
+]
+},
+"count": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"sum": {
+"type": "number"
+},
+"mean": {
+"type": "number"
+},
+"median": {
+"type": "number"
+},
+"p90": {
+"type": "number"
+},
+"unknown": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"counts": {
+"type": "object",
+"additionalProperties": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+}
+},
+"required": [
+"key",
+"signal",
+"count",
+"unknown"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"since",
+"signals",
+"by",
+"groups"
+],
+"additionalProperties": false
+},
 "snoozeInbox.input": {
 "type": "object",
 "additionalProperties": false,

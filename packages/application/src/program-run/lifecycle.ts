@@ -16,6 +16,7 @@ import { awaitsRetry, JournalChildFailed, journalFailure } from '@kitman/core/ru
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import { unconfirmedStepOf } from '@kitman/core/unconfirmed-clock'
+import { emitAttemptEndedSignalsIn, emitStepSettledSignalsIn, emitVerificationSignalIn } from '../signal-producers'
 import {
   kitVersions,
   questions,
@@ -979,18 +980,39 @@ export const stopIn = (
       .update(workUnits)
       .set({ status: 'canceled', settledAt: now, updatedAt: now })
       .where(and(eq(workUnits.runId, runId), eq(workUnits.status, 'active')))
-    yield* tx
+
+    const canceledAttempts = yield* tx
       .update(stepAttempts)
       .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
       .where(and(eq(stepAttempts.runId, runId), inArray(stepAttempts.status, ['pending', 'waiting'])))
+      .returning()
+
+    for (const canceled of canceledAttempts) {
+      yield* emitAttemptEndedSignalsIn(tx, canceled, now)
+      yield* emitStepSettledSignalsIn(
+        tx,
+        {
+          workspaceId: canceled.workspaceId,
+          teamId: canceled.teamId,
+          runId: canceled.runId,
+          stepKey: canceled.stepKey,
+          status: 'canceled'
+        },
+        now
+      )
+    }
+
     yield* failRunSteers(tx, runId)
 
     if (stopped !== undefined) yield* cancelOpenQuestionsIn(tx, stopped, now)
 
-    yield* tx
+    const canceledVerifications = yield* tx
       .update(runVerifications)
       .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
       .where(and(eq(runVerifications.runId, runId), eq(runVerifications.status, 'waiting')))
+      .returning()
+
+    for (const verification of canceledVerifications) yield* emitVerificationSignalIn(tx, verification, now)
 
     const children = yield* tx
       .select({ id: runs.id })

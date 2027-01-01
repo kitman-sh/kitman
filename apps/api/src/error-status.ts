@@ -126,6 +126,8 @@ const ApplicationBadRequestCodes = new Set([
   'invalid_similar_input',
   'invalid_relation_suggestion',
   'invalid_period',
+  'invalid_grouping',
+  'invalid_signal',
   'run_file_not_text',
   'run_file_page_too_large',
   'run_file_page_too_complex',

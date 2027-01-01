@@ -181,7 +181,10 @@ const resolveDeliveringAttempt = (attempts: readonly AttemptCandidate[], seat: s
   return byRole.toSorted(compareAttempts)[0]?.id
 }
 
-const rootContinuationRunId = (tx: Transaction, run: Pick<typeof runs.$inferSelect, 'id' | 'continuesRunId'>) =>
+export const rootContinuationRunId = (
+  tx: Pick<Transaction, 'select'>,
+  run: Pick<typeof runs.$inferSelect, 'id' | 'continuesRunId'>
+) =>
   Effect.gen(function* () {
     const visited = new Set<string>([run.id])
     let currentId = run.id

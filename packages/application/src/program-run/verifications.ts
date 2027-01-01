@@ -66,6 +66,7 @@ import {
 import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import { namedRunnersOfflineWords, type ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
+import { emitVerificationSignalIn } from '../signal-producers'
 import { encodeUnknownJsonStringSync, storable, storableText } from '@kitman/core/json'
 import {
   changeRequests,
@@ -2007,6 +2008,8 @@ export const verificationsStore = ({
           })
           .where(eq(runVerifications.id, verification.id))
 
+        yield* emitVerificationSignalIn(tx, { ...verification, status: 'completed', resultJson: result }, now)
+
         yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(result), now)
       })
     )
@@ -2627,6 +2630,7 @@ const failUnrun = (
       .update(runVerifications)
       .set({ status: 'failed', failureSummary: reason, completedAt: now, updatedAt: now })
       .where(eq(runVerifications.id, verification.id))
+    yield* emitVerificationSignalIn(tx, { ...verification, status: 'failed', resultJson: null }, now)
     yield* cancelHeldQuestion(tx, verification.id, now)
     yield* settleWorkUnit(tx, verification.id, 'failed', now)
     yield* settleDeferred(

@@ -1,6 +1,7 @@
 import { guard } from '@kitman/core/schema'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, earlierDate, toDate } from '@kitman/core/time'
+import { emitChangeRequestMergedSignalsIn } from '@kitman/application'
 import {
   ChangeRequestProviderMetadata as ChangeRequestProviderMetadataSchema,
   ChangeRequestReviewProviderActionRef as ChangeRequestReviewProviderActionRefSchema,
@@ -986,6 +987,9 @@ export const ChangeRequestServiceLive = Layer.effect(
 
             if (!updated) return yield* new ConflictError('ChangeRequest changed during provider refresh')
             yield* observe(tx, updated, changeRequest)
+
+            if (updated.status === 'merged')
+              yield* emitChangeRequestMergedSignalsIn(tx, updated, updated.mergedAt ?? now)
 
             const previousHead = changeRequest.providerMetadataJson.headCommitSha
             const nextHead = updated.providerMetadataJson.headCommitSha

@@ -31,7 +31,8 @@ export default defineConfig({
     './src/schema/agent-rule.ts',
     './src/schema/classifier.ts',
     './src/schema/similar.ts',
-    './src/schema/doc.ts'
+    './src/schema/doc.ts',
+    './src/schema/signal.ts'
   ],
   dialect: 'postgresql',
   dbCredentials: {

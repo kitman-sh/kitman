@@ -3,7 +3,7 @@ import { missionNoun } from './mission-noun'
 
 /** What `kitman --help` prints. */
 export const Usage = [
-  'Usage: kitman <init|pair|docs|similar|run|inbox|loop|agent|routing|profile|classifier|embedder|deploy|validate|verify|secret|registry|policy|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
+  'Usage: kitman <init|pair|docs|similar|signals|run|inbox|loop|agent|routing|profile|classifier|embedder|deploy|validate|verify|secret|registry|policy|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
   '',
   'Set up, in a repository (run it again to repair what is missing):',
   '  kitman init [--yes] [--api-url <url>]',
@@ -29,6 +29,9 @@ export const Usage = [
   `Find related work by Task key, source, or text (kinds: ${SimilarKinds.join(', ')}):`,
   '  kitman similar <task-key|kind:id> [--kinds <kind,...>] [--team <team>] [--limit <n>] [--json]',
   '  kitman similar --text "<words>" [--kinds <kind,...>] [--team <team>] [--limit <n>] [--json]',
+  '',
+  'Query platform Signals (active, unsuperseded measurements):',
+  '  kitman signals <signal>... [--agent <agent>] [--exact] [--loop <loop>] [--team <team>] --since <time> [--until <time>] [--by <harness,model,effort,profile,agent,arm,loop>] [--json]',
   '',
   'Runs:',
   '  kitman run start <loop> "<words>" [--input <json>|--input <field>=<value>...] [--team <team>|--no-team] [--type <task type>] [--constraint <text>]... [--fresh] [--sandbox vm|current] [--override-blockers]',
@@ -220,7 +223,7 @@ export const Usage = [
   '  kitman kit unpin <name> [--team <team>|--me]',
   '  kitman kit remove <name> [--team <team>|--me] [--yes]   (a deployed Kit prints the plan; it is removed only with --yes)',
   '',
-  'Every docs, similar, run, loop, agent, validate, verify, secret, registry, policy, claim, deploy, dev and kit command takes --json.'
+  'Every docs, similar, signals, run, loop, agent, validate, verify, secret, registry, policy, claim, deploy, dev and kit command takes --json.'
 ].join('\n')
 
 /** Usage lines `kitman --help` leaves out, under the heading `kitman <command> --help` prints them with. */
@@ -380,6 +383,7 @@ const examples: readonly string[] = [
   'kitman docs read loop-operations#agents-and-effort',
   'kitman similar KIT-42 --kinds task,decision --limit 10',
   'kitman similar --text "runner sandbox timeout" --team platform',
+  'kitman signals tokens.input latency.ms --agent reviewer --since 2026-12-01 --by harness,model',
   'kitman runner settings my-runner --compute-concurrency 2 --sandbox srt',
   'kitman runner settings my-runner --harness-version codex=previous',
   'kitman runner settings history my-runner',

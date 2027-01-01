@@ -124,6 +124,8 @@ export * from './change-request-review'
 
 export * from './agent-report'
 
+export * from './signal'
+
 export * from './review-finding'
 
 export * from './change-request-review-comment'

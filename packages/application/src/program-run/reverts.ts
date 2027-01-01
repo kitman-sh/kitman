@@ -28,6 +28,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import { linked } from '../change-request-tasks'
 import { reverts } from '../delivery-target'
+import { emitChangeRequestRevertedSignalsIn } from '../signal-producers'
 import { ApplicationError } from '../errors'
 import { allRead, readersOf } from '../release-trigger'
 import { settleTaskReleasesIn } from '../task-releases'
@@ -300,6 +301,12 @@ const recordRevertIn = (
     yield* settleTasksIn(
       tx,
       delivered.map(task => task.id)
+    )
+    yield* emitChangeRequestRevertedSignalsIn(
+      tx,
+      original,
+      delivered.map(task => task.id),
+      now
     )
 
     return {
