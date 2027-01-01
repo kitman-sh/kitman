@@ -16,6 +16,7 @@ import {
 } from './facts'
 import { ModelProfileDeletedRuleRef, ModelProfileName, ModelProfileOwner } from './model-profile'
 import * as RuntimeType from './runtime-type'
+import { jsonSchema } from './schema'
 
 /** The Owner of a Classifier: the Workspace, or one of its Teams. */
 export const ClassifierOwner = ModelProfileOwner
@@ -669,3 +670,69 @@ export const classifierResultToFactValue = (result: ClassifierResult): FactValue
     value: Array.isArray(result.value.value) ? [...result.value.value] : result.value.value
   }
 }
+
+const classifierReasonMaxLength = 300
+
+/**
+ * Matches `OneSentence` in `kits/software-engineering/src/text-limits.ts` (non-test Kit files cannot import
+ * `@kitman/core`), with a minimum length of 1, non-whitespace content, and no line breaks.
+ */
+export const ClassifierReasonText = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(classifierReasonMaxLength),
+  Schema.isPattern(/^[^\r\n]*\S[^\r\n]*$/u, {
+    expected: 'a single non-blank line without line breaks'
+  })
+).annotate({ description: `One sentence, at most ${classifierReasonMaxLength} characters.` })
+
+export interface ClassifierOutputSchemaInput {
+  readonly tags: readonly (ClassifierTag | string)[]
+  readonly cardinality: ClassifierCardinality
+}
+
+/**
+ * Builds the closed Output schema for a `classifier` Agent Step from `{ tags, cardinality }`:
+ * - `one`: `{ tag: <enum> | 'unsure', reason }`
+ * - `many`: `{ tags: <enum>[], unsure?: true, reason }` (unique tags; non-empty unless `unsure: true`)
+ */
+export const classifierOutputSchema = (input: ClassifierOutputSchemaInput) => {
+  const names = [...new Set(input.tags.map(tag => (RuntimeType.isString(tag) ? tag : tag.name)))]
+
+  if (names.length === 0) throw new Error('classifierOutputSchema requires at least one tag')
+
+  if (names.includes('unsure')) throw new Error('classifierOutputSchema tag set must not include reserved tag "unsure"')
+
+  const [first, ...rest] = names
+
+  if (first === undefined) throw new Error('classifierOutputSchema requires at least one tag')
+
+  if (input.cardinality === 'one') {
+    return Schema.Struct({
+      tag: Schema.Literals([first, ...rest, 'unsure']),
+      reason: ClassifierReasonText
+    })
+  }
+
+  return Schema.Struct({
+    tags: Schema.Array(Schema.Literals([first, ...rest])).check(
+      Schema.makeFilter(values => new Set(values).size === values.length, {
+        expected: 'unique tags',
+        toJsonSchema: () => ({ uniqueItems: true })
+      })
+    ),
+    unsure: Schema.optionalKey(Schema.Literal(true)),
+    reason: ClassifierReasonText
+  }).check(
+    Schema.makeFilter(value => value.tags.length > 0 || value.unsure === true, {
+      expected: 'at least one tag unless unsure is true',
+      toJsonSchema: () => ({
+        anyOf: [{ required: ['unsure'] }, { properties: { tags: { minItems: 1 } } }]
+      })
+    })
+  )
+}
+
+/** Closed draft 2020-12 JSON Schema for `classifierOutputSchema` (`additionalProperties: false`). */
+export const classifierOutputJsonSchema = (input: ClassifierOutputSchemaInput): RuntimeType.JsonObject =>
+  // SAFETY: `jsonSchema` produces a draft 2020-12 JSON Schema object with closed objects.
+  jsonSchema(classifierOutputSchema(input)) as RuntimeType.JsonObject

@@ -184,18 +184,28 @@ export const stepSandboxPolicy = (input: {
   readonly environment: Readonly<Record<string, string>>
   /** Hosts the Step's Kits' remote MCP servers live on. */
   readonly hosts?: readonly string[]
+  /** When true, the workspace is omitted from `readAllowedPaths` and `writablePaths`, and `network: 'open'` is refused. */
+  readonly toolless?: boolean
 }): AgentSandboxPolicy => ({
   ...input.policy,
   network:
-    input.policy.network === 'open'
+    input.policy.network === 'open' && input.toolless !== true
       ? 'open'
       : {
           hosts: withoutBlockedHosts(
-            [...new Set([...input.policy.network.hosts, ...(input.hosts ?? [])])],
+            [
+              ...new Set([
+                ...(input.policy.network === 'open' ? [] : input.policy.network.hosts),
+                ...(input.hosts ?? [])
+              ])
+            ],
             input.policy.blockedHosts
           )
         },
-  writablePaths: [...input.policy.writablePaths, input.workspace, input.configDir],
+  writablePaths:
+    input.toolless === true
+      ? [...input.policy.writablePaths, input.configDir]
+      : [...input.policy.writablePaths, input.workspace, input.configDir],
   readDeniedPaths: [
     ...input.policy.readDeniedPaths,
     ...HarnessAdapters.filter(other => other.id !== input.adapter.id).flatMap(other => other.auth),
@@ -216,7 +226,7 @@ export const stepSandboxPolicy = (input: {
   readAllowedPaths: [
     ...input.policy.readAllowedPaths,
     ...(input.launch?.globalConfig === undefined ? (input.adapter.loginFiles ?? []) : []),
-    input.workspace,
+    ...(input.toolless === true ? [] : [input.workspace]),
     input.configDir
   ],
   environment: {

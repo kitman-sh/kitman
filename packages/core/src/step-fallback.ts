@@ -2,6 +2,7 @@ import type { SkippedChoice, StepFallback } from './loop'
 
 export const skippedReasonWords: Record<SkippedChoice['reason'], string> = {
   not_on_runner: 'not on this Runner',
+  no_toolless_mode: 'does not support tool-less sandboxed mode',
   out_of_quota: 'out of quota',
   rate_limited: 'rate limited',
   login_refused: 'login refused',

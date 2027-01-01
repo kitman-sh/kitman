@@ -138,7 +138,7 @@ export const agentStepSandboxPolicy = (
       : workspacePackageCache(runner.packageCache, work.workspaceId)
 
   const base = runnerStateSandboxPolicy(runner, [
-    ...(work.checkout === 'none' || work.repoBinding === undefined
+    ...(work.brief.toolless === true || work.checkout === 'none' || work.repoBinding === undefined
       ? []
       : [repositoryClone(runner.workRoot, work.repoBinding.id)]),
     ...(packageCache === undefined ? [] : [packageCache])

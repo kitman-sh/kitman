@@ -301,6 +301,15 @@ export default defineKit({
       effort: 'medium',
       toolless: true,
       instructions: { file: 'agents/dedupe-judge.md' }
+    },
+    classifier: {
+      role: 'judge',
+      harness: 'claude',
+      model: 'haiku',
+      effort: 'low',
+      fallbacks: [{ harness: 'pi', effort: 'low' }],
+      toolless: true,
+      instructions: { file: 'agents/classifier.md' }
     }
   },
   setup: {

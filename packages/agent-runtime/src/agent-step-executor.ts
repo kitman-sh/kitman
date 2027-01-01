@@ -2781,7 +2781,7 @@ const stepAttempt =
     Effect.gen(function* () {
       const home = input.home ?? homedir()
       const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work), { home })
-      const repoBinding = work.checkout === 'none' ? undefined : work.repoBinding
+      const repoBinding = work.checkout === 'none' || work.brief.toolless === true ? undefined : work.repoBinding
       const writable = work.checkout === 'write' && repoBinding !== undefined
       const merging = writable ? work.mergeTarget : undefined
       const applying = writable ? work.applyChange : undefined

@@ -14,6 +14,7 @@ import {
   type RunSandbox
 } from '@kitman/core'
 import type { DockerBuildSupport } from './docker-build-probe'
+import { harnessAdapter } from './harness-adapters'
 import type { HarnessDetection } from './harness-detection'
 import { herdrNativeExtensionIds } from './native-extensions'
 import { deployProjectPlatforms, hostProjectPlatforms, type SandboxHost } from './sandbox-host'
@@ -185,6 +186,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
   const sandboxBackends = (input.sandbox?.backends ?? []).filter(backend => backend !== 'host')
   const unavailable = input.sandbox?.unavailable ?? []
   const { harnesses, unavailable: harnessUnavailable } = launchableHarnesses(input)
+  const toollessHarnesses = harnesses.filter(harness => harnessAdapter(harness)?.toolless !== undefined)
   const defaultHarness = runnerDefaultHarness(harnesses, undefined)
   const projectPlatforms = input.projectPlatforms ?? hostProjectPlatforms(sandboxBackends)
 
@@ -259,7 +261,9 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     profileChange: true,
     isolate: true,
     applyChange: true,
-    finishedWork: true
+    finishedWork: true,
+    toollessMode: true,
+    ...(toollessHarnesses.length === 0 ? undefined : { toollessHarnesses })
   }
 }
 

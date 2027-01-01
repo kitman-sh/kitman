@@ -318,4 +318,22 @@ describe('herdr Runner capabilities', () => {
       herdrRunnerCapabilities({ harnesses: pi, sandbox: { backends: ['host'], unavailable: missing } }).runs?.stepKinds
     ).toEqual(['agent'])
   })
+
+  test('reports toollessMode and only the detected Harnesses with tool-less adapters', () => {
+    const capabilities = herdrRunnerCapabilities({
+      harnesses: { harnesses: ['antigravity', 'codex', 'claude', 'pi'], unavailable: [] },
+      sandbox: { backends: ['host', 'srt'], unavailable: [] }
+    })
+
+    expect(capabilities.toollessMode).toBe(true)
+    expect(capabilities.toollessHarnesses).toEqual(['claude', 'pi'])
+    expect(capabilities.sandboxBackends).toEqual(['srt'])
+
+    const onlyNonToolless = herdrRunnerCapabilities({
+      harnesses: { harnesses: ['codex', 'antigravity'], unavailable: [] }
+    })
+
+    expect(onlyNonToolless.toollessMode).toBe(true)
+    expect(onlyNonToolless.toollessHarnesses).toBeUndefined()
+  })
 })

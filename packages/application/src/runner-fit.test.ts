@@ -1035,3 +1035,66 @@ describe('which Runs a draining Runner waits for a reader may name', () => {
     expect(drainWaits([held('run-1')], () => true)).toEqual({ waitingFor: [{ runId: 'run-1', loopId: 'build' }] })
   })
 })
+
+describe('classifier tool-less runner fit', () => {
+  const classifierStep = {
+    kind: 'agent_step' as const,
+    choices: [{ harness: 'claude', model: 'haiku' }],
+    sandbox: null,
+    toolless: true,
+    toollessMode: true
+  }
+
+  const run = { teamId: 'team-1', requestedByUserId: 'ada', heldFor: null }
+
+  test('reports no_toolless_mode when a Runner lacks toollessMode, host-enforcing sandbox, or toolless adapter', () => {
+    const legacy = personal('ada', { harnesses: ['claude'], sandboxBackends: ['srt'] })
+
+    const hostOnly = personal('ada', {
+      harnesses: ['claude'],
+      sandboxBackends: ['host'],
+      toollessMode: true,
+      toollessHarnesses: ['claude']
+    })
+
+    const missingAdapter = personal('ada', {
+      harnesses: ['claude', 'codex'],
+      sandboxBackends: ['srt'],
+      toollessMode: true,
+      toollessHarnesses: ['pi']
+    })
+
+    const capable = personal('ada', {
+      harnesses: ['claude'],
+      sandboxBackends: ['srt'],
+      toollessMode: true,
+      toollessHarnesses: ['claude']
+    })
+
+    expect(unrunnable([legacy], run, classifierStep)?.why).toContain('does not support tool-less sandboxed mode')
+    expect(unrunnable([hostOnly], run, classifierStep)?.why).toContain('does not support tool-less sandboxed mode')
+    expect(unrunnable([missingAdapter], run, classifierStep)?.why).toContain(
+      'does not support tool-less sandboxed mode for claude'
+    )
+    expect(unrunnable([capable], run, classifierStep)).toBeUndefined()
+  })
+
+  test('reports mixed harness and no_toolless_mode lacks cleanly', () => {
+    const runner = personal('ada', {
+      harnesses: ['codex'],
+      sandboxBackends: ['srt'],
+      toollessMode: true,
+      toollessHarnesses: ['claude', 'pi']
+    })
+
+    const mixed = {
+      ...classifierStep,
+      choices: [{ harness: 'codex' }, { harness: 'pi' }]
+    }
+
+    const why = unrunnable([runner], run, mixed)?.why
+
+    expect(why).toContain('has none of its Harnesses (pi)')
+    expect(why).toContain('does not support tool-less sandboxed mode for codex')
+  })
+})
