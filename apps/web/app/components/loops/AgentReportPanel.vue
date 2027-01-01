@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { AgentReport } from '@kitman/core'
+import AgentSignalCharts from '~/components/loops/AgentSignalCharts.vue'
 import {
   agentReportPath,
   agentReportRows,
@@ -68,7 +69,8 @@ const rows = computed(() => (report.data.value === undefined ? [] : agentReportR
 </script>
 
 <template>
-  <section class="kitman-record-section space-y-5" aria-labelledby="agent-report-heading">
+  <div class="space-y-5">
+    <section class="kitman-record-section space-y-5" aria-labelledby="agent-report-heading">
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
         <h2 id="agent-report-heading" class="text-base font-semibold text-highlighted">Report</h2>
@@ -214,5 +216,15 @@ const rows = computed(() => (report.data.value === undefined ? [] : agentReportR
         </tbody>
       </table>
     </div>
-  </section>
+    </section>
+
+    <AgentSignalCharts
+      v-if="periodReady"
+      :workspace-id="workspaceId"
+      :team-id="teamId"
+      :agent-id="agentId"
+      :since="period.since ?? ''"
+      :until="period.until"
+    />
+  </div>
 </template>

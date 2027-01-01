@@ -1,4 +1,4 @@
-import type { AgentReport, ProgramLoopList, ResolvedProgramAgent } from '@kitman/core'
+import type { AgentReport, ProgramLoopList, ResolvedProgramAgent, SignalQueryResult } from '@kitman/core'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -24,11 +24,18 @@ const loop = (id: string, title: string, agents: Record<string, string>): Progra
   agents
 })
 
-const serve = (agents: ResolvedProgramAgent[], loops: ProgramLoopList, report?: AgentReport) =>
+const serve = (
+  agents: ResolvedProgramAgent[],
+  loops: ProgramLoopList,
+  report?: AgentReport,
+  signals?: SignalQueryResult
+) =>
   vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
 
     if (url.pathname.includes('/agents/report')) return Response.json(report ?? emptyReport)
+
+    if (url.pathname.includes('/signals')) return Response.json(signals ?? emptySignals)
 
     if (url.pathname.includes('/agents/resolved')) {
       const requested = url.searchParams.get('agent')
@@ -47,6 +54,13 @@ const emptyReport: AgentReport = {
   by: ['harness', 'model', 'effort'],
   groups: [],
   steps: []
+}
+
+const emptySignals: SignalQueryResult = {
+  since: '2026-12-01T00:00:00.000Z',
+  signals: ['latency.ms'],
+  by: ['model'],
+  groups: []
 }
 
 const reviewer: ResolvedProgramAgent = { id: 'reviewer', layer: 'team', kit: 'software', sources: {} }
@@ -535,5 +549,265 @@ describe('an Agent page', () => {
       await flushPromises()
       expect(wrapper.text()).toContain('No matching attempts')
     })
+  })
+
+  test('renders the report table figures alongside a signals.query chart with median, p90, and unknown counts', async () => {
+    const signalCalls: URL[] = []
+
+    const report: AgentReport = {
+      since: '2026-12-01T00:00:00.000Z',
+      until: '2026-12-07T00:00:00.000Z',
+      agent: 'reviewer',
+      teamId: 'team-1',
+      by: ['harness', 'model', 'effort'],
+      groups: [
+        {
+          key: { harness: 'claude', model: 'sonnet-4', effort: 'high' },
+          attempts: 4,
+          served: 3,
+          failed: 1,
+          failedByReason: { rate_limited: 1 },
+          tokens: { input: 1200, output: 300, cached: 400, reported: 3, unknown: 1 },
+          latency: { medianMs: 850, p90Ms: 2400, reported: 3, unknown: 1 },
+          reportedModels: ['claude-sonnet-4-20260101'],
+          findingFates: { fixed: 2, rejected: 1 }
+        }
+      ],
+      steps: [
+        {
+          key: { harness: 'claude', model: 'sonnet-4', effort: 'high' },
+          steps: 3,
+          servedSteps: 3,
+          fallenBackSteps: 1,
+          fallbackUnknownSteps: 0,
+          fallbackRate: 1 / 3,
+          attemptsToServe: { median: 1, p90: 2, mean: 4 / 3, reported: 3 },
+          skipsByReason: { missing_harness: 1 }
+        }
+      ]
+    }
+
+    const signalsFixture: SignalQueryResult = {
+      since: '2026-12-01T00:00:00.000Z',
+      until: '2026-12-07T00:00:00.000Z',
+      agent: 'reviewer',
+      teamId: 'team-1',
+      signals: ['latency.ms'],
+      by: ['model'],
+      groups: [
+        {
+          key: { model: 'sonnet-4' },
+          signal: 'latency.ms',
+          count: 3,
+          median: 850,
+          p90: 2400,
+          unknown: 2
+        },
+        {
+          key: { model: 'unknown' },
+          signal: 'latency.ms',
+          count: 0,
+          unknown: 1
+        }
+      ]
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const target = input instanceof Request ? input.url : String(input)
+
+      if (target.includes('/agents/report')) return Response.json(report)
+
+      if (target.includes('/signals')) {
+        signalCalls.push(new URL(target))
+
+        return Response.json(signalsFixture)
+      }
+
+      if (target.includes('/agents/resolved')) return Response.json(reviewer)
+
+      return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
+    })
+
+    const wrapper = await mountAgent('reviewer', 'team=KIT&tab=report')
+
+    await wrapper.get('input[aria-label="Since"]').setValue('2026-12-01T00:00')
+    await wrapper.get('input[aria-label="Until"]').setValue('2026-12-07T00:00')
+
+    await vi.waitFor(async () => {
+      await flushPromises()
+      expect(wrapper.find('[data-signal-chart="latency.ms"]').exists()).toBe(true)
+      expect(wrapper.find('[data-signal-chart="latency.ms"]').text()).toContain('p50 850ms')
+    })
+
+    const rowText = wrapper.get('tbody tr').text()
+
+    expect(rowText).toContain('sonnet-4')
+    expect(rowText).toContain('3 served · 1 failed')
+    expect(rowText).toContain('33% (1/3)')
+    expect(rowText).toContain('fixed: 2, rejected: 1')
+
+    const call = signalCalls.at(-1)
+
+    expect(call?.pathname).toBe('/v1/workspaces/ws-1/signals')
+    expect(call?.searchParams.get('signal')).toBe('latency.ms')
+    expect(call?.searchParams.get('agent')).toBe('reviewer')
+    expect(call?.searchParams.get('teamId')).toBe('team-1')
+    expect(call?.searchParams.get('by')).toBe('model')
+
+    const chart = wrapper.get('[data-signal-chart="latency.ms"]')
+
+    expect(chart.text()).toContain('3 reported')
+    expect(chart.text()).toContain('3 unknown')
+    expect(chart.text()).toContain('sonnet-4')
+    expect(chart.text()).toContain('p50 850ms · p90 2.4s · 2 unknown')
+    expect(chart.text()).toContain('no reported values · 1 unknown')
+    expect(chart.find('svg[role="img"]').attributes('aria-label')).toContain('median 850ms, p90 2.4s, 2 unknown')
+  })
+
+  test('sends signals.query with the new by dimension when switching chart grouping', async () => {
+    const signalCalls: URL[] = []
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const target = input instanceof Request ? input.url : String(input)
+
+      if (target.includes('/agents/report')) return Response.json(emptyReport)
+
+      if (target.includes('/signals')) {
+        const url = new URL(target)
+        signalCalls.push(url)
+        const byParam = url.searchParams.get('by')
+
+        const by = byParam === 'harness' || byParam === 'effort' || byParam === 'profile' ? byParam : 'model'
+
+        return Response.json({
+          since: '2026-12-01T00:00:00.000Z',
+          signals: ['latency.ms'],
+          by: [by],
+          groups: [
+            {
+              key: { [by]: by === 'harness' ? 'codex' : by === 'effort' ? 'high' : 'opus-profile' },
+              signal: 'latency.ms',
+              count: 2,
+              median: 500,
+              p90: 1200,
+              unknown: 0
+            }
+          ]
+        } satisfies SignalQueryResult)
+      }
+
+      if (target.includes('/agents/resolved')) return Response.json(reviewer)
+
+      return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
+    })
+
+    const wrapper = await mountAgent('reviewer', 'team=KIT&tab=report')
+
+    await wrapper.get('input[aria-label="Since"]').setValue('2026-12-01T00:00')
+    await vi.waitFor(async () => {
+      await flushPromises()
+      expect(signalCalls.at(-1)?.searchParams.get('by')).toBe('model')
+    })
+
+    const groupButtons = wrapper.get('[role="group"][aria-label="Group signal charts by"]').findAll('button')
+
+    for (const [label, expectedBy, expectedValue] of [
+      ['Harness', 'harness', 'codex'],
+      ['Effort', 'effort', 'high'],
+      ['Profile', 'profile', 'opus-profile']
+    ] as const) {
+      const button = groupButtons.find(candidate => candidate.text() === label)
+
+      await button?.trigger('click')
+      await vi.waitFor(async () => {
+        await flushPromises()
+        expect(signalCalls.at(-1)?.searchParams.get('by')).toBe(expectedBy)
+        expect(wrapper.find('[data-signal-chart="latency.ms"]').text()).toContain(expectedValue)
+      })
+      expect(button?.attributes('aria-pressed')).toBe('true')
+    }
+  })
+
+  test('toggles multiple signals, renders categorical breakdowns, and handles empty/error/retry states', async () => {
+    const signalCalls: URL[] = []
+    let failNext = true
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const target = input instanceof Request ? input.url : String(input)
+
+      if (target.includes('/agents/report')) return Response.json(emptyReport)
+
+      if (target.includes('/signals')) {
+        const url = new URL(target)
+        signalCalls.push(url)
+
+        if (failNext) {
+          failNext = false
+
+          return Response.json({ error: { message: 'Signals down' } }, { status: 503 })
+        }
+
+        const requested = (url.searchParams.get('signal') ?? '').split(',').filter(Boolean)
+
+        return Response.json({
+          since: '2026-12-01T00:00:00.000Z',
+          signals: requested,
+          by: ['model'],
+          groups: requested.includes('finding.fate')
+            ? [
+                {
+                  key: { model: 'sonnet-4' },
+                  signal: 'finding.fate',
+                  count: 3,
+                  unknown: 1,
+                  counts: { fixed: 2, rejected: 1 }
+                }
+              ]
+            : []
+        })
+      }
+
+      if (target.includes('/agents/resolved')) return Response.json(reviewer)
+
+      return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
+    })
+
+    const wrapper = await mountAgent('reviewer', 'team=KIT&tab=report')
+
+    await wrapper.get('input[aria-label="Since"]').setValue('2026-12-01T00:00')
+    await vi.waitFor(async () => {
+      await flushPromises()
+      expect(wrapper.text()).toContain('Signal charts are unavailable')
+    })
+
+    const retry = wrapper
+      .get('section[aria-labelledby="agent-signals-heading"]')
+      .findAll('button')
+      .find(button => button.text().includes('Retry'))
+
+    await retry?.trigger('click')
+    await vi.waitFor(async () => {
+      await flushPromises()
+      expect(wrapper.find('[data-signal-chart="latency.ms"]').text()).toContain(
+        'No latency samples matched reviewer in this period.'
+      )
+    })
+
+    const signalButtons = wrapper.get('[role="group"][aria-label="Signals to chart"]').findAll('button')
+
+    await signalButtons.find(button => button.text() === 'Finding fates')?.trigger('click')
+    await vi.waitFor(async () => {
+      await flushPromises()
+      expect(signalCalls.at(-1)?.searchParams.get('signal')).toBe('latency.ms,finding.fate')
+      expect(wrapper.find('[data-signal-chart="finding.fate"]').text()).toContain('fixed: 2 · rejected: 1')
+    })
+    expect(wrapper.find('[data-signal-chart="finding.fate"]').text()).toContain('1 unknown')
+    expect(wrapper.find('[data-signal-chart="latency.ms"]').exists()).toBe(true)
+
+    await signalButtons.find(button => button.text() === 'Latency')?.trigger('click')
+    await signalButtons.find(button => button.text() === 'Finding fates')?.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Choose a Signal')
+    expect(wrapper.text()).toContain('rounds.to_green')
   })
 })
