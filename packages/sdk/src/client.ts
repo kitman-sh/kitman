@@ -202,6 +202,15 @@ import type {
   AgentRuleReorder,
   AgentRuleRestore,
   AgentRuleUpdate,
+  Experiment,
+  ExperimentActionInput,
+  ExperimentCreate,
+  ExperimentDeleted,
+  ExperimentHistory,
+  ExperimentList,
+  ExperimentQuery,
+  ExperimentShow,
+  ExperimentUpdate,
   Classifier,
   ClassifierCorrectionRequest,
   ClassifierCorrectionResult,
@@ -2061,6 +2070,38 @@ export class KitmanClient {
 
   reorderAgentRules(workspaceId: string, input: AgentRuleReorder): Promise<AgentRuleList> {
     return this.run(this.effectClient.reorderAgentRules(workspaceId, input))
+  }
+
+  listExperiments(workspaceId: string, options: ExperimentQuery = {}): Promise<ExperimentList> {
+    return this.run(this.effectClient.listExperiments(workspaceId, options))
+  }
+
+  showExperiment(workspaceId: string, id: string, options: ExperimentQuery = {}): Promise<ExperimentShow> {
+    return this.run(this.effectClient.showExperiment(workspaceId, id, options))
+  }
+
+  createExperiment(workspaceId: string, input: ExperimentCreate): Promise<Experiment> {
+    return this.run(this.effectClient.createExperiment(workspaceId, input))
+  }
+
+  updateExperiment(workspaceId: string, id: string, input: ExperimentUpdate): Promise<Experiment> {
+    return this.run(this.effectClient.updateExperiment(workspaceId, id, input))
+  }
+
+  deleteExperiment(workspaceId: string, id: string, options: ExperimentQuery = {}): Promise<ExperimentDeleted> {
+    return this.run(this.effectClient.deleteExperiment(workspaceId, id, options))
+  }
+
+  experimentHistory(workspaceId: string, id: string, options: ExperimentQuery = {}): Promise<ExperimentHistory> {
+    return this.run(this.effectClient.experimentHistory(workspaceId, id, options))
+  }
+
+  startExperiment(workspaceId: string, id: string, input: ExperimentActionInput = {}): Promise<Experiment> {
+    return this.run(this.effectClient.startExperiment(workspaceId, id, input))
+  }
+
+  stopExperiment(workspaceId: string, id: string, input: ExperimentActionInput = {}): Promise<Experiment> {
+    return this.run(this.effectClient.stopExperiment(workspaceId, id, input))
   }
 
   listClassifiers(workspaceId: string, options: ClassifierQuery = {}): Promise<ClassifierList> {

@@ -34,7 +34,8 @@ const decodeChoiceRecord = Schema.decodeUnknownOption(ChoiceRecord)
 const decodeArmField = Schema.decodeUnknownOption(
   Schema.Union([
     Schema.Struct({ arm: Schema.String.check(Schema.isMinLength(1)) }),
-    Schema.Struct({ arm: Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1)) }) })
+    Schema.Struct({ arm: Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1)) }) }),
+    Schema.Struct({ arm: Schema.Struct({ arm: Schema.NullOr(Schema.String) }) })
   ])
 )
 
@@ -100,7 +101,11 @@ const readArm = (raw: ChoiceRecord | null): string | undefined => {
 
   if (Option.isNone(decoded)) return undefined
 
-  return RuntimeType.isString(decoded.value.arm) ? decoded.value.arm : decoded.value.arm.id
+  if (RuntimeType.isString(decoded.value.arm)) return decoded.value.arm
+
+  if ('id' in decoded.value.arm) return decoded.value.arm.id
+
+  return decoded.value.arm.arm === null || decoded.value.arm.arm.length === 0 ? undefined : decoded.value.arm.arm
 }
 
 const profileFromCandidate = (record: ChoiceRecord, index: number): string | undefined => {

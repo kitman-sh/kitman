@@ -201,10 +201,15 @@ const seedAttempt = (input: {
         ? null
         : input.arm === undefined
           ? input.choiceRecord
-          : (() => {
-              // SAFETY: forward-compatible arm field tested in JSONB column for Experiment attribution.
-              return { ...input.choiceRecord, arm: input.arm } as ChoiceRecord
-            })()
+          : {
+              ...input.choiceRecord,
+              arm: {
+                experimentId: 'exp-test',
+                arm: input.arm,
+                design: 'split',
+                role: 'live_arm'
+              }
+            }
 
     yield* db.insert(stepAttempts).values({
       id: input.id,

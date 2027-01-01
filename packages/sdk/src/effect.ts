@@ -141,6 +141,15 @@ import type {
   AgentRuleReorder,
   AgentRuleRestore,
   AgentRuleUpdate,
+  Experiment,
+  ExperimentActionInput,
+  ExperimentCreate,
+  ExperimentDeleted,
+  ExperimentHistory,
+  ExperimentList,
+  ExperimentQuery,
+  ExperimentShow,
+  ExperimentUpdate,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -4749,6 +4758,100 @@ export class KitmanEffectClient {
 
   reorderAgentRules(workspaceId: string, input: AgentRuleReorder): Effect.Effect<AgentRuleList, KitmanClientError> {
     return this.request('reorderAgentRules', `/workspaces/${segment(workspaceId)}/agent-rules/reorder`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listExperiments(
+    workspaceId: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listExperiments', `/workspaces/${segment(workspaceId)}/experiments${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showExperiment(
+    workspaceId: string,
+    id: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentShow, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('showExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  createExperiment(workspaceId: string, input: ExperimentCreate): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('createExperiment', `/workspaces/${segment(workspaceId)}/experiments`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentUpdate
+  ): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('updateExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}`, {
+      method: 'PATCH',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteExperiment(
+    workspaceId: string,
+    id: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentDeleted, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('deleteExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}${query}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  experimentHistory(
+    workspaceId: string,
+    id: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentHistory, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'experimentHistory',
+      `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/history${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  startExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentActionInput = {}
+  ): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('startExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/start`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  stopExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentActionInput = {}
+  ): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('stopExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/stop`, {
       method: 'POST',
       headers: this.headers(),
       body: JSON.stringify(input)

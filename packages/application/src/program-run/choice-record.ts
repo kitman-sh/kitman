@@ -3,6 +3,7 @@ import {
   choiceLaunch,
   type AgentChoice,
   type ChoiceRecord,
+  type ChoiceRecordArm,
   type ChoiceRecordCandidate,
   type ChoiceRecordClaim,
   type ChoiceRecordClassifier,
@@ -99,6 +100,8 @@ export interface BuildChoiceRecordInput {
   readonly classifiers?: readonly ChoiceRecordClassifier[] | undefined
   /** Parallel rule/Profile candidate provenance when an Agent Rule's `candidates` won. */
   readonly ruleCandidates?: readonly ResolvedRuleCandidate[] | undefined
+  /** Experiment arm treatment recorded on matched live attempts (or side/live arms). */
+  readonly arm?: ChoiceRecordArm | undefined
   /** True when an Agent Rule set `effort` (without replacing `candidates`). */
   readonly ruleEffortApplied?: boolean
 }
@@ -237,13 +240,14 @@ export const buildChoiceRecord = (input: BuildChoiceRecordInput): ChoiceRecord =
     ...(rules === undefined ? undefined : { rules }),
     ...(profiles === undefined ? undefined : { profiles }),
     ...(facts === undefined ? undefined : { facts }),
-    ...(classifiers === undefined ? undefined : { classifiers })
+    ...(classifiers === undefined ? undefined : { classifiers }),
+    ...(input.arm === undefined ? undefined : { arm: input.arm })
   }
 }
 
 /**
  * Strips any prior `claim` while keeping the Step's `agent`, `candidates`, `rules`, `profiles`,
- * `facts`, and `classifiers` intact, for retry and send-back attempts. Returns `null` for
+ * `facts`, `classifiers`, and `arm` intact, for retry and send-back attempts. Returns `null` for
  * pre-KIT-799 attempts with no record.
  */
 export const freshChoiceRecord = (record: ChoiceRecord | null): ChoiceRecord | null => {
@@ -256,7 +260,8 @@ export const freshChoiceRecord = (record: ChoiceRecord | null): ChoiceRecord | n
     ...(record.rules === undefined ? undefined : { rules: record.rules }),
     ...(record.profiles === undefined ? undefined : { profiles: record.profiles }),
     ...(record.facts === undefined ? undefined : { facts: record.facts }),
-    ...(record.classifiers === undefined ? undefined : { classifiers: record.classifiers })
+    ...(record.classifiers === undefined ? undefined : { classifiers: record.classifiers }),
+    ...(record.arm === undefined ? undefined : { arm: record.arm })
   }
 }
 

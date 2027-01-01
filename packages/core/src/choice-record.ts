@@ -2,6 +2,7 @@ import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
 import { ClassifierModelMode, ClassifierModelUnknownReason, ClassifierStageKind } from './classifier'
 import { Timestamp } from './common'
+import { ExperimentArmRole, ExperimentDesign } from './experiment'
 import { FactSnapshot } from './facts'
 import { SkippedChoice } from './loop'
 import { AgentEfforts } from './loop-layers'
@@ -71,6 +72,15 @@ export const ProfileChoiceSource = Schema.Struct({
 
 export type ProfileChoiceSource = (typeof ProfileChoiceSource)['Type']
 
+/** Provenance for an inline candidate declared by an Experiment arm. */
+export const ExperimentArmChoiceSource = Schema.Struct({
+  kind: Schema.Literal('experiment_arm'),
+  experimentId: Schema.String,
+  arm: Schema.String
+})
+
+export type ExperimentArmChoiceSource = (typeof ExperimentArmChoiceSource)['Type']
+
 /** Forward-compatible placeholder for a Source kind unknown to this decoder version. */
 export const UnknownChoiceSource = Schema.Struct({
   kind: Schema.Literal('unknown')
@@ -85,6 +95,7 @@ const KnownChoiceSourceKinds = new Set([
   'run_override',
   'agent_rule',
   'profile',
+  'experiment_arm',
   'unknown'
 ])
 
@@ -95,6 +106,7 @@ const KnownChoiceSource = Schema.Union([
   RunOverrideChoiceSource,
   AgentRuleChoiceSource,
   ProfileChoiceSource,
+  ExperimentArmChoiceSource,
   UnknownChoiceSource
 ])
 
@@ -244,10 +256,21 @@ export const ChoiceRecordProfile = Schema.Struct({
 
 export type ChoiceRecordProfile = (typeof ChoiceRecordProfile)['Type']
 
+/** Experiment treatment recorded on a StepAttempt's Choice Record and launch record. */
+export const ChoiceRecordArm = Schema.Struct({
+  experimentId: Schema.String,
+  arm: Schema.NullOr(Schema.String),
+  design: ExperimentDesign,
+  role: ExperimentArmRole,
+  pinnedProfiles: Schema.optionalKey(Schema.Array(ChoiceRecordProfile))
+})
+
+export type ChoiceRecordArm = (typeof ChoiceRecordArm)['Type']
+
 /**
  * Immutable receipt stored on an agent StepAttempt recording the resolved Agent,
  * ordered launch candidates, applied/evaluated rules, Profiles, Facts read by rule predicates,
- * Classifier provenance, and (once claimed) what was chosen and skipped.
+ * Classifier provenance, Experiment arm treatment, and (once claimed) what was chosen and skipped.
  * Reported/ran models stay on the attempt and are never written here.
  */
 export const ChoiceRecord = Schema.Struct({
@@ -258,6 +281,7 @@ export const ChoiceRecord = Schema.Struct({
   profiles: Schema.optionalKey(Schema.Array(ChoiceRecordProfile)),
   facts: Schema.optionalKey(FactSnapshot),
   classifiers: Schema.optionalKey(Schema.Array(ChoiceRecordClassifier)),
+  arm: Schema.optionalKey(ChoiceRecordArm),
   claim: Schema.optionalKey(ChoiceRecordClaim)
 })
 

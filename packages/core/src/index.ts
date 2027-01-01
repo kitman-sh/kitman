@@ -300,6 +300,8 @@ export * from './model-profile'
 
 export * from './agent-rule'
 
+export * from './experiment'
+
 export * from './agent-resolve'
 
 export * from './facts'

@@ -1,0 +1,763 @@
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
+import {
+  assignExperimentArm,
+  createExperiment,
+  experimentUnitKey,
+  KitmanDb,
+  startExperiment,
+  updateExperiment
+} from '@kitman/application'
+import {
+  createId,
+  Experiment,
+  ExperimentDeleted,
+  ExperimentHistory,
+  ExperimentList,
+  ExperimentShow,
+  ModelProfileSaved,
+  resolveWithArm
+} from '@kitman/core'
+import { encodeJsonStringSync } from '@kitman/core/json'
+import type * as RuntimeType from '@kitman/core/runtime-type'
+import { currentDate, wallClockMillis } from '@kitman/core/time'
+import { members, organizations, teams, users } from '@kitman/db'
+import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { testPostgresUrl } from '@kitman/db/test-postgres'
+import { eq } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as ManagedRuntime from 'effect/ManagedRuntime'
+import * as Option from 'effect/Option'
+import * as Redacted from 'effect/Redacted'
+import * as Schema from 'effect/Schema'
+import { Elysia } from 'elysia'
+import { type ActorContext } from '../auth/actor-context'
+import { errorStatus, validationMessage, validationStatus } from '../error-status'
+import { ForbiddenError, NotFoundError } from '../http-error'
+import { Db, DbLive } from '../infra/db'
+import { TeamService } from '../services/team-context.service'
+import { WorkspaceAccessService } from '../services/workspace-access.service'
+import { ExperimentRoutes } from './experiments'
+import { ModelProfileRoutes } from './model-profiles'
+
+const contract = testPostgresUrl === undefined ? describe.skip : describe
+
+const prefix = `exp-${wallClockMillis().toString(36)}-${createId().slice(0, 6)}`
+
+const workspaceA = `${prefix}-ws-a`
+
+const teamOpen = `${prefix}-team-open`
+
+const teamPrivate = `${prefix}-team-priv`
+
+const ownerUser = `${prefix}-owner`
+
+const memberUser = `${prefix}-member`
+
+const actorOf = (userId: string): ActorContext => ({ actorType: 'human', actorId: userId, userId })
+
+const dbLayer = DbLive.pipe(
+  Layer.provide(kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') }))
+)
+
+const kitmanDbLayer = Layer.effect(
+  KitmanDb,
+  Effect.map(Db, db => db)
+).pipe(Layer.provideMerge(dbLayer))
+
+const accessLayer = Layer.succeed(
+  WorkspaceAccessService,
+  // SAFETY: test double; ExperimentRoutes and ModelProfileRoutes check requireWorkspaceMember and hiddenTeamIds.
+  {
+    requireWorkspaceMember: (actor: ActorContext, workspaceId: string) => {
+      if (workspaceId !== workspaceA) return Effect.fail(new ForbiddenError('Workspace access denied'))
+      const userId = actor.actorType === 'human' ? actor.userId : ''
+
+      if (userId !== ownerUser && userId !== memberUser)
+        return Effect.fail(new ForbiddenError('Workspace access denied'))
+
+      const role = userId === ownerUser ? ('owner' as const) : ('member' as const)
+
+      return Effect.succeed({
+        workspaceRole: role,
+        hiddenTeamIds: role === 'owner' ? new Set<string>() : new Set<string>([teamPrivate])
+      })
+    }
+  } as never
+)
+
+const teamLayer = Layer.succeed(
+  TeamService,
+  // SAFETY: test double; returns seeded Teams for this Workspace.
+  {
+    get: (teamId: string, workspaceId: string) => {
+      if (workspaceId !== workspaceA) return Effect.fail(new NotFoundError('Team not found'))
+
+      if (teamId === teamOpen)
+        return Effect.succeed({ id: teamOpen, workspaceId: workspaceA, visibility: 'workspace' as const })
+
+      if (teamId === teamPrivate)
+        return Effect.succeed({ id: teamPrivate, workspaceId: workspaceA, visibility: 'private' as const })
+
+      return Effect.fail(new NotFoundError('Team not found'))
+    }
+  } as never
+)
+
+const runtimeLayer = Layer.mergeAll(kitmanDbLayer, accessLayer, teamLayer)
+
+const runtime = ManagedRuntime.make(runtimeLayer)
+
+const ErrorLikeSchema = Schema.Struct({
+  code: Schema.optionalKey(Schema.String),
+  message: Schema.optionalKey(Schema.String)
+})
+
+const decodeErrorLike = Schema.decodeUnknownOption(ErrorLikeSchema)
+
+const makeApp = (actor: ActorContext) =>
+  new Elysia()
+    .onError(({ code, error, set }) => {
+      if (code === 'VALIDATION') {
+        set.status = validationStatus(error)
+
+        return { error: { code: 'validation_error', message: validationMessage(error) } }
+      }
+
+      const status = errorStatus(error)
+
+      if (status !== undefined) {
+        set.status = status
+        const parsed = Option.getOrUndefined(decodeErrorLike(error))
+
+        return {
+          error: {
+            code: parsed?.code ?? 'error',
+            message: parsed?.message ?? 'Request failed'
+          }
+        }
+      }
+
+      set.status = 500
+      const parsed = Option.getOrUndefined(decodeErrorLike(error))
+
+      return {
+        error: {
+          code: 'internal',
+          message: parsed?.message ?? 'Request failed'
+        }
+      }
+    })
+    .derive(() => ({
+      actor,
+      run: <A, E>(effect: Effect.Effect<A, E, KitmanDb | TeamService | WorkspaceAccessService>) =>
+        runtime.runPromise(effect)
+    }))
+    .use(ModelProfileRoutes)
+    .use(ExperimentRoutes)
+
+const jsonRequest = (app: ReturnType<typeof makeApp>, method: string, path: string, body?: RuntimeType.JsonObject) => {
+  const init: RequestInit = { method }
+
+  if (body !== undefined) {
+    init.headers = { 'content-type': 'application/json' }
+    init.body = encodeJsonStringSync(body)
+  }
+
+  return Effect.tryPromise(() => app.handle(new Request(`http://localhost${path}`, init)))
+}
+
+const readJson = (response: Response) => Effect.tryPromise(() => response.json())
+
+const decodeExp = Schema.decodeUnknownEffect(Experiment)
+
+const decodeShow = Schema.decodeUnknownEffect(ExperimentShow)
+
+const decodeHistory = Schema.decodeUnknownEffect(ExperimentHistory)
+
+const decodeDeleted = Schema.decodeUnknownEffect(ExperimentDeleted)
+
+const decodeList = Schema.decodeUnknownEffect(ExperimentList)
+
+const decodeProfileSaved = Schema.decodeUnknownEffect(ModelProfileSaved)
+
+const ErrorBodySchema = Schema.Struct({
+  error: Schema.Struct({
+    code: Schema.String,
+    message: Schema.String
+  })
+})
+
+const decodeErrorBody = Schema.decodeUnknownEffect(ErrorBodySchema)
+
+const baseDraftBody = (overrides: RuntimeType.JsonObject = {}): RuntimeType.JsonObject => ({
+  name: 'Builder trial',
+  match: { agent: 'builder' },
+  arms: [
+    { name: 'control', set: {} },
+    { name: 'challenger', set: { effort: 'high' } }
+  ],
+  baseline: 'control',
+  design: 'paired',
+  unit: 'task',
+  measure: { signals: ['latency.ms', 'tokens.input'] },
+  ...overrides
+})
+
+contract('ExperimentRoutes against Postgres (KIT-836)', () => {
+  beforeAll(() =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        const now = yield* currentDate
+
+        yield* KitmanDb.use(db =>
+          Effect.gen(function* () {
+            yield* db
+              .insert(users)
+              .values([
+                {
+                  id: ownerUser,
+                  name: 'Owner',
+                  email: `${ownerUser}@test.local`,
+                  emailVerified: true,
+                  createdAt: now,
+                  updatedAt: now
+                },
+                {
+                  id: memberUser,
+                  name: 'Member',
+                  email: `${memberUser}@test.local`,
+                  emailVerified: true,
+                  createdAt: now,
+                  updatedAt: now
+                }
+              ])
+              .onConflictDoNothing()
+
+            yield* db
+              .insert(organizations)
+              .values({ id: workspaceA, name: 'Workspace A', slug: workspaceA, createdAt: now, metadata: '{}' })
+              .onConflictDoNothing()
+
+            yield* db
+              .insert(members)
+              .values([
+                {
+                  id: `${prefix}-m-owner`,
+                  organizationId: workspaceA,
+                  userId: ownerUser,
+                  role: 'owner',
+                  createdAt: now
+                },
+                {
+                  id: `${prefix}-m-member`,
+                  organizationId: workspaceA,
+                  userId: memberUser,
+                  role: 'member',
+                  createdAt: now
+                }
+              ])
+              .onConflictDoNothing()
+
+            yield* db
+              .insert(teams)
+              .values([
+                { id: teamOpen, name: 'Open', organizationId: workspaceA, visibility: 'workspace', createdAt: now },
+                { id: teamPrivate, name: 'Private', organizationId: workspaceA, visibility: 'private', createdAt: now }
+              ])
+              .onConflictDoNothing()
+          })
+        )
+      })
+    )
+  )
+
+  afterAll(() =>
+    runtime
+      .runPromise(KitmanDb.use(db => db.delete(organizations).where(eq(organizations.id, workspaceA))))
+      .then(() => runtime.dispose())
+  )
+
+  it.live(
+    'AC1: draft edits write revisions, running edits are refused, only drafts can be deleted, history is preserved',
+    () =>
+      Effect.gen(function* () {
+        const owner = makeApp(actorOf(ownerUser))
+
+        // Create draft
+        const createRes = yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments`, baseDraftBody())
+
+        expect(createRes.status).toBe(200)
+        const created = yield* decodeExp(yield* readJson(createRes))
+
+        expect(created.status).toBe('draft')
+        expect(created.revision).toBe(1)
+        expect(created.errorRate).toBe(0.05)
+
+        // Edit draft -> revision 2
+        const updateRes = yield* jsonRequest(owner, 'PATCH', `/workspaces/${workspaceA}/experiments/${created.id}`, {
+          name: 'Builder trial v2',
+          errorRate: 0.08
+        })
+
+        expect(updateRes.status).toBe(200)
+        const updated = yield* decodeExp(yield* readJson(updateRes))
+
+        expect(updated.revision).toBe(2)
+        expect(updated.name).toBe('Builder trial v2')
+        expect(updated.errorRate).toBe(0.08)
+
+        // Delete a separate draft -> preserves history
+        const delDraftRes = yield* jsonRequest(
+          owner,
+          'POST',
+          `/workspaces/${workspaceA}/experiments`,
+          baseDraftBody({ name: 'Disposable draft', match: { agent: 'planner' } })
+        )
+
+        const delDraft = yield* decodeExp(yield* readJson(delDraftRes))
+        const delRes = yield* jsonRequest(owner, 'DELETE', `/workspaces/${workspaceA}/experiments/${delDraft.id}`)
+
+        expect(delRes.status).toBe(200)
+        expect((yield* decodeDeleted(yield* readJson(delRes))).deleted).toBe(true)
+
+        const delHistRes = yield* jsonRequest(
+          owner,
+          'GET',
+          `/workspaces/${workspaceA}/experiments/${delDraft.id}/history`
+        )
+
+        expect(delHistRes.status).toBe(200)
+        const delHist = yield* decodeHistory(yield* readJson(delHistRes))
+
+        expect(delHist.deleted).toBe(true)
+        expect(delHist.items.map(item => item.action)).toEqual(['created', 'deleted'])
+
+        // Start first experiment
+        const startRes = yield* jsonRequest(
+          owner,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${created.id}/start`,
+          {}
+        )
+
+        expect(startRes.status).toBe(200)
+        const started = yield* decodeExp(yield* readJson(startRes))
+
+        expect(started.status).toBe('running')
+        expect(started.revision).toBe(3)
+
+        // Editing running experiment is refused
+        const editRunningRes = yield* jsonRequest(
+          owner,
+          'PATCH',
+          `/workspaces/${workspaceA}/experiments/${created.id}`,
+          { errorRate: 0.1 }
+        )
+
+        expect(editRunningRes.status).toBe(409)
+        expect(yield* decodeErrorBody(yield* readJson(editRunningRes))).toMatchObject({
+          error: { code: 'experiment_not_draft' }
+        })
+
+        // Deleting running experiment is refused
+        const delRunningRes = yield* jsonRequest(owner, 'DELETE', `/workspaces/${workspaceA}/experiments/${created.id}`)
+
+        expect(delRunningRes.status).toBe(409)
+        expect(yield* decodeErrorBody(yield* readJson(delRunningRes))).toMatchObject({
+          error: { code: 'experiment_not_draft' }
+        })
+
+        // Stop experiment -> immutable
+        const stopRes = yield* jsonRequest(
+          owner,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${created.id}/stop`,
+          {}
+        )
+
+        expect(stopRes.status).toBe(200)
+        const stopped = yield* decodeExp(yield* readJson(stopRes))
+
+        expect(stopped.status).toBe('stopped')
+        expect(stopped.revision).toBe(4)
+
+        const editStoppedRes = yield* jsonRequest(
+          owner,
+          'PATCH',
+          `/workspaces/${workspaceA}/experiments/${created.id}`,
+          { name: 'Nope' }
+        )
+
+        expect(editStoppedRes.status).toBe(409)
+
+        const histRes = yield* jsonRequest(owner, 'GET', `/workspaces/${workspaceA}/experiments/${created.id}/history`)
+
+        const hist = yield* decodeHistory(yield* readJson(histRes))
+
+        expect(hist.items.map(item => item.action)).toEqual(['created', 'updated', 'started', 'stopped'])
+      })
+  )
+
+  it.live(
+    'AC2: concurrent overlapping starts in the same Owner leave exactly one running, while a Team Experiment over the same Agent starts',
+    () =>
+      Effect.gen(function* () {
+        const owner = makeApp(actorOf(ownerUser))
+
+        const expA = yield* decodeExp(
+          yield* readJson(
+            yield* jsonRequest(
+              owner,
+              'POST',
+              `/workspaces/${workspaceA}/experiments`,
+              baseDraftBody({ name: 'Overlap A', match: { agent: 'coder', facts: { fact: 'task.type', is: 'bug' } } })
+            )
+          )
+        )
+
+        const expB = yield* decodeExp(
+          yield* readJson(
+            yield* jsonRequest(
+              owner,
+              'POST',
+              `/workspaces/${workspaceA}/experiments`,
+              baseDraftBody({
+                name: 'Overlap B',
+                match: { agent: 'coder', facts: { fact: 'task.type', is: 'feature' } }
+              })
+            )
+          )
+        )
+
+        const teamExp = yield* decodeExp(
+          yield* readJson(
+            yield* jsonRequest(
+              owner,
+              'POST',
+              `/workspaces/${workspaceA}/experiments`,
+              baseDraftBody({ teamId: teamOpen, name: 'Team Coder', match: { agent: 'coder' } })
+            )
+          )
+        )
+
+        const [resA, resB] = yield* Effect.all(
+          [
+            jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments/${expA.id}/start`, {}),
+            jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments/${expB.id}/start`, {})
+          ],
+          { concurrency: 'unbounded' }
+        )
+
+        const statuses = [resA.status, resB.status].sort((a, b) => a - b)
+
+        expect(statuses).toEqual([200, 409])
+
+        const loser = resA.status === 409 ? resA : resB
+        const winnerRes = resA.status === 200 ? resA : resB
+        const winner = yield* decodeExp(yield* readJson(winnerRes))
+        const loserErr = yield* decodeErrorBody(yield* readJson(loser))
+
+        expect(loserErr.error.code).toBe('experiment_overlap')
+        expect(loserErr.error.message).toContain(winner.name)
+
+        // Team Experiment over the same Agent starts cleanly
+        const teamStartRes = yield* jsonRequest(
+          owner,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${teamExp.id}/start`,
+          { teamId: teamOpen }
+        )
+
+        expect(teamStartRes.status).toBe(200)
+
+        // Clean up running experiments so later tests have a clean Owner
+        yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments/${winner.id}/stop`, {})
+        yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments/${teamExp.id}/stop`, {
+          teamId: teamOpen
+        })
+      })
+  )
+
+  it.live('AC3: start pins Model Profile revisions on arms; later Profile edits do not change resolveWithArm', () =>
+    Effect.gen(function* () {
+      const owner = makeApp(actorOf(ownerUser))
+
+      const profileRes = yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/model-profiles`, {
+        name: 'exp-pin-prof',
+        harness: 'claude',
+        model: 'claude-sonnet-4-5',
+        effort: 'medium'
+      })
+
+      expect(profileRes.status).toBe(200)
+      const createdProfile = (yield* decodeProfileSaved(yield* readJson(profileRes))).profile
+
+      expect(createdProfile.revision).toBe(1)
+
+      const exp = yield* decodeExp(
+        yield* readJson(
+          yield* jsonRequest(
+            owner,
+            'POST',
+            `/workspaces/${workspaceA}/experiments`,
+            baseDraftBody({
+              name: 'Pin test',
+              match: { agent: 'pin-agent' },
+              arms: [
+                { name: 'control', set: {} },
+                { name: 'challenger', set: { candidates: ['exp-pin-prof'] } }
+              ]
+            })
+          )
+        )
+      )
+
+      const started = yield* decodeExp(
+        yield* readJson(yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments/${exp.id}/start`, {}))
+      )
+
+      const challengerArm = started.arms.find(arm => arm.name === 'challenger')
+
+      expect(challengerArm).toBeDefined()
+
+      if (challengerArm === undefined) return
+
+      expect(challengerArm.pinnedProfiles).toEqual([
+        {
+          name: 'exp-pin-prof',
+          profileId: createdProfile.id,
+          revision: 1,
+          owner: { workspaceId: workspaceA },
+          harness: 'claude',
+          model: 'claude-sonnet-4-5',
+          effort: 'medium'
+        }
+      ])
+
+      // Edit the Profile to revision 2
+      const editedRes = yield* jsonRequest(owner, 'PATCH', `/workspaces/${workspaceA}/model-profiles/exp-pin-prof`, {
+        model: 'claude-opus-9-9',
+        effort: 'xhigh'
+      })
+
+      expect(editedRes.status).toBe(200)
+      const editedProfile = (yield* decodeProfileSaved(yield* readJson(editedRes))).profile
+
+      expect(editedProfile.revision).toBe(2)
+
+      // resolveWithArm still uses revision 1 even when editedProfile (rev 2) is passed as fallback
+      const resolved = resolveWithArm(
+        {
+          agent: { id: 'pin-agent', extendsChain: ['pin-agent'] },
+          fallbackProfiles: [editedProfile]
+        },
+        started,
+        challengerArm
+      )
+
+      expect(resolved.candidates).toEqual([
+        {
+          choice: { harness: 'claude', model: 'claude-sonnet-4-5', effort: 'medium' },
+          source: { kind: 'profile', profileId: createdProfile.id, revision: 1 },
+          effortSource: 'candidate'
+        }
+      ])
+
+      yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments/${started.id}/stop`, {})
+    })
+  )
+
+  it.live('AC5: sticky arm assignment on a Task unit is reused for every Step of that Task', () =>
+    Effect.gen(function* () {
+      const exp = yield* Effect.tryPromise(() =>
+        runtime.runPromise(
+          KitmanDb.use(db =>
+            Effect.gen(function* () {
+              const created = yield* createExperiment(
+                db,
+                { workspaceId: workspaceA },
+                {
+                  name: 'Sticky Task exp',
+                  match: { agent: 'sticky-agent' },
+                  arms: [
+                    { name: 'control', set: { candidates: [{ harness: 'claude', model: 'claude-sonnet-4-5' }] } },
+                    { name: 'challenger', set: { candidates: [{ harness: 'codex', model: 'gpt-5' }] } }
+                  ],
+                  baseline: 'control',
+                  design: 'split',
+                  unit: 'task',
+                  measure: { signals: ['latency.ms'] },
+                  userId: ownerUser
+                }
+              )
+
+              return yield* startExperiment(db, { workspaceId: workspaceA }, created.id, { userId: ownerUser })
+            })
+          )
+        )
+      )
+
+      const taskKey1 = experimentUnitKey('task', { taskId: 'task-42', runId: 'run-1', stepKey: 'plan' })
+      const taskKey2 = experimentUnitKey('task', { taskId: 'task-42', runId: 'run-2', stepKey: 'build' })
+
+      expect(taskKey1).toBe(taskKey2)
+
+      const [first, second] = yield* Effect.all(
+        [
+          Effect.tryPromise(() =>
+            runtime.runPromise(KitmanDb.use(db => assignExperimentArm(db, { experimentId: exp.id, unitKey: taskKey1 })))
+          ),
+          Effect.tryPromise(() =>
+            runtime.runPromise(KitmanDb.use(db => assignExperimentArm(db, { experimentId: exp.id, unitKey: taskKey2 })))
+          )
+        ],
+        { concurrency: 'unbounded' }
+      )
+
+      expect(first.id).toBe(second.id)
+      expect(first.arm).toBe(second.arm)
+
+      // Subsequent call with a different preferredArm still returns the sticky assignment
+      const third = yield* Effect.tryPromise(() =>
+        runtime.runPromise(
+          KitmanDb.use(db =>
+            assignExperimentArm(db, {
+              experimentId: exp.id,
+              unitKey: taskKey1,
+              preferredArm: first.arm === 'control' ? 'challenger' : 'control'
+            })
+          )
+        )
+      )
+
+      expect(third.arm).toBe(first.arm)
+    })
+  )
+
+  it.live(
+    'AC7: errorRate defaults to 0.05, honors 0.1, refuses 0 and 1 at create/update/start, and computes perInterval = errorRate / 2',
+    () =>
+      Effect.gen(function* () {
+        const owner = makeApp(actorOf(ownerUser))
+
+        // Omitted errorRate -> explicitly stored 0.05
+        const defaultExp = yield* decodeExp(
+          yield* readJson(
+            yield* jsonRequest(
+              owner,
+              'POST',
+              `/workspaces/${workspaceA}/experiments`,
+              baseDraftBody({ name: 'Default rate', match: { agent: 'rate-a' } })
+            )
+          )
+        )
+
+        expect(defaultExp.errorRate).toBe(0.05)
+
+        const defaultHist = yield* decodeHistory(
+          yield* readJson(
+            yield* jsonRequest(owner, 'GET', `/workspaces/${workspaceA}/experiments/${defaultExp.id}/history`)
+          )
+        )
+
+        expect(defaultHist.items[0]?.errorRate).toBe(0.05)
+
+        // Explicit 0.1 -> stored 0.1; show returns perInterval = 0.1 / 2 = 0.05 (2 measures, 1 challenger)
+        const explicitExp = yield* decodeExp(
+          yield* readJson(
+            yield* jsonRequest(
+              owner,
+              'POST',
+              `/workspaces/${workspaceA}/experiments`,
+              baseDraftBody({ name: 'Explicit rate', match: { agent: 'rate-b' }, errorRate: 0.1 })
+            )
+          )
+        )
+
+        expect(explicitExp.errorRate).toBe(0.1)
+
+        const shown = yield* decodeShow(
+          yield* readJson(yield* jsonRequest(owner, 'GET', `/workspaces/${workspaceA}/experiments/${explicitExp.id}`))
+        )
+
+        expect(shown.errorRate).toBe(0.1)
+        expect(shown.perInterval).toBeCloseTo(0.05, 10)
+
+        // 0 and 1 refused at create and update
+        for (const bad of [0, 1]) {
+          const badCreate = yield* jsonRequest(
+            owner,
+            'POST',
+            `/workspaces/${workspaceA}/experiments`,
+            baseDraftBody({ name: `Bad ${bad}`, errorRate: bad })
+          )
+
+          expect(badCreate.status).toBe(400)
+
+          const badUpdate = yield* jsonRequest(
+            owner,
+            'PATCH',
+            `/workspaces/${workspaceA}/experiments/${explicitExp.id}`,
+            { errorRate: bad }
+          )
+
+          expect(badUpdate.status).toBe(400)
+        }
+
+        // Application layer also refuses out-of-range errorRate
+        const appBadUpdate = yield* Effect.tryPromise(() =>
+          runtime.runPromise(
+            KitmanDb.use(db =>
+              Effect.exit(
+                updateExperiment(db, { workspaceId: workspaceA }, explicitExp.id, { errorRate: 1, userId: ownerUser })
+              )
+            )
+          )
+        )
+
+        expect(appBadUpdate._tag).toBe('Failure')
+
+        // Start explicitExp, verify errorRate cannot change while running
+        yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments/${explicitExp.id}/start`, {})
+
+        const runningChange = yield* jsonRequest(
+          owner,
+          'PATCH',
+          `/workspaces/${workspaceA}/experiments/${explicitExp.id}`,
+          { errorRate: 0.05 }
+        )
+
+        expect(runningChange.status).toBe(409)
+        yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments/${explicitExp.id}/stop`, {})
+      })
+  )
+
+  it.live('enforces the same permissions as Agent Rules (member read-only on Workspace, 404 on private Team)', () =>
+    Effect.gen(function* () {
+      const member = makeApp(actorOf(memberUser))
+
+      const listRes = yield* jsonRequest(member, 'GET', `/workspaces/${workspaceA}/experiments`)
+
+      expect(listRes.status).toBe(200)
+      expect((yield* decodeList(yield* readJson(listRes))).workspaceId).toBe(workspaceA)
+
+      const createRes = yield* jsonRequest(
+        member,
+        'POST',
+        `/workspaces/${workspaceA}/experiments`,
+        baseDraftBody({ name: 'Unauthorized' })
+      )
+
+      expect(createRes.status).toBe(403)
+
+      const privateRes = yield* jsonRequest(
+        member,
+        'GET',
+        `/workspaces/${workspaceA}/experiments?teamId=${teamPrivate}`
+      )
+
+      expect(privateRes.status).toBe(404)
+    })
+  )
+})
