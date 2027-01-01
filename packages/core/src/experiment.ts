@@ -118,26 +118,37 @@ export const ExperimentMatch = Schema.Struct({
 
 export type ExperimentMatch = (typeof ExperimentMatch)['Type']
 
-/** Arm patch selecting a Classifier revision instead of Agent Rule fields. */
+/** Whether a Classifier's model stage receives few-shot tagged neighbour examples. */
+export const ExperimentNeighbourExamples = Schema.Literals(['on', 'off'])
+
+export type ExperimentNeighbourExamples = (typeof ExperimentNeighbourExamples)['Type']
+
+/** Arm patch selecting a Classifier revision and/or neighbour examples mode instead of Agent Rule fields. */
 export const ExperimentClassifierArmSet = Schema.Struct({
-  classifierRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
-})
+  classifierRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  neighbourExamples: Schema.optionalKey(ExperimentNeighbourExamples)
+}).check(
+  Schema.makeFilter(set => set.classifierRevision !== undefined || set.neighbourExamples !== undefined, {
+    expected: 'a classifierRevision or neighbourExamples patch'
+  })
+)
 
 export type ExperimentClassifierArmSet = (typeof ExperimentClassifierArmSet)['Type']
 
-/** Input `set` for an Experiment arm: either `{ classifierRevision }` or an Agent Rule `set`. */
+/** Input `set` for an Experiment arm: either a Classifier arm patch or an Agent Rule `set`. */
 export const ExperimentArmSetInput = Schema.Union([ExperimentClassifierArmSet, AgentRuleSetInput])
 
 export type ExperimentArmSetInput = (typeof ExperimentArmSetInput)['Type']
 
-/** Stored `set` for an Experiment arm: either `{ classifierRevision }` or a validated Agent Rule `set`. */
+/** Stored `set` for an Experiment arm: either a Classifier arm patch or a validated Agent Rule `set`. */
 export const ExperimentArmSet = Schema.Union([ExperimentClassifierArmSet, AgentRuleSet])
 
 export type ExperimentArmSet = (typeof ExperimentArmSet)['Type']
 
-/** Returns true when an arm's `set` selects a Classifier revision. */
+/** Returns true when an arm's `set` patches a Classifier (`classifierRevision` or `neighbourExamples`). */
 export const isClassifierArmSet = (set: ExperimentArmSet | ExperimentArmSetInput): set is ExperimentClassifierArmSet =>
-  'classifierRevision' in set
+  ('classifierRevision' in set && set.classifierRevision !== undefined) ||
+  ('neighbourExamples' in set && set.neighbourExamples !== undefined)
 
 /** Snapshot of a Model Profile revision pinned onto an Experiment arm when the Experiment starts. */
 export const ExperimentPinnedProfile = Schema.Struct({
@@ -396,6 +407,7 @@ export interface ResolveWithArmResult {
   readonly missingProfiles: readonly string[]
   readonly skippedSkills: readonly string[]
   readonly classifierRevision?: number
+  readonly neighbourExamples?: ExperimentNeighbourExamples
 }
 
 const pinnedProfileToCandidateProfile = (pinned: ExperimentPinnedProfile) => ({
@@ -430,7 +442,8 @@ export const resolveWithArm = (
       profiles: step.profiles ?? [],
       missingProfiles: [],
       skippedSkills: [],
-      classifierRevision: arm.set.classifierRevision
+      ...(arm.set.classifierRevision === undefined ? undefined : { classifierRevision: arm.set.classifierRevision }),
+      ...(arm.set.neighbourExamples === undefined ? undefined : { neighbourExamples: arm.set.neighbourExamples })
     }
   }
 

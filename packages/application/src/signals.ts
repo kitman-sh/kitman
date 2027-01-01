@@ -550,7 +550,8 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
           classifier: attr?.classifierName ?? unknownLabel,
           revision: attr === null ? unknownLabel : String(attr.revision),
           stage: attr?.stage ?? unknownLabel,
-          mode: attr?.mode ?? unknownLabel
+          mode: attr?.mode ?? unknownLabel,
+          arm: attr?.arm ?? unknownLabel
         }
       } else {
         if (!readableTaskSet.has(row.subjectId)) continue

@@ -312,6 +312,7 @@ export type ProgramStepLaunch = {
       readonly exampleIds?: readonly string[]
       readonly classificationStepAttemptId?: string
       readonly waitOutcome?: ClassifierWaitOutcome
+      readonly arm?: ChoiceRecordArm
     }[]
   }
 }

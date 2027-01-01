@@ -34,7 +34,7 @@ describe('experiment core', () => {
     expect(ExperimentErrorRateHelp).toMatch(/noise/i)
   })
 
-  it('decodes ExperimentCreate with classifierRevision or Agent Rule set arms', () => {
+  it('decodes ExperimentCreate with classifierRevision, neighbourExamples, or Agent Rule set arms', () => {
     const decode = Schema.decodeUnknownSync(ExperimentCreate)
 
     const parsed = decode({
@@ -53,6 +53,57 @@ describe('experiment core', () => {
     expect(parsed.arms).toHaveLength(2)
     expect(parsed.arms[0]?.set).toEqual({ classifierRevision: 1 })
     expect(parsed.errorRate).toBeUndefined()
+
+    const examplesExp = decode({
+      name: 'Classifier neighbour examples on vs off',
+      match: { agent: 'classifier', exact: true },
+      arms: [
+        { name: 'examples-on', set: { neighbourExamples: 'on' } },
+        { name: 'examples-off', set: { neighbourExamples: 'off' } }
+      ],
+      baseline: 'examples-on',
+      design: 'split',
+      unit: 'task',
+      measure: { signals: ['classifier.agreement'] }
+    })
+
+    expect(examplesExp.arms[0]?.set).toEqual({ neighbourExamples: 'on' })
+    expect(examplesExp.arms[1]?.set).toEqual({ neighbourExamples: 'off' })
+
+    const resolvedOff = resolveWithArm(
+      { agent: { id: 'classifier', extendsChain: ['classifier'] }, role: 'judge' },
+      { id: 'exp-examples' },
+      { name: 'examples-off', set: { neighbourExamples: 'off' } }
+    )
+
+    expect(resolvedOff.neighbourExamples).toBe('off')
+
+    const resolvedBoth = resolveWithArm(
+      { agent: { id: 'classifier', extendsChain: ['classifier'] }, role: 'judge' },
+      { id: 'exp-examples' },
+      { name: 'rev2-on', set: { classifierRevision: 2, neighbourExamples: 'on' } }
+    )
+
+    expect(resolvedBoth.classifierRevision).toBe(2)
+    expect(resolvedBoth.neighbourExamples).toBe('on')
+
+    expect(() =>
+      decode(
+        {
+          name: 'Bad neighbour examples',
+          match: { agent: 'classifier' },
+          arms: [
+            { name: 'a', set: { neighbourExamples: 'maybe' } },
+            { name: 'b', set: { neighbourExamples: 'on' } }
+          ],
+          baseline: 'a',
+          design: 'split',
+          unit: 'task',
+          measure: { signals: ['classifier.agreement'] }
+        },
+        { onExcessProperty: 'error' }
+      )
+    ).toThrow(/Expected "on" \| "off"/)
   })
 
   it('computes Bonferroni perInterval = errorRate / (m * k) and returns null when m * k === 0', () => {
@@ -245,5 +296,36 @@ describe('experiment core', () => {
       { label: 'Role', detail: 'baseline_live' },
       { label: 'Pinned Profile opus', detail: 'prof-1, rev 3 (Workspace)' }
     ])
+  })
+
+  it('explains ChoiceRecord classifier arm provenance', () => {
+    const explanation = explainChoiceRecord({
+      record: {
+        version: 1,
+        agent: { id: 'builder', kit: 'se', kitVersion: '1.0.0', extendsChain: ['builder'] },
+        candidates: [{ harness: 'claude', model: 'claude-sonnet-4-5', source: { kind: 'run_override' } }],
+        classifiers: [
+          {
+            classifierId: 'clf-area',
+            revision: 1,
+            stage: 'model',
+            tags: ['backend'],
+            reasons: [],
+            inputHash: 'abc123',
+            waitOutcome: 'cached',
+            arm: {
+              experimentId: 'exp-clf-1',
+              arm: 'examples-off',
+              design: 'split',
+              role: 'live_arm'
+            }
+          }
+        ]
+      }
+    })
+
+    const classifierSection = explanation.sections.find(section => section.kind === 'classifiers')
+
+    expect(classifierSection?.items[0]?.detail).toContain('arm: examples-off')
   })
 })

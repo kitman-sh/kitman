@@ -147,7 +147,9 @@ export const ClassifierAgreementAttribution = Schema.Struct({
   mode: Schema.optionalKey(Schema.Literals(['live', 'shadow'])),
   model: Schema.optionalKey(Schema.String),
   inputHash: Schema.optionalKey(Schema.String),
-  correctionId: Id
+  correctionId: Id,
+  experimentId: Schema.optionalKey(Id),
+  arm: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
 })
 
 export type ClassifierAgreementAttribution = (typeof ClassifierAgreementAttribution)['Type']
