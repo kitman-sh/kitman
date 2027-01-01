@@ -1009,13 +1009,9 @@ contract('KIT-835 migration checks', () => {
 
       yield* migrations.apply('20270101142436_signals_findings_and_classifier_agreement')
 
-      yield* db.insert(organizations).values({
-        id: 'ws-mig',
-        name: 'Mig WS',
-        slug: 'ws-mig',
-        createdAt: now,
-        signalsStartedAt: now
-      })
+      yield* db.execute(
+        sql`INSERT INTO organizations (id, name, slug, created_at, signals_started_at) VALUES ('ws-mig', 'Mig WS', 'ws-mig', ${now}, ${now})`
+      )
 
       yield* db.insert(signals).values({
         id: 'sig-ok',
