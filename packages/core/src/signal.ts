@@ -20,16 +20,18 @@ export const AttemptSignalNames = [
   'latency.ms',
   'served',
   'failed.reason',
-  'holds.hit'
+  'holds.hit',
+  'finding.fate',
+  'finding.raised'
 ] as const
 
 export const StepSignalNames = ['attempts.to_serve', 'served'] as const
 
 export const RunSignalNames = ['rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted'] as const
 
-export const TaskSignalNames = ['cr.merged', 'cr.reverted', 'rework'] as const
+export const TaskSignalNames = ['cr.merged', 'cr.reverted', 'rework', 'classifier.agreement'] as const
 
-/** Closed set of platform Signal names emitted by Kitman (ADR-0145 / KIT-833). */
+/** Closed set of platform Signal names emitted by Kitman (ADR-0145 / KIT-833 / KIT-835). */
 export const SignalNames = [
   'tokens.input',
   'tokens.output',
@@ -38,13 +40,16 @@ export const SignalNames = [
   'served',
   'failed.reason',
   'holds.hit',
+  'finding.fate',
+  'finding.raised',
   'attempts.to_serve',
   'rounds.to_green',
   'ci.result',
   'alignment.verdict',
   'cr.merged',
   'cr.reverted',
-  'rework'
+  'rework',
+  'classifier.agreement'
 ] as const
 
 export const SignalName = Schema.Literals(SignalNames)
@@ -58,12 +63,25 @@ export const RunOrTaskSignalNames = [
   'alignment.verdict',
   'cr.merged',
   'cr.reverted',
-  'rework'
+  'rework',
+  'classifier.agreement'
 ] as const
 
 export const AttemptOnlyGroupDimensions = ['harness', 'model', 'effort', 'profile'] as const
 
-export const SignalGroupDimensions = ['harness', 'model', 'effort', 'profile', 'agent', 'arm', 'loop'] as const
+export const SignalGroupDimensions = [
+  'harness',
+  'model',
+  'effort',
+  'profile',
+  'agent',
+  'arm',
+  'loop',
+  'classifier',
+  'revision',
+  'stage',
+  'mode'
+] as const
 
 export const SignalGroupDimension = Schema.Literals(SignalGroupDimensions)
 
@@ -120,6 +138,33 @@ export const SignalValue = Schema.Union([Schema.Finite, Schema.Boolean, Schema.S
 
 export type SignalValue = (typeof SignalValue)['Type']
 
+export const ClassifierAgreementAttribution = Schema.Struct({
+  kind: Schema.Literal('classifier.agreement'),
+  classifierId: Id,
+  classifierName: Schema.String.check(Schema.isMinLength(1)),
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  stage: Schema.Literals(['static', 'model']),
+  mode: Schema.optionalKey(Schema.Literals(['live', 'shadow'])),
+  model: Schema.optionalKey(Schema.String),
+  inputHash: Schema.optionalKey(Schema.String),
+  correctionId: Id
+})
+
+export type ClassifierAgreementAttribution = (typeof ClassifierAgreementAttribution)['Type']
+
+/** Collision-free linear-chain key for a `finding.fate` Signal on a raising StepAttempt. */
+export const findingFateSignalKey = (reviewLineage: string, findingId: string, raisingAttemptId: string): string =>
+  JSON.stringify([reviewLineage, findingId, raisingAttemptId])
+
+/**
+ * Collision-free linear-chain key for a `classifier.agreement` Signal on a Task.
+ * Scoped to `(classifierId, stage)` so a later correction for the same Task and Classifier
+ * supersedes the prior head while preserving the composite `signals_supersedes_fkey` invariant;
+ * the exact `correctionId` is stored in `attribution_json.correctionId`.
+ */
+export const classifierAgreementSignalKey = (classifierId: string, stage: 'static' | 'model'): string =>
+  JSON.stringify([classifierId, stage])
+
 export const SignalRecord = Schema.Struct({
   id: Id,
   workspaceId: Id,
@@ -132,7 +177,8 @@ export const SignalRecord = Schema.Struct({
   at: Timestamp,
   source: Schema.String.check(Schema.isMinLength(1)),
   key: Schema.String.check(Schema.isMinLength(1)),
-  supersedes: Schema.optionalKey(Id)
+  supersedes: Schema.optionalKey(Id),
+  attribution: Schema.optionalKey(ClassifierAgreementAttribution)
 })
 
 export type SignalRecord = (typeof SignalRecord)['Type']
@@ -144,7 +190,11 @@ export const SignalQueryGroupKey = Schema.Struct({
   profile: Schema.optionalKey(Schema.String),
   agent: Schema.optionalKey(Schema.String),
   arm: Schema.optionalKey(Schema.String),
-  loop: Schema.optionalKey(Schema.String)
+  loop: Schema.optionalKey(Schema.String),
+  classifier: Schema.optionalKey(Schema.String),
+  revision: Schema.optionalKey(Schema.String),
+  stage: Schema.optionalKey(Schema.String),
+  mode: Schema.optionalKey(Schema.String)
 })
 
 export type SignalQueryGroupKey = (typeof SignalQueryGroupKey)['Type']

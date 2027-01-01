@@ -156462,13 +156462,16 @@ false
 "served",
 "failed.reason",
 "holds.hit",
+"finding.fate",
+"finding.raised",
 "attempts.to_serve",
 "rounds.to_green",
 "ci.result",
 "alignment.verdict",
 "cr.merged",
 "cr.reverted",
-"rework"
+"rework",
+"classifier.agreement"
 ]
 }
 },
@@ -156506,7 +156509,11 @@ false
 "profile",
 "agent",
 "arm",
-"loop"
+"loop",
+"classifier",
+"revision",
+"stage",
+"mode"
 ]
 }
 }
@@ -156552,13 +156559,16 @@ false
 "served",
 "failed.reason",
 "holds.hit",
+"finding.fate",
+"finding.raised",
 "attempts.to_serve",
 "rounds.to_green",
 "ci.result",
 "alignment.verdict",
 "cr.merged",
 "cr.reverted",
-"rework"
+"rework",
+"classifier.agreement"
 ]
 }
 },
@@ -156573,7 +156583,11 @@ false
 "profile",
 "agent",
 "arm",
-"loop"
+"loop",
+"classifier",
+"revision",
+"stage",
+"mode"
 ]
 }
 },
@@ -156605,6 +156619,18 @@ false
 },
 "loop": {
 "type": "string"
+},
+"classifier": {
+"type": "string"
+},
+"revision": {
+"type": "string"
+},
+"stage": {
+"type": "string"
+},
+"mode": {
+"type": "string"
 }
 },
 "additionalProperties": false
@@ -156619,13 +156645,16 @@ false
 "served",
 "failed.reason",
 "holds.hit",
+"finding.fate",
+"finding.raised",
 "attempts.to_serve",
 "rounds.to_green",
 "ci.result",
 "alignment.verdict",
 "cr.merged",
 "cr.reverted",
-"rework"
+"rework",
+"classifier.agreement"
 ]
 },
 "count": {
