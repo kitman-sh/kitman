@@ -1,0 +1,496 @@
+import * as Schema from 'effect/Schema'
+import { Id } from './common'
+
+export const ExperimentVerdictDecisions = ['better', 'worse', 'not_worse', 'no_difference_shown_yet'] as const
+
+export const ExperimentVerdictDecision = Schema.Literals(ExperimentVerdictDecisions)
+
+export type ExperimentVerdictDecision = (typeof ExperimentVerdictDecision)['Type']
+
+export const ExperimentConcludedReasons = ['all_decided', 'sample_exhausted'] as const
+
+export const ExperimentConcludedReason = Schema.Literals(ExperimentConcludedReasons)
+
+export type ExperimentConcludedReason = (typeof ExperimentConcludedReason)['Type']
+
+export const ExperimentMeasureKinds = ['quality', 'difference', 'sign'] as const
+
+export const ExperimentMeasureKind = Schema.Literals(ExperimentMeasureKinds)
+
+export type ExperimentMeasureKind = (typeof ExperimentMeasureKind)['Type']
+
+export const ExperimentMeasureDirections = ['higher_is_better', 'lower_is_better'] as const
+
+export const ExperimentMeasureDirection = Schema.Literals(ExperimentMeasureDirections)
+
+export type ExperimentMeasureDirection = (typeof ExperimentMeasureDirection)['Type']
+
+export const ExperimentVerdictInterval = Schema.Struct({
+  low: Schema.Finite,
+  high: Schema.Finite
+})
+
+export type ExperimentVerdictInterval = (typeof ExperimentVerdictInterval)['Type']
+
+export const ExperimentVerdictExcludedCounts = Schema.Struct({
+  incomplete: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  armUnavailable: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  skipped: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  missingData: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  total: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type ExperimentVerdictExcludedCounts = (typeof ExperimentVerdictExcludedCounts)['Type']
+
+export const ExperimentAAFloor = Schema.Struct({
+  experimentId: Schema.optionalKey(Id),
+  floor: Schema.Finite,
+  errorRate: Schema.Finite,
+  nClusters: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type ExperimentAAFloor = (typeof ExperimentAAFloor)['Type']
+
+export const ExperimentMeasureVerdict = Schema.Struct({
+  challenger: Schema.String.check(Schema.isMinLength(1)),
+  baseline: Schema.String.check(Schema.isMinLength(1)),
+  measure: Schema.String.check(Schema.isMinLength(1)),
+  kind: ExperimentMeasureKind,
+  direction: ExperimentMeasureDirection,
+  verdict: ExperimentVerdictDecision,
+  interval: ExperimentVerdictInterval,
+  nClusters: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  excluded: ExperimentVerdictExcludedCounts,
+  floor: Schema.optionalKey(ExperimentAAFloor)
+})
+
+export type ExperimentMeasureVerdict = (typeof ExperimentMeasureVerdict)['Type']
+
+export const ExperimentVerdictSummary = Schema.Struct({
+  errorRate: Schema.Finite,
+  perInterval: Schema.NullOr(Schema.Finite),
+  isAA: Schema.Boolean,
+  concludedReason: Schema.optionalKey(ExperimentConcludedReason),
+  aaFloor: Schema.optionalKey(ExperimentAAFloor),
+  measures: Schema.Array(ExperimentMeasureVerdict)
+})
+
+export type ExperimentVerdictSummary = (typeof ExperimentVerdictSummary)['Type']
+
+/** Truncation ceiling for predictable plug-in bets in the hedged capital process (Waudby-Smith & Ramdas). */
+export const BETTING_CS_LAMBDA_CAP = 0.5
+
+/** Default bisection tolerance for inverting the hedged capital process. */
+export const BETTING_CS_BISECTION_TOLERANCE = 1e-4
+
+export interface ExperimentMeasureSpec {
+  readonly kind: ExperimentMeasureKind
+  readonly direction: ExperimentMeasureDirection
+  /** Whether fallbacks count against the assigned arm (intention-to-treat) instead of being excluded. */
+  readonly intentionToTreat: boolean
+}
+
+const lowerIsBetterSignSignals = new Set<string>([
+  'tokens.input',
+  'tokens.output',
+  'tokens.cache',
+  'latency.ms',
+  'attempts.to_serve',
+  'holds.hit'
+])
+
+/**
+ * Returns the S3 verdict specification for a measure name, or `undefined` when the measure
+ * is not handled by S3 verdicts (e.g. `price.usd`, which arrives in s4-prices).
+ * Tokens are never called "cost" in S3 verdicts.
+ */
+export const experimentMeasureSpecOf = (measure: string): ExperimentMeasureSpec | undefined => {
+  if (measure === 'finding_fates') {
+    return {
+      kind: 'quality',
+      direction: 'higher_is_better',
+      intentionToTreat: false
+    }
+  }
+
+  if (measure === 'served') {
+    return {
+      kind: 'difference',
+      direction: 'higher_is_better',
+      intentionToTreat: true
+    }
+  }
+
+  if (lowerIsBetterSignSignals.has(measure)) {
+    return {
+      kind: 'sign',
+      direction: 'lower_is_better',
+      intentionToTreat: measure === 'attempts.to_serve'
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Per-cluster sign statistic for lower-is-better measures:
+ * - `1` when challenger cluster mean is strictly better (lower) than baseline's;
+ * - `0.5` on a tie;
+ * - `0` when worse (higher).
+ */
+export const clusterSignStatistic = (baselineMean: number, challengerMean: number): 0 | 0.5 | 1 => {
+  if (challengerMean < baselineMean) return 1
+
+  if (challengerMean > baselineMean) return 0
+
+  return 0.5
+}
+
+/**
+ * Per-cluster McNemar contrast for `finding_fates`:
+ * `q = (found_B - found_A) / union` in `[-1, 1]`, or `null` when `union === 0`.
+ */
+export const clusterQualityContrast = (foundA: number, foundB: number, union: number): number | null => {
+  if (!Number.isFinite(union) || union <= 0) return null
+
+  return Math.max(-1, Math.min(1, (foundB - foundA) / union))
+}
+
+const normalizeUnitObservation = (value: number, domain: 'unit' | 'signed'): number => {
+  if (!Number.isFinite(value)) {
+    throw new RangeError(`Betting confidence sequence observation must be finite (got ${String(value)}).`)
+  }
+
+  if (domain === 'signed') {
+    if (value < -1 || value > 1) {
+      throw new RangeError(`Signed betting confidence sequence observation must be in [-1, 1] (got ${String(value)}).`)
+    }
+
+    return (value + 1) / 2
+  }
+
+  if (value < 0 || value > 1) {
+    throw new RangeError(`Unit betting confidence sequence observation must be in [0, 1] (got ${String(value)}).`)
+  }
+
+  return value
+}
+
+/**
+ * Computes predictable plug-in bets (truncated at `1/2`) for the hedged capital process of
+ * Waudby-Smith & Ramdas ("Estimating means of bounded random variables by betting").
+ *
+ * Uses prior mean `1/2` and prior variance `1/4`, updated strictly predictably:
+ *   `muHat_t = (1/2 + sum_{i<=t} X_i) / (t + 1)`
+ *   `sigma2_t = (1/4 + sum_{i<=t} (X_i - muHat_i)^2) / (t + 1)`
+ *   `lambda_t = min(1/2, sqrt(2 * logFactor / (sigma2_{t-1} * t * log(1 + t))))`
+ */
+const predictablePlugInLambdas = (xs: readonly number[], logFactor: number): Float64Array => {
+  const lambdas = new Float64Array(xs.length)
+  let sum = 0
+  let sumSq = 0
+
+  for (let i = 0; i < xs.length; i++) {
+    const t = i + 1
+    const sigma2Prev = (0.25 + sumSq) / t
+    const raw = Math.sqrt((2 * logFactor) / (sigma2Prev * t * Math.log(1 + t)))
+
+    lambdas[i] = Math.min(BETTING_CS_LAMBDA_CAP, raw)
+
+    const x = xs[i] ?? 0
+
+    sum += x
+    const muCur = (0.5 + sum) / (t + 1)
+
+    sumSq += (x - muCur) * (x - muCur)
+  }
+
+  return lambdas
+}
+
+const isLowerRejected = (
+  xs: readonly number[],
+  lambdas: Float64Array,
+  count: number,
+  m: number,
+  threshold: number
+): boolean => {
+  let logWealth = 0
+
+  for (let i = 0; i < count; i++) {
+    const x = xs[i] ?? 0
+    const lambda = lambdas[i] ?? 0
+
+    logWealth += Math.log1p(lambda * (x - m))
+
+    if (logWealth >= threshold) return true
+  }
+
+  return false
+}
+
+const isUpperRejected = (
+  xs: readonly number[],
+  lambdas: Float64Array,
+  count: number,
+  m: number,
+  threshold: number
+): boolean => {
+  let logWealth = 0
+
+  for (let i = 0; i < count; i++) {
+    const x = xs[i] ?? 0
+    const lambda = lambdas[i] ?? 0
+
+    logWealth += Math.log1p(-lambda * (x - m))
+
+    if (logWealth >= threshold) return true
+  }
+
+  return false
+}
+
+const bisectBound = (predicate: (m: number) => boolean, side: 'lower' | 'upper', unitTolerance: number): number => {
+  if (side === 'lower') {
+    if (!predicate(0)) return 0
+
+    if (predicate(1)) return 1
+
+    let lo = 0
+    let hi = 1
+
+    while (hi - lo > unitTolerance) {
+      const mid = (lo + hi) / 2
+
+      if (predicate(mid)) lo = mid
+      else hi = mid
+    }
+
+    return hi
+  }
+
+  if (!predicate(1)) return 1
+
+  if (predicate(0)) return 0
+
+  let lo = 0
+  let hi = 1
+
+  while (hi - lo > unitTolerance) {
+    const mid = (lo + hi) / 2
+
+    if (predicate(mid)) hi = mid
+    else lo = mid
+  }
+
+  return lo
+}
+
+const intervalAtLook = (
+  xs: readonly number[],
+  lambdas: Float64Array,
+  count: number,
+  threshold: number,
+  oneSidedUpper: boolean,
+  domain: 'unit' | 'signed',
+  unitTolerance: number
+): ExperimentVerdictInterval => {
+  if (count === 0) {
+    return domain === 'signed' ? { low: -1, high: 1 } : { low: 0, high: 1 }
+  }
+
+  let unitLow = oneSidedUpper
+    ? 0
+    : bisectBound(m => isLowerRejected(xs, lambdas, count, m, threshold), 'lower', unitTolerance)
+
+  let unitHigh = bisectBound(m => isUpperRejected(xs, lambdas, count, m, threshold), 'upper', unitTolerance)
+
+  if (unitLow > unitHigh) {
+    const mid = (unitLow + unitHigh) / 2
+
+    unitLow = mid
+    unitHigh = mid
+  }
+
+  if (domain === 'signed') {
+    return {
+      low: Math.max(-1, Math.min(1, 2 * unitLow - 1)),
+      high: Math.max(-1, Math.min(1, 2 * unitHigh - 1))
+    }
+  }
+
+  return {
+    low: Math.max(0, Math.min(1, unitLow)),
+    high: Math.max(0, Math.min(1, unitHigh))
+  }
+}
+
+export interface BettingConfidenceSequenceOptions {
+  readonly alpha: number
+  /** When true, computes a one-sided upper confidence bound (all budget on the upper tail), used for the A/A floor. */
+  readonly oneSidedUpper?: boolean | undefined
+  /** `'unit'` for `[0, 1]` statistics (default); `'signed'` maps `[-1, 1]` to `[0, 1]` and back. */
+  readonly domain?: 'unit' | 'signed' | undefined
+  /** Target interval endpoint precision in the observation's own domain (default `1e-4`). */
+  readonly tolerance?: number | undefined
+}
+
+export interface BettingConfidenceSequenceResult extends ExperimentVerdictInterval {
+  readonly n: number
+}
+
+/**
+ * Computes the running anytime-valid betting confidence sequence interval at the final look
+ * using the hedged capital process of Waudby-Smith & Ramdas in log-space.
+ *
+ * Inverted by bisection to `tolerance` (default `1e-4` in the output domain).
+ */
+const isValidAlpha = (value: number): boolean => Number.isFinite(value) && value > 0 && value < 1
+
+export const bettingConfidenceSequence = (
+  observations: readonly number[],
+  options: BettingConfidenceSequenceOptions
+): BettingConfidenceSequenceResult => {
+  if (!isValidAlpha(options.alpha)) {
+    throw new RangeError(`Betting confidence sequence alpha must be strictly in (0, 1) (got ${String(options.alpha)}).`)
+  }
+
+  const domain = options.domain ?? 'unit'
+  const oneSidedUpper = options.oneSidedUpper === true
+  const tolerance = options.tolerance ?? BETTING_CS_BISECTION_TOLERANCE
+
+  if (observations.length === 0) {
+    return domain === 'signed' ? { low: -1, high: 1, n: 0 } : { low: 0, high: 1, n: 0 }
+  }
+
+  const unitTolerance = domain === 'signed' ? tolerance / 2 : tolerance
+  const threshold = Math.log(oneSidedUpper ? 1 / options.alpha : 2 / options.alpha)
+  const xs = observations.map(value => normalizeUnitObservation(value, domain))
+  const lambdas = predictablePlugInLambdas(xs, threshold)
+  const interval = intervalAtLook(xs, lambdas, xs.length, threshold, oneSidedUpper, domain, unitTolerance)
+
+  return { ...interval, n: xs.length }
+}
+
+/**
+ * Computes the anytime-valid betting confidence sequence interval at every interim look `1..n`
+ * in a single pass of precomputed predictable bets.
+ */
+export const bettingConfidenceSequenceLooks = (
+  observations: readonly number[],
+  options: BettingConfidenceSequenceOptions
+): readonly BettingConfidenceSequenceResult[] => {
+  if (!isValidAlpha(options.alpha)) {
+    throw new RangeError(`Betting confidence sequence alpha must be strictly in (0, 1) (got ${String(options.alpha)}).`)
+  }
+
+  const domain = options.domain ?? 'unit'
+  const oneSidedUpper = options.oneSidedUpper === true
+  const tolerance = options.tolerance ?? BETTING_CS_BISECTION_TOLERANCE
+  const unitTolerance = domain === 'signed' ? tolerance / 2 : tolerance
+  const threshold = Math.log(oneSidedUpper ? 1 / options.alpha : 2 / options.alpha)
+  const xs = observations.map(value => normalizeUnitObservation(value, domain))
+  const lambdas = predictablePlugInLambdas(xs, threshold)
+
+  const looks: BettingConfidenceSequenceResult[] = []
+
+  for (let count = 1; count <= xs.length; count++) {
+    const interval = intervalAtLook(xs, lambdas, count, threshold, oneSidedUpper, domain, unitTolerance)
+
+    looks.push({ ...interval, n: count })
+  }
+
+  return looks
+}
+
+/**
+ * Computes an A/A Experiment's measured noise floor: the one-sided upper bound of the
+ * betting confidence sequence for the mean of `|q|` over its clusters at the A/A's own `errorRate`.
+ */
+export const computeAAFloor = (absQValues: readonly number[], errorRate: number): number => {
+  for (const value of absQValues) {
+    if (!Number.isFinite(value) || value < 0 || value > 1) {
+      throw new RangeError(`A/A |q| observation must be in [0, 1] (got ${String(value)}).`)
+    }
+  }
+
+  return bettingConfidenceSequence(absQValues, {
+    alpha: errorRate,
+    oneSidedUpper: true,
+    domain: 'unit',
+    tolerance: BETTING_CS_BISECTION_TOLERANCE
+  }).high
+}
+
+/**
+ * Decides the verdict for a measure interval against its no-difference point:
+ * - sign statistics (`tokens.*`, `latency.ms`, `attempts.to_serve`, `holds.hit`): null is `0.5`
+ * - difference statistics (`served`, `finding_fates`): null is `0`
+ * - `not_worse` applies to `quality` only when `interval.low >= -floor` (and neither `better` nor `worse`)
+ */
+export const decideMeasureVerdict = (input: {
+  readonly kind: ExperimentMeasureKind
+  readonly interval: ExperimentVerdictInterval
+  readonly floor?: number | undefined
+  readonly nClusters?: number | undefined
+}): ExperimentVerdictDecision => {
+  if (input.nClusters === 0) return 'no_difference_shown_yet'
+
+  const noDiff = input.kind === 'sign' ? 0.5 : 0
+
+  if (input.interval.low > noDiff) return 'better'
+
+  if (input.interval.high < noDiff) return 'worse'
+
+  if (
+    input.kind === 'quality' &&
+    input.floor !== undefined &&
+    Number.isFinite(input.floor) &&
+    input.floor >= 0 &&
+    input.floor < 1 &&
+    input.interval.low >= -input.floor
+  ) {
+    return 'not_worse'
+  }
+
+  return 'no_difference_shown_yet'
+}
+
+/** Returns true when every measure of every challenger has a verdict other than `no_difference_shown_yet`. */
+export const allExperimentMeasuresDecided = (verdicts: readonly ExperimentMeasureVerdict[]): boolean =>
+  verdicts.length > 0 && verdicts.every(entry => entry.verdict !== 'no_difference_shown_yet')
+
+/**
+ * Formats an Experiment's verdict summary for human-readable CLI output.
+ * Never calls tokens "cost".
+ */
+export const formatExperimentVerdictLines = (summary: ExperimentVerdictSummary): readonly string[] => {
+  const lines: string[] = []
+
+  if (summary.concludedReason !== undefined) {
+    lines.push(`  concludedReason=${summary.concludedReason}`)
+  }
+
+  if (summary.aaFloor !== undefined) {
+    const source = summary.aaFloor.experimentId === undefined ? '' : ` aaExperiment=${summary.aaFloor.experimentId}`
+
+    lines.push(
+      `  aaFloor=${summary.aaFloor.floor.toFixed(4)} aaErrorRate=${summary.aaFloor.errorRate} aaClusters=${summary.aaFloor.nClusters}${source}`
+    )
+  }
+
+  for (const entry of summary.measures) {
+    const floorPart =
+      entry.floor === undefined ? '' : ` floor=${entry.floor.floor.toFixed(4)} (aaErrorRate=${entry.floor.errorRate})`
+
+    const excludedPart =
+      `excluded=${entry.excluded.total}` +
+      ` (incomplete=${entry.excluded.incomplete}, arm_unavailable=${entry.excluded.armUnavailable}, skipped=${entry.excluded.skipped}, missing=${entry.excluded.missingData})`
+
+    lines.push(
+      `  ${entry.measure} (${entry.challenger} vs ${entry.baseline}): verdict=${entry.verdict} interval=[${entry.interval.low.toFixed(4)}, ${entry.interval.high.toFixed(4)}] n=${entry.nClusters} ${excludedPart}${floorPart}`
+    )
+  }
+
+  return lines
+}

@@ -118,6 +118,7 @@ const ApplicationConflictCodes = new Set([
   'experiment_not_draft',
   'experiment_invalid_transition',
   'experiment_overlap',
+  'experiment_aa_required',
   'relation_suggestion_already_decided'
 ])
 

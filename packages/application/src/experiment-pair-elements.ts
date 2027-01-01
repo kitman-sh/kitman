@@ -1,12 +1,21 @@
 import {
   ExperimentPairSkipReasons,
+  safeFailureSummary,
   type ExperimentOwner,
   type ExperimentPairElement,
   type ExperimentPairProgress,
   type ExperimentPairSkipCount,
   type ExperimentPairSkipReason
 } from '@kitman/core'
-import { experimentPairElements, experiments, experimentSideAttempts, runs } from '@kitman/db'
+import {
+  experimentPairElements,
+  experiments,
+  experimentSideAttempts,
+  questions,
+  runs,
+  stepAttempts,
+  workUnits
+} from '@kitman/db'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
@@ -14,6 +23,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-run/agent-step-unit'
+import { failPendingSteers } from './steering-pending'
 
 type Reader = KitmanDbValue | Transaction
 
@@ -352,4 +362,115 @@ export const listExperimentPairElements = (
       .orderBy(asc(experimentPairElements.createdAt), asc(experimentPairElements.id))
 
     return rows.map(({ element }) => toExperimentPairElement(element))
+  })
+
+/**
+ * Cancels every queued and running side attempt belonging to an Experiment within its Owner.
+ * Never touches cross-workspace rows, Run state, or Run Outputs.
+ */
+export const cancelExperimentSideAttemptsIn = (
+  tx: Transaction,
+  owner: ExperimentOwner,
+  experimentId: string,
+  reason: string,
+  now: Date
+): Effect.Effect<{ readonly canceledCount: number }, Error> =>
+  Effect.gen(function* () {
+    const safeReason = safeFailureSummary(reason)
+
+    // Read candidates unlocked, then lock in canonical order: step_attempts -> work_units -> experiment_side_attempts
+    // (the caller already holds experiments FOR UPDATE), matching submitStepOutput / completeAgentStep / yieldExperimentSideAttempt.
+    const candidates = yield* tx
+      .select({
+        id: experimentSideAttempts.id,
+        stepAttemptId: experimentSideAttempts.stepAttemptId
+      })
+      .from(experimentSideAttempts)
+      .where(
+        and(
+          ownerWhere(experimentSideAttempts, owner),
+          eq(experimentSideAttempts.experimentId, experimentId),
+          inArray(experimentSideAttempts.status, ['queued', 'running'])
+        )
+      )
+      .orderBy(asc(experimentSideAttempts.stepAttemptId), asc(experimentSideAttempts.id))
+
+    if (candidates.length === 0) return { canceledCount: 0 }
+
+    const candidateSideIds = candidates.map(row => row.id)
+    const candidateStepAttemptIds = candidates.map(row => row.stepAttemptId)
+
+    yield* tx
+      .select({ id: stepAttempts.id })
+      .from(stepAttempts)
+      .where(inArray(stepAttempts.id, candidateStepAttemptIds))
+      .orderBy(asc(stepAttempts.id))
+      .for('update')
+
+    yield* tx
+      .select({ id: workUnits.id })
+      .from(workUnits)
+      .where(inArray(workUnits.id, candidateStepAttemptIds))
+      .orderBy(asc(workUnits.id))
+      .for('update')
+
+    const active = yield* tx
+      .select({
+        id: experimentSideAttempts.id,
+        stepAttemptId: experimentSideAttempts.stepAttemptId
+      })
+      .from(experimentSideAttempts)
+      .where(
+        and(
+          ownerWhere(experimentSideAttempts, owner),
+          eq(experimentSideAttempts.experimentId, experimentId),
+          inArray(experimentSideAttempts.id, candidateSideIds),
+          inArray(experimentSideAttempts.status, ['queued', 'running'])
+        )
+      )
+      .orderBy(asc(experimentSideAttempts.id))
+      .for('update')
+
+    if (active.length === 0) return { canceledCount: 0 }
+
+    const sideIds = active.map(row => row.id)
+    const stepAttemptIds = active.map(row => row.stepAttemptId)
+
+    yield* tx
+      .update(experimentSideAttempts)
+      .set({
+        status: 'canceled',
+        failureSummary: safeReason,
+        completedAt: now,
+        updatedAt: now
+      })
+      .where(inArray(experimentSideAttempts.id, sideIds))
+
+    yield* tx
+      .update(stepAttempts)
+      .set({
+        status: 'canceled',
+        failureSummary: safeReason,
+        completedAt: now,
+        updatedAt: now
+      })
+      .where(and(inArray(stepAttempts.id, stepAttemptIds), eq(stepAttempts.status, 'waiting')))
+
+    yield* tx
+      .update(workUnits)
+      .set({
+        status: 'canceled',
+        settledAt: now,
+        updatedAt: now
+      })
+      .where(and(inArray(workUnits.id, stepAttemptIds), eq(workUnits.status, 'active')))
+
+    yield* tx
+      .update(questions)
+      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+      .where(and(inArray(questions.stepAttemptId, stepAttemptIds), eq(questions.status, 'open')))
+
+    for (const stepAttemptId of stepAttemptIds) yield* failPendingSteers(tx, stepAttemptId)
+
+    return { canceledCount: active.length }
   })

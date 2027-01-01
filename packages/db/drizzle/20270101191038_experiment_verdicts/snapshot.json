@@ -1,0 +1,270 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d7320b92-cf5b-47f3-837b-8ed911be5ad9",
+  "prevIds": [
+    "01067136-a375-4752-909d-a3f6b841a294"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiments",
+        "aa_floor"
+      ],
+      "writes": [
+        "s|col|public.experiments.aa_floor",
+        "n|col|public.experiments.aa_floor",
+        "e|col|public.experiments.aa_floor"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiments",
+        "aa_experiment_id"
+      ],
+      "writes": [
+        "s|col|public.experiments.aa_experiment_id",
+        "n|col|public.experiments.aa_experiment_id",
+        "e|col|public.experiments.aa_experiment_id"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiments",
+        "aa_error_rate"
+      ],
+      "writes": [
+        "s|col|public.experiments.aa_error_rate",
+        "n|col|public.experiments.aa_error_rate",
+        "e|col|public.experiments.aa_error_rate"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiments",
+        "concluded_reason"
+      ],
+      "writes": [
+        "s|col|public.experiments.concluded_reason",
+        "n|col|public.experiments.concluded_reason",
+        "e|col|public.experiments.concluded_reason"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiments",
+        "sample_drawn_at"
+      ],
+      "writes": [
+        "s|col|public.experiments.sample_drawn_at",
+        "n|col|public.experiments.sample_drawn_at",
+        "e|col|public.experiments.sample_drawn_at"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiments"
+      ],
+      "writes": [
+        "s|ck|public.experiments.experiments_aa_floor_check",
+        "n|ck|public.experiments.experiments_aa_floor_check",
+        "e|ck|public.experiments.experiments_aa_floor_check",
+        "n|con|public.experiments.experiments_aa_floor_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public",
+        "n|col|public.experiments.aa_floor"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiments"
+      ],
+      "writes": [
+        "s|ck|public.experiments.experiments_aa_error_rate_check",
+        "n|ck|public.experiments.experiments_aa_error_rate_check",
+        "e|ck|public.experiments.experiments_aa_error_rate_check",
+        "n|con|public.experiments.experiments_aa_error_rate_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public",
+        "n|col|public.experiments.aa_error_rate"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiments"
+      ],
+      "writes": [
+        "s|ck|public.experiments.experiments_concluded_reason_check",
+        "n|ck|public.experiments.experiments_concluded_reason_check",
+        "e|ck|public.experiments.experiments_concluded_reason_check",
+        "n|con|public.experiments.experiments_concluded_reason_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public",
+        "n|col|public.experiments.concluded_reason"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "aa_floor",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "aa_experiment_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "aa_error_rate",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "concluded_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "sample_drawn_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "experiments_aa_floor_check",
+        "value": "\"aa_floor\" IS NULL OR (\"aa_floor\" >= 0 AND \"aa_floor\" <= 1)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "experiments_aa_error_rate_check",
+        "value": "\"aa_error_rate\" IS NULL OR (\"aa_error_rate\" > 0 AND \"aa_error_rate\" < 1)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "experiments_concluded_reason_check",
+        "value": "\"concluded_reason\" IS NULL OR \"concluded_reason\" IN ('all_decided', 'sample_exhausted')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

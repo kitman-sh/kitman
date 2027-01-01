@@ -1,5 +1,6 @@
 import type {
   ExperimentArm,
+  ExperimentConcludedReason,
   ExperimentDesign,
   ExperimentMatch,
   ExperimentMeasure,
@@ -65,6 +66,11 @@ export const experiments = pgTable(
     revision: integer('revision').notNull(),
     startedAt: timestamp('started_at', { withTimezone: true }),
     stoppedAt: timestamp('stopped_at', { withTimezone: true }),
+    aaFloor: doublePrecision('aa_floor'),
+    aaExperimentId: text('aa_experiment_id'),
+    aaErrorRate: doublePrecision('aa_error_rate'),
+    concludedReason: text('concluded_reason').$type<ExperimentConcludedReason>(),
+    sampleDrawnAt: timestamp('sample_drawn_at', { withTimezone: true }),
     createdBy: text('created_by').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -75,6 +81,18 @@ export const experiments = pgTable(
     index('experiments_workspace_team_status_idx').on(table.workspaceId, table.teamId, table.status),
     check('experiments_revision_check', sql`${table.revision} >= 1`),
     check('experiments_error_rate_check', sql`${table.errorRate} > 0 AND ${table.errorRate} < 1`),
+    check(
+      'experiments_aa_floor_check',
+      sql`${table.aaFloor} IS NULL OR (${table.aaFloor} >= 0 AND ${table.aaFloor} <= 1)`
+    ),
+    check(
+      'experiments_aa_error_rate_check',
+      sql`${table.aaErrorRate} IS NULL OR (${table.aaErrorRate} > 0 AND ${table.aaErrorRate} < 1)`
+    ),
+    check(
+      'experiments_concluded_reason_check',
+      sql`${table.concludedReason} IS NULL OR ${table.concludedReason} IN ('all_decided', 'sample_exhausted')`
+    ),
     check(
       'experiments_design_check',
       sql`${table.design} IN ('replay', 'paired', 'shadow', 'split', 'canary', 'bandit')`

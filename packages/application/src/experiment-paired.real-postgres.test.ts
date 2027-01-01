@@ -17,6 +17,7 @@ import {
   agents,
   contextPacks,
   experimentPairElements,
+  experiments,
   experimentSideAttempts,
   kitBundles,
   kits,
@@ -591,12 +592,63 @@ describe('paired and shadow experiments (KIT-840)', () => {
       return liveAttemptId
     })
 
+  const seedConcludedAA = (
+    owner: { readonly workspaceId: string; readonly teamId: string },
+    input: {
+      readonly match: { readonly role: string }
+      readonly baselineSet:
+        | Record<string, never>
+        | { readonly candidates: readonly [{ readonly harness: 'pi'; readonly model: 'claude-sonnet-4-5' }] }
+      readonly userId: string
+      readonly now: Date
+    }
+  ) =>
+    KitmanDb.use(db =>
+      db.insert(experiments).values({
+        id: createId(),
+        workspaceId: owner.workspaceId,
+        teamId: owner.teamId,
+        name: `AA prerequisite ${createId().slice(0, 6)}`,
+        matchJson: input.match,
+        armsJson: [
+          { name: 'control', set: input.baselineSet },
+          { name: 'copy', set: input.baselineSet }
+        ],
+        baseline: 'control',
+        design: 'shadow',
+        sampleJson: null,
+        unit: 'step',
+        measureJson: { signals: ['tokens.input'], quality: 'finding_fates' },
+        errorRate: 0.05,
+        stop: 'auto',
+        status: 'concluded',
+        revision: 3,
+        startedAt: input.now,
+        stoppedAt: input.now,
+        aaFloor: 0.1,
+        aaErrorRate: 0.05,
+        concludedReason: 'sample_exhausted',
+        createdBy: input.userId,
+        createdAt: input.now,
+        updatedAt: input.now,
+        deletedAt: null
+      })
+    )
+
   it.live(
     'AC1: shadow Experiment on Review seats queues one side attempt per challenger on the live commit and rebuilt brief, and the Review Run completes without waiting for it',
     () =>
       Effect.gen(function* () {
         const fixture = yield* run(seedWorkspace())
         const owner = { workspaceId: fixture.workspaceId, teamId: fixture.teamId }
+        yield* run(
+          seedConcludedAA(owner, {
+            match: { role: 'reviewer' },
+            baselineSet: {},
+            userId: fixture.ownerUserId,
+            now: toDate(Date.parse('2026-12-31T00:00:00.000Z'))
+          })
+        )
 
         const started = yield* run(
           KitmanDb.use(db =>
@@ -838,6 +890,14 @@ describe('paired and shadow experiments (KIT-840)', () => {
     Effect.gen(function* () {
       const fixture = yield* run(seedWorkspace())
       const owner = { workspaceId: fixture.workspaceId, teamId: fixture.teamId }
+      yield* run(
+        seedConcludedAA(owner, {
+          match: { role: 'reviewer' },
+          baselineSet: { candidates: [{ harness: 'pi', model: 'claude-sonnet-4-5' }] },
+          userId: fixture.ownerUserId,
+          now: toDate(Date.parse('2026-12-31T00:00:00.000Z'))
+        })
+      )
 
       const started = yield* run(
         KitmanDb.use(db =>
@@ -930,6 +990,14 @@ describe('paired and shadow experiments (KIT-840)', () => {
       Effect.gen(function* () {
         const fixture = yield* run(seedWorkspace())
         const owner = { workspaceId: fixture.workspaceId, teamId: fixture.teamId }
+        yield* run(
+          seedConcludedAA(owner, {
+            match: { role: 'reviewer' },
+            baselineSet: {},
+            userId: fixture.ownerUserId,
+            now: toDate(Date.parse('2026-12-31T00:00:00.000Z'))
+          })
+        )
 
         const started = yield* run(
           KitmanDb.use(db =>

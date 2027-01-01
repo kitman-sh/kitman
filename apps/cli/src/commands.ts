@@ -179,6 +179,7 @@ import {
   ExperimentCreate,
   ExperimentErrorRateHelp,
   ExperimentUpdate,
+  formatExperimentVerdictLines,
   formatAgentRuleFlags,
   formatAgentRuleMatch,
   isBranchName,
@@ -3021,7 +3022,15 @@ function formatExperiment(experiment: Experiment | ExperimentShow): string {
       ? ` perInterval=${experiment.perInterval === null ? 'n/a' : String(experiment.perInterval)}`
       : ''
 
-  return `${experiment.id} "${experiment.name}" (${experiment.status}, rev ${experiment.revision}, ${owner}): design=${experiment.design} unit=${experiment.unit} baseline=${experiment.baseline} arms=${experiment.arms.map(arm => arm.name).join(',')} errorRate=${experiment.errorRate}${perIntervalText} match=${JSON.stringify(experiment.match)}`
+  const header = `${experiment.id} "${experiment.name}" (${experiment.status}, rev ${experiment.revision}, ${owner}): design=${experiment.design} unit=${experiment.unit} baseline=${experiment.baseline} arms=${experiment.arms.map(arm => arm.name).join(',')} errorRate=${experiment.errorRate}${perIntervalText} match=${JSON.stringify(experiment.match)}`
+
+  if ('verdicts' in experiment && experiment.verdicts !== undefined) {
+    const verdictLines = formatExperimentVerdictLines(experiment.verdicts)
+
+    if (verdictLines.length > 0) return [header, ...verdictLines].join('\n')
+  }
+
+  return header
 }
 
 function formatExperimentDeleted(deleted: ExperimentDeleted): string {

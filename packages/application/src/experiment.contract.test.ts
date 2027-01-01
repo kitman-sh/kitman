@@ -99,7 +99,10 @@ contract('Experiment Layer 4 live Step treatment against Postgres (KIT-836)', ()
               }
             )
 
-            return yield* startExperiment(db, { workspaceId, teamId }, created.id, { userId: 'user-1' })
+            return yield* startExperiment(db, { workspaceId, teamId }, created.id, {
+              userId: 'user-1',
+              deferReplayDraw: true
+            })
           })
         )
       )
@@ -174,7 +177,10 @@ contract('Experiment Layer 4 live Step treatment against Postgres (KIT-836)', ()
               }
             )
 
-            return yield* startExperiment(db, { workspaceId, teamId }, created.id, { userId: 'user-1' })
+            return yield* startExperiment(db, { workspaceId, teamId }, created.id, {
+              userId: 'user-1',
+              deferReplayDraw: true
+            })
           })
         )
       )
@@ -223,7 +229,10 @@ contract('Experiment Layer 4 live Step treatment against Postgres (KIT-836)', ()
               }
             )
 
-            return yield* startExperiment(db, { workspaceId, teamId }, created.id, { userId: 'user-1' })
+            return yield* startExperiment(db, { workspaceId, teamId }, created.id, {
+              userId: 'user-1',
+              deferReplayDraw: true
+            })
           })
         )
       )
@@ -286,7 +295,10 @@ contract('Experiment Layer 4 live Step treatment against Postgres (KIT-836)', ()
               }
             )
 
-            return yield* startExperiment(db, { workspaceId, teamId }, created.id, { userId: 'user-1' })
+            return yield* startExperiment(db, { workspaceId, teamId }, created.id, {
+              userId: 'user-1',
+              deferReplayDraw: true
+            })
           })
         )
       )

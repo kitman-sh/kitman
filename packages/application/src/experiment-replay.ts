@@ -53,6 +53,7 @@ import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { enqueueExperimentSideAttemptIn } from './experiment-side-attempts'
+import { evaluateExperimentAutoStop } from './experiment-verdicts'
 import type { Transaction } from './program-run/agent-step-unit'
 
 type Reader = KitmanDbValue | Transaction
@@ -1049,6 +1050,8 @@ export const drawReplaySampleIn = (
       }
     }
 
+    yield* tx.update(experiments).set({ sampleDrawnAt: now, updatedAt: now }).where(eq(experiments.id, experiment.id))
+
     const skips: ReplaySkipCount[] = ReplaySkipReasons.flatMap(reason => {
       const count = skipCounts.get(reason)
 
@@ -1064,14 +1067,22 @@ export const drawReplaySampleIn = (
     }
   })
 
-/** Draws a Replay Experiment's sample in its own transaction. */
+/** Draws a Replay Experiment's sample in its own transaction, then evaluates auto-stop. */
 export const drawReplaySample = (
   db: KitmanDbValue,
   owner: ExperimentOwner,
   experimentId: string,
   options?: DrawReplaySampleOptions
 ): Effect.Effect<DrawReplaySampleResult, Error> =>
-  db.transaction(tx => drawReplaySampleIn(tx, owner, experimentId, options))
+  Effect.gen(function* () {
+    const result = yield* db.transaction(tx => drawReplaySampleIn(tx, owner, experimentId, options))
+
+    yield* evaluateExperimentAutoStop(db, owner, experimentId, {
+      ...(options?.now === undefined ? undefined : { now: options.now })
+    })
+
+    return result
+  })
 
 /**
  * Computes `experiments.show` progress for a Replay Experiment:

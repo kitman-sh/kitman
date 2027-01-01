@@ -12,6 +12,7 @@ import {
   type ResolvedRuleCandidate
 } from './agent-rule'
 import { Id, Timestamp } from './common'
+import { ExperimentConcludedReason, ExperimentVerdictSummary } from './experiment-verdict'
 import { AgentEfforts, matchesAgentFamily, type AgentEffort } from './loop-layers'
 import {
   antigravityRejectsEffort,
@@ -421,6 +422,11 @@ export const Experiment = Schema.Struct({
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   startedAt: Schema.optionalKey(Timestamp),
   stoppedAt: Schema.optionalKey(Timestamp),
+  aaFloor: Schema.optionalKey(Schema.Finite),
+  aaExperimentId: Schema.optionalKey(Id),
+  aaErrorRate: Schema.optionalKey(ExperimentErrorRate),
+  concludedReason: Schema.optionalKey(ExperimentConcludedReason),
+  sampleDrawnAt: Schema.optionalKey(Timestamp),
   createdBy: Id,
   createdAt: Timestamp,
   updatedAt: Timestamp
@@ -445,7 +451,8 @@ export const ExperimentShow = Schema.Struct({
   perInterval: Schema.NullOr(Schema.Finite),
   servedModes: Schema.optionalKey(Schema.Array(ExperimentServedModeCount)),
   replay: Schema.optionalKey(ReplayProgress),
-  pairs: Schema.optionalKey(ExperimentPairProgress)
+  pairs: Schema.optionalKey(ExperimentPairProgress),
+  verdicts: Schema.optionalKey(ExperimentVerdictSummary)
 })
 
 export type ExperimentShow = (typeof ExperimentShow)['Type']
@@ -595,6 +602,49 @@ export const validateExperimentArms = (
   if (!seen.has(baseline)) return `Baseline "${baseline}" does not match any arm name.`
 
   return validateExperimentArmKinds(arms)
+}
+
+const canonicalizeExperimentJson = (value: RuntimeType.JsonValue): RuntimeType.JsonValue => {
+  if (Array.isArray(value)) return value.map(item => canonicalizeExperimentJson(item))
+
+  if (RuntimeType.isJsonObject(value)) {
+    const sorted: { [key: string]: RuntimeType.JsonValue } = {}
+
+    for (const key of Object.keys(value).sort((a, b) => a.localeCompare(b))) {
+      const entry = value[key]
+
+      if (entry !== undefined) sorted[key] = canonicalizeExperimentJson(entry)
+    }
+
+    return sorted
+  }
+
+  return value
+}
+
+/** Produces a canonical equality key for an Experiment `match` after normalization. */
+export const canonicalExperimentMatchKey = (match: ExperimentMatch): string => {
+  const normalized = normalizeExperimentMatch(match)
+  const decoded = Schema.decodeSync(Schema.Json)(normalized)
+
+  return JSON.stringify(canonicalizeExperimentJson(decoded))
+}
+
+/** Produces a canonical equality key for an Experiment arm's `set` patch (ignoring arm name and pinnedProfiles). */
+export const canonicalExperimentArmSetKey = (set: ExperimentArmSet | ExperimentArmSetInput): string => {
+  const decoded = Schema.decodeSync(Schema.Json)(set)
+
+  return JSON.stringify(canonicalizeExperimentJson(decoded))
+}
+
+/** Returns true when an Experiment has at least 2 arms and all arms apply identical `set` patches. */
+export const isAAExperiment = (arms: readonly (ExperimentArm | ExperimentArmInput)[]): boolean => {
+  const first = arms[0]
+
+  if (first === undefined || arms.length < 2) return false
+  const expected = canonicalExperimentArmSetKey(first.set)
+
+  return arms.slice(1).every(arm => canonicalExperimentArmSetKey(arm.set) === expected)
 }
 
 export interface ResolveWithArmStep {
