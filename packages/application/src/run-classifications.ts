@@ -799,10 +799,21 @@ const triggerRunClassificationsInWithSnapshots = (
     const taskCorrections = run.taskId === null ? undefined : yield* readLatestTaskCorrections(tx, run.taskId)
     const visibilityPartition = yield* resolveVisibilityPartition(tx, run)
 
-    const classifierArm =
-      preResolvedArm !== undefined ? preResolvedArm.arm : yield* resolveClassifierArmForRun(tx, run, facts, now)
+    let armLoaded = preResolvedArm !== undefined
+    let classifierArm = preResolvedArm?.arm
+    let choiceArm = classifierArm === undefined ? undefined : toClassifierChoiceRecordArm(classifierArm)
 
-    const choiceArm = classifierArm === undefined ? undefined : toClassifierChoiceRecordArm(classifierArm)
+    const getClassifierArm = () =>
+      Effect.gen(function* () {
+        if (!armLoaded) {
+          classifierArm = yield* resolveClassifierArmForRun(tx, run, facts, now)
+          choiceArm = classifierArm === undefined ? undefined : toClassifierChoiceRecordArm(classifierArm)
+          armLoaded = true
+        }
+
+        return classifierArm
+      })
+
     const results: RunClassificationTriggerResult[] = []
     let resolvedRedact = options.redact
     let redactLoaded = options.redact !== undefined || options.resolveRedact === undefined
@@ -829,6 +840,8 @@ const triggerRunClassificationsInWithSnapshots = (
         continue
       }
 
+      const activeClassifierArm = yield* getClassifierArm()
+
       let snapshot = precomputedSnapshots?.get(classifier.id)
 
       if (snapshot === undefined) {
@@ -839,9 +852,9 @@ const triggerRunClassificationsInWithSnapshots = (
 
         snapshot = yield* classificationInput(tx, run, classifier, {
           ...options,
-          ...(classifierArm === undefined
+          ...(activeClassifierArm === undefined
             ? undefined
-            : { neighbourExamples: classifierArm.neighbourExamples !== 'off' }),
+            : { neighbourExamples: activeClassifierArm.neighbourExamples !== 'off' }),
           ...(resolvedRedact === undefined ? undefined : { redact: resolvedRedact })
         })
       }
@@ -1094,7 +1107,8 @@ export const triggerRunClassificationsForRun = (
     const { facts, labels } = yield* admissionFactsForRun(db, run)
     const taskCorrections = run.taskId === null ? undefined : yield* readLatestTaskCorrections(db, run.taskId)
 
-    const classifierArm = yield* db.transaction(tx => resolveClassifierArmForRun(tx, run, facts, now))
+    let armLoaded = false
+    let classifierArm: ClassifierExperimentArmResolution | undefined
 
     const precomputedSnapshots = new Map<string, ClassificationInputResult>()
     let resolvedRedact = options.redact
@@ -1110,6 +1124,11 @@ export const triggerRunClassificationsForRun = (
       const precheck = classify({ ...classifier, stages: nonModelStages }, facts, taskInput)
 
       if (precheck.value.status === 'known') continue
+
+      if (!armLoaded) {
+        classifierArm = yield* db.transaction(tx => resolveClassifierArmForRun(tx, run, facts, now))
+        armLoaded = true
+      }
 
       if (!redactLoaded && options.resolveRedact !== undefined) {
         resolvedRedact = yield* options.resolveRedact()
@@ -1140,7 +1159,7 @@ export const triggerRunClassificationsForRun = (
           ...(resolvedRedact === undefined ? undefined : { redact: resolvedRedact })
         },
         precomputedSnapshots,
-        { loaded: true, arm: classifierArm }
+        armLoaded ? { loaded: true, arm: classifierArm } : undefined
       )
     )
   })

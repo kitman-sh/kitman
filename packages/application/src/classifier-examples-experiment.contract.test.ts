@@ -16,6 +16,7 @@ import {
   agents,
   classifierModelCache,
   experimentAssignments,
+  experiments,
   kitVersions,
   members,
   runClassifications,
@@ -35,7 +36,12 @@ import * as Schema from 'effect/Schema'
 import { createAgentRule, deleteAgentRule } from './agent-rule'
 import { classificationInput } from './classification-input'
 import { createClassifier } from './classifier'
-import { createExperiment, startExperiment, stopExperiment } from './experiment'
+import {
+  createExperiment,
+  resolveClassifierNeighbourExamplesArmIn,
+  startExperiment,
+  stopExperiment
+} from './experiment'
 import { createModelProfile, deleteModelProfile } from './model-profile'
 import { classifierStepSettledIn } from './program-run/classifier-step'
 import { admitIn, ProgramRunStore } from './program-run.store'
@@ -899,5 +905,567 @@ contract('Classifier neighbourExamples Experiment (KIT-891)', () => {
           yield* windowSetup.cleanup()
         }
       })
+  )
+
+  it.live(
+    'Major #1: stepAttemptId !== null with no arm on choiceRecordJson does NOT fall through to experiment_assignments',
+    () =>
+      Effect.gen(function* () {
+        const classifierName = `area-no-fallthrough-${createId().slice(-6)}`
+        const classifier = yield* createAreaClassifier(classifierName)
+        const modelKey = classifierAgreementSignalKey(classifier.id, 'model')
+
+        const experiment = yield* run(
+          withDb(db =>
+            Effect.gen(function* () {
+              const created = yield* createExperiment(
+                db,
+                { workspaceId, teamId },
+                {
+                  name: 'No fallthrough on non-experiment stepAttempt',
+                  match: { agent: 'classifier', exact: true, loop: `${id}-hello` },
+                  arms: [
+                    { name: 'examples-on', set: { neighbourExamples: 'on' } },
+                    { name: 'examples-off', set: { neighbourExamples: 'off' } }
+                  ],
+                  baseline: 'examples-on',
+                  design: 'split',
+                  unit: 'task',
+                  measure: { signals: ['classifier.agreement'] },
+                  userId
+                }
+              )
+
+              return yield* startExperiment(db, { workspaceId, teamId }, created.id, {
+                userId,
+                now: toDate(now.getTime() - 10_000)
+              })
+            })
+          )
+        )
+
+        try {
+          const taskId = `task-no-fallthrough-${createId()}`
+          const taskRun = yield* createTaskWithRun({ taskId, title: 'Non-experiment attempt task' })
+          const attemptId = `att-no-arm-${createId()}`
+          const attemptAt = toDate(now.getTime() + 1_000)
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                // StepAttempt with a valid ChoiceRecord that has NO `arm`.
+                yield* db.insert(stepAttempts).values({
+                  id: attemptId,
+                  workspaceId,
+                  teamId,
+                  taskId,
+                  runId: taskRun.id,
+                  stepKey: `classify-${classifier.name}`,
+                  sequence: 1,
+                  required: false,
+                  attempt: 1,
+                  status: 'completed',
+                  choiceRecordJson: {
+                    version: 1,
+                    agent: { id: 'classifier', kit: 'platform', kitVersion: '1', extendsChain: ['classifier'] },
+                    candidates: []
+                  },
+                  launchJson: {
+                    role: 'judge',
+                    agentId: 'classifier',
+                    prompt: 'classify',
+                    outputSchema: {}
+                  },
+                  inputManifestJson: { manifestVersion: 1, assembledAt: attemptAt.toISOString(), entries: [] },
+                  executionJson: { metadata: {} },
+                  reviewEvidenceJson: [],
+                  createdAt: attemptAt,
+                  completedAt: attemptAt,
+                  updatedAt: attemptAt
+                })
+
+                yield* db.insert(runClassifications).values({
+                  id: createId(),
+                  workspaceId,
+                  runId: taskRun.id,
+                  classifierId: classifier.id,
+                  classifierName: classifier.name,
+                  classifierRevision: classifier.revision,
+                  inputHash: `hash-${createId()}`,
+                  baseInputHash: `base-${createId()}`,
+                  headSha: null,
+                  excerpt: 'none',
+                  mode: 'live',
+                  stepAttemptId: attemptId,
+                  status: 'tags',
+                  tagsJson: ['backend'],
+                  unknownReason: null,
+                  reason: 'test',
+                  tentativeTagsJson: null,
+                  model: 'claude/haiku',
+                  at: attemptAt,
+                  createdAt: attemptAt,
+                  updatedAt: attemptAt
+                })
+
+                // Sticky Task assignment exists for the active Experiment, but the StepAttempt was NOT in it.
+                yield* db.insert(experimentAssignments).values({
+                  id: createId(),
+                  experimentId: experiment.id,
+                  workspaceId,
+                  teamId,
+                  unit: 'task',
+                  unitKey: `task:${taskId}`,
+                  arm: 'examples-off',
+                  pinnedProfilesJson: [],
+                  assignedAt: attemptAt
+                })
+
+                yield* correctTaskClassifierTags(db, {
+                  workspaceId,
+                  taskId,
+                  teamId,
+                  classifierName: classifier.name,
+                  tags: ['backend'],
+                  by: userId,
+                  now: toDate(attemptAt.getTime() + 1_000)
+                })
+              })
+            )
+          )
+
+          const [signal] = yield* run(
+            withDb(db =>
+              db
+                .select()
+                .from(signals)
+                .where(
+                  and(
+                    eq(signals.workspaceId, workspaceId),
+                    eq(signals.subjectId, taskId),
+                    eq(signals.name, 'classifier.agreement'),
+                    eq(signals.key, modelKey)
+                  )
+                )
+                .limit(1)
+            )
+          )
+
+          expect(signal?.valueBoolean).toBe(true)
+          expect(signal?.attributionJson?.experimentId).toBeUndefined()
+          expect(signal?.attributionJson?.arm).toBeUndefined()
+        } finally {
+          yield* run(withDb(db => stopExperiment(db, { workspaceId, teamId }, experiment.id, { userId })))
+        }
+      })
+  )
+
+  it.live(
+    'Major #2: cache-hit fallback ignores stopped, wrong-loop, and non-live-arm Experiments, and respects active window',
+    () =>
+      Effect.gen(function* () {
+        const classifierName = `area-fallback-filter-${createId().slice(-6)}`
+        const classifier = yield* createAreaClassifier(classifierName)
+        const modelKey = classifierAgreementSignalKey(classifier.id, 'model')
+        const startedAt = toDate(now.getTime() - 20_000)
+        const stoppedBeforeAt = toDate(now.getTime() - 5_000)
+        const predictionAt = toDate(now.getTime())
+        const stoppedAfterAt = toDate(now.getTime() + 5_000)
+        const correctedAt = toDate(now.getTime() + 10_000)
+
+        const createdIds: string[] = []
+
+        try {
+          const createAndAssign = (
+            spec: {
+              readonly name: string
+              readonly design: 'split' | 'replay' | 'paired' | 'shadow'
+              readonly loop?: string
+              readonly stopAt?: Date
+            },
+            taskId: string
+          ) =>
+            run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  const created = yield* createExperiment(
+                    db,
+                    { workspaceId, teamId },
+                    {
+                      name: spec.name,
+                      match: { agent: 'classifier', exact: true, loop: spec.loop ?? `${id}-hello` },
+                      arms: [
+                        { name: 'examples-on', set: { neighbourExamples: 'on' } },
+                        { name: 'examples-off', set: { neighbourExamples: 'off' } }
+                      ],
+                      baseline: 'examples-on',
+                      design: spec.design,
+                      unit: 'task',
+                      measure: { signals: ['classifier.agreement'] },
+                      userId
+                    }
+                  )
+
+                  createdIds.push(created.id)
+
+                  yield* startExperiment(db, { workspaceId, teamId }, created.id, { userId, now: startedAt })
+
+                  if (spec.stopAt !== undefined) {
+                    yield* stopExperiment(db, { workspaceId, teamId }, created.id, { userId, now: spec.stopAt })
+                  }
+
+                  yield* db.insert(experimentAssignments).values({
+                    id: createId(),
+                    experimentId: created.id,
+                    workspaceId,
+                    teamId,
+                    unit: 'task',
+                    unitKey: `task:${taskId}`,
+                    arm: 'examples-off',
+                    pinnedProfilesJson: [],
+                    assignedAt: startedAt
+                  })
+
+                  return created
+                })
+              )
+            )
+
+          const insertCachedPrediction = (taskId: string, runId: string) =>
+            run(
+              withDb(db =>
+                db.insert(runClassifications).values({
+                  id: createId(),
+                  workspaceId,
+                  runId,
+                  classifierId: classifier.id,
+                  classifierName: classifier.name,
+                  classifierRevision: classifier.revision,
+                  inputHash: `hash-${createId()}`,
+                  baseInputHash: `base-${createId()}`,
+                  headSha: null,
+                  excerpt: 'none',
+                  mode: 'live',
+                  stepAttemptId: null,
+                  status: 'tags',
+                  tagsJson: ['backend'],
+                  unknownReason: null,
+                  reason: 'cached',
+                  tentativeTagsJson: null,
+                  model: 'claude/haiku',
+                  at: predictionAt,
+                  createdAt: predictionAt,
+                  updatedAt: predictionAt
+                })
+              )
+            )
+
+          const readSignalForTask = (taskId: string) =>
+            run(
+              withDb(db =>
+                db
+                  .select()
+                  .from(signals)
+                  .where(
+                    and(
+                      eq(signals.workspaceId, workspaceId),
+                      eq(signals.subjectId, taskId),
+                      eq(signals.name, 'classifier.agreement'),
+                      eq(signals.key, modelKey)
+                    )
+                  )
+                  .limit(1)
+              )
+            ).pipe(Effect.map(rows => rows[0]))
+
+          const ignoredCases: readonly {
+            readonly name: string
+            readonly design: 'split' | 'replay' | 'paired' | 'shadow'
+            readonly loop?: string
+            readonly stopAt?: Date
+          }[] = [
+            { name: 'Stopped before cache hit', design: 'split', stopAt: stoppedBeforeAt },
+            { name: 'Wrong loop', design: 'split', loop: 'different-loop' },
+            { name: 'Replay design', design: 'replay' },
+            { name: 'Paired design', design: 'paired' },
+            { name: 'Shadow design', design: 'shadow' }
+          ]
+
+          for (const spec of ignoredCases) {
+            const taskId = `task-ign-${createId()}`
+            const taskRun = yield* createTaskWithRun({ taskId, title: spec.name })
+
+            yield* insertCachedPrediction(taskId, taskRun.id)
+            const exp = yield* createAndAssign(spec, taskId)
+
+            yield* run(
+              withDb(db =>
+                correctTaskClassifierTags(db, {
+                  workspaceId,
+                  taskId,
+                  teamId,
+                  classifierName: classifier.name,
+                  tags: ['backend'],
+                  by: userId,
+                  now: correctedAt
+                })
+              )
+            )
+
+            const sig = yield* readSignalForTask(taskId)
+
+            expect(sig?.valueBoolean).toBe(true)
+            expect(sig?.attributionJson?.experimentId).toBeUndefined()
+            expect(sig?.attributionJson?.arm).toBeUndefined()
+
+            if (spec.stopAt === undefined) {
+              yield* run(withDb(db => stopExperiment(db, { workspaceId, teamId }, exp.id, { userId })))
+            }
+          }
+
+          // Positive control: Experiment active at predictionAt and stopped AFTER predictionAt still attributes.
+          const activeTaskId = `task-active-window-${createId()}`
+          const activeTaskRun = yield* createTaskWithRun({ taskId: activeTaskId, title: 'Stopped after cache hit' })
+
+          yield* insertCachedPrediction(activeTaskId, activeTaskRun.id)
+
+          const activeExp = yield* createAndAssign(
+            { name: 'Stopped after cache hit', design: 'split', stopAt: stoppedAfterAt },
+            activeTaskId
+          )
+
+          yield* run(
+            withDb(db =>
+              correctTaskClassifierTags(db, {
+                workspaceId,
+                taskId: activeTaskId,
+                teamId,
+                classifierName: classifier.name,
+                tags: ['backend'],
+                by: userId,
+                now: correctedAt
+              })
+            )
+          )
+
+          const activeSig = yield* readSignalForTask(activeTaskId)
+
+          expect(activeSig?.valueBoolean).toBe(true)
+          expect(activeSig?.attributionJson?.experimentId).toBe(activeExp.id)
+          expect(activeSig?.attributionJson?.arm).toBe('examples-off')
+        } finally {
+          yield* run(
+            withDb(db =>
+              Effect.forEach(createdIds, expId =>
+                db
+                  .update(experiments)
+                  .set({ status: 'stopped', stoppedAt: correctedAt })
+                  .where(and(eq(experiments.id, expId), eq(experiments.status, 'running')))
+              )
+            )
+          )
+        }
+      })
+  )
+
+  it.live(
+    'resolveClassifierNeighbourExamplesArmIn ignores replay, paired, shadow, and classifierRevision-only Experiments',
+    () =>
+      Effect.gen(function* () {
+        const cases = [
+          {
+            name: 'Replay neighbourExamples',
+            design: 'replay' as const,
+            baseline: 'examples-on',
+            arms: [
+              { name: 'examples-on', set: { neighbourExamples: 'on' as const } },
+              { name: 'examples-off', set: { neighbourExamples: 'off' as const } }
+            ]
+          },
+          {
+            name: 'Paired neighbourExamples',
+            design: 'paired' as const,
+            baseline: 'examples-on',
+            arms: [
+              { name: 'examples-on', set: { neighbourExamples: 'on' as const } },
+              { name: 'examples-off', set: { neighbourExamples: 'off' as const } }
+            ]
+          },
+          {
+            name: 'Shadow neighbourExamples',
+            design: 'shadow' as const,
+            baseline: 'examples-on',
+            arms: [
+              { name: 'examples-on', set: { neighbourExamples: 'on' as const } },
+              { name: 'examples-off', set: { neighbourExamples: 'off' as const } }
+            ]
+          },
+          {
+            name: 'Split classifierRevision-only',
+            design: 'split' as const,
+            baseline: 'rev-1',
+            arms: [
+              { name: 'rev-1', set: { classifierRevision: 1 } },
+              { name: 'rev-2', set: { classifierRevision: 2 } }
+            ]
+          }
+        ]
+
+        for (const spec of cases) {
+          const experiment = yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                const created = yield* createExperiment(
+                  db,
+                  { workspaceId, teamId },
+                  {
+                    name: spec.name,
+                    match: { agent: 'classifier', exact: true, loop: `${id}-ignored-${createId()}` },
+                    arms: spec.arms,
+                    baseline: spec.baseline,
+                    design: spec.design,
+                    unit: 'task',
+                    measure: { signals: ['classifier.agreement'] },
+                    userId
+                  }
+                )
+
+                return yield* startExperiment(db, { workspaceId, teamId }, created.id, { userId, now })
+              })
+            )
+          )
+
+          try {
+            const taskId = `task-resolve-ign-${createId()}`
+
+            const resolved = yield* run(
+              withDb(db =>
+                db.transaction(tx =>
+                  resolveClassifierNeighbourExamplesArmIn(tx, {
+                    workspaceId,
+                    teamId,
+                    runId: `run-${createId()}`,
+                    taskId,
+                    target: {
+                      agent: { id: 'classifier', extendsChain: ['classifier'] },
+                      role: 'judge',
+                      loop: experiment.match.loop
+                    },
+                    now
+                  })
+                )
+              )
+            )
+
+            expect(resolved).toBeUndefined()
+
+            const rows = yield* run(
+              withDb(db =>
+                db.select().from(experimentAssignments).where(eq(experimentAssignments.experimentId, experiment.id))
+              )
+            )
+
+            expect(rows).toEqual([])
+          } finally {
+            yield* run(withDb(db => stopExperiment(db, { workspaceId, teamId }, experiment.id, { userId })))
+          }
+        }
+      })
+  )
+
+  it.live('Minor #1: no experiment_assignments row persisted when all Classifiers are skipped_decided', () =>
+    Effect.gen(function* () {
+      const windowSetup = yield* withClassifierProfile(4096)
+      const classifierName = `area-decided-${createId().slice(-6)}`
+      const classifier = yield* createAreaClassifier(classifierName)
+
+      const routingRule = yield* run(
+        withDb(db =>
+          createAgentRule(
+            db,
+            { workspaceId, teamId },
+            {
+              match: {
+                agent: 'planner',
+                facts: { fact: `tag.${classifier.name}`, is: 'backend' }
+              },
+              set: { effort: 'high' },
+              userId
+            }
+          )
+        )
+      )
+
+      const taskId = `task-decided-${createId()}`
+      const taskRun = yield* createTaskWithRun({ taskId, title: 'Already decided by human stage' })
+
+      // Human correction satisfies the first (`human`) stage so the model stage is skipped_decided.
+      yield* run(
+        withDb(db =>
+          correctTaskClassifierTags(db, {
+            workspaceId,
+            taskId,
+            teamId,
+            classifierName: classifier.name,
+            tags: ['backend'],
+            by: userId,
+            now
+          })
+        )
+      )
+
+      const experiment = yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            const created = yield* createExperiment(
+              db,
+              { workspaceId, teamId },
+              {
+                name: 'No assignment when all classifiers skipped_decided',
+                match: { agent: 'classifier', exact: true },
+                arms: [
+                  { name: 'examples-on', set: { neighbourExamples: 'on' } },
+                  { name: 'examples-off', set: { neighbourExamples: 'off' } }
+                ],
+                baseline: 'examples-on',
+                design: 'split',
+                unit: 'task',
+                measure: { signals: ['classifier.agreement'] },
+                userId
+              }
+            )
+
+            return yield* startExperiment(db, { workspaceId, teamId }, created.id, { userId, now })
+          })
+        )
+      )
+
+      try {
+        const triggerResults = yield* run(withDb(db => triggerRunClassificationsForRun(db, taskRun.id, { now })))
+
+        expect(triggerResults.length).toBeGreaterThanOrEqual(1)
+        expect(triggerResults.every(result => result.action === 'skipped_decided')).toBe(true)
+
+        const assignments = yield* run(
+          withDb(db =>
+            db
+              .select()
+              .from(experimentAssignments)
+              .where(
+                and(
+                  eq(experimentAssignments.experimentId, experiment.id),
+                  eq(experimentAssignments.unitKey, `task:${taskId}`)
+                )
+              )
+          )
+        )
+
+        expect(assignments).toEqual([])
+      } finally {
+        yield* run(withDb(db => stopExperiment(db, { workspaceId, teamId }, experiment.id, { userId })))
+        yield* run(withDb(db => deleteAgentRule(db, { workspaceId, teamId }, routingRule.id, { userId })))
+        yield* windowSetup.cleanup()
+      }
+    })
   )
 })

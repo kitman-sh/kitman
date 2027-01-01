@@ -4,9 +4,9 @@ import {
   classifyAttemptFailureReason,
   classifierAgreementSignalKey,
   createId,
+  experimentMatches,
   FactSnapshot,
   findingFateSignalKey,
-  isClassifierArmSet,
   sortUniqueStrings,
   type ClassifierAgreementAttribution,
   type ReviewFindingFate
@@ -29,10 +29,12 @@ import {
   type SignalDb,
   type SignalValueInput
 } from '@kitman/db/signals'
-import { and, count, desc, eq, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm'
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { experimentHasNeighbourExamplesArm } from './experiment'
+import { resolveProgramAgentWithProvenance } from './loop-catalog'
 import { rootContinuationRunId } from './review-findings'
 
 const decodeChoiceRecord = Schema.decodeUnknownOption(ChoiceRecord)
@@ -818,6 +820,9 @@ const resolveModelAgreementExperimentArmIn = (
     readonly teamId: string
     readonly taskId: string
     readonly stepAttemptId: string | null
+    readonly loopId: string
+    readonly kitVersionId: string | null
+    readonly at: Date
   }
 ): Effect.Effect<{ readonly experimentId: string; readonly arm: string } | undefined, Error> =>
   Effect.gen(function* () {
@@ -837,16 +842,20 @@ const resolveModelAgreementExperimentArmIn = (
           arm: decoded.value.arm.arm
         }
       }
+
+      return undefined
     }
 
     // 2. Fallback for cache hits (stepAttemptId is null): look up the Task's sticky assignment
-    //    to a neighbourExamples Experiment (Team takes precedence over Workspace, most recent first).
+    //    to a live-arm neighbourExamples Experiment that was active at `input.at` and matches
+    //    the Classifier target (Team takes precedence over Workspace, most recent first).
     const assignmentRows = yield* tx
       .select({
         experimentId: experimentAssignments.experimentId,
         arm: experimentAssignments.arm,
         teamId: experiments.teamId,
-        armsJson: experiments.armsJson
+        armsJson: experiments.armsJson,
+        matchJson: experiments.matchJson
       })
       .from(experimentAssignments)
       .innerJoin(
@@ -862,15 +871,36 @@ const resolveModelAgreementExperimentArmIn = (
           eq(experimentAssignments.unit, 'task'),
           eq(experimentAssignments.unitKey, `task:${input.taskId}`),
           isNull(experiments.deletedAt),
+          inArray(experiments.design, ['split', 'canary', 'bandit']),
+          isNotNull(experiments.startedAt),
+          lte(experiments.startedAt, input.at),
+          or(isNull(experiments.stoppedAt), gte(experiments.stoppedAt, input.at)),
           or(isNull(experiments.teamId), eq(experiments.teamId, input.teamId))
         )
       )
       .orderBy(desc(experimentAssignments.assignedAt), desc(experimentAssignments.id))
 
-    const matching = assignmentRows.filter(row =>
-      row.armsJson.some(arm => isClassifierArmSet(arm.set) && arm.set.neighbourExamples !== undefined)
-    )
+    const neighbourRows = assignmentRows.filter(row => experimentHasNeighbourExamplesArm(row.armsJson))
 
+    if (neighbourRows.length === 0) return undefined
+
+    const resolvedOwn = yield* resolveProgramAgentWithProvenance(tx, {
+      workspaceId: input.workspaceId,
+      teamId: input.teamId,
+      pinnedVersionId: input.kitVersionId,
+      agent: 'classifier'
+    })
+
+    const target = {
+      agent: {
+        id: 'classifier',
+        extendsChain: resolvedOwn?.extendsChain ?? ['classifier']
+      },
+      role: resolvedOwn?.agent.role ?? 'judge',
+      loop: input.loopId
+    }
+
+    const matching = neighbourRows.filter(row => experimentMatches(row.matchJson, target))
     const picked = matching.find(row => row.teamId !== null) ?? matching[0]
 
     return picked === undefined ? undefined : { experimentId: picked.experimentId, arm: picked.arm }
@@ -1007,7 +1037,10 @@ export const emitClassifierAgreementSignalsIn = (
           status: runClassifications.status,
           tagsJson: runClassifications.tagsJson,
           model: runClassifications.model,
-          stepAttemptId: runClassifications.stepAttemptId
+          stepAttemptId: runClassifications.stepAttemptId,
+          at: runClassifications.at,
+          loopId: runs.loopId,
+          kitVersionId: runs.kitVersionId
         })
         .from(runClassifications)
         .innerJoin(runs, eq(runs.id, runClassifications.runId))
@@ -1036,7 +1069,10 @@ export const emitClassifierAgreementSignalsIn = (
           workspaceId: input.workspaceId,
           teamId: input.teamId,
           taskId: input.taskId,
-          stepAttemptId: latestModel.stepAttemptId
+          stepAttemptId: latestModel.stepAttemptId,
+          loopId: latestModel.loopId,
+          kitVersionId: latestModel.kitVersionId,
+          at: latestModel.at
         })
 
         yield* replaceSignalHeadIn(
