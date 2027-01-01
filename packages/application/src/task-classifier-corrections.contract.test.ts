@@ -28,7 +28,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { readAgentResolveTask, resolveAgentDryRun } from './agent-resolve'
 import { createAgentRule } from './agent-rule'
-import { createClassifier, updateClassifier } from './classifier'
+import { createClassifier, deleteClassifier, updateClassifier } from './classifier'
 import { KitmanDb } from './db'
 import { deployedLoop } from './deployed-loop.test-support'
 import { ApplicationError } from './errors'
@@ -810,5 +810,408 @@ contract('task classifier corrections and tags (KIT-830)', () => {
         expect(memberArea.model?.stale).toBe(false)
         expect(memberArea.model?.tags).toEqual(['design'])
       })
+  )
+
+  it.live(
+    'redacts excerpt-derived tags, tentativeTags, reason, and derived reasons for non-stale and malformed status=tags rows without ForgeContentAccess',
+    () =>
+      Effect.gen(function* () {
+        const taskRow = yield* seedTaskRow(teamId, 'OPN')
+
+        const runId = yield* seedRunForTask({
+          taskId: taskRow.id,
+          runTeamId: teamId,
+          headRevision: 'dddddddddddddddddddddddddddddddddddddddd'
+        })
+
+        yield* run(
+          withDb(db =>
+            db.insert(runClassifications).values({
+              id: createId(),
+              workspaceId,
+              runId,
+              classifierId: areaClassifierId,
+              classifierName: 'area',
+              classifierRevision: 1,
+              inputHash: 'hash-excerpt-tags-non-stale',
+              headSha: 'dddddddddddddddddddddddddddddddddddddddd',
+              excerpt: 'included',
+              mode: 'live',
+              status: 'tags',
+              tagsJson: ['design'],
+              reason: 'Diff adds Figma tokens',
+              model: 'claude/haiku',
+              at: now,
+              createdAt: now,
+              updatedAt: now
+            })
+          )
+        )
+
+        const withoutAccess = yield* run(
+          withDb(db =>
+            readTaskClassifierTags(db, taskRow, {
+              reader: { person: outsiderId },
+              canCorrect: true,
+              canReadForgeContent: () => Effect.succeed(false)
+            })
+          )
+        )
+
+        const redactedEntry = requireValue(
+          withoutAccess.items.find(item => item.classifier.name === 'area'),
+          'redacted area entry'
+        )
+
+        expect(redactedEntry.model?.redacted).toBe(true)
+        expect(redactedEntry.model?.stale).toBe(false)
+        expect(redactedEntry.model?.tags).toBeUndefined()
+        expect(redactedEntry.model?.reason).toBeUndefined()
+        expect(redactedEntry.model?.tentativeTags).toBeUndefined()
+        expect(redactedEntry.tentativeTags).toBeUndefined()
+        expect(redactedEntry.stage).toBeUndefined()
+        expect(redactedEntry.tags).toBe('unknown')
+        expect(redactedEntry.reasons.some(reason => reason.stage === 'model')).toBe(false)
+        expect(encodeUnknownJsonStringSync(redactedEntry)).not.toContain('Figma tokens')
+
+        // Caller WITH ForgeContentAccess sees the full tags, reason, and model decision.
+        const withAccess = yield* run(
+          withDb(db =>
+            readTaskClassifierTags(db, taskRow, {
+              reader: { person: outsiderId },
+              canCorrect: true,
+              canReadForgeContent: () => Effect.succeed(true)
+            })
+          )
+        )
+
+        const visibleEntry = requireValue(
+          withAccess.items.find(item => item.classifier.name === 'area'),
+          'visible area entry'
+        )
+
+        expect(visibleEntry.model?.redacted).toBeUndefined()
+        expect(visibleEntry.model?.tags).toEqual(['design'])
+        expect(visibleEntry.model?.reason).toBe('Diff adds Figma tokens')
+        expect(visibleEntry.stage).toBe('model')
+        expect(visibleEntry.tags).toEqual(['design'])
+
+        // Malformed status=tags row (2 tags on cardinality: one) must NOT leak tentativeTags into reasons when redacted.
+        const malformedAt = toDate(now.getTime() + 1_000)
+
+        yield* run(
+          withDb(db =>
+            db.insert(runClassifications).values({
+              id: createId(),
+              workspaceId,
+              runId,
+              classifierId: areaClassifierId,
+              classifierName: 'area',
+              classifierRevision: 1,
+              inputHash: 'hash-excerpt-tags-malformed',
+              headSha: 'dddddddddddddddddddddddddddddddddddddddd',
+              excerpt: 'included',
+              mode: 'live',
+              status: 'tags',
+              tagsJson: ['frontend', 'design'],
+              reason: 'Diff touches both UI and Figma',
+              model: 'claude/haiku',
+              at: malformedAt,
+              createdAt: malformedAt,
+              updatedAt: malformedAt
+            })
+          )
+        )
+
+        const malformedRedacted = yield* run(
+          withDb(db =>
+            readTaskClassifierTags(db, taskRow, {
+              reader: { person: outsiderId },
+              canCorrect: true,
+              canReadForgeContent: () => Effect.succeed(false)
+            })
+          )
+        )
+
+        const malformedEntry = requireValue(
+          malformedRedacted.items.find(item => item.classifier.name === 'area'),
+          'malformed redacted area entry'
+        )
+
+        expect(malformedEntry.model?.redacted).toBe(true)
+        expect(malformedEntry.model?.tags).toBeUndefined()
+        expect(malformedEntry.model?.reason).toBeUndefined()
+        expect(malformedEntry.model?.tentativeTags).toBeUndefined()
+        expect(malformedEntry.tentativeTags).toBeUndefined()
+        expect(malformedEntry.tags).toBe('unknown')
+        expect(malformedEntry.reasons.some(reason => reason.stage === 'model')).toBe(false)
+      })
+  )
+
+  it.live('does not let an in-flight pending model row mask an earlier completed result', () =>
+    Effect.gen(function* () {
+      const taskRow = yield* seedTaskRow(teamId, 'OPN')
+
+      const runId = yield* seedRunForTask({
+        taskId: taskRow.id,
+        runTeamId: teamId,
+        headRevision: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+      })
+
+      const completedAt = toDate(now.getTime() - 5_000)
+      const pendingAt = toDate(now.getTime() + 5_000)
+
+      yield* run(
+        withDb(db =>
+          db.insert(runClassifications).values([
+            {
+              id: createId(),
+              workspaceId,
+              runId,
+              classifierId: areaClassifierId,
+              classifierName: 'area',
+              classifierRevision: 1,
+              inputHash: 'hash-completed-before-pending',
+              headSha: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+              excerpt: 'none',
+              mode: 'live',
+              status: 'tags',
+              tagsJson: ['backend'],
+              reason: 'API handler change',
+              model: 'claude/haiku',
+              at: completedAt,
+              createdAt: completedAt,
+              updatedAt: completedAt
+            },
+            {
+              id: createId(),
+              workspaceId,
+              runId,
+              classifierId: areaClassifierId,
+              classifierName: 'area',
+              classifierRevision: 1,
+              inputHash: 'hash-pending-newer',
+              headSha: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+              excerpt: 'none',
+              mode: 'live',
+              status: 'pending',
+              at: pendingAt,
+              createdAt: pendingAt,
+              updatedAt: pendingAt
+            }
+          ])
+        )
+      )
+
+      const view = yield* run(
+        withDb(db =>
+          readTaskClassifierTags(db, taskRow, {
+            reader: { person: userId },
+            canCorrect: true,
+            canReadForgeContent: () => Effect.succeed(true)
+          })
+        )
+      )
+
+      const entry = requireValue(
+        view.items.find(item => item.classifier.name === 'area'),
+        'area entry with pending row'
+      )
+
+      expect(entry.model?.status).toBe('tags')
+      expect(entry.model?.tags).toEqual(['backend'])
+      expect(entry.stage).toBe('model')
+      expect(entry.tags).toEqual(['backend'])
+    })
+  )
+
+  it.live('marks a multi-tag correction outdated when cardinality narrows from many to one', () =>
+    Effect.gen(function* () {
+      const taskRow = yield* seedTaskRow(teamId, 'OPN')
+
+      const multi = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          createClassifier(
+            db,
+            { workspaceId },
+            {
+              name: 'components',
+              description: 'Affected components',
+              cardinality: 'many',
+              tags: [
+                { name: 'api', description: 'API' },
+                { name: 'web', description: 'Web' },
+                { name: 'cli', description: 'CLI' }
+              ],
+              stages: [{ kind: 'human' }],
+              userId
+            }
+          )
+        )
+      )
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          correctTaskClassifierTags(db, {
+            workspaceId,
+            taskId: taskRow.id,
+            teamId: taskRow.teamId,
+            classifierName: 'components',
+            tags: ['api', 'web'],
+            by: userId
+          })
+        )
+      )
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          updateClassifier(db, { workspaceId }, 'components', {
+            cardinality: 'one',
+            userId
+          })
+        )
+      )
+
+      const rows = yield* run(
+        withDb(db =>
+          db
+            .select()
+            .from(taskClassifierCorrections)
+            .where(
+              and(
+                eq(taskClassifierCorrections.taskId, taskRow.id),
+                eq(taskClassifierCorrections.classifierId, multi.id)
+              )
+            )
+        )
+      )
+
+      expect(rows).toHaveLength(1)
+
+      const view = yield* run(
+        withDb(db =>
+          readTaskClassifierTags(db, taskRow, {
+            reader: { person: userId },
+            canCorrect: true,
+            canReadForgeContent: () => Effect.succeed(true)
+          })
+        )
+      )
+
+      const entry = requireValue(
+        view.items.find(item => item.classifier.name === 'components'),
+        'components entry'
+      )
+
+      expect(entry.correction?.outdated).toBe(true)
+      expect(entry.correction?.tags).toEqual(['api', 'web'])
+      expect(entry.human.outdated).toBe(true)
+      expect(entry.human.source).toBe('none')
+      expect(entry.tags).toBe('unknown')
+    })
+  )
+
+  it.live('isolates corrections across Team-shadows-Workspace Classifiers and restores on unshadowing', () =>
+    Effect.gen(function* () {
+      const taskRow = yield* seedTaskRow(teamId, 'OPN')
+
+      const wsClassifier = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          createClassifier(
+            db,
+            { workspaceId },
+            {
+              name: 'shadowed',
+              description: 'Workspace classifier',
+              cardinality: 'one',
+              tags: [
+                { name: 'alpha', description: 'Alpha' },
+                { name: 'beta', description: 'Beta' }
+              ],
+              stages: [{ kind: 'human' }],
+              userId
+            }
+          )
+        )
+      )
+
+      // Correct the Workspace Classifier first.
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          correctTaskClassifierTags(db, {
+            workspaceId,
+            taskId: taskRow.id,
+            teamId: taskRow.teamId,
+            classifierName: 'shadowed',
+            tags: ['alpha'],
+            by: userId
+          })
+        )
+      )
+
+      // Create a Team Classifier with the same name shadowing the Workspace Classifier.
+      const teamClassifier = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          createClassifier(
+            db,
+            { workspaceId, teamId },
+            {
+              name: 'shadowed',
+              description: 'Team classifier',
+              cardinality: 'one',
+              tags: [
+                { name: 'alpha', description: 'Alpha' },
+                { name: 'beta', description: 'Beta' }
+              ],
+              stages: [{ kind: 'human' }],
+              userId
+            }
+          )
+        )
+      )
+
+      const shadowedView = yield* run(
+        withDb(db =>
+          readTaskClassifierTags(db, taskRow, {
+            reader: { person: userId },
+            canCorrect: true,
+            canReadForgeContent: () => Effect.succeed(true)
+          })
+        )
+      )
+
+      const shadowedEntry = requireValue(
+        shadowedView.items.find(item => item.classifier.name === 'shadowed'),
+        'shadowed entry while Team shadows Workspace'
+      )
+
+      expect(shadowedEntry.classifier.id).toBe(teamClassifier.id)
+      expect(shadowedEntry.correction).toBeUndefined()
+      expect(shadowedEntry.human.source).toBe('none')
+      expect(shadowedEntry.tags).toBe('unknown')
+
+      // Delete the shadowing Team Classifier -> Workspace Classifier and its correction return.
+      yield* run(Effect.flatMap(KitmanDb, db => deleteClassifier(db, { workspaceId, teamId }, 'shadowed', { userId })))
+
+      const unshadowedView = yield* run(
+        withDb(db =>
+          readTaskClassifierTags(db, taskRow, {
+            reader: { person: userId },
+            canCorrect: true,
+            canReadForgeContent: () => Effect.succeed(true)
+          })
+        )
+      )
+
+      const unshadowedEntry = requireValue(
+        unshadowedView.items.find(item => item.classifier.name === 'shadowed'),
+        'shadowed entry after unshadowing'
+      )
+
+      expect(unshadowedEntry.classifier.id).toBe(wsClassifier.id)
+      expect(unshadowedEntry.correction?.tags).toEqual(['alpha'])
+      expect(unshadowedEntry.human.source).toBe('correction')
+      expect(unshadowedEntry.tags).toEqual(['alpha'])
+    })
   )
 })

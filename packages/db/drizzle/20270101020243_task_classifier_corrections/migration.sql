@@ -17,5 +17,5 @@ CREATE TABLE "task_classifier_corrections" (
 CREATE INDEX "task_classifier_corrections_workspace_idx" ON "task_classifier_corrections" ("workspace_id");--> statement-breakpoint
 CREATE INDEX "task_classifier_corrections_task_classifier_idx" ON "task_classifier_corrections" ("task_id","classifier_id");--> statement-breakpoint
 ALTER TABLE "task_classifier_corrections" ADD CONSTRAINT "task_classifier_corrections_workspace_id_organizations_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "organizations"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "task_classifier_corrections" ADD CONSTRAINT "task_classifier_corrections_task_id_tasks_id_fkey" FOREIGN KEY ("task_id") REFERENCES "tasks"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "task_classifier_corrections" ADD CONSTRAINT "task_classifier_corrections_task_workspace_fkey" FOREIGN KEY ("task_id","workspace_id") REFERENCES "tasks"("id","workspace_id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "task_classifier_corrections" ADD CONSTRAINT "task_classifier_corrections_classifier_workspace_fkey" FOREIGN KEY ("classifier_id","workspace_id") REFERENCES "classifiers"("id","workspace_id") ON DELETE CASCADE;

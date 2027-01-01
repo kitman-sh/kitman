@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "920a19e3-671c-4b57-988f-4b0da250f2d1",
+  "id": "350a800c-3067-486f-92e7-fbfd03d6f08c",
   "prevIds": [
     "d1547395-fbd9-49fc-bae6-8bc6e56c1573"
   ],
@@ -99,10 +99,10 @@
         "task_classifier_corrections"
       ],
       "writes": [
-        "s|fk|public.task_classifier_corrections.task_classifier_corrections_task_id_tasks_id_fkey",
-        "n|fk|public.task_classifier_corrections.task_classifier_corrections_task_id_tasks_id_fkey",
-        "e|fk|public.task_classifier_corrections.task_classifier_corrections_task_id_tasks_id_fkey",
-        "n|con|public.task_classifier_corrections.task_classifier_corrections_task_id_tasks_id_fkey"
+        "s|fk|public.task_classifier_corrections.task_classifier_corrections_task_workspace_fkey",
+        "n|fk|public.task_classifier_corrections.task_classifier_corrections_task_workspace_fkey",
+        "e|fk|public.task_classifier_corrections.task_classifier_corrections_task_workspace_fkey",
+        "n|con|public.task_classifier_corrections.task_classifier_corrections_task_workspace_fkey"
       ],
       "reads": [
         "n|tbl|public.task_classifier_corrections",
@@ -110,8 +110,10 @@
         "n|tbl|public.tasks",
         "n|sch|public",
         "n|col|public.task_classifier_corrections.task_id",
+        "n|col|public.task_classifier_corrections.workspace_id",
         "n|col|public.tasks.id",
-        "e|uniqueness|public.tasks.id"
+        "n|col|public.tasks.workspace_id",
+        "e|uniqueness|public.tasks.id.workspace_id"
       ]
     },
     {
@@ -374,15 +376,17 @@
       "row": {
         "schema": "public",
         "table": "task_classifier_corrections",
-        "name": "task_classifier_corrections_task_id_tasks_id_fkey",
-        "nameExplicit": false,
+        "name": "task_classifier_corrections_task_workspace_fkey",
+        "nameExplicit": true,
         "columns": [
-          "task_id"
+          "task_id",
+          "workspace_id"
         ],
         "schemaTo": "public",
         "tableTo": "tasks",
         "columnsTo": [
-          "id"
+          "id",
+          "workspace_id"
         ],
         "onUpdate": "NO ACTION",
         "onDelete": "CASCADE",

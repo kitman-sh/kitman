@@ -170,4 +170,32 @@ describe('kitman classifier tags / correct (KIT-830)', () => {
       })
     )
   )
+
+  it.live('rejects empty tag segments and extra positional arguments', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const fetch = fakeFetch(() => {
+          throw new Error('should not call API on invalid CLI args')
+        })
+
+        for (const badSpec of ['area=a,,b', 'area=,a', 'area=a,']) {
+          const err = yield* kitman(['classifier', 'correct', 'PLA-1', badSpec], fetch).pipe(Effect.flip)
+
+          expect(err.message).toContain('Empty tag segment')
+        }
+
+        const extraCorrectArg = yield* kitman(['classifier', 'correct', 'PLA-1', 'area=design', 'extra'], fetch).pipe(
+          Effect.flip
+        )
+
+        expect(extraCorrectArg.message).toContain('Usage: kitman classifier correct')
+
+        const extraTagsArg = yield* kitman(['classifier', 'tags', 'PLA-1', 'extra'], fetch).pipe(Effect.flip)
+
+        expect(extraTagsArg.message).toContain('Usage: kitman classifier tags')
+      })
+    )
+  )
 })

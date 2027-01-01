@@ -20,7 +20,7 @@ import {
 import { runClassifications, runs, taskTypes } from '@kitman/db'
 import { readableRun, type TeamReaderValue } from '@kitman/db/team-reader'
 import { priorityFromValue } from '@kitman/tasks/domain'
-import { and, desc, eq } from 'drizzle-orm'
+import { and, desc, eq, ne } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { listClassifiers } from './classifier'
 import type { KitmanDbValue } from './db'
@@ -73,7 +73,7 @@ const toModelResult = (
     excerpt: row.excerpt,
     mode: row.mode,
     status: row.status,
-    ...(row.tagsJson === null ? undefined : { tags: [...row.tagsJson] }),
+    ...(!redact && row.tagsJson !== null ? { tags: [...row.tagsJson] } : undefined),
     ...(row.unknownReason === null ? undefined : { unknownReason: row.unknownReason }),
     ...(!redact && row.reason !== null ? { reason: row.reason } : undefined),
     ...(!redact && row.tentativeTagsJson !== null && row.tentativeTagsJson.length > 0
@@ -219,7 +219,8 @@ export const readTaskClassifierTags = (
 
     const corrections = yield* readLatestTaskCorrections(db, task.id)
 
-    // Latest stored model result per classifier across Runs of this Task that the caller may read.
+    // Latest completed stored model result per classifier across Runs of this Task that the caller may read.
+    // In-flight `pending` rows are excluded so a running classification Step does not mask an earlier completed result.
     const modelRows = yield* db
       .selectDistinctOn([runClassifications.classifierId], {
         row: runClassifications,
@@ -228,7 +229,14 @@ export const readTaskClassifierTags = (
       })
       .from(runClassifications)
       .innerJoin(runs, eq(runs.id, runClassifications.runId))
-      .where(and(eq(runs.workspaceId, task.workspaceId), eq(runs.taskId, task.id), readableRun(options.reader)))
+      .where(
+        and(
+          eq(runs.workspaceId, task.workspaceId),
+          eq(runs.taskId, task.id),
+          ne(runClassifications.status, 'pending'),
+          readableRun(options.reader)
+        )
+      )
       .orderBy(
         runClassifications.classifierId,
         desc(runClassifications.at),
@@ -293,7 +301,7 @@ export const readTaskClassifierTags = (
       const modelStage = classifier.stages.find((stage): stage is ClassifierModelStage => stage.kind === 'model')
 
       const classifyModelInput: ClassifyModelInput | undefined =
-        modelResult === undefined || modelResult.stale || modelStage === undefined
+        modelResult === undefined || modelResult.stale || modelResult.redacted || modelStage === undefined
           ? undefined
           : {
               mode: modelStage.mode,

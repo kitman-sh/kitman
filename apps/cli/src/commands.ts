@@ -2612,16 +2612,17 @@ function parseClassifierCorrectionSpec(
 
   if (classifier.length === 0) return { error: `Missing classifier name in "${rawSpec}".` }
 
-  const tags = rawTags
-    .split(',')
-    .map(tag => tag.trim())
-    .filter(tag => tag.length > 0)
+  const rawSegments = rawTags.split(',').map(tag => tag.trim())
 
-  if (tags.length === 0) {
+  if (rawSegments.length === 1 && rawSegments[0] === '') {
     return { error: `No tags provided in "${rawSpec}". Use --clear to clear a correction.` }
   }
 
-  return { classifier, tags }
+  if (rawSegments.some(tag => tag.length === 0)) {
+    return { error: `Empty tag segment in "${rawSpec}".` }
+  }
+
+  return { classifier, tags: rawSegments }
 }
 
 function classifierCommand(args: readonly string[]) {
@@ -2640,7 +2641,7 @@ function classifierCommand(args: readonly string[]) {
     if (command.action === 'tags') {
       const taskRef = command.args[0]
 
-      if (taskRef === undefined)
+      if (taskRef === undefined || command.args.length > 1)
         return yield* new CliError({
           message: 'Usage: kitman classifier tags <task> [--json]'
         })
@@ -2656,7 +2657,7 @@ function classifierCommand(args: readonly string[]) {
       const taskRef = command.args[0]
       const rawSpec = command.args[1]
 
-      if (taskRef === undefined || rawSpec === undefined)
+      if (taskRef === undefined || rawSpec === undefined || command.args.length > 2)
         return yield* new CliError({
           message: 'Usage: kitman classifier correct <task> <classifier>=<tag>[,<tag>] | <classifier> --clear [--json]'
         })

@@ -235,9 +235,7 @@ export const taskClassifierCorrections = pgTable(
     workspaceId: text('workspace_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
-    taskId: text('task_id')
-      .notNull()
-      .references(() => tasks.id, { onDelete: 'cascade' }),
+    taskId: text('task_id').notNull(),
     classifierId: text('classifier_id').notNull(),
     classifierRevision: integer('classifier_revision').notNull(),
     revision: integer('revision').notNull(),
@@ -253,6 +251,11 @@ export const taskClassifierCorrections = pgTable(
     ),
     index('task_classifier_corrections_workspace_idx').on(table.workspaceId),
     index('task_classifier_corrections_task_classifier_idx').on(table.taskId, table.classifierId),
+    foreignKey({
+      name: 'task_classifier_corrections_task_workspace_fkey',
+      columns: [table.taskId, table.workspaceId],
+      foreignColumns: [tasks.id, tasks.workspaceId]
+    }).onDelete('cascade'),
     foreignKey({
       name: 'task_classifier_corrections_classifier_workspace_fkey',
       columns: [table.classifierId, table.workspaceId],

@@ -54,6 +54,11 @@ const cancelEdit = () => {
   draftMany.value = []
 }
 
+watch(
+  () => props.task.id,
+  () => cancelEdit()
+)
+
 const toggleManyTag = (tag: string) => {
   if (draftMany.value.includes(tag)) draftMany.value = draftMany.value.filter(other => other !== tag)
   else draftMany.value = [...draftMany.value, tag]

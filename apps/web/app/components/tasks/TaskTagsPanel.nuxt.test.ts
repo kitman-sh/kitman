@@ -151,4 +151,19 @@ describe('TaskTagsPanel (KIT-830)', () => {
     expect(wrapper.find('[data-correct-button="area"]').exists()).toBe(false)
     expect(wrapper.find('[data-correction-editor="area"]').exists()).toBe(false)
   })
+
+  test('resets open edit state when task.id changes', async () => {
+    const { wrapper } = await mountPanel(true)
+
+    await wrapper.find('[data-correct-button="area"]').trigger('click')
+    await wrapper.find('[data-tag-option="design"]').trigger('click')
+    expect(wrapper.find('[data-correction-editor="area"]').exists()).toBe(true)
+
+    await wrapper.setProps({ task: { ...task, id: 'task-2', key: 'PLA-2', number: 2 } })
+    await flushPromises()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await flushPromises()
+
+    expect(wrapper.find('[data-correction-editor="area"]').exists()).toBe(false)
+  })
 })

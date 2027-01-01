@@ -31,7 +31,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
-import { NotFoundError } from '../http-error'
+import { ForbiddenError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
 import { ForgeContentAccess } from '../services/forge-content-access.service'
@@ -393,6 +393,8 @@ export const ClassifierRoutes = new Elysia({ tags: ['Classifiers'] })
         Effect.gen(function* () {
           const access = yield* WorkspaceAccessService
           yield* access.requireWorkspaceMember(actor, params.workspaceId)
+
+          if (!canEditTask(actor)) return yield* new ForbiddenError('Caller cannot correct Task tags')
 
           const reader = teamReaderOf(actor)
 
