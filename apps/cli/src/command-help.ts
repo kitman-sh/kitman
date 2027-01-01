@@ -1,9 +1,9 @@
-import { SimilarKinds } from '@kitman/core'
+import { ExperimentErrorRateHelp, SimilarKinds } from '@kitman/core'
 import { missionNoun } from './mission-noun'
 
 /** What `kitman --help` prints. */
 export const Usage = [
-  'Usage: kitman <init|pair|docs|similar|signals|run|inbox|loop|agent|routing|profile|classifier|embedder|deploy|validate|verify|secret|registry|policy|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
+  'Usage: kitman <init|pair|docs|similar|signals|run|inbox|loop|agent|routing|profile|classifier|experiment|embedder|deploy|validate|verify|secret|registry|policy|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
   '',
   'Set up, in a repository (run it again to repair what is missing):',
   '  kitman init [--yes] [--api-url <url>]',
@@ -103,6 +103,14 @@ export const Usage = [
   '  kitman classifier restore <name> --revision <n> [--team <team>] [--json]   (restores a prior revision as a new revision)',
   '  kitman classifier tags <task> [--json]   (each effective Classifier tag for a Task, with stage, correction, model result, and flags)',
   '  kitman classifier correct <task> <classifier>=<tag>[,<tag>] | <classifier> --clear [--json]   (sets, replaces, or clears a human Classifier tag correction)',
+  `  kitman experiment list [--team <team>] [--json]   (active Experiments for the Workspace or Team)`,
+  `  kitman experiment show <e> [--team <team>] [--json]   (shows an Experiment with errorRate and Bonferroni perInterval rate)`,
+  `  kitman experiment create --file <json> [--error-rate <r>] [--team <team>] [--json]   (creates a draft Experiment; --error-rate overrides JSON errorRate. ${ExperimentErrorRateHelp})`,
+  `  kitman experiment update <e> [--file <json>] [--error-rate <r>] [--team <team>] [--json]   (edits a draft Experiment; --error-rate overrides JSON errorRate. ${ExperimentErrorRateHelp})`,
+  `  kitman experiment delete <e> [--team <team>] [--json]   (deletes a draft Experiment while keeping its revision history)`,
+  `  kitman experiment history <e> [--team <team>] [--json]   (every revision with status, action, arms, and errorRate)`,
+  `  kitman experiment start <e> [--team <team>] [--json]   (starts a draft Experiment, refusing overlaps in the same Owner and pinning Profile revisions)`,
+  `  kitman experiment stop <e> [--team <team>] [--json]   (stops a running Experiment)`,
   '',
   'Kits of your own, to deploy with kitman deploy:',
   '  kitman init --kit [dir]            (a new Kit with an example Loop and a GitLab pipeline)',
@@ -508,6 +516,14 @@ const examples: readonly string[] = [
   'kitman classifier restore area --revision 1',
   'kitman classifier tags KIT-42',
   'kitman classifier correct KIT-42 complexity=complex',
+  'kitman experiment list',
+  'kitman experiment show exp-123',
+  'kitman experiment create --file experiment.json --error-rate 0.1',
+  'kitman experiment update exp-123 --error-rate 0.05',
+  'kitman experiment delete exp-123',
+  'kitman experiment history exp-123',
+  'kitman experiment start exp-123',
+  'kitman experiment stop exp-123',
   'kitman verify list',
   'kitman verify run test',
   'printf %s "$TOKEN" | kitman secret set NPM_TOKEN --host registry.npmjs.org --team platform',

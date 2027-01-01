@@ -105,6 +105,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import { listAgentRules } from '../agent-rule'
+import { matchLiveExperiment } from '../experiment'
 import { classificationInput } from '../classification-input'
 import { listClassifiers } from '../classifier'
 import { triggerRunClassificationsIn } from '../run-classifications'
@@ -1545,6 +1546,25 @@ export const agentStepsStore = ({
 
         const { domain, routing } = resolved
 
+        const experimentArm =
+          earlierLaunch !== undefined
+            ? earlierLaunch.arm
+            : waitingFor !== null
+              ? undefined
+              : yield* matchLiveExperiment(tx, {
+                  workspaceId: run.workspaceId,
+                  teamId: run.teamId,
+                  target: {
+                    agent: {
+                      id: launch.agentId,
+                      extendsChain: resolvedAgent?.extendsChain ?? [launch.agentId]
+                    },
+                    role: launch.role,
+                    loop: run.loopId
+                  },
+                  facts
+                })
+
         const choiceRecord =
           !hasOverride && earlier !== undefined && earlier.choiceRecordJson !== null
             ? freshChoiceRecord(earlier.choiceRecordJson)
@@ -1565,6 +1585,7 @@ export const agentStepsStore = ({
                     ? undefined
                     : ruleResolution.readFacts,
                 classifiers: hasOverride || classifierRecords.length === 0 ? undefined : classifierRecords,
+                arm: experimentArm,
                 ruleEffortApplied: hasOverride ? false : ruleEffortApplied
               })
 
@@ -1607,6 +1628,7 @@ export const agentStepsStore = ({
               choices,
               ...(domain === undefined ? undefined : { domain }),
               ...(routing === undefined ? undefined : { routing }),
+              ...(experimentArm === undefined ? undefined : { arm: experimentArm }),
               ...recoveryState(earlier?.launchJson ?? null),
               ...(agent?.network === undefined ? undefined : { network: agent.network }),
               ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),

@@ -115,6 +115,9 @@ const ApplicationConflictCodes = new Set([
   'model_profile_in_use',
   'classifier_name_taken',
   'classifier_in_use',
+  'experiment_not_draft',
+  'experiment_invalid_transition',
+  'experiment_overlap',
   'relation_suggestion_already_decided'
 ])
 
@@ -221,6 +224,7 @@ const ApplicationBadRequestCodes = new Set([
   'agent_rule_invalid',
   'agent_rule_revision_deleted',
   'agent_rule_reorder_invalid',
+  'experiment_invalid',
   'fact_invalid'
 ])
 

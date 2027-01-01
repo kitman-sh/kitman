@@ -299,7 +299,8 @@ describe('public SDK operation descriptors', () => {
       deleteClassifier: 'destructive',
       approveMemory: 'governance',
       rejectMemory: 'governance',
-      deprecateMemory: 'destructive'
+      deprecateMemory: 'destructive',
+      deleteExperiment: 'destructive'
     })
   })
 
