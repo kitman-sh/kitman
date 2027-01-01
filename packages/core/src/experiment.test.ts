@@ -6,11 +6,14 @@ import {
   ExperimentCreate,
   ExperimentErrorRate,
   ExperimentErrorRateHelp,
+  ExperimentUpdate,
   experimentMatches,
   experimentPerIntervalErrorRate,
   experimentsOverlap,
+  isSimilarArmSet,
   resolveWithArm,
   validateExperimentArms,
+  validateSimilarExperimentUnit,
   type ExperimentArm
 } from './experiment'
 import type { ModelProfile } from './model-profile'
@@ -104,6 +107,73 @@ describe('experiment core', () => {
         { onExcessProperty: 'error' }
       )
     ).toThrow(/Expected "on" \| "off"/)
+
+    const similarExp = decode(
+      {
+        name: 'Hybrid vs lexical similar()',
+        match: { agent: 'similar' },
+        arms: [
+          { name: 'hybrid', set: { mode: 'hybrid' } },
+          { name: 'lexical', set: { mode: 'lexical_only' } }
+        ],
+        baseline: 'hybrid',
+        design: 'split',
+        unit: 'person',
+        measure: { signals: ['similar.click'] }
+      },
+      { onExcessProperty: 'error' }
+    )
+
+    expect(similarExp.unit).toBe('person')
+    const firstArm = similarExp.arms[0]
+
+    expect(firstArm !== undefined && isSimilarArmSet(firstArm.set)).toBe(true)
+    expect(similarExp.arms[0]?.set).toEqual({ mode: 'hybrid' })
+    expect(similarExp.arms[1]?.set).toEqual({ mode: 'lexical_only' })
+
+    const resolvedSimilar = resolveWithArm(
+      { agent: { id: 'similar', extendsChain: ['similar'] }, role: 'search' },
+      { id: 'exp-similar' },
+      { name: 'lexical', set: { mode: 'lexical_only' } }
+    )
+
+    expect(resolvedSimilar.similarMode).toBe('lexical_only')
+
+    expect(() =>
+      decode(
+        {
+          name: 'Bad similar mode',
+          match: { agent: 'similar' },
+          arms: [
+            { name: 'a', set: { mode: 'vector_only' } },
+            { name: 'b', set: { mode: 'hybrid' } }
+          ],
+          baseline: 'a',
+          design: 'split',
+          unit: 'person',
+          measure: { signals: ['similar.click'] }
+        },
+        { onExcessProperty: 'error' }
+      )
+    ).toThrow(/Expected "hybrid" \| "lexical_only"/)
+
+    expect(() =>
+      decode(
+        {
+          name: 'Mixed similar + rule arm patch',
+          match: { agent: 'similar' },
+          arms: [
+            { name: 'a', set: { mode: 'hybrid', effort: 'high' } },
+            { name: 'b', set: { mode: 'lexical_only' } }
+          ],
+          baseline: 'a',
+          design: 'split',
+          unit: 'person',
+          measure: { signals: ['similar.click'] }
+        },
+        { onExcessProperty: 'error' }
+      )
+    ).toThrow(/Unexpected key|Expected/)
   })
 
   it('computes Bonferroni perInterval = errorRate / (m * k) and returns null when m * k === 0', () => {
@@ -161,6 +231,117 @@ describe('experiment core', () => {
         'missing'
       )
     ).toMatch(/Baseline/)
+
+    // Mixed arm patch kinds must be rejected by validateExperimentArms and schema decode
+    expect(
+      validateExperimentArms(
+        [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { effort: 'high' } }
+        ],
+        'a'
+      )
+    ).toMatch(/same patch kind/)
+    expect(
+      validateExperimentArms(
+        [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { neighbourExamples: 'off' } }
+        ],
+        'a'
+      )
+    ).toMatch(/same patch kind/)
+    expect(
+      validateExperimentArms(
+        [
+          { name: 'a', set: { neighbourExamples: 'on' } },
+          { name: 'b', set: { effort: 'high' } }
+        ],
+        'a'
+      )
+    ).toMatch(/same patch kind/)
+
+    const decodeCreate = Schema.decodeUnknownSync(ExperimentCreate)
+    const decodeUpdate = Schema.decodeUnknownSync(ExperimentUpdate)
+
+    expect(() =>
+      decodeCreate({
+        name: 'Mixed similar + rule arms',
+        match: { agent: 'similar' },
+        arms: [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { effort: 'high' } }
+        ],
+        baseline: 'a',
+        design: 'split',
+        unit: 'person',
+        measure: { signals: ['similar.click'] }
+      })
+    ).toThrow(/same patch kind/)
+
+    expect(() =>
+      decodeCreate({
+        name: 'Mixed similar + classifier arms',
+        match: { agent: 'similar' },
+        arms: [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { neighbourExamples: 'off' } }
+        ],
+        baseline: 'a',
+        design: 'split',
+        unit: 'person',
+        measure: { signals: ['similar.click'] }
+      })
+    ).toThrow(/same patch kind/)
+
+    expect(() =>
+      decodeUpdate({
+        arms: [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { neighbourExamples: 'off' } }
+        ]
+      })
+    ).toThrow(/same patch kind/)
+
+    // Similar mode Experiments reject unit: 'step' | 'run' and accept 'person' | 'task'
+    for (const invalidUnit of ['step', 'run'] as const) {
+      expect(
+        validateSimilarExperimentUnit(
+          [
+            { name: 'hybrid', set: { mode: 'hybrid' } },
+            { name: 'lexical', set: { mode: 'lexical_only' } }
+          ],
+          invalidUnit
+        )
+      ).toMatch(/person.*task/)
+
+      expect(() =>
+        decodeCreate({
+          name: `Bad unit ${invalidUnit}`,
+          match: { agent: 'similar' },
+          arms: [
+            { name: 'hybrid', set: { mode: 'hybrid' } },
+            { name: 'lexical', set: { mode: 'lexical_only' } }
+          ],
+          baseline: 'hybrid',
+          design: 'split',
+          unit: invalidUnit,
+          measure: { signals: ['similar.click'] }
+        })
+      ).toThrow(/person.*task/)
+    }
+
+    for (const validUnit of ['person', 'task'] as const) {
+      expect(
+        validateSimilarExperimentUnit(
+          [
+            { name: 'hybrid', set: { mode: 'hybrid' } },
+            { name: 'lexical', set: { mode: 'lexical_only' } }
+          ],
+          validUnit
+        )
+      ).toBeUndefined()
+    }
   })
 
   it('checks overlap by disjoint agent, role, and loop keys and treats fact predicates as overlapping', () => {

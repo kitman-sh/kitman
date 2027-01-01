@@ -1,4 +1,4 @@
-import { createId, type ClassifierAgreementAttribution, type SignalName, type SignalSubjectKind } from '@kitman/core'
+import { createId, type SignalAttribution, type SignalName, type SignalSubjectKind } from '@kitman/core'
 import { and, eq, sql } from 'drizzle-orm'
 import type * as PgDrizzle from 'drizzle-orm/effect-postgres'
 import * as Effect from 'effect/Effect'
@@ -25,7 +25,7 @@ export interface EmitSignalInput {
   readonly at: Date
   readonly source: string
   readonly key: string
-  readonly attributionJson?: ClassifierAgreementAttribution | null | undefined
+  readonly attributionJson?: SignalAttribution | null | undefined
 }
 
 const toColumns = (value: SignalValueInput) => {

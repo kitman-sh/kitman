@@ -20,12 +20,13 @@ import { digestSha256, hmacSha256, timingSafeEqualText } from '@kitman/core/cryp
 import { decodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { contextEmbeddings, embedders, runArtifacts, runs, similarImpressions, teams } from '@kitman/db'
+import { contextEmbeddings, embedders, runArtifacts, runs, similarImpressions, tasks, teams } from '@kitman/db'
 import {
   isTeamEmbeddingOptedOutIn,
   REVIEW_FINDING_ARTIFACT_KIND,
   REVIEW_FINDING_SOURCE_TYPE
 } from '@kitman/db/embeddings'
+import { emitSignalIn } from '@kitman/db/signals'
 import { readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, eq, ne, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -33,6 +34,11 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import type { EmbeddingCursor, EmbeddingStoreValue } from './embedding-store'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import {
+  resolveSimilarModeArmIn,
+  similarExperimentCallSiteUnit,
+  type SimilarExperimentArmResolution
+} from './experiment-assignment'
 import type { Transaction } from './program-run/agent-step-unit'
 import type { QueryEmbeddingActor, QueryEmbeddingValue } from './query-embedding'
 
@@ -367,6 +373,48 @@ const compareFused = (
   return compareText(left.id, right.id)
 }
 
+const similarPersonIdOf = (actor: QueryEmbeddingActor): string | undefined => {
+  switch (actor.actorType) {
+    case 'human':
+      return actor.actorId
+    case 'delegated_agent':
+      return actor.delegatedByUserId
+    case 'agent':
+      return undefined
+  }
+}
+
+const resolveSimilarExperiment = (
+  db: Transaction,
+  input: SimilarServiceInput,
+  teamId: string | null,
+  now: Date
+): Effect.Effect<SimilarExperimentArmResolution | undefined, Error> => {
+  const unit = similarExperimentCallSiteUnit(input.callSite)
+
+  if (unit === undefined || input.callSite === undefined) return Effect.undefined
+
+  const unitId =
+    unit === 'person'
+      ? similarPersonIdOf(input.actor)
+      : input.unit?.kind === 'task'
+        ? input.unit.id
+        : 'kind' in input.to && input.to.kind === 'task'
+          ? input.to.id
+          : undefined
+
+  if (unitId === undefined) return Effect.undefined
+
+  return resolveSimilarModeArmIn(db, {
+    workspaceId: input.workspaceId,
+    teamId,
+    callSite: input.callSite,
+    unit,
+    unitId,
+    now
+  })
+}
+
 /**
  * Pure, cycle-free runner for `similar()` queries over either `KitmanDbValue` or an open `Transaction`.
  * When `inTx` is true, prefers kind-handler `*In` methods and `embeddingStore.nearestIn` so callers
@@ -448,30 +496,50 @@ export const findSimilarIn = (
     let embedderId: string | null = null
     let dimensions: number | undefined
     let seedVectors: readonly (readonly number[])[] = []
+    let seedTeamId: string | null = null
+    let experimentResolution: SimilarExperimentArmResolution | undefined
+    const now = toDate(wallClockMillis())
 
     if ('text' in input.to) {
       lexicalText = input.to.text
 
-      const queryResult = yield* options.queryEmbedding.embed({
-        actor: input.actor,
-        workspaceId: input.workspaceId,
-        scope: input.scope,
-        text: input.to.text
-      })
+      if (input.callSite === 'task_suggestions' && input.unit?.kind === 'task') {
+        const [unitTask] = yield* db
+          .select({ teamId: tasks.teamId })
+          .from(tasks)
+          .where(and(eq(tasks.id, input.unit.id), eq(tasks.workspaceId, input.workspaceId)))
+          .limit(1)
 
-      if (queryResult.ok) {
-        mode = 'hybrid'
-        embedderId = queryResult.embedderId
-        dimensions = queryResult.dimensions
-        seedVectors = [queryResult.vector]
-      } else {
+        seedTeamId = unitTask?.teamId ?? null
+      }
+
+      experimentResolution = yield* resolveSimilarExperiment(db, input, scopeTeamId ?? seedTeamId ?? null, now)
+
+      if (experimentResolution?.mode === 'lexical_only') {
         mode = 'lexical_only'
-        lexicalReason = queryResult.reason
+        lexicalReason = 'opted_out'
+      } else {
+        const queryResult = yield* options.queryEmbedding.embed({
+          actor: input.actor,
+          workspaceId: input.workspaceId,
+          scope: input.scope,
+          text: input.to.text
+        })
 
-        if (queryResult.reason !== 'no_embedder') {
-          const active = yield* readActiveEmbedder(db, input.workspaceId)
+        if (queryResult.ok) {
+          mode = 'hybrid'
+          embedderId = queryResult.embedderId
+          dimensions = queryResult.dimensions
+          seedVectors = [queryResult.vector]
+        } else {
+          mode = 'lexical_only'
+          lexicalReason = queryResult.reason
 
-          embedderId = active?.id ?? null
+          if (queryResult.reason !== 'no_embedder') {
+            const active = yield* readActiveEmbedder(db, input.workspaceId)
+
+            embedderId = active?.id ?? null
+          }
         }
       }
     } else {
@@ -494,41 +562,50 @@ export const findSimilarIn = (
       exclude = { kind: seed.kind, id: seed.id }
       lexicalText = seed.text
 
-      const active = yield* readActiveEmbedder(db, input.workspaceId)
+      if (seed.kind === 'task') seedTeamId = seed.ownerTeamId
 
-      if (active === undefined) {
+      experimentResolution = yield* resolveSimilarExperiment(db, input, scopeTeamId ?? seed.ownerTeamId ?? null, now)
+
+      if (experimentResolution?.mode === 'lexical_only') {
         mode = 'lexical_only'
-        lexicalReason = 'no_embedder'
-        embedderId = null
+        lexicalReason = 'opted_out'
       } else {
-        embedderId = active.id
-        dimensions = active.dimensions
+        const active = yield* readActiveEmbedder(db, input.workspaceId)
 
-        const scopeOptedOut =
-          scopeTeamId !== null && (yield* isTeamEmbeddingOptedOutIn(db, input.workspaceId, scopeTeamId))
-
-        const seedOptedOut =
-          !scopeOptedOut &&
-          seed.ownerTeamId !== null &&
-          (yield* isTeamEmbeddingOptedOutIn(db, input.workspaceId, seed.ownerTeamId))
-
-        if (scopeOptedOut || seedOptedOut) {
+        if (active === undefined) {
           mode = 'lexical_only'
-          lexicalReason = 'opted_out'
+          lexicalReason = 'no_embedder'
+          embedderId = null
         } else {
-          const slices = yield* seedVectorReader.readSeedVectors({
-            embedderId: active.id,
-            workspaceId: input.workspaceId,
-            kind: seed.kind,
-            id: seed.id
-          })
+          embedderId = active.id
+          dimensions = active.dimensions
 
-          if (slices.length === 0) {
+          const scopeOptedOut =
+            scopeTeamId !== null && (yield* isTeamEmbeddingOptedOutIn(db, input.workspaceId, scopeTeamId))
+
+          const seedOptedOut =
+            !scopeOptedOut &&
+            seed.ownerTeamId !== null &&
+            (yield* isTeamEmbeddingOptedOutIn(db, input.workspaceId, seed.ownerTeamId))
+
+          if (scopeOptedOut || seedOptedOut) {
             mode = 'lexical_only'
-            lexicalReason = 'no_vectors'
+            lexicalReason = 'opted_out'
           } else {
-            mode = 'hybrid'
-            seedVectors = slices.map(slice => slice.vector)
+            const slices = yield* seedVectorReader.readSeedVectors({
+              embedderId: active.id,
+              workspaceId: input.workspaceId,
+              kind: seed.kind,
+              id: seed.id
+            })
+
+            if (slices.length === 0) {
+              mode = 'lexical_only'
+              lexicalReason = 'no_vectors'
+            } else {
+              mode = 'hybrid'
+              seedVectors = slices.map(slice => slice.vector)
+            }
           }
         }
       }
@@ -868,8 +945,24 @@ export const findSimilarIn = (
 
     if (input.callSite !== undefined) {
       impressionId = createId()
-      const unitKind = input.unit !== undefined ? input.unit.kind : 'kind' in input.to ? input.to.kind : null
-      const unitId = input.unit !== undefined ? input.unit.id : 'kind' in input.to ? input.to.id : null
+
+      const unitKind =
+        experimentResolution !== undefined
+          ? experimentResolution.unit
+          : input.unit !== undefined
+            ? input.unit.kind
+            : 'kind' in input.to
+              ? input.to.kind
+              : null
+
+      const unitId =
+        experimentResolution !== undefined
+          ? experimentResolution.unitId
+          : input.unit !== undefined
+            ? input.unit.id
+            : 'kind' in input.to
+              ? input.to.id
+              : null
 
       const returnedRefsJson: readonly SimilarImpressionRef[] = items.map(item => ({
         kind: item.kind,
@@ -885,12 +978,45 @@ export const findSimilarIn = (
         callSite: input.callSite,
         unitKind,
         unitId,
-        arm: input.arm ?? null,
+        experimentId: experimentResolution?.experimentId ?? null,
+        arm: experimentResolution?.arm ?? input.arm ?? null,
+        assignedMode: experimentResolution?.mode ?? null,
         mode,
         lexicalReason: resolvedLexicalReason ?? null,
         returnedRefsJson,
-        createdAt: toDate(wallClockMillis())
+        createdAt: now
       })
+
+      if (experimentResolution !== undefined) {
+        const signalTeamId =
+          input.callSite === 'task_suggestions' || (input.callSite === 'related' && seedTeamId !== null)
+            ? (seedTeamId ?? scopeTeamId ?? experimentResolution.teamId)
+            : experimentResolution.teamId
+
+        yield* emitSignalIn(db, {
+          workspaceId: input.workspaceId,
+          teamId: signalTeamId,
+          subjectKind: 'impression',
+          subjectId: impressionId,
+          name: 'similar.click',
+          value: { kind: 'boolean', value: false },
+          at: now,
+          source: `similar.${input.callSite}`,
+          key: impressionId,
+          attributionJson: {
+            kind: 'similar',
+            callSite: input.callSite,
+            impressionId,
+            unitKind: experimentResolution.unit,
+            unitId: experimentResolution.unitId,
+            experimentId: experimentResolution.experimentId,
+            arm: experimentResolution.arm,
+            assignedMode: experimentResolution.mode,
+            servedMode: mode,
+            ...(resolvedLexicalReason === undefined ? undefined : { lexicalReason: resolvedLexicalReason })
+          }
+        })
+      }
     }
 
     if (mode === 'hybrid') {

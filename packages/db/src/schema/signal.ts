@@ -1,4 +1,4 @@
-import type { ClassifierAgreementAttribution, SignalName, SignalSubjectKind, SignalValueKind } from '@kitman/core'
+import type { SignalAttribution, SignalName, SignalSubjectKind, SignalValueKind } from '@kitman/core'
 import { sql } from 'drizzle-orm'
 import {
   boolean,
@@ -48,7 +48,7 @@ export const signals = pgTable(
     source: text('source').notNull(),
     key: text('key').notNull(),
     supersedes: text('supersedes'),
-    attributionJson: jsonb('attribution_json').$type<ClassifierAgreementAttribution | null>()
+    attributionJson: jsonb('attribution_json').$type<SignalAttribution | null>()
   },
   table => [
     unique('signals_id_chain_key').on(
@@ -75,10 +75,10 @@ export const signals = pgTable(
       columns: [table.supersedes, table.workspaceId, table.subjectKind, table.subjectId, table.name, table.key],
       foreignColumns: [table.id, table.workspaceId, table.subjectKind, table.subjectId, table.name, table.key]
     }).onDelete('restrict'),
-    check('signals_subject_kind_check', sql`${table.subjectKind} IN ('attempt', 'step', 'run', 'task')`),
+    check('signals_subject_kind_check', sql`${table.subjectKind} IN ('attempt', 'step', 'run', 'task', 'impression')`),
     check(
       'signals_name_check',
-      sql`${table.name} IN ('tokens.input', 'tokens.output', 'tokens.cache', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'finding.fate', 'finding.raised', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework', 'classifier.agreement')`
+      sql`${table.name} IN ('tokens.input', 'tokens.output', 'tokens.cache', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'finding.fate', 'finding.raised', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework', 'classifier.agreement', 'similar.click', 'similar.suggestion_decision')`
     ),
     check('signals_value_kind_check', sql`${table.valueKind} IN ('number', 'boolean', 'enum', 'unknown')`),
     check(

@@ -33,7 +33,7 @@ import { and, count, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import { experimentHasNeighbourExamplesArm } from './experiment'
+import { experimentHasNeighbourExamplesArm } from './experiment-assignment'
 import { resolveProgramAgentWithProvenance } from './loop-catalog'
 import { rootContinuationRunId } from './review-findings'
 
@@ -788,7 +788,9 @@ const clearActiveAgreementSignalIfPresentIn = (
     if (active === undefined || active.source === clearedAgreementSource) return
 
     const attribution: ClassifierAgreementAttribution | null =
-      active.attributionJson === null ? null : { ...active.attributionJson, correctionId: input.correctionId }
+      active.attributionJson?.kind === 'classifier.agreement'
+        ? { ...active.attributionJson, correctionId: input.correctionId }
+        : null
 
     yield* tx
       .insert(signals)
@@ -1018,7 +1020,9 @@ export const emitClassifierAgreementSignalsIn = (
                     correctionId: input.correctionId
                   }
                 },
-                active => active.attributionJson?.correctionId !== input.correctionId
+                active =>
+                  active.attributionJson?.kind !== 'classifier.agreement' ||
+                  active.attributionJson.correctionId !== input.correctionId
               )
 
               emittedStages.add('static')
@@ -1102,7 +1106,9 @@ export const emitClassifierAgreementSignalsIn = (
                 : { experimentId: experimentArm.experimentId, arm: experimentArm.arm })
             }
           },
-          active => active.attributionJson?.correctionId !== input.correctionId
+          active =>
+            active.attributionJson?.kind !== 'classifier.agreement' ||
+            active.attributionJson.correctionId !== input.correctionId
         )
 
         emittedStages.add('model')

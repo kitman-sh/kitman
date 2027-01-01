@@ -18,6 +18,7 @@ export const defaultAgentSignalGroupDimension: AgentSignalGroupDimension = 'mode
 interface SignalMeta {
   readonly label: string
   readonly groupableByAttempt: boolean
+  readonly isImpression?: boolean
 }
 
 const signalMeta = {
@@ -37,7 +38,9 @@ const signalMeta = {
   'cr.merged': { label: 'CR merged', groupableByAttempt: false },
   'cr.reverted': { label: 'CR reverted', groupableByAttempt: false },
   rework: { label: 'Rework', groupableByAttempt: false },
-  'classifier.agreement': { label: 'Classifier agreement', groupableByAttempt: false }
+  'classifier.agreement': { label: 'Classifier agreement', groupableByAttempt: false },
+  'similar.suggestion_decision': { label: 'Suggestion decisions', groupableByAttempt: false },
+  'similar.click': { label: 'Similar clicks', groupableByAttempt: false, isImpression: true }
 } as const satisfies Readonly<Record<SignalName, SignalMeta>>
 
 // SAFETY: `signalMeta` satisfies `Readonly<Record<SignalName, SignalMeta>>` and owns no extra keys.
@@ -48,9 +51,11 @@ export const chartableSignalNames: readonly SignalName[] = allSignalNames.filter
   name => signalMeta[name].groupableByAttempt
 )
 
+const isRunOrTaskSignal = (meta: SignalMeta): boolean => !meta.groupableByAttempt && !meta.isImpression
+
 /** Run and Task Signals rejected by `signals.query` when grouped by attempt-level dimensions. */
-export const runOrTaskSignalNames: readonly SignalName[] = allSignalNames.filter(
-  name => !signalMeta[name].groupableByAttempt
+export const runOrTaskSignalNames: readonly SignalName[] = allSignalNames.filter(name =>
+  isRunOrTaskSignal(signalMeta[name])
 )
 
 export const defaultSelectedSignals: readonly SignalName[] = ['latency.ms']

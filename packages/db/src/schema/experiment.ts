@@ -74,7 +74,7 @@ export const experiments = pgTable(
       'experiments_design_check',
       sql`${table.design} IN ('replay', 'paired', 'shadow', 'split', 'canary', 'bandit')`
     ),
-    check('experiments_unit_check', sql`${table.unit} IN ('step', 'run', 'task')`),
+    check('experiments_unit_check', sql`${table.unit} IN ('step', 'run', 'task', 'person')`),
     check('experiments_status_check', sql`${table.status} IN ('draft', 'running', 'stopped', 'concluded')`),
     check('experiments_stop_check', sql`${table.stop} = 'auto'`),
     check(
@@ -137,7 +137,7 @@ export const experimentRevisions = pgTable(
       'experiment_revisions_design_check',
       sql`${table.design} IN ('replay', 'paired', 'shadow', 'split', 'canary', 'bandit')`
     ),
-    check('experiment_revisions_unit_check', sql`${table.unit} IN ('step', 'run', 'task')`),
+    check('experiment_revisions_unit_check', sql`${table.unit} IN ('step', 'run', 'task', 'person')`),
     check('experiment_revisions_status_check', sql`${table.status} IN ('draft', 'running', 'stopped', 'concluded')`),
     check('experiment_revisions_stop_check', sql`${table.stop} = 'auto'`),
     check(
@@ -183,7 +183,7 @@ export const experimentAssignments = pgTable(
       columns: [table.teamId, table.workspaceId],
       foreignColumns: [teams.id, teams.organizationId]
     }).onDelete('cascade'),
-    check('experiment_assignments_unit_check', sql`${table.unit} IN ('step', 'run', 'task')`),
+    check('experiment_assignments_unit_check', sql`${table.unit} IN ('step', 'run', 'task', 'person')`),
     check(
       'experiment_assignments_pinned_profiles_array_check',
       sql`jsonb_typeof(${table.pinnedProfilesJson}) = 'array'`
