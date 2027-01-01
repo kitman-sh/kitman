@@ -45,6 +45,8 @@ const workUnitOutOfMemory = await Effect.runPromise(migrationNamed('work_unit_ou
 
 const choiceRecord = await Effect.runPromise(migrationNamed('choice_record'))
 
+const stepAttemptWaitingFor = await Effect.runPromise(migrationNamed('step_attempt_waiting_for'))
+
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
 const countedSessionKey = 'step-checkpoints/workspace/review-1/session.gz'
@@ -204,7 +206,8 @@ contract('keeping checkpoint sessions as Run Files', () => {
                 unrecordedLeases,
                 unrecordedClaims,
                 workUnitOutOfMemory,
-                choiceRecord
+                choiceRecord,
+                stepAttemptWaitingFor
               ],
               name => migrations.apply(name)
             )
