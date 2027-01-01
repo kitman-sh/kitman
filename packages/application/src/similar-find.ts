@@ -38,7 +38,7 @@ import {
   resolveSimilarModeArmIn,
   similarExperimentCallSiteUnit,
   type SimilarExperimentArmResolution
-} from './experiment'
+} from './experiment-assignment'
 import type { Transaction } from './program-run/agent-step-unit'
 import type { QueryEmbeddingActor, QueryEmbeddingValue } from './query-embedding'
 

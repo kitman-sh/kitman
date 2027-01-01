@@ -33,7 +33,7 @@ import { and, count, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import { experimentHasNeighbourExamplesArm } from './experiment'
+import { experimentHasNeighbourExamplesArm } from './experiment-assignment'
 import { resolveProgramAgentWithProvenance } from './loop-catalog'
 import { rootContinuationRunId } from './review-findings'
 
