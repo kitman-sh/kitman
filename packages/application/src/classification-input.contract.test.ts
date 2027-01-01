@@ -696,9 +696,30 @@ contract('classificationInput', () => {
         )
       )
 
-      const failingForgeSnap = yield* run(
+      let forkedCalls = 0
+
+      const forkedSnap = yield* run(
         withDb(db =>
           classificationInput(db, forkedRun, classifier, {
+            now,
+            forges: fakeForges(() => {
+              forkedCalls += 1
+
+              return Effect.succeed({ baseSha: '0'.repeat(40), files: [] })
+            })
+          })
+        )
+      )
+
+      expect(forkedCalls).toBe(0)
+      expect(forkedSnap.headSha).toBe(headSha)
+      expect(forkedSnap.excerpt).toBe('left_out')
+
+      const failingRun = yield* makeRunWithTask({ title: 'Forge failure', headRevision: headSha })
+
+      const failingForgeSnap = yield* run(
+        withDb(db =>
+          classificationInput(db, failingRun, classifier, {
             now,
             forges: fakeForges(() => Effect.fail(new ApplicationError('forge_unavailable', 'forge unavailable')))
           })

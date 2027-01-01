@@ -43,8 +43,7 @@ const resolveChangeRequestForDiff = (
         and(
           eq(changeRequests.workspaceId, run.workspaceId),
           eq(changeRequests.repoBindingId, run.repoBindingId),
-          eq(changeRequests.sourceBranch, run.branch),
-          notForked
+          eq(changeRequests.sourceBranch, run.branch)
         )
       )
       .orderBy(
@@ -53,6 +52,8 @@ const resolveChangeRequestForDiff = (
         desc(changeRequests.updatedAt)
       )
       .limit(1)
+
+    if (found?.providerMetadataJson.forked === true) return { kind: 'forked' as const }
 
     return { kind: 'resolved' as const, changeRequest: found }
   })

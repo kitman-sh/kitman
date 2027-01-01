@@ -1,7 +1,9 @@
 import {
+  antigravityRejectsEffort,
   buildClassificationInput,
   normalizeDiffStatSha,
   profileLaunchModel,
+  redactCredentialText,
   resolveAgentRules,
   resolveAgentWithProvenance,
   type AgentEffort,
@@ -35,7 +37,7 @@ type Reader = KitmanDbValue | Transaction
 
 const maxErrorLength = 500
 
-const errorText = (error: Error) => error.message.slice(0, maxErrorLength)
+const errorText = (error: Error) => redactCredentialText(error.message).slice(0, maxErrorLength)
 
 /** Minimal forge reader contract for fetching unified diff patches for a Run's current head. */
 export type DiffPatchReader = {
@@ -236,11 +238,19 @@ const resolveClassifierCandidateWindows = (
             effort: candidate.choice.effort,
             ...(candidate.source.kind === 'profile' ? { profileId: candidate.source.profileId } : undefined)
           }))
-        : kitCandidatesOf(merged).map(candidate => ({
-            harness: candidate.harness,
-            model: candidate.model,
-            effort: candidate.effort
-          }))
+        : kitCandidatesOf(merged).map((candidate, index) => {
+            const applyEffort =
+              ruleResolution.effort !== undefined &&
+              (index === 0
+                ? !antigravityRejectsEffort(merged.agent.harness, merged.agent.model)
+                : candidate.effort === undefined && !antigravityRejectsEffort(candidate.harness, candidate.model))
+
+            return {
+              harness: candidate.harness,
+              model: candidate.model,
+              effort: applyEffort ? ruleResolution.effort : candidate.effort
+            }
+          })
 
     if (candidates.length === 0) return []
 
