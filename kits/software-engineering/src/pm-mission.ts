@@ -958,11 +958,11 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
     const subject = { type: 'question' as const, id: questionId }
 
-    const journal = (fact: PmFact, reason?: string) =>
-      action(`${fact.kind}:${key}`, {
+    const journal = (kind: string, fact: PmFact, reason?: string) =>
+      action(`${kind}:${key}`, {
         v: 1,
         at: asked.at,
-        kind: fact.kind,
+        kind,
         subject,
         fact,
         ...(reason === undefined ? undefined : { reason })
@@ -971,12 +971,12 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const skipped = (refused: StepFailed) => {
       once.set(questionId, 'skipped')
 
-      return journal({ kind: 'skipped', questionId, cause: refusedCause(refused) })
+      return journal('skipped', { kind: 'skipped', questionId, cause: refusedCause(refused) })
     }
 
     const pass = (why: string, cause: PmCause) =>
       passTurn(`pass:${key}`, questionId, clipped(`Passed: ${why}`)).pipe(
-        Effect.andThen(journal({ kind: 'passed', questionId, cause })),
+        Effect.andThen(journal('passed', { kind: 'passed', questionId, cause })),
         Effect.catchTag('StepFailed', skipped)
       )
 
@@ -1011,7 +1011,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
     const handOnAs = (handOff: ReturnType<typeof releaseHandOff>) =>
       handOn(`hand_on:${key}`, questionId, handOff).pipe(
-        Effect.andThen(journal(handedToPerson(questionId, runId, handOff, handOff.reason))),
+        Effect.andThen(journal('handed_on', handedToPerson(questionId, runId, handOff, handOff.reason))),
         Effect.catchTag('StepFailed', refusedWith('its hand-on'))
       )
 
@@ -1022,7 +1022,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
     const answerWith = (value: string, reason: string) =>
       pmAnswer(`decide:${key}`, questionId, value, reason).pipe(
-        Effect.andThen(journal({ kind: 'answered', questionId, runId }, reason)),
+        Effect.andThen(journal('answered', { kind: 'answered', questionId, runId }, reason)),
         Effect.catchTag('StepFailed', refusedWith('its answer'))
       )
 
@@ -1082,7 +1082,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const { kind, recommendation, reason } = decision
 
     yield* handOn(`decide:${key}`, questionId, { kind, recommendation, reason }).pipe(
-      Effect.andThen(journal(handedToPerson(questionId, runId, decision), reason)),
+      Effect.andThen(journal('handed_on', handedToPerson(questionId, runId, decision), reason)),
       Effect.catchTag('StepFailed', refusedWith('its hand-on'))
     )
   })
@@ -1499,11 +1499,15 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
 
     const subject = { type: 'mission' as const, id: mission.id }
 
-    const record = (key: string, fact: Extract<PmFact, { kind: 'land_started' | 'land_not_started' }>) =>
-      action(`${fact.kind}:${key}`, {
+    const record = (
+      kind: 'land_started' | 'land_not_started',
+      key: string,
+      fact: Extract<PmFact, { kind: 'land_started' | 'land_not_started' }>
+    ) =>
+      action(`${kind}:${key}`, {
         v: 1,
         ...(at === undefined ? undefined : { at }),
-        kind: fact.kind,
+        kind,
         subject,
         fact
       })
@@ -1513,12 +1517,14 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
     const repositories = mission.branchRepositories ?? []
 
     if (repositories.length === 0)
-      yield* record(name, { kind: 'land_not_started', ...about, cause: { kind: 'no-repository' } })
+      yield* record('land_not_started', name, { kind: 'land_not_started', ...about, cause: { kind: 'no-repository' } })
 
     for (const { openDelivery, ...repository } of repositories) {
       const { repoBindingId, releaseTrigger = mission.releaseTrigger } = repository
       const key = `${name}:${repoBindingId}`
-      const notStarted = (cause: PmCause) => record(key, { kind: 'land_not_started', ...about, repoBindingId, cause })
+
+      const notStarted = (cause: PmCause) =>
+        record('land_not_started', key, { kind: 'land_not_started', ...about, repoBindingId, cause })
 
       if (openDelivery !== undefined) {
         yield* notStarted(deliveredCause(openDelivery))
@@ -1531,7 +1537,7 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
         scope: { missionId: mission.id }
       }).pipe(
         Effect.andThen(started =>
-          record(key, {
+          record('land_started', key, {
             kind: 'land_started',
             ...about,
             repoBindingId,
