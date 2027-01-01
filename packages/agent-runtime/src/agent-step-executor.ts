@@ -2781,8 +2781,10 @@ const stepAttempt =
     Effect.gen(function* () {
       const home = input.home ?? homedir()
       const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work), { home })
+      const isSideAttempt = work.experimentSide !== undefined
       const repoBinding = work.checkout === 'none' || work.brief.toolless === true ? undefined : work.repoBinding
-      const writable = work.checkout === 'write' && repoBinding !== undefined
+      const writable = !isSideAttempt && work.checkout === 'write' && repoBinding !== undefined
+      const discardWriteCheckout = isSideAttempt && work.checkout === 'write' && repoBinding !== undefined
       const merging = writable ? work.mergeTarget : undefined
       const applying = writable ? work.applyChange : undefined
       const adapter = harnessAdapter(work.brief.harness)
@@ -2845,7 +2847,12 @@ const stepAttempt =
             restored ??
             (repoBinding === undefined
               ? yield* checkouts.scratch(work)
-              : yield* checkouts.checkout(startingWhere(work, parkedBefore), repoBinding))
+              : yield* checkouts.checkout(
+                  startingWhere(work, parkedBefore),
+                  repoBinding,
+                  undefined,
+                  discardWriteCheckout ? { removeOnClose: true } : undefined
+                ))
 
           return {
             worktree,
@@ -3856,7 +3863,7 @@ const stepAttempt =
           ...spent
         } satisfies WorkUnitOutcome)
 
-      if (work.checkout !== 'write' || work.branch === undefined)
+      if (isSideAttempt || work.checkout !== 'write' || work.branch === undefined)
         return withUsage({ status: 'completed', ...spent } satisfies WorkUnitOutcome)
 
       const unmerged =

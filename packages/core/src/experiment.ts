@@ -688,3 +688,66 @@ export const ExperimentHistory = Schema.Struct({
 })
 
 export type ExperimentHistory = (typeof ExperimentHistory)['Type']
+
+export const ExperimentSideAttemptStatuses = [
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'canceled',
+  'yielded'
+] as const
+
+export const ExperimentSideAttemptStatus = Schema.Literals(ExperimentSideAttemptStatuses)
+
+export type ExperimentSideAttemptStatus = (typeof ExperimentSideAttemptStatus)['Type']
+
+export const ExperimentSideAttemptCheckouts = ['read', 'write'] as const
+
+export const ExperimentSideAttemptCheckout = Schema.Literals(ExperimentSideAttemptCheckouts)
+
+export type ExperimentSideAttemptCheckout = (typeof ExperimentSideAttemptCheckout)['Type']
+
+/** Grant descriptor delivered with an isolated Experiment side attempt. */
+export const ExperimentSideAttemptGrant = Schema.Struct({
+  experimentId: Id,
+  arm: ExperimentArmName,
+  pairElementId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  pinnedCommitSha: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  checkout: ExperimentSideAttemptCheckout,
+  attemptNumber: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  kitmanGrant: Schema.Literal('read_only_output'),
+  allowPush: Schema.Literal(false),
+  allowChangeRequest: Schema.Literal(false),
+  discardWriteCheckout: Schema.Boolean
+})
+
+export type ExperimentSideAttemptGrant = (typeof ExperimentSideAttemptGrant)['Type']
+
+/** Isolated side attempt belonging to an Experiment, arm, and pair element (KIT-837). */
+export const ExperimentSideAttempt = Schema.Struct({
+  id: Id,
+  experimentId: Id,
+  owner: ExperimentOwner,
+  runId: Id,
+  stepAttemptId: Id,
+  arm: ExperimentArmName,
+  pairElementId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  pinnedCommitSha: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  checkout: ExperimentSideAttemptCheckout,
+  status: ExperimentSideAttemptStatus,
+  attemptNumber: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  yieldedFromAttemptId: Schema.optionalKey(Id),
+  failureSummary: Schema.optionalKey(Schema.String),
+  output: Schema.optionalKey(Schema.Unknown),
+  tokensReported: Schema.optionalKey(Schema.Boolean),
+  inputTokens: Schema.optionalKey(Schema.Int),
+  outputTokens: Schema.optionalKey(Schema.Int),
+  cachedTokens: Schema.optionalKey(Schema.Int),
+  overhead: Schema.Boolean,
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+  completedAt: Schema.optionalKey(Timestamp)
+})
+
+export type ExperimentSideAttempt = (typeof ExperimentSideAttempt)['Type']

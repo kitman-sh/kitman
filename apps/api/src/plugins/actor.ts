@@ -1,8 +1,12 @@
 import { ConverseCredentialHeader } from '@kitman/core/converse-credential'
+import { stepCredentialAttemptId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { stepAttempts } from '@kitman/db'
+import { experimentStepPrefix } from '@kitman/db/runs-below'
 import { RunnerHeaders } from '@kitman/live/rpc/runner'
 import { APIError } from 'better-auth/api'
+import { and, eq, like } from 'drizzle-orm'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -13,8 +17,9 @@ import { oauthUserInfoToActorContext, type ActorContext } from '../auth/actor-co
 import { agentSessionActor, type AgentBindings } from '../auth/agent-actor'
 import { finishesHeldWork, outdatedClientProtocol, speaksClientProtocol } from '../auth/client-protocol'
 import { HttpError, toApiError } from '../http-error'
-import { ApplicationError, RunOperations } from '@kitman/application'
+import { ApplicationError, KitmanDb, RunOperations } from '@kitman/application'
 import { converseRefusal, memoryOfWrite } from '../auth/converse-grants'
+import { StepCredentialHeader } from '../routes/step-attempts'
 import { RunnerService, stepCredentialSecret } from '../services/runner.service'
 import { ownOrigins, type AppConfigValue } from '../infra/config'
 import { runForRequest, type RunEffect } from './effect'
@@ -369,6 +374,39 @@ type Resolved = { readonly actor: ActorContext | undefined; readonly ciIdToken: 
  * also sends it for a page on a sibling subdomain or another port, whose form needs no CORS preflight. A browser names
  * the page's origin on every such write.
  */
+/**
+ * Refuses any non-read authenticated Kitman API request carrying an Experiment side attempt's step credential,
+ * including ChangeRequest creation and any Kitman write.
+ */
+const refuseSideAttemptWrite = (request: Request) =>
+  Effect.gen(function* () {
+    const method = request.method.toUpperCase()
+
+    if (reads.has(method)) return
+
+    const credential = request.headers.get(StepCredentialHeader)
+    const attemptId = credential === null ? undefined : stepCredentialAttemptId(credential)
+
+    if (attemptId === undefined) return
+
+    const db = Option.getOrUndefined(yield* Effect.serviceOption(KitmanDb))
+
+    if (db === undefined) return
+
+    const [side] = yield* db
+      .select({ id: stepAttempts.id })
+      .from(stepAttempts)
+      .where(and(eq(stepAttempts.id, attemptId), like(stepAttempts.deferredName, `${experimentStepPrefix}%`)))
+      .limit(1)
+
+    if (side !== undefined)
+      return yield* new HttpError(
+        403,
+        'NotGranted',
+        'An Experiment side attempt has a read-only Kitman grant and cannot write or open ChangeRequests'
+      )
+  })
+
 const writesFromElsewhere = (request: Request, actor: ActorContext, origins: ReadonlySet<string>) => {
   if (actor.credentialType !== 'human_session' || !request.headers.has('cookie')) return false
 
@@ -406,6 +444,8 @@ export function actorPlugin(
       return runForThis(
         Effect.gen(function* () {
           const actor = yield* resolveActor(request.headers)
+
+          if (actor !== null) yield* refuseSideAttemptWrite(request)
 
           if (actor === null || outdatedFor(actor) === undefined) return { actor, finishingHeldWork: false }
           yield* protocolOutdated(actor, sent)

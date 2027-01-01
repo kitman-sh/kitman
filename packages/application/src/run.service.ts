@@ -69,6 +69,11 @@ import { KitmanDb } from './db'
 import { lockEventWaits } from './event-waits'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { isJudgement } from './oversight'
+import {
+  hasExperimentSideAttemptOutputIn,
+  isExperimentSideAttempt,
+  recordExperimentSideAttemptOutputIn
+} from './experiment-side-attempts'
 import { isClassifierStep } from './program-run/classifier-step'
 import { requestNetworkHostIn } from './network-host-requests'
 import type { RunFileScope } from './run-file.store'
@@ -150,7 +155,7 @@ export interface RunServiceValue {
   ) => Effect.Effect<void, Error>
   /** The scope the StepAttempt's agent keeps Run Files under, and its Step. */
   readonly stepFileScope?: (
-    input: StepCredentialInput
+    input: StepCredentialInput & { readonly write?: boolean }
   ) => Effect.Effect<RunFileScope & { readonly step: string; readonly teamId?: string | null }, Error>
   readonly stepFailedChecks?: (input: StepCredentialInput) => Effect.Effect<readonly StepFailedCheck[], Error>
   readonly stepFailedCheck?: (
@@ -703,12 +708,17 @@ export const RunServiceLive = Layer.effect(
             .limit(1)
 
           const row = locked?.row
+          const sideAttempt = row !== undefined && isExperimentSideAttempt(row)
+
+          const alreadySubmitted =
+            row !== undefined &&
+            (sideAttempt ? yield* hasExperimentSideAttemptOutputIn(tx, row.id) : row.submittedOutputJson !== null)
 
           if (
             row === undefined ||
             row.status !== 'waiting' ||
             locked?.fencingToken !== submitted.fencingToken ||
-            row.submittedOutputJson !== null
+            alreadySubmitted
           )
             return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
           const now = yield* currentDate
@@ -721,6 +731,15 @@ export const RunServiceLive = Layer.effect(
               .where(eq(stepAttempts.id, row.id))
 
           if (validation.ok) {
+            if (sideAttempt) {
+              // Store Output on the Experiment only; never on stepAttempts.submittedOutputJson or runs.outputJson.
+              yield* recordExperimentSideAttemptOutputIn(tx, row.id, output, now)
+
+              if (row.checkout !== 'write') yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
+
+              return { status: 'accepted' } as const
+            }
+
             if (row.checkout === 'write') {
               yield* tx
                 .update(stepAttempts)
@@ -740,6 +759,21 @@ export const RunServiceLive = Layer.effect(
             } else yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
 
             return { status: 'accepted' } as const
+          }
+
+          if (isExperimentSideAttempt(row)) {
+            if (row.outputRejections < 1) {
+              yield* tx
+                .update(stepAttempts)
+                .set({ outputRejections: row.outputRejections + 1, updatedAt: now })
+                .where(eq(stepAttempts.id, row.id))
+
+              return { status: 'rejected', message: validation.message, submissionsLeft: 1 } as const
+            }
+
+            yield* settleAgentStep(tx, row, { status: 'failed', reason: `Invalid Output: ${validation.message}` }, now)
+
+            return { status: 'failed', message: validation.message } as const
           }
 
           if (isClassifierStep(row)) {
@@ -967,13 +1001,23 @@ export const RunServiceLive = Layer.effect(
         }),
       stepBrief: input => Effect.map(credentialedAttempt(input), row => requiredBrief(row)).pipe(Effect.flatten),
       stepFileScope: input =>
-        Effect.map(credentialedAttempt(input), row => ({
-          workspaceId: row.workspaceId,
-          teamId: row.teamId,
-          runId: row.runId,
-          step: row.stepKey,
-          stepAttempt: { stepAttemptId: row.id, leaseId: row.leaseId, fencingToken: row.fencingToken }
-        })),
+        Effect.gen(function* () {
+          const row = yield* credentialedAttempt(input)
+
+          if (input.write === true && isExperimentSideAttempt(row))
+            return yield* new ApplicationError(
+              'capability_denied',
+              'An Experiment side attempt has a read-only Kitman grant and cannot write Run Files'
+            )
+
+          return {
+            workspaceId: row.workspaceId,
+            teamId: row.teamId,
+            runId: row.runId,
+            step: row.stepKey,
+            stepAttempt: { stepAttemptId: row.id, leaseId: row.leaseId, fencingToken: row.fencingToken }
+          }
+        }),
       stepFailedChecks: input => Effect.flatMap(runningAttempt(input), row => stepFailedChecks(db, row.runId)),
       stepFailedCheck: input =>
         Effect.gen(function* () {
@@ -988,6 +1032,12 @@ export const RunServiceLive = Layer.effect(
       askFromStep: input =>
         Effect.gen(function* () {
           const row = yield* runningAttempt(input)
+
+          if (isExperimentSideAttempt(row))
+            return yield* new ApplicationError(
+              'capability_denied',
+              'An Experiment side attempt has a read-only Kitman grant and cannot ask Questions'
+            )
 
           if (row.launchJson?.questions === 'refuse') {
             const reason = storableNeedsDecision(input.prompt)
@@ -1044,6 +1094,12 @@ export const RunServiceLive = Layer.effect(
       requestNetworkHost: ({ host, reason, ...credentialed }) =>
         Effect.gen(function* () {
           const row = yield* runningAttempt(credentialed)
+
+          if (isExperimentSideAttempt(row))
+            return yield* new ApplicationError(
+              'capability_denied',
+              'An Experiment side attempt has a read-only Kitman grant and cannot request network hosts'
+            )
           const request = { host, reason: yield* withoutSecretsOf(row.runId, reason) }
           const now = yield* currentDate
 
@@ -1075,6 +1131,12 @@ export const RunServiceLive = Layer.effect(
       recordStepSessionUpdate: input =>
         Effect.gen(function* () {
           const row = yield* runningAttempt(input)
+
+          if (isExperimentSideAttempt(row))
+            return yield* new ApplicationError(
+              'capability_denied',
+              'An Experiment side attempt has a read-only Kitman grant and cannot write session updates'
+            )
 
           yield* db.transaction(tx =>
             Effect.gen(function* () {
