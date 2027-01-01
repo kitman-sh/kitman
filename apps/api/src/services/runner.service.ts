@@ -131,6 +131,7 @@ import {
   type RunnerUpdateRequested,
   type RunnerRemoveResult,
   type RunnerCapabilities,
+  type RunnerVmWork,
   type RunnerControlCommandListInput,
   type ControlCommand,
   type ControlCommandList,
@@ -1903,6 +1904,43 @@ export const stepCredentialSecret = Effect.gen(function* () {
   return yield* new InternalError({ message: 'StepAttempt credential secret is not configured' })
 })
 
+/** Capabilities forwarded from a Runner's claim-normalized view into `claimantOf` and live claims. */
+export function claimantCapabilitiesOf(
+  capabilities: RunnerCapabilities,
+  context: {
+    readonly inEnvironments: readonly RunnerVmWork[]
+    readonly ownerUserId: string | undefined
+    readonly recorded: readonly string[]
+  }
+) {
+  return {
+    harnesses: capabilities.harnesses,
+    ...(capabilities.defaultHarness === undefined ? undefined : { defaultHarness: capabilities.defaultHarness }),
+    ...(capabilities.harnessesInSrt === undefined ? undefined : { harnessesInSrt: capabilities.harnessesInSrt }),
+    ...(capabilities.harnessProviders === undefined ? undefined : { harnessProviders: capabilities.harnessProviders }),
+    ...(capabilities.harnessKeys === undefined ? undefined : { harnessKeys: capabilities.harnessKeys }),
+    ...(capabilities.toollessMode === undefined ? undefined : { toollessMode: capabilities.toollessMode }),
+    ...(capabilities.toollessHarnesses === undefined
+      ? undefined
+      : { toollessHarnesses: capabilities.toollessHarnesses }),
+    ...vmLoginsOf({
+      capabilities,
+      inEnvironments: context.inEnvironments,
+      ownerUserId: context.ownerUserId,
+      recorded: context.recorded
+    }),
+    sandboxBackends: capabilities.sandboxBackends,
+    ...(capabilities.runSandboxes === undefined ? undefined : { runSandboxes: capabilities.runSandboxes }),
+    appliesChanges: capabilities.applyChange === true,
+    pushesFinishedWork: capabilities.finishedWork === true,
+    isolates: capabilities.isolate === true,
+    projectPlatforms: projectPlatformsOf(capabilities),
+    ...(capabilities.dockerBuild === undefined
+      ? undefined
+      : { buildArchitecture: capabilities.dockerBuild.architecture })
+  }
+}
+
 export const RunnerServiceLive = Layer.effect(
   RunnerService,
   Effect.gen(function* () {
@@ -2983,8 +3021,9 @@ export const RunnerServiceLive = Layer.effect(
 
         if (brief === undefined) return undefined
 
-        const named = claimed.launch.secrets ?? []
-        const kitSecrets = yield* kitSecretsOf(claimed.run.workspaceId, brief)
+        const isToolless = brief.toolless === true
+        const named = isToolless ? [] : (claimed.launch.secrets ?? [])
+        const kitSecrets = isToolless ? [] : yield* kitSecretsOf(claimed.run.workspaceId, brief)
 
         const delivered =
           named.length === 0 && kitSecrets.length === 0
@@ -3016,11 +3055,13 @@ export const RunnerServiceLive = Layer.effect(
 
         const resumeNotes = stepResumeNotes(claimed)
 
-        const hosts = yield* networkHostsOf({
-          workspaceId: claimed.run.workspaceId,
-          teamId: attempt.teamId,
-          runId: attempt.runId
-        })
+        const hosts = isToolless
+          ? undefined
+          : yield* networkHostsOf({
+              workspaceId: claimed.run.workspaceId,
+              teamId: attempt.teamId,
+              runId: attempt.runId
+            })
 
         const policies = yield* policiesOf(attempt.runId, claimed.launch)
 
@@ -3055,32 +3096,36 @@ export const RunnerServiceLive = Layer.effect(
             leaseId: unit.leaseId,
             fencingToken: unit.fencingToken
           }),
-          checkout: attempt.checkout ?? 'none',
-          ...(claimed.repoBinding === undefined
+          checkout: isToolless ? 'none' : (attempt.checkout ?? 'none'),
+          ...(isToolless || claimed.repoBinding === undefined
             ? undefined
             : { repoBinding: workUnitRepoBinding(claimed.repoBinding) }),
-          ...(attempt.branch === null ? undefined : { branch: attempt.branch }),
-          ...(attempt.baseRevision === null ? undefined : { baseRevision: attempt.baseRevision }),
-          ...(claimed.baselineBranch === undefined || claimed.baselineBranch === null
+          ...(isToolless || attempt.branch === null ? undefined : { branch: attempt.branch }),
+          ...(isToolless || attempt.baseRevision === null ? undefined : { baseRevision: attempt.baseRevision }),
+          ...(isToolless || claimed.baselineBranch === undefined || claimed.baselineBranch === null
             ? undefined
             : { baseline: `origin/${claimed.baselineBranch}` }),
           ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
-          ...(claimed.repoBinding?.deployNeedsSshAgent === true ? { deployNeedsSshAgent: true } : undefined),
-          ...(claimed.repoBinding !== undefined && knownToBlockSubscriptions(claimed.repoBinding, claimed.run)
-            ? { subscriptionsBlocked: true }
-            : undefined),
-          ...(claimed.launch.network === undefined ? undefined : { network: claimed.launch.network }),
+          ...(isToolless || claimed.repoBinding?.deployNeedsSshAgent !== true
+            ? undefined
+            : { deployNeedsSshAgent: true }),
+          ...(isToolless ||
+          claimed.repoBinding === undefined ||
+          !knownToBlockSubscriptions(claimed.repoBinding, claimed.run)
+            ? undefined
+            : { subscriptionsBlocked: true }),
+          ...(isToolless || claimed.launch.network === undefined ? undefined : { network: claimed.launch.network }),
           ...hosts,
           ...(Object.keys(policies).length === 0 ? undefined : { policies }),
           ...(claimed.launch.sandbox === undefined ? undefined : { sandbox: claimed.launch.sandbox }),
           ...(claimed.run.sandbox === null ? undefined : { runSandbox: claimed.run.sandbox }),
           ...delivered,
           ...(claimed.runBaseRevision === undefined ? undefined : { runBaseRevision: claimed.runBaseRevision }),
-          ...(claimed.launch.mergeTarget === undefined || attempt.checkout !== 'write'
+          ...(isToolless || claimed.launch.mergeTarget === undefined || attempt.checkout !== 'write'
             ? undefined
             : { mergeTarget: claimed.launch.mergeTarget }),
           ...(claimed.launch.leavesConflicts === true ? { leavesConflicts: true as const } : undefined),
-          ...(claimed.launch.applyChange === undefined || attempt.checkout !== 'write'
+          ...(isToolless || claimed.launch.applyChange === undefined || attempt.checkout !== 'write'
             ? undefined
             : { applyChange: claimed.launch.applyChange }),
           ...(claimed.launch.finishedWork === true ? { finishedWork: true as const } : undefined),
@@ -3472,38 +3517,11 @@ export const RunnerServiceLive = Layer.effect(
             wholeWorkspace,
             attachedWorkspaceIds
           },
-          capabilities: {
-            harnesses: runner.capabilities.harnesses,
-            ...(runner.capabilities.defaultHarness === undefined
-              ? undefined
-              : { defaultHarness: runner.capabilities.defaultHarness }),
-            ...(runner.capabilities.harnessesInSrt === undefined
-              ? undefined
-              : { harnessesInSrt: runner.capabilities.harnessesInSrt }),
-            ...(runner.capabilities.harnessProviders === undefined
-              ? undefined
-              : { harnessProviders: runner.capabilities.harnessProviders }),
-            ...(runner.capabilities.harnessKeys === undefined
-              ? undefined
-              : { harnessKeys: runner.capabilities.harnessKeys }),
-            ...vmLoginsOf({
-              capabilities: runner.capabilities,
-              inEnvironments,
-              ownerUserId,
-              recorded: recorded.map(({ harness }) => harness)
-            }),
-            sandboxBackends: runner.capabilities.sandboxBackends,
-            ...(runner.capabilities.runSandboxes === undefined
-              ? undefined
-              : { runSandboxes: runner.capabilities.runSandboxes }),
-            appliesChanges: runner.capabilities.applyChange === true,
-            pushesFinishedWork: runner.capabilities.finishedWork === true,
-            isolates: runner.capabilities.isolate === true,
-            projectPlatforms: projectPlatformsOf(runner.capabilities),
-            ...(runner.capabilities.dockerBuild === undefined
-              ? undefined
-              : { buildArchitecture: runner.capabilities.dockerBuild.architecture })
-          },
+          capabilities: claimantCapabilitiesOf(runner.capabilities, {
+            inEnvironments,
+            ownerUserId,
+            recorded: recorded.map(({ harness }) => harness)
+          }),
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
           /**

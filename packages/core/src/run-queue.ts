@@ -326,6 +326,8 @@ export type RunnerLack =
       readonly signIns?: readonly ProviderSignIn[]
       readonly models?: readonly string[]
       readonly subscriptions?: readonly string[]
+      /** Harnesses skipped because the Runner lacks tool-less sandboxed mode (empty when the Runner itself lacks it). */
+      readonly noToollessMode?: readonly string[]
       readonly apiKeys?: {
         readonly blockedBy: PolicyLevel
         /** `provider` for a key of one provider of a Harness that has others. */
@@ -408,6 +410,7 @@ const harnessLackWords = ({
   signIns = [],
   models = [],
   subscriptions = [],
+  noToollessMode,
   apiKeys
 }: Extract<RunnerLack, { readonly kind: 'harness' }>) => {
   const words = [
@@ -421,6 +424,11 @@ const harnessLackWords = ({
       : [
           `signs in to ${listed(subscriptions)} in vm only with a subscription, which serves only Runs its owner requested`
         ]),
+    ...(noToollessMode === undefined
+      ? []
+      : noToollessMode.length === 0
+        ? ['does not support tool-less sandboxed mode']
+        : [`does not support tool-less sandboxed mode for ${listed(noToollessMode)}`]),
     ...(apiKeys === undefined
       ? []
       : [

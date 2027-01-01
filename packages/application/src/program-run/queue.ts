@@ -159,6 +159,8 @@ const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
     readonly kind: Exclude<WorkUnitKind, 'embedding'>
     readonly sandbox: string | null
+    readonly toolless: boolean | null
+    readonly isClassifier: boolean | null
     readonly appliesChange: boolean
     readonly finishedWork: boolean
     readonly onSubscription: boolean
@@ -206,6 +208,8 @@ const workNeed = (
         sandbox: row.sandbox,
         capabilities: agentStepCapabilities(row),
         projectPlatform: row.stepPlatform,
+        ...(row.toolless === true ? { toolless: true } : undefined),
+        ...(row.isClassifier === true ? { toollessMode: true } : undefined),
         ...(environment.environment === undefined ? undefined : ranOut),
         ...environment,
         ...agentStepRunSandbox(row),
@@ -303,7 +307,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           toolless: sql<
             boolean | null
           >`(${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL OR (${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`,
-          isClassifier: sql<boolean | null>`(${stepAttempts.launchJson}->>'agentId' = 'classifier')`,
+          isClassifier: sql<boolean | null>`((${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`,
           openNetwork,
           ranOutAtMib,
           readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,

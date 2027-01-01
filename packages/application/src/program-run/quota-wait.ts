@@ -92,11 +92,7 @@ export const stepNeeds = (
   projectPlatform: ProjectPlatform | null,
   run: StepRun & { readonly sandbox: RunSandbox | null }
 ): StepNeeds => ({
-  ...(launch.untrustedEvidence !== undefined || launch.toolless === true
-    ? launch.agentId === 'classifier'
-      ? ClassifierNeeds
-      : JudgementNeeds
-    : undefined),
+  ...(launch.toolless === true ? ClassifierNeeds : launch.untrustedEvidence !== undefined ? JudgementNeeds : undefined),
   ...projectNeeds(projectPlatform),
   ...(launch.finishedWork !== true && run.sandbox !== null ? { sandbox: run.sandbox } : undefined),
   ...launchLoginNeeds(launch, run)

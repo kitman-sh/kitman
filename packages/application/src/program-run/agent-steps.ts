@@ -748,7 +748,7 @@ const lostItHere = ({ runnerId, carriesOn }: AwaitedClaim) =>
 
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
   const toolless = sql`(${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL OR (${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`
-  const classifierStep = sql`(${toolless} AND ${stepAttempts.launchJson}->>'agentId' = 'classifier')`
+  const classifierStep = sql`((${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`
   const platforms = projectPlatformsOf(input)
 
   const inProject = (where: SQL | undefined) =>
@@ -1003,7 +1003,17 @@ export const agentStepsStore = ({
             `Step "${launch.step}" round must be a positive integer; got ${String(launch.round)}`
           )
 
-        const checkout = run.repoBindingId === null ? 'none' : manifestOf(manifest ?? {}).checkout
+        const resolvedAgent = yield* resolveProgramAgentWithProvenance(tx, {
+          workspaceId: run.workspaceId,
+          teamId: run.teamId ?? undefined,
+          pinnedVersionId: run.kitVersionId,
+          agent: launch.agentId
+        })
+
+        const agent = resolvedAgent?.agent
+        const isToolless = agent?.toolless === true && (agent.tools === undefined || agent.tools.length === 0)
+
+        const checkout = isToolless || run.repoBindingId === null ? 'none' : manifestOf(manifest ?? {}).checkout
 
         // A clean merge is delivered before any conflict of the change is settled.
         if (launch.applyChange !== undefined && launch.mergeTarget !== undefined)
@@ -1020,15 +1030,6 @@ export const agentStepsStore = ({
 
         const applyChange =
           launch.applyChange === undefined ? undefined : yield* changeToApply(tx, run, launch.step, launch.applyChange)
-
-        const resolvedAgent = yield* resolveProgramAgentWithProvenance(tx, {
-          workspaceId: run.workspaceId,
-          teamId: run.teamId ?? undefined,
-          pinnedVersionId: run.kitVersionId,
-          agent: launch.agentId
-        })
-
-        const agent = resolvedAgent?.agent
 
         const earlier = yield* earlierRound(tx, run.id, launch.step)
         const earlierLaunch = earlier !== undefined && earlier.launchJson !== null ? earlier.launchJson : undefined
@@ -1245,7 +1246,7 @@ export const agentStepsStore = ({
                         },
                         leftOut: ruleLeftOut
                       },
-                      {}
+                      isToolless ? ClassifierNeeds : {}
                     )
 
                     const remainingCandidates = [...accepted]
@@ -1294,7 +1295,11 @@ export const agentStepsStore = ({
                         )
                       ]
 
-                const result = yield* routedThatCanRun(launch.agentId, { ...routed, leftOut: mergedLeftOut }, {})
+                const result = yield* routedThatCanRun(
+                  launch.agentId,
+                  { ...routed, leftOut: mergedLeftOut },
+                  isToolless ? ClassifierNeeds : {}
+                )
 
                 const baseRules =
                   ruleResolution === undefined
@@ -1450,9 +1455,7 @@ export const agentStepsStore = ({
               ...(agent?.network === undefined ? undefined : { network: agent.network }),
               ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
               ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
-              ...(agent?.toolless === true && (agent.tools === undefined || agent.tools.length === 0)
-                ? { toolless: true }
-                : undefined),
+              ...(isToolless ? { toolless: true } : undefined),
               ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
               ...(effectiveSkills === undefined ? undefined : { skills: effectiveSkills }),
               ...(frozenInstructions === undefined ? undefined : { instructions: frozenInstructions }),

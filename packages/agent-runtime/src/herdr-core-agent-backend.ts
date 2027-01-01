@@ -1113,11 +1113,10 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       workspace,
       configDir,
       environment: { ...environment?.references, ...agent.secrets, ...launch.env, ...mcp.env },
-      hosts: [
-        ...kitMcpHosts(kitSetup),
-        ...(yield* carriedProviderHosts(launch)),
-        ...(yield* carriedLoginHosts(launch))
-      ],
+      hosts:
+        request.launch.brief.toolless === true
+          ? [...(yield* carriedProviderHosts(launch))]
+          : [...kitMcpHosts(kitSetup), ...(yield* carriedProviderHosts(launch)), ...(yield* carriedLoginHosts(launch))],
       launch,
       ...(request.launch.brief.toolless === true ? { toolless: true } : undefined)
     })
@@ -1181,7 +1180,11 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
                   : `${adapter.id} cannot run in srt yet, because its login is in the OS keyring. Run this Step with another Harness, or set the sandbox of a personal Runner to host in its settings.`
             })
 
-          const sessions = worktreeSessionDirectory(adapter, options.home, workspace)
+          const sessions =
+            request.launch.brief.toolless === true
+              ? undefined
+              : worktreeSessionDirectory(adapter, options.home, workspace)
+
           const { keys, subscription } = yield* runnerLogin(adapter, request.launch)
 
           const loginReferences = Object.fromEntries(

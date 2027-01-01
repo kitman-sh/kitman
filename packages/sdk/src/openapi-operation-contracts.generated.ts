@@ -36923,6 +36923,7 @@ true
 "type": "string",
 "enum": [
 "not_on_runner",
+"no_toolless_mode",
 "out_of_quota",
 "rate_limited",
 "login_refused",
@@ -47076,6 +47077,19 @@ false
 },
 "finishedWork": {
 "type": "boolean"
+},
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
 },
 "dockerBuild": {
 "type": "object",
@@ -59259,6 +59273,19 @@ null
 "finishedWork": {
 "type": "boolean"
 },
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
 "dockerBuild": {
 "type": "object",
 "properties": {
@@ -60867,6 +60894,19 @@ null
 },
 "finishedWork": {
 "type": "boolean"
+},
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
 },
 "dockerBuild": {
 "type": "object",
@@ -66948,6 +66988,19 @@ true
 },
 "finishedWork": {
 "type": "boolean"
+},
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
 },
 "dockerBuild": {
 "type": "object",
@@ -79460,6 +79513,19 @@ true
 "finishedWork": {
 "type": "boolean"
 },
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
 "dockerBuild": {
 "type": "object",
 "properties": {
@@ -83723,6 +83789,7 @@ true
 "type": "string",
 "enum": [
 "not_on_runner",
+"no_toolless_mode",
 "out_of_quota",
 "rate_limited",
 "login_refused",
@@ -87442,6 +87509,7 @@ true
 "type": "string",
 "enum": [
 "not_on_runner",
+"no_toolless_mode",
 "out_of_quota",
 "rate_limited",
 "login_refused",
@@ -101796,6 +101864,19 @@ false
 "finishedWork": {
 "type": "boolean"
 },
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
 "dockerBuild": {
 "type": "object",
 "properties": {
@@ -107894,6 +107975,19 @@ false
 "finishedWork": {
 "type": "boolean"
 },
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
 "dockerBuild": {
 "type": "object",
 "properties": {
@@ -109054,6 +109148,19 @@ false
 },
 "finishedWork": {
 "type": "boolean"
+},
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
 },
 "dockerBuild": {
 "type": "object",
@@ -117690,6 +117797,19 @@ true
 },
 "finishedWork": {
 "type": "boolean"
+},
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
 },
 "dockerBuild": {
 "type": "object",
@@ -133801,6 +133921,19 @@ null
 },
 "finishedWork": {
 "type": "boolean"
+},
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
 },
 "dockerBuild": {
 "type": "object",
@@ -152583,6 +152716,7 @@ false
 "type": "string",
 "enum": [
 "not_on_runner",
+"no_toolless_mode",
 "out_of_quota",
 "rate_limited",
 "login_refused",
@@ -152989,6 +153123,7 @@ false
 "type": "string",
 "enum": [
 "not_on_runner",
+"no_toolless_mode",
 "out_of_quota",
 "rate_limited",
 "login_refused",
@@ -166003,6 +166138,19 @@ null
 "finishedWork": {
 "type": "boolean"
 },
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
 "dockerBuild": {
 "type": "object",
 "properties": {
@@ -168017,6 +168165,19 @@ null
 },
 "finishedWork": {
 "type": "boolean"
+},
+"toollessMode": {
+"type": "boolean"
+},
+"toollessHarnesses": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
 },
 "dockerBuild": {
 "type": "object",

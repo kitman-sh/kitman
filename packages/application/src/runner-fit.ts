@@ -7,12 +7,14 @@ import {
   type BuildPlatform,
   choiceLack,
   claimCapabilities,
+  ClassifierNeeds,
   claudeSubscriptionVariable,
   defaultRunnerSettings,
   deployCommandName,
   environmentWorkOf,
   harnessesThatCanRun,
   harnessRunsInVm,
+  JudgementNeeds,
   projectNeeds,
   projectPlatformsOf,
   runnerOwnershipFromStorage,
@@ -375,6 +377,10 @@ export type WorkNeed = {
         readonly login?: StepNeeds['login']
         /** Set for a Step that subscription logins are blocked for. */
         readonly keyOnly?: StepNeeds['keyOnly']
+        /** Set for a Judgement/tool-less Step (runs with no tools but Kitman's). */
+        readonly toolless?: boolean
+        /** Set for a classifier Step (requires `toollessMode`, a tool-less adapter, and a host-enforcing sandbox). */
+        readonly toollessMode?: boolean
       }
     /**
      * A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. A
@@ -609,6 +615,13 @@ const choicesLack = (lacks: readonly ChoiceLack[]): RunnerLack => {
 
   const models = new Set(lacks.flatMap(lack => (lack.kind === 'model' ? [lack.model] : [])))
   const subscriptions = new Set(lacks.flatMap(lack => (lack.kind === 'subscription' ? [lack.harness] : [])))
+  const hasNoToollessMode = lacks.some(lack => lack.kind === 'no_toolless_mode')
+
+  const noToollessMode = [
+    ...new Set(
+      lacks.flatMap(lack => (lack.kind === 'no_toolless_mode' && lack.harness !== undefined ? [lack.harness] : []))
+    )
+  ]
 
   const keyless = new Map(
     lacks.flatMap(lack => (lack.kind === 'api_key' ? [[`${lack.harness}/${lack.provider ?? ''}`, lack] as const] : []))
@@ -622,6 +635,7 @@ const choicesLack = (lacks: readonly ChoiceLack[]): RunnerLack => {
     ...(signIns.size === 0 ? undefined : { signIns: [...signIns.values()] }),
     ...(models.size === 0 ? undefined : { models: [...models] }),
     ...(subscriptions.size === 0 ? undefined : { subscriptions: [...subscriptions] }),
+    ...(hasNoToollessMode ? { noToollessMode } : undefined),
     ...(firstKeyless === undefined
       ? undefined
       : {
@@ -648,7 +662,14 @@ const agentsRunSandboxLack = (
   if ((runner.capabilities.runSandboxes?.agents[sandbox] ?? []).length === 0)
     return { kind: 'run_sandbox', sandbox, work: 'agents' }
 
-  const elsewhere = harnessesThatCanRun(runner.capabilities, projectNeeds(need.projectPlatform ?? null))
+  const toollessNeeds =
+    need.toollessMode === true ? ClassifierNeeds : need.toolless === true ? JudgementNeeds : undefined
+
+  const elsewhere = harnessesThatCanRun(runner.capabilities, {
+    ...toollessNeeds,
+    ...projectNeeds(need.projectPlatform ?? null)
+  })
+
   const kept = choices.filter(choice => choiceLack(elsewhere, choice) === undefined)
 
   const harnesses = new Set(kept.flatMap(({ harness = elsewhere.defaultHarness }) => harness ?? []))
@@ -705,7 +726,10 @@ const lackOfKind = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefine
 
       if (missing !== undefined) return { kind: 'capability', capability: missing }
 
-      const needs = { ...projectNeeds(projectPlatform), login: need.login, keyOnly: need.keyOnly }
+      const toollessNeeds =
+        need.toollessMode === true ? ClassifierNeeds : need.toolless === true ? JudgementNeeds : undefined
+
+      const needs = { ...toollessNeeds, ...projectNeeds(projectPlatform), login: need.login, keyOnly: need.keyOnly }
 
       const supply = harnessesThatCanRun(capabilities, {
         ...needs,
