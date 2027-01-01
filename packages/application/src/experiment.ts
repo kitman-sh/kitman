@@ -25,6 +25,7 @@ import {
   type Experiment,
   type ExperimentArm,
   type ExperimentArmInput,
+  type ExperimentArmRole,
   type ExperimentArmSet,
   type ExperimentArmSetInput,
   type ExperimentAssignment,
@@ -34,6 +35,7 @@ import {
   type ExperimentList,
   type ExperimentMatch,
   type ExperimentMeasure,
+  type ExperimentNeighbourExamples,
   type ExperimentOwner,
   type ExperimentPinnedProfile,
   type ExperimentRevision,
@@ -128,13 +130,22 @@ const normalizeInstructionPatches = (
 const validateArmSet = (set: ExperimentArmSetInput | ExperimentArmSet): Effect.Effect<ExperimentArmSet, Error> =>
   Effect.gen(function* () {
     if (isClassifierArmSet(set)) {
-      if (!Number.isInteger(set.classifierRevision) || set.classifierRevision < 1)
+      if (
+        set.classifierRevision !== undefined &&
+        (!Number.isInteger(set.classifierRevision) || set.classifierRevision < 1)
+      )
         return yield* new ApplicationError(
           'experiment_invalid',
           'classifierRevision must be an integer greater than or equal to 1.'
         )
 
-      return { classifierRevision: set.classifierRevision }
+      if (set.neighbourExamples !== undefined && set.neighbourExamples !== 'on' && set.neighbourExamples !== 'off')
+        return yield* new ApplicationError('experiment_invalid', 'neighbourExamples must be either "on" or "off".')
+
+      return {
+        ...(set.classifierRevision === undefined ? undefined : { classifierRevision: set.classifierRevision }),
+        ...(set.neighbourExamples === undefined ? undefined : { neighbourExamples: set.neighbourExamples })
+      }
     }
 
     const candidates =
@@ -840,6 +851,93 @@ const pickArmForUnit = (experimentId: string, unitKey: string, arms: readonly Ex
 }
 
 /**
+ * Returns the sticky arm assignment for `(experimentId, unitKey)` inside an existing transaction,
+ * creating and storing it with the arm's pinned Profile revisions on first assignment.
+ * Takes no `FOR UPDATE` locks on `experiments` to preserve KIT-837 lock ordering.
+ */
+export const assignExperimentArmIn = (
+  tx: Transaction,
+  input: {
+    readonly experimentId: string
+    readonly unitKey: string
+    readonly preferredArm?: string | undefined
+    readonly now?: Date
+  }
+): Effect.Effect<ExperimentAssignment, Error> =>
+  Effect.gen(function* () {
+    const now = input.now ?? (yield* currentDate)
+
+    const [existing] = yield* tx
+      .select()
+      .from(experimentAssignments)
+      .where(
+        and(
+          eq(experimentAssignments.experimentId, input.experimentId),
+          eq(experimentAssignments.unitKey, input.unitKey)
+        )
+      )
+      .limit(1)
+
+    if (existing !== undefined) return toExperimentAssignment(existing)
+
+    const [exp] = yield* tx
+      .select()
+      .from(experiments)
+      .where(and(eq(experiments.id, input.experimentId), isNull(experiments.deletedAt)))
+      .limit(1)
+
+    if (exp === undefined) return yield* new ApplicationNotFoundError(`Experiment "${input.experimentId}" not found`)
+
+    const chosen =
+      input.preferredArm === undefined
+        ? pickArmForUnit(exp.id, input.unitKey, exp.armsJson)
+        : exp.armsJson.find(arm => arm.name === input.preferredArm)
+
+    if (chosen === undefined)
+      return yield* new ApplicationError(
+        'experiment_invalid',
+        `Arm "${input.preferredArm}" does not exist on Experiment "${exp.name}".`
+      )
+
+    const pinnedProfiles = chosen.pinnedProfiles ?? []
+
+    const [inserted] = yield* tx
+      .insert(experimentAssignments)
+      .values({
+        id: createId(),
+        experimentId: exp.id,
+        workspaceId: exp.workspaceId,
+        teamId: exp.teamId,
+        unit: exp.unit,
+        unitKey: input.unitKey,
+        arm: chosen.name,
+        pinnedProfilesJson: pinnedProfiles,
+        assignedAt: now
+      })
+      .onConflictDoNothing({
+        target: [experimentAssignments.experimentId, experimentAssignments.unitKey]
+      })
+      .returning()
+
+    if (inserted !== undefined) return toExperimentAssignment(inserted)
+
+    const [winner] = yield* tx
+      .select()
+      .from(experimentAssignments)
+      .where(
+        and(
+          eq(experimentAssignments.experimentId, input.experimentId),
+          eq(experimentAssignments.unitKey, input.unitKey)
+        )
+      )
+      .limit(1)
+
+    if (winner === undefined) return yield* new ApplicationError('internal', 'Failed to persist arm assignment')
+
+    return toExperimentAssignment(winner)
+  })
+
+/**
  * Returns the sticky arm assignment for `(experimentId, unitKey)`, creating and storing it
  * with the arm's pinned Profile revisions on first assignment. Safe under concurrent calls.
  */
@@ -855,79 +953,130 @@ export const assignExperimentArm = (
   Effect.gen(function* () {
     const now = input.now ?? (yield* currentDate)
 
-    return yield* db.transaction(tx =>
-      Effect.gen(function* () {
-        const [existing] = yield* tx
-          .select()
-          .from(experimentAssignments)
-          .where(
-            and(
-              eq(experimentAssignments.experimentId, input.experimentId),
-              eq(experimentAssignments.unitKey, input.unitKey)
-            )
-          )
-          .limit(1)
+    return yield* db.transaction(tx => assignExperimentArmIn(tx, { ...input, now }))
+  })
 
-        if (existing !== undefined) return toExperimentAssignment(existing)
+/** Returns true when an Experiment's arms patch `neighbourExamples` on a Classifier model stage. */
+export const experimentHasNeighbourExamplesArm = (arms: readonly ExperimentArm[]): boolean =>
+  arms.some(arm => isClassifierArmSet(arm.set) && arm.set.neighbourExamples !== undefined)
 
-        const [exp] = yield* tx
-          .select()
-          .from(experiments)
-          .where(and(eq(experiments.id, input.experimentId), isNull(experiments.deletedAt)))
-          .limit(1)
+const neighbourExamplesOfArm = (arm: ExperimentArm): ExperimentNeighbourExamples =>
+  isClassifierArmSet(arm.set) && arm.set.neighbourExamples !== undefined ? arm.set.neighbourExamples : 'on'
 
-        if (exp === undefined)
-          return yield* new ApplicationNotFoundError(`Experiment "${input.experimentId}" not found`)
+export interface ClassifierExperimentArmResolution {
+  readonly experimentId: string
+  readonly design: ExperimentDesign
+  readonly role: ExperimentArmRole
+  readonly arm: string
+  readonly neighbourExamples: ExperimentNeighbourExamples
+  readonly unit: ExperimentUnit
+  readonly unitKey: string
+  readonly pinnedProfiles: readonly ExperimentPinnedProfile[]
+}
 
-        const chosen =
-          input.preferredArm === undefined
-            ? pickArmForUnit(exp.id, input.unitKey, exp.armsJson)
-            : exp.armsJson.find(arm => arm.name === input.preferredArm)
+/** Converts a resolved Classifier Experiment arm into Choice Record provenance. */
+export const toClassifierChoiceRecordArm = (resolution: ClassifierExperimentArmResolution): ChoiceRecordArm => {
+  const pinnedProfiles = resolution.pinnedProfiles.map(profile => ({
+    name: profile.name,
+    profileId: profile.profileId,
+    revision: profile.revision,
+    owner: profile.owner
+  }))
 
-        if (chosen === undefined)
-          return yield* new ApplicationError(
-            'experiment_invalid',
-            `Arm "${input.preferredArm}" does not exist on Experiment "${exp.name}".`
-          )
+  return {
+    experimentId: resolution.experimentId,
+    arm: resolution.arm,
+    design: resolution.design,
+    role: resolution.role,
+    ...(pinnedProfiles.length === 0 ? undefined : { pinnedProfiles })
+  }
+}
 
-        const pinnedProfiles = chosen.pinnedProfiles ?? []
+/**
+ * Matches a Classifier model stage against running live-arm (`split`/`canary`/`bandit`) Experiments
+ * patching `neighbourExamples` (Team takes precedence over Workspace) and returns the sticky arm
+ * assignment for the Experiment's unit (creating it on first sight).
+ */
+export const resolveClassifierNeighbourExamplesArmIn = (
+  tx: Transaction,
+  input: {
+    readonly workspaceId: string
+    readonly teamId: string | null
+    readonly runId: string
+    readonly taskId: string | null
+    readonly stepKey?: string | undefined
+    readonly target: {
+      readonly agent: { readonly id: string; readonly extendsChain: readonly string[] }
+      readonly role?: string | undefined
+      readonly loop?: string | undefined
+    }
+    readonly facts?: FactSnapshot | undefined
+    readonly now?: Date | undefined
+  }
+): Effect.Effect<ClassifierExperimentArmResolution | undefined, Error> =>
+  Effect.gen(function* () {
+    const ownerCondition =
+      input.teamId === null
+        ? isNull(experiments.teamId)
+        : or(isNull(experiments.teamId), eq(experiments.teamId, input.teamId))
 
-        const [inserted] = yield* tx
-          .insert(experimentAssignments)
-          .values({
-            id: createId(),
-            experimentId: exp.id,
-            workspaceId: exp.workspaceId,
-            teamId: exp.teamId,
-            unit: exp.unit,
-            unitKey: input.unitKey,
-            arm: chosen.name,
-            pinnedProfilesJson: pinnedProfiles,
-            assignedAt: now
-          })
-          .onConflictDoNothing({
-            target: [experimentAssignments.experimentId, experimentAssignments.unitKey]
-          })
-          .returning()
+    const rows = yield* tx
+      .select()
+      .from(experiments)
+      .where(
+        and(
+          eq(experiments.workspaceId, input.workspaceId),
+          ownerCondition,
+          eq(experiments.status, 'running'),
+          isNull(experiments.deletedAt)
+        )
+      )
+      .orderBy(asc(experiments.createdAt), asc(experiments.id))
 
-        if (inserted !== undefined) return toExperimentAssignment(inserted)
+    if (rows.length === 0) return undefined
 
-        const [winner] = yield* tx
-          .select()
-          .from(experimentAssignments)
-          .where(
-            and(
-              eq(experimentAssignments.experimentId, input.experimentId),
-              eq(experimentAssignments.unitKey, input.unitKey)
-            )
-          )
-          .limit(1)
+    const ordered = [...rows.filter(row => row.teamId !== null), ...rows.filter(row => row.teamId === null)]
 
-        if (winner === undefined) return yield* new ApplicationError('internal', 'Failed to persist arm assignment')
+    for (const row of ordered) {
+      if (row.design !== 'split' && row.design !== 'canary' && row.design !== 'bandit') continue
 
-        return toExperimentAssignment(winner)
+      if (!experimentHasNeighbourExamplesArm(row.armsJson)) continue
+
+      if (!experimentMatches(row.matchJson, input.target)) continue
+
+      if (row.matchJson.facts !== undefined) {
+        if (input.facts === undefined || !evaluate(row.matchJson.facts, input.facts).result) continue
+      }
+
+      const unitKey = experimentUnitKey(row.unit, {
+        runId: input.runId,
+        taskId: input.taskId,
+        stepKey: input.stepKey
       })
-    )
+
+      const assignment = yield* assignExperimentArmIn(tx, {
+        experimentId: row.id,
+        unitKey,
+        ...(input.now === undefined ? undefined : { now: input.now })
+      })
+
+      const chosenArm = row.armsJson.find(arm => arm.name === assignment.arm)
+
+      if (chosenArm === undefined) continue
+
+      return {
+        experimentId: row.id,
+        design: row.design,
+        role: 'live_arm',
+        arm: assignment.arm,
+        neighbourExamples: neighbourExamplesOfArm(chosenArm),
+        unit: row.unit,
+        unitKey,
+        pinnedProfiles: assignment.pinnedProfiles
+      }
+    }
+
+    return undefined
   })
 
 /**

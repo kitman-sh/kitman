@@ -108,7 +108,12 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import { listAgentRules } from '../agent-rule'
-import { matchLiveExperiment } from '../experiment'
+import {
+  matchLiveExperiment,
+  resolveClassifierNeighbourExamplesArmIn,
+  toClassifierChoiceRecordArm,
+  type ClassifierExperimentArmResolution
+} from '../experiment'
 import { classificationInput } from '../classification-input'
 import { listClassifiers } from '../classifier'
 import { triggerRunClassificationsIn } from '../run-classifications'
@@ -1174,6 +1179,40 @@ export const agentStepsStore = ({
                     run.taskId === null ? undefined : yield* readLatestTaskCorrections(tx, run.taskId)
 
                   let cachedRootRunCreatedAt: Date | undefined
+                  let classifierArmLoaded = false
+                  let classifierArm: ClassifierExperimentArmResolution | undefined
+
+                  const getClassifierArm = () =>
+                    Effect.gen(function* () {
+                      if (classifierArmLoaded) return classifierArm
+                      classifierArmLoaded = true
+
+                      const resolvedClassifier = yield* resolveProgramAgentWithProvenance(tx, {
+                        workspaceId: run.workspaceId,
+                        teamId: run.teamId ?? undefined,
+                        pinnedVersionId: run.kitVersionId,
+                        agent: 'classifier'
+                      })
+
+                      classifierArm = yield* resolveClassifierNeighbourExamplesArmIn(tx, {
+                        workspaceId: run.workspaceId,
+                        teamId: run.teamId,
+                        runId: run.id,
+                        taskId: run.taskId,
+                        target: {
+                          agent: {
+                            id: 'classifier',
+                            extendsChain: resolvedClassifier?.extendsChain ?? ['classifier']
+                          },
+                          role: resolvedClassifier?.agent.role ?? 'judge',
+                          loop: run.loopId
+                        },
+                        facts: baseFacts,
+                        now
+                      })
+
+                      return classifierArm
+                    })
 
                   const getRootRunCreatedAt = () =>
                     Effect.gen(function* () {
@@ -1217,15 +1256,24 @@ export const agentStepsStore = ({
                     let usesDiffExcerpt: boolean | undefined
                     let classificationStepAttemptId: string | undefined
                     let waitOutcome: ClassifierWaitOutcome | undefined
+                    let classifierChoiceArm: ReturnType<typeof toClassifierChoiceRecordArm> | undefined
 
                     if (modelStage === undefined || precheck?.value.status === 'known') {
                       waitOutcome = 'not_needed'
                     } else {
                       const redact = yield* redactorFor(run.id)
+                      const activeClassifierArm = yield* getClassifierArm()
+
+                      if (activeClassifierArm !== undefined) {
+                        classifierChoiceArm = toClassifierChoiceRecordArm(activeClassifierArm)
+                      }
 
                       const snapshot = yield* classificationInput(tx, run, classifier, {
                         redact,
-                        similar: similarService ?? taskSimilarIn(tx)
+                        similar: similarService ?? taskSimilarIn(tx),
+                        ...(activeClassifierArm === undefined
+                          ? undefined
+                          : { neighbourExamples: activeClassifierArm.neighbourExamples !== 'off' })
                       })
 
                       exampleIds = snapshot.exampleIds
@@ -1295,7 +1343,8 @@ export const agentStepsStore = ({
                       ...(usesDiffExcerpt === undefined ? undefined : { usesDiffExcerpt }),
                       ...(exampleIds.length === 0 ? undefined : { exampleIds: [...exampleIds] }),
                       ...(classificationStepAttemptId === undefined ? undefined : { classificationStepAttemptId }),
-                      ...(waitOutcome === undefined ? undefined : { waitOutcome })
+                      ...(waitOutcome === undefined ? undefined : { waitOutcome }),
+                      ...(classifierChoiceArm === undefined ? undefined : { arm: classifierChoiceArm })
                     })
 
                     const modelResult = modelResultFromRow(classifier, stored)
@@ -1306,7 +1355,7 @@ export const agentStepsStore = ({
                       buildClassifierProvenance(
                         classifier,
                         result,
-                        { inputHash, headSha, waitOutcome, exampleIds },
+                        { inputHash, headSha, waitOutcome, exampleIds, arm: classifierChoiceArm },
                         stored
                       )
                     )

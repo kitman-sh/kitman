@@ -336,6 +336,7 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
           ...(classifier.model === undefined ? [] : [`model: ${classifier.model}`]),
           ...(classifier.headSha === undefined ? [] : [`head: ${classifier.headSha}`]),
           ...(classifier.inputHash === undefined ? [] : [`input: ${classifier.inputHash}`]),
+          ...(classifier.arm === undefined || classifier.arm.arm === null ? [] : [`arm: ${classifier.arm.arm}`]),
           ...(classifier.tentativeTags === undefined || classifier.tentativeTags.length === 0
             ? []
             : [`tentative: ${classifier.tentativeTags.join(', ')}`])
