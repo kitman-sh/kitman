@@ -128,6 +128,8 @@ export * from './signal'
 
 export * from './review-finding'
 
+export * from './review-finding-pairing'
+
 export * from './change-request-review-comment'
 
 export * from './delivery-policy'
