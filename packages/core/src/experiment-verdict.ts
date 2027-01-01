@@ -540,6 +540,8 @@ export const qualifyingExperimentArms = (
   return challengers.filter(name => evaluateArmQualification(summary.measures, name).qualifies)
 }
 
+const singleLine = (value: string): string => value.replace(/\s+/g, ' ').trim()
+
 /**
  * Builds the human-readable Proposal summary citing the Experiment, each measure's verdict,
  * interval, and cluster count n (tokens, latency, holds/quota, quality), the A/A floor,
@@ -554,8 +556,12 @@ export const formatExperimentProposalBody = (input: {
   readonly qualificationReasons: readonly string[]
   readonly verdicts: ExperimentVerdictSummary
 }): string => {
+  const experimentName = singleLine(input.experimentName)
+  const arm = singleLine(input.arm)
+  const baseline = singleLine(input.baseline)
+
   const lines: string[] = [
-    `Experiment "${input.experimentName}" (${input.experimentId}), arm "${input.arm}" vs baseline "${input.baseline}", errorRate=${input.verdicts.errorRate}.`
+    `Experiment "${experimentName}" (${input.experimentId}), arm "${arm}" vs baseline "${baseline}", errorRate=${input.verdicts.errorRate}.`
   ]
 
   if (input.verdicts.aaFloor !== undefined) {
@@ -568,7 +574,9 @@ export const formatExperimentProposalBody = (input: {
   }
 
   if (!input.qualifies) {
-    lines.push(`Arm "${input.arm}" does not qualify: ${input.qualificationReasons.join('; ')}.`)
+    const reasons = input.qualificationReasons.map(singleLine).join('; ')
+
+    lines.push(`Arm "${arm}" does not qualify: ${reasons}.`)
   }
 
   const armMeasures = input.verdicts.measures.filter(entry => entry.challenger === input.arm)

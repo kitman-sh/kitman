@@ -65,7 +65,11 @@ import { personDeciding } from '../auth/person-deciding'
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import { recordAuditEvent, type AuditAction } from './audit.service'
-import { missionDecidedByPerson, proposalActionAuthority } from './proposal-action-authority'
+import {
+  missionDecidedByPerson,
+  modelChoiceDecidedByPerson,
+  proposalActionAuthority
+} from './proposal-action-authority'
 import { nobodyElseCanApprove } from './proposal-sole-approver'
 import { readableMissionProposal } from './mission-proposal-visibility'
 import { requireTeamContentAccessForActor, WorkspaceAccessService, teamContent } from './workspace-access.service'
@@ -717,7 +721,17 @@ export const ProposalServiceLive = Layer.effect(
         const deciding =
           row.targetType === 'mission' && action !== 'revert'
             ? yield* personDeciding(actor, decision.personsWords, new BadRequestError(missionDecidedByPerson))
-            : undefined
+            : row.targetType === 'model_profile' || row.targetType === 'agent_rule'
+              ? yield* personDeciding(
+                  actor,
+                  decision.personsWords,
+                  new BadRequestError(
+                    actor.actorType === 'agent'
+                      ? 'Autonomous agents cannot decide or apply durable Proposals.'
+                      : modelChoiceDecidedByPerson
+                  )
+                )
+              : undefined
 
         const authority = proposalActionAuthority({
           actor:
@@ -819,6 +833,7 @@ export const ProposalServiceLive = Layer.effect(
       through: DecisionThroughAgent | undefined,
       overrides?: {
         readonly targetId?: string | null
+        readonly proposalTargetId?: string
         readonly targetVersionBefore?: string | null
         readonly targetVersionAfter?: string | null
       }
@@ -828,7 +843,11 @@ export const ProposalServiceLive = Layer.effect(
 
         const [updated] = yield* database
           .update(proposals)
-          .set({ status: action, updatedAt: now })
+          .set({
+            status: action,
+            updatedAt: now,
+            ...(overrides?.proposalTargetId === undefined ? undefined : { targetId: overrides.proposalTargetId })
+          })
           .where(
             and(
               eq(proposals.id, proposal.id),
@@ -1068,6 +1087,77 @@ export const ProposalServiceLive = Layer.effect(
         Effect.mapError(() => new BadRequestError('An agent_rule Proposal needs a valid agent_rule diff'))
       )
 
+    const assertModelChoiceProposalOwnerAndTarget = (
+      proposal: {
+        readonly workspaceId: string
+        readonly teamId: string | null
+        readonly targetId: string | null
+      },
+      entry:
+        | { readonly kind: 'model_profile'; readonly diff: ModelProfileProposalDiff }
+        | { readonly kind: 'agent_rule'; readonly diff: AgentRuleProposalDiff },
+      phase: 'propose' | 'amend' | 'apply' | 'revert',
+      options?: {
+        readonly explicitTargetId?: string
+        readonly revertedCreatedRuleId?: string
+      }
+    ) =>
+      Effect.gen(function* () {
+        const owner = entry.diff.owner
+
+        if (owner.workspaceId !== proposal.workspaceId) {
+          return yield* new BadRequestError('Proposal diff owner Workspace must match the Proposal Workspace')
+        }
+
+        if ((owner.teamId ?? null) !== proposal.teamId) {
+          return yield* new BadRequestError('Proposal diff owner Team must match the Proposal Team')
+        }
+
+        if (entry.kind === 'model_profile') {
+          if (proposal.targetId === null || entry.diff.profileId !== proposal.targetId) {
+            return yield* new BadRequestError('Proposal diff profileId must match the Proposal targetId')
+          }
+
+          return
+        }
+
+        if (entry.diff.ruleId !== undefined) {
+          if (proposal.targetId === null || entry.diff.ruleId !== proposal.targetId) {
+            return yield* new BadRequestError('Proposal diff ruleId must match the Proposal targetId')
+          }
+
+          return
+        }
+
+        if (entry.diff.baseRevision !== 0) {
+          return yield* new BadRequestError('A new agent_rule Proposal diff without ruleId must pin baseRevision 0')
+        }
+
+        if (phase === 'propose' && options?.explicitTargetId !== undefined) {
+          return yield* new BadRequestError('A new agent_rule Proposal without ruleId must not specify target.id')
+        }
+
+        if (phase === 'revert') {
+          if (
+            options?.revertedCreatedRuleId !== undefined &&
+            proposal.targetId !== null &&
+            proposal.targetId !== options.revertedCreatedRuleId
+          ) {
+            return yield* new BadRequestError('Proposal targetId does not match the created Agent Rule being reverted')
+          }
+
+          return
+        }
+
+        const createScopeId = owner.teamId ?? owner.workspaceId
+
+        if (proposal.targetId !== null && proposal.targetId !== createScopeId) {
+          return yield* new BadRequestError(
+            'A new agent_rule Proposal targetId must be unset or match the Proposal owner scope'
+          )
+        }
+      })
+
     const actingUserId = (actor: ActorContext): string => {
       switch (actor.actorType) {
         case 'human':
@@ -1112,6 +1202,8 @@ export const ProposalServiceLive = Layer.effect(
         if (proposal.targetType === 'model_profile') {
           const diff = yield* decodeModelProfileDiff(revision.payloadJson.model_profile)
 
+          yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'model_profile', diff }, 'apply')
+
           const application = yield* db.transaction(tx =>
             Effect.gen(function* () {
               const applied = yield* applyModelProfileProposalIn(tx, diff, userId, now)
@@ -1129,16 +1221,15 @@ export const ProposalServiceLive = Layer.effect(
 
         const diff = yield* decodeAgentRuleDiff(revision.payloadJson.agent_rule)
 
+        yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'agent_rule', diff }, 'apply')
+
         const application = yield* db.transaction(tx =>
           Effect.gen(function* () {
             const applied = yield* applyAgentRuleProposalIn(tx, diff, userId, now)
 
-            if (diff.ruleId === undefined) {
-              yield* tx.update(proposals).set({ targetId: applied.targetId }).where(eq(proposals.id, proposal.id))
-            }
-
             return yield* recordApplication(tx, actor, proposal, 'applied', input, now, through, {
               targetId: applied.targetId,
+              ...(diff.ruleId === undefined ? { proposalTargetId: applied.targetId } : undefined),
               targetVersionBefore: applied.versionBefore,
               targetVersionAfter: applied.versionAfter
             })
@@ -1159,6 +1250,8 @@ export const ProposalServiceLive = Layer.effect(
         if (proposal.targetType === 'model_profile') {
           const diff = yield* decodeModelProfileDiff(revision.payloadJson.model_profile)
 
+          yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'model_profile', diff }, 'revert')
+
           const application = yield* db.transaction(tx =>
             Effect.gen(function* () {
               const reverted = yield* revertModelProfileProposalIn(tx, diff, appliedRow.targetVersionAfter, userId, now)
@@ -1175,6 +1268,10 @@ export const ProposalServiceLive = Layer.effect(
         }
 
         const diff = yield* decodeAgentRuleDiff(revision.payloadJson.agent_rule)
+
+        yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'agent_rule', diff }, 'revert', {
+          ...(appliedRow.targetId === null ? undefined : { revertedCreatedRuleId: appliedRow.targetId })
+        })
 
         const application = yield* db.transaction(tx =>
           Effect.gen(function* () {
@@ -1281,9 +1378,28 @@ export const ProposalServiceLive = Layer.effect(
             yield* requireProposedTaskInWorkspace(actor, input.workspaceId, input.payload)
           }
 
-          if (input.target.type === 'model_profile') yield* decodeModelProfileDiff(input.payload.model_profile)
+          const targetId = input.target.id ?? input.target.scopeId ?? null
 
-          if (input.target.type === 'agent_rule') yield* decodeAgentRuleDiff(input.payload.agent_rule)
+          if (input.target.type === 'model_profile') {
+            const diff = yield* decodeModelProfileDiff(input.payload.model_profile)
+
+            yield* assertModelChoiceProposalOwnerAndTarget(
+              { workspaceId: input.workspaceId, teamId: input.teamId ?? null, targetId },
+              { kind: 'model_profile', diff },
+              'propose'
+            )
+          }
+
+          if (input.target.type === 'agent_rule') {
+            const diff = yield* decodeAgentRuleDiff(input.payload.agent_rule)
+
+            yield* assertModelChoiceProposalOwnerAndTarget(
+              { workspaceId: input.workspaceId, teamId: input.teamId ?? null, targetId },
+              { kind: 'agent_rule', diff },
+              'propose',
+              { ...(input.target.id === undefined ? undefined : { explicitTargetId: input.target.id }) }
+            )
+          }
 
           if (input.target.type === 'kit' || isKitMarketplaceProposalTargetType(input.target.type))
             return yield* new BadRequestError("Kits are no longer edited in Kitman; change the Kit's source")
@@ -1350,6 +1466,18 @@ export const ProposalServiceLive = Layer.effect(
                   input.payload
                 )).teamId
               : undefined
+
+          if (proposal.targetType === 'model_profile') {
+            const diff = yield* decodeModelProfileDiff(input.payload.model_profile)
+
+            yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'model_profile', diff }, 'amend')
+          }
+
+          if (proposal.targetType === 'agent_rule') {
+            const diff = yield* decodeAgentRuleDiff(input.payload.agent_rule)
+
+            yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'agent_rule', diff }, 'amend')
+          }
 
           const now = yield* currentDate
 

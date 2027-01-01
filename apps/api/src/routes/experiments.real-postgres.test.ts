@@ -43,6 +43,7 @@ import { NotificationsPgLive } from '@kitman/tasks/infrastructure'
 import { TaskCommands } from '@kitman/tasks/application'
 import { ExperimentRoutes } from './experiments'
 import { ModelProfileRoutes } from './model-profiles'
+import { ProposalRoutes } from './proposals'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -80,7 +81,10 @@ const accessLayer = Layer.succeed(
         return Effect.succeed({ workspaceRole: 'member' as const, hiddenTeamIds: new Set<string>() })
       }
 
-      const userId = actor.actorType === 'human' ? actor.userId : ''
+      let userId = ''
+
+      if (actor.actorType === 'human') userId = actor.userId
+      else if (actor.actorType === 'delegated_agent') userId = actor.delegatedByUserId
 
       if (userId !== ownerUser && userId !== memberUser)
         return Effect.fail(new ForbiddenError('Workspace access denied'))
@@ -176,6 +180,7 @@ const makeApp = (actor: ActorContext) =>
     }))
     .use(ModelProfileRoutes)
     .use(ExperimentRoutes)
+    .use(ProposalRoutes)
 
 const jsonRequest = (app: ReturnType<typeof makeApp>, method: string, path: string, body?: RuntimeType.JsonObject) => {
   const init: RequestInit = { method }
@@ -912,52 +917,73 @@ contract('ExperimentRoutes against Postgres (KIT-836)', () => {
 
         if (revId === undefined) return
 
-        // AC4: autonomous agent actor cannot approve
-        const agentActor: ActorContext = {
+        // AC4: autonomous agent actor cannot approve over HTTP
+        const agentApp = makeApp({
           actorType: 'agent',
           actorId: `agent-${prefix}`,
           agentId: `agent-${prefix}`
-        }
+        })
 
-        const agentErr = yield* Effect.promise(() =>
-          runtime.runPromise(Effect.flip(Effect.flatMap(ProposalService, svc => svc.approve(agentActor, proposal.id))))
-        )
+        const agentApproveRes = yield* jsonRequest(agentApp, 'POST', `/proposals/${proposal.id}/approve`, {})
 
-        expect(String(agentErr)).toContain('Autonomous agents cannot decide or apply durable Proposals.')
+        expect(agentApproveRes.status).toBe(400)
+        const agentApproveBody = yield* Schema.decodeUnknownEffect(ErrorBodySchema)(yield* readJson(agentApproveRes))
 
-        // Human owner approves
-        const approved = yield* Effect.tryPromise(() =>
-          runtime.runPromise(Effect.flatMap(ProposalService, svc => svc.approve(actorOf(ownerUser), proposal.id)))
-        )
+        expect(agentApproveBody.error.message).toContain('Autonomous agents cannot decide or apply durable Proposals.')
+
+        // AC4: delegated step agent actor cannot approve over HTTP
+        const stepAgentApp = makeApp({
+          actorType: 'delegated_agent',
+          actorId: `step-${prefix}`,
+          delegatedByUserId: ownerUser,
+          toolName: 'loop',
+          credentialType: 'agent_auth',
+          inStep: true
+        })
+
+        const stepApproveRes = yield* jsonRequest(stepAgentApp, 'POST', `/proposals/${proposal.id}/approve`, {})
+
+        expect(stepApproveRes.status).toBe(400)
+        const stepApproveBody = yield* Schema.decodeUnknownEffect(ErrorBodySchema)(yield* readJson(stepApproveRes))
+
+        expect(stepApproveBody.error.message).toContain('Only a person decides, applies, or reverts')
+
+        // Human owner approves over HTTP
+        const approveRes = yield* jsonRequest(owner, 'POST', `/proposals/${proposal.id}/approve`, {})
+
+        expect(approveRes.status).toBe(200)
+        const approved = yield* Schema.decodeUnknownEffect(Proposal)(yield* readJson(approveRes))
 
         expect(approved.status).toBe('approved')
 
-        // Human owner applies -> writes rev 2
-        const applied = yield* Effect.tryPromise(() =>
-          runtime.runPromise(
-            Effect.flatMap(ProposalService, svc => svc.apply(actorOf(ownerUser), proposal.id, { revisionId: revId }))
-          )
-        )
+        const AppliedBodySchema = Schema.Struct({
+          id: Schema.String,
+          targetVersionBefore: Schema.optionalKey(Schema.String),
+          targetVersionAfter: Schema.optionalKey(Schema.String)
+        })
+
+        // Human owner applies over HTTP -> writes rev 2
+        const applyRes = yield* jsonRequest(owner, 'POST', `/proposals/${proposal.id}/apply`, { revisionId: revId })
+
+        expect(applyRes.status).toBe(200)
+        const applied = yield* Schema.decodeUnknownEffect(AppliedBodySchema)(yield* readJson(applyRes))
 
         expect(applied.targetVersionBefore).toBe('1')
         expect(applied.targetVersionAfter).toBe('2')
 
-        // Human owner reverts -> restores rev 1 as rev 3
-        const reverted = yield* Effect.tryPromise(() =>
-          runtime.runPromise(
-            Effect.flatMap(ProposalService, svc =>
-              svc.revert(actorOf(ownerUser), proposal.id, {
-                revisionId: revId,
-                revertOfApplicationId: applied.id
-              })
-            )
-          )
-        )
+        // Human owner reverts over HTTP -> restores rev 1 as rev 3
+        const revertRes = yield* jsonRequest(owner, 'POST', `/proposals/${proposal.id}/revert`, {
+          revisionId: revId,
+          revertOfApplicationId: applied.id
+        })
+
+        expect(revertRes.status).toBe(200)
+        const reverted = yield* Schema.decodeUnknownEffect(AppliedBodySchema)(yield* readJson(revertRes))
 
         expect(reverted.targetVersionBefore).toBe('2')
         expect(reverted.targetVersionAfter).toBe('3')
 
-        // Second proposal opened at rev 3, then profile edited to rev 4 -> apply refused with 409 proposal_target_stale
+        // Second proposal opened at rev 3, then profile edited to rev 4 -> HTTP apply refused with 409 proposal_target_stale
         const propose2Res = yield* jsonRequest(
           owner,
           'POST',
@@ -978,9 +1004,9 @@ contract('ExperimentRoutes against Postgres (KIT-836)', () => {
 
         if (rev2Id === undefined) return
 
-        yield* Effect.tryPromise(() =>
-          runtime.runPromise(Effect.flatMap(ProposalService, svc => svc.approve(actorOf(ownerUser), proposal2.id)))
-        )
+        const approve2Res = yield* jsonRequest(owner, 'POST', `/proposals/${proposal2.id}/approve`, {})
+
+        expect(approve2Res.status).toBe(200)
 
         const editRes = yield* jsonRequest(owner, 'PATCH', `/workspaces/${workspaceA}/model-profiles/${profile.name}`, {
           model: 'sol-manually-edited'
@@ -988,18 +1014,13 @@ contract('ExperimentRoutes against Postgres (KIT-836)', () => {
 
         expect(editRes.status).toBe(200)
 
-        const staleErr = yield* Effect.promise(() =>
-          runtime.runPromise(
-            Effect.flip(
-              Effect.flatMap(ProposalService, svc =>
-                svc.apply(actorOf(ownerUser), proposal2.id, { revisionId: rev2Id })
-              )
-            )
-          )
-        )
+        const staleRes = yield* jsonRequest(owner, 'POST', `/proposals/${proposal2.id}/apply`, { revisionId: rev2Id })
 
-        expect(errorStatus(staleErr)).toBe(409)
-        expect(String(staleErr)).toContain('stale')
+        expect(staleRes.status).toBe(409)
+        const staleBody = yield* Schema.decodeUnknownEffect(ErrorBodySchema)(yield* readJson(staleRes))
+
+        expect(staleBody.error.code).toBe('proposal_target_stale')
+        expect(staleBody.error.message).toContain('stale')
       })
   )
 })

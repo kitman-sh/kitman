@@ -321,7 +321,12 @@ export const AgentRuleProposalDiff = Schema.Struct({
   arm: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
   qualifies: Schema.optionalKey(Schema.Boolean),
   source: Schema.optionalKey(Schema.Literals(['auto', 'manual']))
-})
+}).check(
+  Schema.makeFilter(
+    diff => diff.ruleId !== undefined || diff.baseRevision === 0 || 'baseRevision must be 0 when ruleId is omitted',
+    { expected: 'baseRevision to be 0 when ruleId is omitted' }
+  )
+)
 
 export const ProposalPayload = Schema.Struct({
   memory: Schema.optionalKey(ProposalSafeMetadata),
