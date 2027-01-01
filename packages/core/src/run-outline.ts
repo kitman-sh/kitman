@@ -564,12 +564,19 @@ const assign = function* (
 
   for (const bucket of patternsByHead.values()) bucket.sort((a, b) => b.literal - a.literal)
 
+  const emptyFilled: ReadonlyMap<string, string> = new Map()
+
   /** The nodes whose name as written fits `key` with the most of it written out. */
   const fitting = (key: string, fits: (node: OutlineNode) => boolean) => {
-    let best: { literal: number; options: HappeningOption[] } | undefined
+    type Best = { literal: number; options: HappeningOption[]; seen: Set<OutlineNode> }
 
-    const consider = (bucket: readonly WrittenName[] | undefined, sorted: boolean) => {
-      if (bucket === undefined) return
+    const consider = (
+      bucket: readonly WrittenName[] | undefined,
+      sorted: boolean,
+      initial?: Best
+    ): Best | undefined => {
+      if (bucket === undefined) return initial
+      let best = initial
 
       for (const { node, parts, holes, literal, again, head, tail } of bucket) {
         if (sorted && best !== undefined && literal < best.literal) break
@@ -577,27 +584,39 @@ const assign = function* (
         if (!fits(node)) continue
 
         if (sorted && (!key.startsWith(head) || !key.endsWith(tail))) continue
-        const texts = sorted ? filledIn(parts, key, 1) : []
+        const texts = sorted ? filledIn(parts, key, 1) : undefined
 
-        if (texts === undefined) continue
+        if (sorted && texts === undefined) continue
+
+        if (best !== undefined && literal === best.literal && best.seen.has(node)) continue
 
         const option: HappeningOption = {
           node,
-          filled: new Map(texts.map((text, index) => [holes[index] ?? '', text])),
+          filled:
+            texts === undefined || texts.length === 0
+              ? emptyFilled
+              : new Map(texts.map((text, index) => [holes[index] ?? '', text])),
           ...(again ? { again } : undefined)
         }
 
-        if (best === undefined || literal > best.literal) best = { literal, options: [option] }
-        else if (literal === best.literal && best.options.every(other => other.node !== node)) best.options.push(option)
+        if (best === undefined || literal > best.literal) best = { literal, options: [option], seen: new Set([node]) }
+        else {
+          best.seen.add(node)
+          best.options.push(option)
+        }
       }
+
+      return best
     }
 
-    consider(exactByName.get(key), false)
+    const exact = consider(exactByName.get(key), false)
 
-    if (key.length > 0) consider(patternsByHead.get(key[0] ?? ''), true)
-    consider(patternsByHead.get(''), true)
+    if (exact !== undefined) return exact.options
 
-    return best?.options
+    const headMatches = key.length > 0 ? consider(patternsByHead.get(key[0] ?? ''), true, exact) : undefined
+    const finalBest = consider(patternsByHead.get(''), true, headMatches)
+
+    return finalBest?.options
   }
 
   const here = firsts.flatMap(first => (first.name.startsWith(prefix) ? [first] : []))
@@ -935,12 +954,14 @@ const overlayScope = function* (
     return drafts
   }
 
+  const emptyLabels: ReadonlySet<string> = new Set()
+
   const pathDrafts = function* (
     paths: readonly OutlinePath[],
     held: Held,
     whole: boolean,
     /** The paths that can run on once what holds them is over. */
-    running: ReadonlySet<string> = new Set()
+    running: ReadonlySet<string> = emptyLabels
   ): Turns<DraftPath[]> {
     const drafts: DraftPath[] = []
 
