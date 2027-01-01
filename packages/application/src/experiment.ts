@@ -40,6 +40,7 @@ import {
   type ExperimentMeasure,
   type ExperimentNeighbourExamples,
   type ExperimentOwner,
+  type ExperimentPairProgress,
   type ExperimentPinnedProfile,
   type ExperimentRevision,
   type ExperimentServedModeCount,
@@ -68,6 +69,7 @@ import {
   similarExperimentCallSiteUnit,
   type SimilarExperimentArmResolution
 } from './experiment-assignment'
+import { experimentPairProgressIn, markIncompletePairElementsOnStopIn } from './experiment-pair-elements'
 import { drawReplaySample, replayProgressIn, type ReplayCommitChecker } from './experiment-replay'
 import { cancelExperimentSideAttemptsIn } from './experiment-side-attempts'
 import type { Transaction } from './program-journal'
@@ -334,12 +336,14 @@ const toExperimentShow = (
   extras?: {
     readonly servedModes?: readonly ExperimentServedModeCount[] | undefined
     readonly replay?: ReplayProgress | undefined
+    readonly pairs?: ExperimentPairProgress | undefined
   }
 ): ExperimentShow => ({
   ...experiment,
   perInterval: experimentPerIntervalErrorRate(experiment),
   ...(extras?.servedModes === undefined ? undefined : { servedModes: extras.servedModes }),
-  ...(extras?.replay === undefined ? undefined : { replay: extras.replay })
+  ...(extras?.replay === undefined ? undefined : { replay: extras.replay }),
+  ...(extras?.pairs === undefined ? undefined : { pairs: extras.pairs })
 })
 
 const toExperimentRevision = (row: typeof experimentRevisions.$inferSelect): ExperimentRevision => ({
@@ -424,8 +428,21 @@ export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): 
     const replay =
       experiment.design === 'replay' ? yield* replayProgressIn(db, owner, row.id, experiment.arms) : undefined
 
+    const pairs =
+      experiment.design === 'paired' || experiment.design === 'shadow'
+        ? yield* experimentPairProgressIn(db, owner, row.id)
+        : undefined
+
     if (!experimentHasSimilarModeArm(experiment.arms))
-      return toExperimentShow(experiment, replay === undefined ? undefined : { replay })
+      return toExperimentShow(
+        experiment,
+        replay === undefined && pairs === undefined
+          ? undefined
+          : {
+              ...(replay === undefined ? undefined : { replay }),
+              ...(pairs === undefined ? undefined : { pairs })
+            }
+      )
 
     const modeRows = yield* db
       .select({
@@ -474,7 +491,11 @@ export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): 
         return (left.lexicalReason ?? '').localeCompare(right.lexicalReason ?? '')
       })
 
-    return toExperimentShow(experiment, { servedModes, ...(replay === undefined ? undefined : { replay }) })
+    return toExperimentShow(experiment, {
+      servedModes,
+      ...(replay === undefined ? undefined : { replay }),
+      ...(pairs === undefined ? undefined : { pairs })
+    })
   })
 
 /** Creates a draft Experiment, storing `errorRate` explicitly (0.05 when omitted), and writes revision 1. */
@@ -947,6 +968,7 @@ export const stopExperiment = (
 
         yield* writeRevision(tx, row, 'stopped', input.userId, now)
         yield* cancelExperimentSideAttemptsIn(tx, owner, row.id, `Experiment "${current.name}" stopped`, now)
+        yield* markIncompletePairElementsOnStopIn(tx, owner, row.id, now)
 
         return toExperiment(row)
       })

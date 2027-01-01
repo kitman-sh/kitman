@@ -273,7 +273,7 @@ const resolveAgentInstructionsCycleSafe = (id: string, layered: LayeredAgentList
   return merged
 }
 
-const skillFileFromArchives = (archives: readonly SetupArchive[], name: string): string | undefined => {
+export const skillFileFromArchives = (archives: readonly SetupArchive[], name: string): string | undefined => {
   for (const archive of archives) {
     const source = archive.setup.skills?.find(candidate => candidate.name === name)?.source
 
@@ -293,7 +293,7 @@ type RunKitContext = {
   readonly agentInstructions?: string | undefined
 }
 
-const loadRunKitContextIn = (
+export const loadRunKitContextIn = (
   tx: Reader,
   run: Pick<typeof runs.$inferSelect, 'workspaceId' | 'teamId' | 'kitVersionId' | 'kitPinsJson'>,
   agentId: string
@@ -415,7 +415,7 @@ const loadRunKitContextIn = (
     }
   })
 
-const loadActiveRepoBindingIn = (tx: Reader, workspaceId: string, repoBindingId: string | null) =>
+export const loadActiveRepoBindingIn = (tx: Reader, workspaceId: string, repoBindingId: string | null) =>
   repoBindingId === null
     ? Effect.undefined
     : Effect.map(
@@ -438,7 +438,7 @@ interface ExtractedReplayInstructions {
   readonly rawPrompt: string
 }
 
-const extractReplayBaseInstructionsAndPrompt = (
+export const extractReplayBaseInstructionsAndPrompt = (
   launch: ProgramStepLaunch,
   kitAgentInstructions: string | undefined
 ): ExtractedReplayInstructions => {
@@ -468,7 +468,7 @@ const extractReplayBaseInstructionsAndPrompt = (
   }
 }
 
-const sourceMetadataSeatAndRound = (executionJson: { readonly metadata?: Record<string, JsonValue> }) => {
+export const sourceMetadataSeatAndRound = (executionJson: { readonly metadata?: Record<string, JsonValue> }) => {
   const metadata = executionJson.metadata
 
   if (metadata === undefined) return {}
@@ -490,7 +490,10 @@ interface ReplayBaseChoices {
   readonly fallbackChoices: readonly AgentChoice[]
 }
 
-const baseChoicesOf = (attempt: typeof stepAttempts.$inferSelect, launch: ProgramStepLaunch): ReplayBaseChoices => {
+export const baseChoicesOf = (
+  attempt: typeof stepAttempts.$inferSelect,
+  launch: ProgramStepLaunch
+): ReplayBaseChoices => {
   const candidates: ResolvedRuleCandidate[] = []
   const fallbackChoices: AgentChoice[] = []
 
@@ -571,6 +574,20 @@ const recordReplaySkipIn = (
     .onConflictDoNothing()
     .returning({ id: experimentReplaySkips.id })
 
+export const loadContextPackIn = (tx: Reader, workspaceId: string, contextPackId: string) =>
+  Effect.map(
+    tx
+      .select({
+        id: contextPacks.id,
+        mode: contextPacks.mode,
+        contentMarkdown: contextPacks.contentMarkdown
+      })
+      .from(contextPacks)
+      .where(and(eq(contextPacks.id, contextPackId), eq(contextPacks.workspaceId, workspaceId)))
+      .limit(1),
+    ([row]) => row
+  )
+
 export type ReplayCommitChecker = (input: {
   readonly repoBinding: typeof repoBindings.$inferSelect
   readonly commitSha: string
@@ -595,7 +612,7 @@ export interface DrawReplaySampleResult {
   readonly skips: readonly ReplaySkipCount[]
 }
 
-const launchContextPackIdOf = (attempt: typeof stepAttempts.$inferSelect): string | undefined =>
+export const launchContextPackIdOf = (attempt: typeof stepAttempts.$inferSelect): string | undefined =>
   nonEmptyString(attempt.launchJson?.contextPackId) ?? nonEmptyString(attempt.briefJson?.contextPack?.contextPackId)
 
 const hasCompleteStoredLaunch = (
@@ -608,7 +625,7 @@ const hasCompleteStoredLaunch = (
   RuntimeType.isJsonObject(attempt.launchJson.outputSchema) &&
   launchContextPackIdOf(attempt) !== undefined
 
-const targetOfCandidate = (attempt: typeof stepAttempts.$inferSelect, run: typeof runs.$inferSelect) => {
+export const targetOfCandidate = (attempt: typeof stepAttempts.$inferSelect, run: typeof runs.$inferSelect) => {
   const agentId =
     attempt.choiceRecordJson?.agent.id ?? attempt.launchJson?.agentId ?? attempt.executionJson.agent?.id ?? ''
 
@@ -701,20 +718,6 @@ export const drawReplaySampleIn = (
         )
       )
       .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.id))
-
-    const loadContextPackIn = (workspaceId: string, contextPackId: string) =>
-      Effect.map(
-        tx
-          .select({
-            id: contextPacks.id,
-            mode: contextPacks.mode,
-            contentMarkdown: contextPacks.contentMarkdown
-          })
-          .from(contextPacks)
-          .where(and(eq(contextPacks.id, contextPackId), eq(contextPacks.workspaceId, workspaceId)))
-          .limit(1),
-        ([row]) => row
-      )
 
     const existingSkips = yield* tx
       .select({
@@ -812,7 +815,7 @@ export const drawReplaySampleIn = (
         continue
       }
 
-      const packRow = yield* loadContextPackIn(run.workspaceId, contextPackId)
+      const packRow = yield* loadContextPackIn(tx, run.workspaceId, contextPackId)
 
       if (packRow === undefined) {
         yield* recordSkip(run.id, attempt.id, null, 'sample', 'no_launch')
@@ -893,7 +896,7 @@ export const drawReplaySampleIn = (
       const checkout: ExperimentSideAttemptCheckout = attempt.checkout === 'write' ? 'write' : 'read'
       const { candidates: ruleCandidates, fallbackChoices } = baseChoicesOf(attempt, launch)
 
-      const packRow = yield* loadContextPackIn(run.workspaceId, contextPackId)
+      const packRow = yield* loadContextPackIn(tx, run.workspaceId, contextPackId)
 
       if (packRow === undefined) {
         for (const arm of experiment.armsJson) {

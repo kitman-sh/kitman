@@ -70,6 +70,7 @@ import { KitmanDb } from './db'
 import { lockEventWaits } from './event-waits'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { isJudgement } from './oversight'
+import { enqueueLiveExperimentSideAttempts } from './experiment-paired'
 import {
   hasExperimentSideAttemptOutputIn,
   isExperimentSideAttempt,
@@ -1001,6 +1002,26 @@ export const RunServiceLive = Layer.effect(
 
           if (row?.briefJson === undefined || row.briefJson === null)
             return yield* new ApplicationNotFoundError('StepAttempt not found')
+
+          const liveArm = row.launchJson?.arm
+
+          if (
+            !isExperimentSideAttempt(row) &&
+            liveArm !== undefined &&
+            (liveArm.design === 'paired' || liveArm.design === 'shadow')
+          ) {
+            yield* enqueueLiveExperimentSideAttempts(db, {
+              stepAttemptId: row.id
+            }).pipe(
+              Effect.catch(error =>
+                Effect.logWarning('experiment_paired.enqueue_after_brief_failed', {
+                  stepAttemptId: row.id,
+                  experimentId: liveArm.experimentId,
+                  error: error instanceof Error ? error.message : String(error)
+                })
+              )
+            )
+          }
 
           return row.briefJson
         }),

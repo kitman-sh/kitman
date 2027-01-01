@@ -541,4 +541,29 @@ describe('ReplayExperiment sample validation', () => {
       })
     ).toContain('sample.until')
   })
+
+  it('explains arm_unavailable when a live paired or shadow attempt fell back', () => {
+    const explanation = explainChoiceRecord({
+      record: {
+        version: 1,
+        agent: { id: 'reviewer', kit: 'test', kitVersion: '1.0.0', extendsChain: ['reviewer'] },
+        candidates: [],
+        arm: {
+          experimentId: 'exp-1',
+          arm: null,
+          design: 'shadow',
+          role: 'baseline_live',
+          unavailableReason: 'arm_unavailable'
+        }
+      }
+    })
+
+    expect(explanation.sections.find(section => section.kind === 'experiment')?.items).toEqual([
+      { label: 'Experiment', detail: 'exp-1' },
+      { label: 'Arm', detail: 'none (live attempt)' },
+      { label: 'Design', detail: 'shadow' },
+      { label: 'Role', detail: 'baseline_live' },
+      { label: 'Unavailable', detail: 'arm_unavailable' }
+    ])
+  })
 })

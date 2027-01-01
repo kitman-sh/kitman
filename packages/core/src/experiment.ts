@@ -69,6 +69,10 @@ export const ExperimentArmRole = Schema.Literals(ExperimentArmRoles)
 
 export type ExperimentArmRole = (typeof ExperimentArmRole)['Type']
 
+export const ExperimentArmUnavailableReason = Schema.Literal('arm_unavailable')
+
+export type ExperimentArmUnavailableReason = (typeof ExperimentArmUnavailableReason)['Type']
+
 /** Default Experiment verdict error rate stored explicitly when create omits `errorRate`. */
 export const DefaultExperimentErrorRate = 0.05
 
@@ -310,6 +314,68 @@ export const ReplayProgress = Schema.Struct({
 
 export type ReplayProgress = (typeof ReplayProgress)['Type']
 
+export const ExperimentPairElementStatuses = ['open', 'complete', 'incomplete', 'arm_unavailable', 'skipped'] as const
+
+export const ExperimentPairElementStatus = Schema.Literals(ExperimentPairElementStatuses)
+
+export type ExperimentPairElementStatus = (typeof ExperimentPairElementStatus)['Type']
+
+export const ExperimentPairSkipReasons = [
+  'arm_unavailable',
+  'no_launch',
+  'no_pinned_head',
+  'kit_version_gone',
+  'not_readable',
+  'repo_gone',
+  'commit_gone'
+] as const
+
+export const ExperimentPairSkipReason = Schema.Literals(ExperimentPairSkipReasons)
+
+export type ExperimentPairSkipReason = (typeof ExperimentPairSkipReason)['Type']
+
+/** Count of paired/shadow pair elements excluded or skipped for a given reason. */
+export const ExperimentPairSkipCount = Schema.Struct({
+  reason: ExperimentPairSkipReason,
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type ExperimentPairSkipCount = (typeof ExperimentPairSkipCount)['Type']
+
+/** Pair-element progress and exclusion counts returned on `experiments.show` for paired/shadow Experiments. */
+export const ExperimentPairProgress = Schema.Struct({
+  open: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  complete: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  incomplete: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  armUnavailable: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  skipped: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  skips: Schema.Array(ExperimentPairSkipCount)
+})
+
+export type ExperimentPairProgress = (typeof ExperimentPairProgress)['Type']
+
+/** Tracked pair element for a live StepAttempt matched by a paired or shadow Experiment (KIT-840). */
+export const ExperimentPairElement = Schema.Struct({
+  id: Id,
+  experimentId: Id,
+  owner: ExperimentOwner,
+  runId: Id,
+  liveStepAttemptId: Id,
+  pairElementId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  design: Schema.Literals(['paired', 'shadow']),
+  pinnedCommitSha: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+  status: ExperimentPairElementStatus,
+  skipReason: Schema.optionalKey(ExperimentPairSkipReason),
+  liveArmUnavailable: Schema.Boolean,
+  liveHasOutput: Schema.Boolean,
+  expectedArms: Schema.Array(ExperimentArmName),
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+  completedAt: Schema.optionalKey(Timestamp)
+})
+
+export type ExperimentPairElement = (typeof ExperimentPairElement)['Type']
+
 /** Validates a Replay Experiment sample window and explicit `limit`. */
 export const validateReplayExperimentSample = (
   design: ExperimentDesign,
@@ -373,12 +439,13 @@ export const ExperimentServedModeCount = Schema.Struct({
 
 export type ExperimentServedModeCount = (typeof ExperimentServedModeCount)['Type']
 
-/** Returned by `experiments.show`: the Experiment together with its Bonferroni `perInterval` error rate, optional served-mode counts, and optional replay progress. */
+/** Returned by `experiments.show`: the Experiment together with its Bonferroni `perInterval` error rate, optional served-mode counts, optional replay progress, and optional paired/shadow pair counts. */
 export const ExperimentShow = Schema.Struct({
   ...Experiment.fields,
   perInterval: Schema.NullOr(Schema.Finite),
   servedModes: Schema.optionalKey(Schema.Array(ExperimentServedModeCount)),
-  replay: Schema.optionalKey(ReplayProgress)
+  replay: Schema.optionalKey(ReplayProgress),
+  pairs: Schema.optionalKey(ExperimentPairProgress)
 })
 
 export type ExperimentShow = (typeof ExperimentShow)['Type']

@@ -3004,48 +3004,67 @@ export const RunnerServiceLive = Layer.effect(
           capacitySlot: unit.capacitySlot
         }
 
+        const existingBrief = attempt.briefJson
+
         const brief =
-          attempt.briefJson ??
-          (yield* buildProgramStepBrief(
-            {
-              contextPacks,
-              standingOrdersOfRun: standingOrdersModule.ofRun,
-              kitArchivesOf
-            },
-            store,
-            claimed
-          ).pipe(
-            Effect.flatMap(built =>
-              runs.recordStepBrief === undefined
-                ? Effect.fail(new InternalError({ message: 'Step briefs are not available' }))
-                : runs.recordStepBrief({ attemptId: attempt.id, brief: built })
-            ),
-            Effect.catchIf(
-              error => error instanceof ForbiddenError || error instanceof NotFoundError,
-              error =>
-                store
-                  .completeAgentStep(lease, {
-                    status: 'failed',
-                    failureSummary: `The Run's requester cannot read its Task: ${error.message}`
-                  })
-                  .pipe(Effect.as(undefined))
-            ),
-            // The claim has committed the lease: a brief that cannot be built fails the attempt now. Left to expire,
-            // each retry's claim failed the same way and the Run waited on it for good.
-            Effect.catchCauseIf(
-              cause => !Cause.hasInterruptsOnly(cause),
-              cause =>
-                Effect.logError('step_brief_failed', attempt.id, loggedFailure(cause)).pipe(
-                  Effect.andThen(
-                    store.completeAgentStep(lease, {
-                      status: 'failed',
-                      failureSummary: 'Kitman could not prepare this Step for its Runner'
-                    })
-                  ),
-                  Effect.as(undefined)
+          existingBrief !== null
+            ? yield* (() => {
+                const liveArm = claimed.launch.arm
+
+                return !isExperimentSideAttempt(attempt) &&
+                  (liveArm?.design === 'paired' || liveArm?.design === 'shadow') &&
+                  runs.recordStepBrief !== undefined
+                  ? runs.recordStepBrief({ attemptId: attempt.id, brief: existingBrief }).pipe(
+                      Effect.catch(error =>
+                        Effect.logWarning('experiment_paired.record_brief_resume_failed', {
+                          stepAttemptId: attempt.id,
+                          experimentId: liveArm.experimentId,
+                          error: error instanceof Error ? error.message : String(error)
+                        }).pipe(Effect.as(existingBrief))
+                      )
+                    )
+                  : Effect.succeed(existingBrief)
+              })()
+            : yield* buildProgramStepBrief(
+                {
+                  contextPacks,
+                  standingOrdersOfRun: standingOrdersModule.ofRun,
+                  kitArchivesOf
+                },
+                store,
+                claimed
+              ).pipe(
+                Effect.flatMap(built =>
+                  runs.recordStepBrief === undefined
+                    ? Effect.fail(new InternalError({ message: 'Step briefs are not available' }))
+                    : runs.recordStepBrief({ attemptId: attempt.id, brief: built })
+                ),
+                Effect.catchIf(
+                  error => error instanceof ForbiddenError || error instanceof NotFoundError,
+                  error =>
+                    store
+                      .completeAgentStep(lease, {
+                        status: 'failed',
+                        failureSummary: `The Run's requester cannot read its Task: ${error.message}`
+                      })
+                      .pipe(Effect.as(undefined))
+                ),
+                // The claim has committed the lease: a brief that cannot be built fails the attempt now. Left to expire,
+                // each retry's claim failed the same way and the Run waited on it for good.
+                Effect.catchCauseIf(
+                  cause => !Cause.hasInterruptsOnly(cause),
+                  cause =>
+                    Effect.logError('step_brief_failed', attempt.id, loggedFailure(cause)).pipe(
+                      Effect.andThen(
+                        store.completeAgentStep(lease, {
+                          status: 'failed',
+                          failureSummary: 'Kitman could not prepare this Step for its Runner'
+                        })
+                      ),
+                      Effect.as(undefined)
+                    )
                 )
-            )
-          ))
+              )
 
         if (brief === undefined) return undefined
 
@@ -6122,7 +6141,13 @@ export const RunnerServiceLive = Layer.effect(
                   )
 
             const claimAgentStep = Effect.fnUntraced(function* (pass: ClaimPass) {
-              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, readsProfiles, ...pass })
+              const step = yield* programs.claimAgentStep({
+                ...claimant,
+                ...capabilities,
+                readsProfiles,
+                deferExperimentSideEnqueue: true,
+                ...pass
+              })
 
               return yield* answered(step, claimed => agentStepWorkUnit(programs, claimed))
             })

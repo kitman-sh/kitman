@@ -363,6 +363,9 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
         { label: 'Arm', detail: record.arm.arm ?? 'none (live attempt)' },
         { label: 'Design', detail: record.arm.design },
         { label: 'Role', detail: record.arm.role },
+        ...(record.arm.unavailableReason === undefined
+          ? []
+          : [{ label: 'Unavailable', detail: record.arm.unavailableReason }]),
         ...(record.arm.pinnedProfiles === undefined || record.arm.pinnedProfiles.length === 0
           ? []
           : record.arm.pinnedProfiles.map(profile => ({

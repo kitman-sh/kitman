@@ -18,6 +18,7 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import {
+  experimentPairElements,
   experiments,
   experimentFindingPairings,
   experimentSideAttempts,
@@ -26,11 +27,12 @@ import {
   stepAttempts
 } from '@kitman/db'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, ne, notInArray, or } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationNotFoundError } from './errors'
+import { isPairElementExcludedIn } from './experiment-pair-elements'
 import type { Transaction } from './program-journal'
 
 type Reader = KitmanDbValue | Transaction
@@ -373,6 +375,8 @@ export const pairSideAttemptWithReferenceIn = (
   Effect.gen(function* () {
     if (sideRow.overhead) return false
 
+    if (yield* isPairElementExcludedIn(tx, sideRow.experimentId, sideRow.pairElementId)) return false
+
     const effectiveOutput = outputJson ?? sideRow.outputJson
 
     if (effectiveOutput === null || effectiveOutput === undefined) return false
@@ -442,6 +446,8 @@ export const pairCompletedSideAttemptsForReferenceRunIn = (
 
     for (const { side, executionJson } of completedSides) {
       if (side.outputJson === null) continue
+
+      if (yield* isPairElementExcludedIn(tx, side.experimentId, side.pairElementId)) continue
       const { seat, round } = metadataSeatAndRound(executionJson)
 
       const didStore = yield* storePairingIn(tx, {
@@ -576,12 +582,26 @@ export const listExperimentFindingPairings = (
       .from(experimentFindingPairings)
       .innerJoin(runs, eq(runs.id, experimentFindingPairings.referenceRunId))
       .innerJoin(experimentSideAttempts, eq(experimentSideAttempts.id, experimentFindingPairings.sideAttemptId))
+      .leftJoin(
+        experimentPairElements,
+        and(
+          eq(experimentPairElements.experimentId, experimentFindingPairings.experimentId),
+          eq(experimentPairElements.pairElementId, experimentFindingPairings.pairElementId)
+        )
+      )
       .where(
         and(
           ownerWhere(experimentFindingPairings, owner),
           eq(experimentFindingPairings.experimentId, experimentId),
           eq(experimentSideAttempts.status, 'completed'),
           eq(experimentSideAttempts.overhead, false),
+          or(
+            isNull(experimentPairElements.id),
+            and(
+              notInArray(experimentPairElements.status, ['arm_unavailable', 'incomplete', 'skipped']),
+              or(ne(experimentPairElements.design, 'shadow'), eq(experimentPairElements.liveArmUnavailable, false))
+            )
+          ),
           options?.rootRunId === undefined ? undefined : eq(experimentFindingPairings.rootRunId, options.rootRunId),
           options?.arm === undefined ? undefined : eq(experimentFindingPairings.arm, options.arm),
           readableRun(reader)

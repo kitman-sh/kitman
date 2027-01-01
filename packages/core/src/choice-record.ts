@@ -2,7 +2,7 @@ import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
 import { ClassifierModelMode, ClassifierModelUnknownReason, ClassifierStageKind } from './classifier'
 import { Timestamp } from './common'
-import { ExperimentArmRole, ExperimentDesign } from './experiment'
+import { ExperimentArmRole, ExperimentArmUnavailableReason, ExperimentDesign } from './experiment'
 import { FactSnapshot } from './facts'
 import { SkippedChoice } from './loop'
 import { AgentEfforts } from './loop-layers'
@@ -244,7 +244,9 @@ export const ChoiceRecordArm = Schema.Struct({
   arm: Schema.NullOr(Schema.String),
   design: ExperimentDesign,
   role: ExperimentArmRole,
-  pinnedProfiles: Schema.optionalKey(Schema.Array(ChoiceRecordProfile))
+  pinnedProfiles: Schema.optionalKey(Schema.Array(ChoiceRecordProfile)),
+  /** Set to `arm_unavailable` when a matched live attempt fell back to another choice at claim time. */
+  unavailableReason: Schema.optionalKey(ExperimentArmUnavailableReason)
 })
 
 export type ChoiceRecordArm = (typeof ChoiceRecordArm)['Type']
