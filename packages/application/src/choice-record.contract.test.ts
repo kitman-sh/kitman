@@ -1657,7 +1657,8 @@ contract('Choice Record on StepAttempt against Postgres', () => {
                   tags: ['frontend'],
                   facts: ['work.paths.planned']
                 }
-              ]
+              ],
+              waitOutcome: 'not_needed'
             }
           ])
           expect(record.rules).toEqual([

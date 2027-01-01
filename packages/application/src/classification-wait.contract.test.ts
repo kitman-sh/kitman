@@ -5,7 +5,9 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
+  agentRules,
   agents,
+  classifiers,
   members,
   organizations,
   runClassifications,
@@ -286,16 +288,18 @@ const readAttempt = (attemptId: string) =>
     Effect.map(([row]) => requireValue(row, `stepAttempt ${attemptId}`))
   )
 
-const readClassifierAttempt = (runId: string) =>
+const readClassifierAttempts = (runId: string) =>
   run(
     withDb(db =>
       db
         .select()
         .from(stepAttempts)
         .where(and(eq(stepAttempts.runId, runId), sql`${stepAttempts.deferredName} LIKE ${`${classifierStepPrefix}%`}`))
-        .limit(1)
     )
-  ).pipe(Effect.map(([row]) => requireValue(row, `classifier attempt for ${runId}`)))
+  )
+
+const readClassifierAttempt = (runId: string) =>
+  readClassifierAttempts(runId).pipe(Effect.map(([row]) => requireValue(row, `classifier attempt for ${runId}`)))
 
 const readClassification = (runId: string) =>
   run(withDb(db => db.select().from(runClassifications).where(eq(runClassifications.runId, runId)).limit(1))).pipe(
@@ -377,6 +381,12 @@ contract('KIT-829 classification wait: auto and provenance', () => {
                 toolless: true
               },
               'code-reviewer': {
+                role: 'reviewer',
+                harness: 'claude',
+                model: 'sonnet',
+                effort: 'medium'
+              },
+              'multi-reviewer': {
                 role: 'reviewer',
                 harness: 'claude',
                 model: 'sonnet',
@@ -767,6 +777,272 @@ contract('KIT-829 classification wait: auto and provenance', () => {
       expect(reviewCached.waitingFor).toBeNull()
       expect(reviewCached.choiceRecordJson?.classifiers?.[0]?.waitOutcome).toBe('cached')
       expect(reviewCached.choiceRecordJson?.classifiers?.[0]?.tags).toEqual(['deep'])
+    })
+  )
+
+  it.live(
+    'records waitOutcome: waited (not failed) when a valid unsure classification completes while waited for',
+    () =>
+      Effect.gen(function* () {
+        const runnerId = `${id}-runner-unsure`
+        yield* seedRunner({ runnerId, toollessMode: true, harnesses: ['claude', 'pi'] })
+
+        const { run: admitted } = yield* seedTaskAndRun('Ambiguous task for unsure classification')
+        const classifierAttempt = yield* readClassifierAttempt(admitted.id)
+
+        const claimedClassifier = yield* claimStep(runnerId)
+        expect(claimedClassifier?.attempt.id).toBe(classifierAttempt.id)
+
+        const reviewAttemptId = yield* startStep(runnerId, admitted.id, {
+          step: 'review',
+          agentId: 'code-reviewer',
+          role: 'reviewer',
+          deferredName: 'step/review'
+        })
+
+        expect((yield* readAttempt(reviewAttemptId)).waitingFor).toBe(classifierAttempt.id)
+
+        const latestClassifier = yield* readAttempt(classifierAttempt.id)
+        yield* settleAttempt(latestClassifier, {
+          status: 'completed',
+          output: { tag: 'unsure', reason: 'Inputs do not determine task complexity.' }
+        })
+
+        const wokenReview = yield* readAttempt(reviewAttemptId)
+        expect(wokenReview.waitingFor).toBeNull()
+        const clfEntry = wokenReview.choiceRecordJson?.classifiers?.[0]
+        expect(clfEntry?.waitOutcome).toBe('waited')
+        expect(clfEntry?.tags).toBe('unknown')
+        expect(wokenReview.choiceRecordJson?.rules?.find(rule => rule.matched === false)).toBeDefined()
+
+        const claimedReview = yield* claimStep(runnerId)
+        expect(claimedReview?.attempt.id).toBe(reviewAttemptId)
+        expect(claimedReview?.launch.model).toBe('sonnet')
+        expect(claimedReview?.launch.effort).toBe('medium')
+      })
+  )
+
+  it.live('wakes an already-waiting Step as no_runner via fireDueClocks when the eligible Runner goes offline', () =>
+    Effect.gen(function* () {
+      const runnerId = `${id}-runner-offline`
+      yield* seedRunner({ runnerId, toollessMode: true, harnesses: ['claude', 'pi'] })
+
+      const { run: admitted } = yield* seedTaskAndRun('Task whose only runner goes offline while waiting')
+      const classifierAttempt = yield* readClassifierAttempt(admitted.id)
+
+      // Do NOT claim the classifier — it is pending/claimable while the Runner is online.
+      const reviewAttemptId = yield* startStep(runnerId, admitted.id, {
+        step: 'review',
+        agentId: 'code-reviewer',
+        role: 'reviewer',
+        deferredName: 'step/review'
+      })
+
+      expect((yield* readAttempt(reviewAttemptId)).waitingFor).toBe(classifierAttempt.id)
+
+      // Take the only eligible Runner offline.
+      yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            yield* db
+              .update(runnerReplicas)
+              .set({ status: 'disabled', drainState: 'drained' })
+              .where(eq(runnerReplicas.runnerId, runnerId))
+            yield* db.update(runners).set({ status: 'disabled' }).where(eq(runners.id, runnerId))
+          })
+        )
+      )
+
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.fireDueClocks(now)))
+
+      const wokenReview = yield* readAttempt(reviewAttemptId)
+      expect(wokenReview.waitingFor).toBeNull()
+      expect(wokenReview.choiceRecordJson?.classifiers?.[0]?.waitOutcome).toBe('no_runner')
+      expect(wokenReview.choiceRecordJson?.classifiers?.[0]?.tags).toBe('unknown')
+    })
+  )
+
+  it.live('waits for multiple pending Classifiers in both completion orders (C1 then C2, and C2 then C1)', () =>
+    Effect.gen(function* () {
+      const riskClassifier = yield* run(
+        withDb(db =>
+          createClassifier(
+            db,
+            { workspaceId },
+            {
+              name: 'risk',
+              description: 'Classifies task risk',
+              cardinality: 'one',
+              tags: [
+                { name: 'low', description: 'Low risk' },
+                { name: 'high', description: 'High risk' }
+              ],
+              stages: [
+                { kind: 'human' },
+                { kind: 'static', entries: [] },
+                { kind: 'model', mode: 'live', inputs: ['task.title'] }
+              ],
+              userId,
+              now
+            }
+          )
+        )
+      )
+
+      const ruleComplexity = yield* run(
+        withDb(db =>
+          createAgentRule(
+            db,
+            { workspaceId },
+            {
+              match: {
+                agent: 'multi-reviewer',
+                facts: { fact: 'tag.complexity', is: 'deep' }
+              },
+              set: {
+                candidates: ['strong-reviewer']
+              },
+              userId,
+              now
+            }
+          )
+        )
+      )
+
+      const ruleRisk = yield* run(
+        withDb(db =>
+          createAgentRule(
+            db,
+            { workspaceId },
+            {
+              match: {
+                agent: 'multi-reviewer',
+                facts: { fact: 'tag.risk', is: 'high' }
+              },
+              set: {
+                instructions: [{ section: 'risk', mode: 'append', text: 'Apply extra scrutiny for high risk.' }]
+              },
+              userId,
+              now
+            }
+          )
+        )
+      )
+
+      yield* Effect.gen(function* () {
+        const runnerId = `${id}-runner-multi`
+        yield* seedRunner({ runnerId, toollessMode: true, harnesses: ['claude', 'pi'] })
+
+        const readClassificationRows = (runId: string) =>
+          run(withDb(db => db.select().from(runClassifications).where(eq(runClassifications.runId, runId))))
+
+        const outputFor = (
+          rows: readonly (typeof runClassifications.$inferSelect)[],
+          attempt: typeof stepAttempts.$inferSelect
+        ) => {
+          const matched = rows.find(row => row.stepAttemptId === attempt.id)
+
+          return matched?.classifierName === 'risk'
+            ? { tag: 'high', reason: 'High production impact.' }
+            : { tag: 'deep', reason: 'Complex architectural refactor.' }
+        }
+
+        // Subcase A: C1 finishes first -> chains waitingFor to C2 -> C2 finishes -> wakes with both waited.
+        const { run: runC1First } = yield* seedTaskAndRun('Multi-classifier C1 then C2')
+        const c1FirstAttempts = yield* readClassifierAttempts(runC1First.id)
+        const c1FirstRows = yield* readClassificationRows(runC1First.id)
+        expect(c1FirstAttempts).toHaveLength(2)
+
+        const reviewC1FirstId = yield* startStep(runnerId, runC1First.id, {
+          step: 'review',
+          agentId: 'multi-reviewer',
+          role: 'reviewer',
+          deferredName: 'step/review'
+        })
+
+        const waitingA = yield* readAttempt(reviewC1FirstId)
+        const aC1Id = requireValue(waitingA.waitingFor, 'C1 waitingFor')
+
+        const aC1 = requireValue(
+          c1FirstAttempts.find(row => row.id === aC1Id),
+          'C1 attempt'
+        )
+
+        const aC2 = requireValue(
+          c1FirstAttempts.find(row => row.id !== aC1Id),
+          'C2 attempt'
+        )
+
+        yield* settleAttempt(aC1, { status: 'completed', output: outputFor(c1FirstRows, aC1) })
+
+        const chainedA = yield* readAttempt(reviewC1FirstId)
+        expect(chainedA.waitingFor).toBe(aC2.id)
+
+        yield* settleAttempt(aC2, { status: 'completed', output: outputFor(c1FirstRows, aC2) })
+
+        const wokenA = yield* readAttempt(reviewC1FirstId)
+        expect(wokenA.waitingFor).toBeNull()
+        const classifiersA = wokenA.choiceRecordJson?.classifiers ?? []
+        expect(classifiersA).toHaveLength(2)
+        expect(classifiersA.every(entry => entry.waitOutcome === 'waited')).toBe(true)
+        expect(wokenA.launchJson?.model).toBe('opus')
+        expect(wokenA.launchJson?.effort).toBe('high')
+        expect(wokenA.launchJson?.instructions).toContain('Apply extra scrutiny for high risk.')
+
+        // Subcase B: C2 finishes BEFORE C1 -> stays waiting on C1 -> C1 finishes -> wakes immediately with both waited.
+        const { run: runC2First } = yield* seedTaskAndRun('Multi-classifier C2 then C1')
+        const c2FirstAttempts = yield* readClassifierAttempts(runC2First.id)
+        const c2FirstRows = yield* readClassificationRows(runC2First.id)
+        expect(c2FirstAttempts).toHaveLength(2)
+
+        const reviewC2FirstId = yield* startStep(runnerId, runC2First.id, {
+          step: 'review',
+          agentId: 'multi-reviewer',
+          role: 'reviewer',
+          deferredName: 'step/review'
+        })
+
+        const waitingB = yield* readAttempt(reviewC2FirstId)
+        const bC1Id = requireValue(waitingB.waitingFor, 'C1 waitingFor')
+
+        const bC1 = requireValue(
+          c2FirstAttempts.find(row => row.id === bC1Id),
+          'C1 attempt'
+        )
+
+        const bC2 = requireValue(
+          c2FirstAttempts.find(row => row.id !== bC1Id),
+          'C2 attempt'
+        )
+
+        yield* settleAttempt(bC2, { status: 'completed', output: outputFor(c2FirstRows, bC2) })
+
+        const stillWaitingB = yield* readAttempt(reviewC2FirstId)
+        expect(stillWaitingB.waitingFor).toBe(bC1.id)
+
+        yield* settleAttempt(bC1, { status: 'completed', output: outputFor(c2FirstRows, bC1) })
+
+        const wokenB = yield* readAttempt(reviewC2FirstId)
+        expect(wokenB.waitingFor).toBeNull()
+        const classifiersB = wokenB.choiceRecordJson?.classifiers ?? []
+        expect(classifiersB).toHaveLength(2)
+        expect(classifiersB.every(entry => entry.waitOutcome === 'waited')).toBe(true)
+        expect(wokenB.launchJson?.model).toBe('opus')
+        expect(wokenB.launchJson?.effort).toBe('high')
+        expect(wokenB.launchJson?.instructions).toContain('Apply extra scrutiny for high risk.')
+      }).pipe(
+        Effect.ensuring(
+          run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* db.delete(agentRules).where(eq(agentRules.id, ruleComplexity.id))
+                yield* db.delete(agentRules).where(eq(agentRules.id, ruleRisk.id))
+                yield* db.delete(classifiers).where(eq(classifiers.id, riskClassifier.id))
+              })
+            )
+          )
+        )
+      )
     })
   )
 })

@@ -72,6 +72,7 @@ import {
   runJournalDeferreds,
   runnerHarnessHolds,
   runners,
+  runnerWorkspaceAttachments,
   runs,
   runVerifications,
   stepAttempts,
@@ -114,6 +115,7 @@ import {
   buildClassifierProvenance,
   inspectClassificationStepState,
   modelResultFromRow,
+  waitedOutcomeForClassification,
   wakeStepsWaitingOnClassificationSweepIn,
   type ClassificationWaitClassifierEntry,
   type ClassificationWaitState
@@ -1231,7 +1233,7 @@ export const agentStepsStore = ({
                             headSha: snapshot.headSha,
                             usesDiffExcerpt
                           })
-                          waitOutcome = stored?.status === 'tags' ? 'waited' : 'failed'
+                          waitOutcome = waitedOutcomeForClassification(stored)
                         } else {
                           waitOutcome = availability
                         }
@@ -3160,7 +3162,14 @@ export const holdHarness = (
       .returning()
 
     if (held !== undefined) {
-      yield* wakeStepsWaitingOnClassificationSweepIn(tx, now)
+      const attached = yield* tx
+        .select({ workspaceId: runnerWorkspaceAttachments.workspaceId })
+        .from(runnerWorkspaceAttachments)
+        .where(eq(runnerWorkspaceAttachments.runnerId, at.runnerId))
+
+      const affectedWorkspaces = [...new Set([held.workspaceId, ...attached.map(row => row.workspaceId)])]
+
+      yield* wakeStepsWaitingOnClassificationSweepIn(tx, now, affectedWorkspaces)
     }
 
     return held satisfies HeldHarness | undefined

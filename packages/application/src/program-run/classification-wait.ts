@@ -28,7 +28,7 @@ import { claimRankOf } from '@kitman/core/run-queue'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import { kitVersions, runClassifications, runs, stepAttempts, workUnits, type ProgramStepLaunch } from '@kitman/db'
-import { and, asc, eq, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { listAgentRules } from '../agent-rule'
 import { listClassifiers } from '../classifier'
@@ -40,6 +40,7 @@ import { runPlatform, worksInProject } from '../project-platform'
 import { claimantsOf, onlineRunnersOf } from '../runner-fit'
 import { readSubscriptionsBlockedBy } from '../subscription-policy'
 import { readLatestTaskCorrections, toClassifyTaskInput } from '../task-classifier-corrections'
+import { rootRunCreatedAt } from './agent-step-unit'
 import { buildChoiceRecord } from './choice-record'
 import { readRunClassificationForStep } from './classifier-step'
 import { loadWorkspaceModelRoutingPolicy, resolveRunStepRouting, routedThatCanRun } from './model-routing'
@@ -210,14 +211,15 @@ export const inspectClassificationStepState = (
 
     for (const runner of claimants) {
       const runnable = harnessesThatCanRun(runner.capabilities, needs)
-      const runnerHolds = [...holds.filter(hold => hold.runnerId === runner.id), ...passed]
+      const onlyHolds = holds.filter(hold => hold.runnerId === runner.id)
+      const runnerHolds = [...onlyHolds, ...passed]
 
       if (offeredChoice(runnable, allChoices, runnerHolds, runner.disabledModels) !== undefined) {
         hasClaimable = true
         break
       }
 
-      if (offeredChoice(runnable, allChoices, [], runner.disabledModels) !== undefined) {
+      if (onlyHolds.length > 0 && offeredChoice(runnable, allChoices, passed, runner.disabledModels) !== undefined) {
         hasHeldToollessChoice = true
       }
     }
@@ -489,10 +491,19 @@ const resolveChoicesForAttempt = (
   )
 
 /**
+ * Maps a completed `run_classifications` row to its waited `ClassifierWaitOutcome`.
+ * A valid `unsure` answer is a completed classification outcome, not a failure.
+ */
+export const waitedOutcomeForClassification = (
+  stored: { readonly status: 'pending' | 'tags' | 'unknown'; readonly unknownReason: string | null } | undefined
+): ClassifierWaitOutcome =>
+  stored?.status === 'tags' || (stored?.status === 'unknown' && stored.unknownReason === 'unsure') ? 'waited' : 'failed'
+
+/**
  * Re-evaluates a locked waiting StepAttempt whose `waitingFor` is set.
  * - If another referenced model-stage Classifier is still pending and waitable (and the Step's wait budget has not
  *   passed), updates `waitingFor` to that Classifier and keeps waiting.
- * - Otherwise clears `waitingFor`, writes the final `ChoiceRecord` (with `waitOutcome`, `shapedInputHash`, `model`,
+ * - Otherwise clears `waitingFor`, writes the final `ChoiceRecord` (with `waitOutcome`, `inputHash`, `model`,
  *   `tentativeTags`, `headSha`) and resolved `launchJson`, clears `workUnits.wakeAt`, and wakes the Workspace's Runners.
  */
 export const resolveWaitingStepIn = (
@@ -531,6 +542,22 @@ export const resolveWaitingStepIn = (
     })
 
     let nextWaitingFor: string | null = null
+    let cachedRootRunCreatedAt: Date | undefined
+
+    const getRootRunCreatedAt = () =>
+      Effect.gen(function* () {
+        if (cachedRootRunCreatedAt !== undefined) return cachedRootRunCreatedAt
+
+        const [root] = yield* tx
+          .select({ createdAt: sql<Date>`(${rootRunCreatedAt(attempt.runId)})` })
+          .from(runs)
+          .where(eq(runs.id, attempt.runId))
+          .limit(1)
+
+        cachedRootRunCreatedAt = root?.createdAt ?? attempt.createdAt
+
+        return cachedRootRunCreatedAt
+      })
 
     for (let index = 0; index < updatedEntries.length; index++) {
       const entry = updatedEntries[index]
@@ -546,7 +573,12 @@ export const resolveWaitingStepIn = (
 
       const availability = yield* inspectClassificationStepState(tx, {
         classificationStepAttemptId: entry.classificationStepAttemptId,
-        now
+        now,
+        waitingStep: {
+          id: attempt.id,
+          createdAt: attempt.createdAt,
+          rootRunCreatedAt: yield* getRootRunCreatedAt()
+        }
       })
 
       if (availability === 'running' || availability === 'claimable') {
@@ -570,7 +602,7 @@ export const resolveWaitingStepIn = (
 
         updatedEntries[index] = {
           ...entry,
-          waitOutcome: stored?.status === 'tags' ? 'waited' : 'failed'
+          waitOutcome: waitedOutcomeForClassification(stored)
         }
         continue
       }
@@ -734,6 +766,12 @@ export const resolveWaitingStepIn = (
       ...(providedSkills === undefined ? undefined : { providedSkills })
     })
 
+    if (ruleResolution.missingProfiles.length > 0)
+      return yield* new ApplicationError(
+        'model_profile_missing',
+        `Model Profile(s) not found for Step "${attempt.stepKey}": ${ruleResolution.missingProfiles.join(', ')}.`
+      )
+
     const effectiveAgent = {
       id: launch.agentId,
       ...agent,
@@ -816,6 +854,27 @@ export const resolveWaitingStepIn = (
     return true
   })
 
+const resolveWaitingStepIsolated = (
+  tx: Transaction,
+  attempt: typeof stepAttempts.$inferSelect,
+  settled: { readonly classificationStepAttemptId: string; readonly outcome: ClassifierWaitOutcome } | undefined,
+  now: Date
+): Effect.Effect<boolean> =>
+  tx
+    .transaction(savepoint => resolveWaitingStepIn(savepoint, attempt, settled, now))
+    .pipe(
+      Effect.catch(error =>
+        Effect.as(
+          Effect.logWarning('classification_wait.wake_failed', {
+            stepAttemptId: attempt.id,
+            runId: attempt.runId,
+            error: error instanceof Error ? error.message : String(error)
+          }),
+          false
+        )
+      )
+    )
+
 /**
  * Wakes every waiting StepAttempt parked on `classificationStepAttemptId` in the same transaction
  * that settles the classification.
@@ -836,17 +895,18 @@ export const wakeStepsWaitingOnClassificationIn = (
     if (waiting.length === 0) return 0
 
     const [row] = yield* tx
-      .select({ status: runClassifications.status })
+      .select({ status: runClassifications.status, unknownReason: runClassifications.unknownReason })
       .from(runClassifications)
       .where(eq(runClassifications.stepAttemptId, classificationStepAttemptId))
+      .orderBy(desc(runClassifications.updatedAt), desc(runClassifications.id))
       .limit(1)
 
-    const outcome: ClassifierWaitOutcome = row?.status === 'tags' ? 'waited' : 'failed'
+    const outcome: ClassifierWaitOutcome = waitedOutcomeForClassification(row)
 
     let woken = 0
 
     for (const attempt of waiting) {
-      if (yield* resolveWaitingStepIn(tx, attempt, { classificationStepAttemptId, outcome }, now)) {
+      if (yield* resolveWaitingStepIsolated(tx, attempt, { classificationStepAttemptId, outcome }, now)) {
         woken++
       }
     }
@@ -858,12 +918,24 @@ export const wakeStepsWaitingOnClassificationIn = (
  * Re-checks waiting Steps whose `waitingFor` classification is no longer claimable (e.g. after a Harness Hold
  * is written) or whose own wait budget passed, resolving them in the same transaction and waking their Workspaces.
  */
-export const wakeStepsWaitingOnClassificationSweepIn = (tx: Transaction, now: Date): Effect.Effect<number, Error> =>
+export const wakeStepsWaitingOnClassificationSweepIn = (
+  tx: Transaction,
+  now: Date,
+  workspaceIds?: readonly string[]
+): Effect.Effect<number, Error> =>
   Effect.gen(function* () {
+    if (workspaceIds !== undefined && workspaceIds.length === 0) return 0
+
     const waiting = yield* tx
       .select()
       .from(stepAttempts)
-      .where(and(eq(stepAttempts.status, 'waiting'), isNotNull(stepAttempts.waitingFor)))
+      .where(
+        and(
+          eq(stepAttempts.status, 'waiting'),
+          isNotNull(stepAttempts.waitingFor),
+          workspaceIds === undefined ? undefined : inArray(stepAttempts.workspaceId, [...workspaceIds])
+        )
+      )
       .orderBy(asc(stepAttempts.id))
       .for('update')
 
@@ -872,7 +944,7 @@ export const wakeStepsWaitingOnClassificationSweepIn = (tx: Transaction, now: Da
     let woken = 0
 
     for (const attempt of waiting) {
-      if (yield* resolveWaitingStepIn(tx, attempt, undefined, now)) {
+      if (yield* resolveWaitingStepIsolated(tx, attempt, undefined, now)) {
         woken++
       }
     }
