@@ -37,7 +37,7 @@ export interface RunDiffPatchListing {
   readonly truncated?: boolean | undefined
 }
 
-export type RunDiffStatJobStatus = 'pending' | 'done' | 'failed'
+export type RunDiffStatJobStatus = 'pending' | 'running' | 'done' | 'failed'
 
 const diffStatShaPattern = /^[0-9a-f]{7,64}$/i
 

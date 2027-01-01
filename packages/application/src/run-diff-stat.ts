@@ -1,7 +1,7 @@
 import { normalizeDiffStatSha, type RunDiffPatchListing, type RunDiffStat, type RunDiffStatListing } from '@kitman/core'
-import { currentDate } from '@kitman/core/time'
+import { currentDate, toDate } from '@kitman/core/time'
 import { runDiffStatJobs, runDiffStats, runs } from '@kitman/db'
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, lte, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -42,6 +42,8 @@ type DiffStatJobRow = typeof runDiffStatJobs.$inferSelect
 
 const maxErrorLength = 500
 
+const jobLeaseMs = 5 * 60_000
+
 const errorText = (error: Error) => error.message.slice(0, maxErrorLength)
 
 const markJobFailed = (db: KitmanDbValue, job: DiffStatJobRow, reason: string) =>
@@ -52,6 +54,7 @@ const markJobFailed = (db: KitmanDbValue, job: DiffStatJobRow, reason: string) =
       .update(runDiffStatJobs)
       .set({
         status: 'failed',
+        lockedUntil: null,
         attempts: sql`${runDiffStatJobs.attempts} + 1`,
         lastError: reason.slice(0, maxErrorLength),
         updatedAt: now
@@ -60,7 +63,7 @@ const markJobFailed = (db: KitmanDbValue, job: DiffStatJobRow, reason: string) =
         and(
           eq(runDiffStatJobs.runId, job.runId),
           eq(runDiffStatJobs.headSha, job.headSha),
-          eq(runDiffStatJobs.status, 'pending')
+          eq(runDiffStatJobs.status, 'running')
         )
       )
   })
@@ -130,6 +133,7 @@ const processOne = (
           .update(runDiffStatJobs)
           .set({
             status: 'done',
+            lockedUntil: null,
             attempts: sql`${runDiffStatJobs.attempts} + 1`,
             lastError: null,
             updatedAt: now
@@ -138,7 +142,7 @@ const processOne = (
             and(
               eq(runDiffStatJobs.runId, job.runId),
               eq(runDiffStatJobs.headSha, job.headSha),
-              eq(runDiffStatJobs.status, 'pending')
+              eq(runDiffStatJobs.status, 'running')
             )
           )
       })
@@ -175,20 +179,53 @@ export const processPendingRunDiffStats = (
     const similar = options.similar ?? Option.getOrUndefined(yield* Effect.serviceOption(SimilarService))
     const limit = options.limit ?? 50
 
-    const pending = yield* db
-      .select()
-      .from(runDiffStatJobs)
-      .where(eq(runDiffStatJobs.status, 'pending'))
-      .orderBy(asc(runDiffStatJobs.enqueuedAt))
-      .limit(limit)
+    const claimed = yield* db.transaction(tx =>
+      Effect.gen(function* () {
+        const now = yield* currentDate
+        const lockedUntil = toDate(now.getTime() + jobLeaseMs)
 
-    const outcomes = yield* Effect.forEach(pending, job => processOne(db, forges, job, secretStore, similar), {
+        const rows = yield* tx
+          .select()
+          .from(runDiffStatJobs)
+          .where(
+            or(
+              eq(runDiffStatJobs.status, 'pending'),
+              and(
+                eq(runDiffStatJobs.status, 'running'),
+                or(isNull(runDiffStatJobs.lockedUntil), lte(runDiffStatJobs.lockedUntil, now))
+              )
+            )
+          )
+          .orderBy(asc(runDiffStatJobs.enqueuedAt))
+          .limit(limit)
+          .for('update', { skipLocked: true })
+
+        if (rows.length > 0) {
+          yield* tx
+            .update(runDiffStatJobs)
+            .set({
+              status: 'running',
+              lockedUntil,
+              updatedAt: now
+            })
+            .where(
+              or(
+                ...rows.map(job => and(eq(runDiffStatJobs.runId, job.runId), eq(runDiffStatJobs.headSha, job.headSha)))
+              )
+            )
+        }
+
+        return rows
+      })
+    )
+
+    const outcomes = yield* Effect.forEach(claimed, job => processOne(db, forges, job, secretStore, similar), {
       concurrency: 4
     })
 
     const stored = outcomes.filter(Boolean).length
 
-    return { processed: pending.length, stored, failed: pending.length - stored }
+    return { processed: claimed.length, stored, failed: claimed.length - stored }
   })
 
 /** Reads and persists diff stats for heads that Runs reach. */
