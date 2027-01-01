@@ -650,6 +650,7 @@ export const ForgeWritesLive = Layer.effect(
               }),
             changedFiles: ({ base, head }) => client.changedSince(base, head),
             diffStat: ({ base, head }) => client.diffStatSince(base, head),
+            diffPatches: ({ base, head }) => client.diffPatchesSince(base, head),
             filesAt: ({ ref }) => client.filesAt(ref),
             textAt: ({ path, ref }) => client.textFile(path, ref),
             describe: ({ number }) => Effect.map(client.changeRequest(number), request => request?.body ?? ''),

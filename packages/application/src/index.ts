@@ -303,6 +303,8 @@ export * from './agent-resolve'
 
 export * from './classifier'
 
+export * from './classification-input'
+
 export * from './facts'
 
 export * from './relation-suggestions'

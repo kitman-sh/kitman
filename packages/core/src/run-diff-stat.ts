@@ -22,6 +22,21 @@ export interface RunDiffStatListing {
   readonly truncated?: boolean | undefined
 }
 
+/** One changed file's unified patch returned by the forge gateway comparison. */
+export interface RunDiffPatchFile {
+  readonly path: string
+  readonly previousPath?: string | undefined
+  readonly patch?: string | undefined
+  readonly isBinary?: boolean | undefined
+}
+
+/** What the forge gateway returns when reading unified diff patches between `base` and `head`. */
+export interface RunDiffPatchListing {
+  readonly baseSha: string
+  readonly files: readonly RunDiffPatchFile[]
+  readonly truncated?: boolean | undefined
+}
+
 export type RunDiffStatJobStatus = 'pending' | 'done' | 'failed'
 
 const diffStatShaPattern = /^[0-9a-f]{7,64}$/i

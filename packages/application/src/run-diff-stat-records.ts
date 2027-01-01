@@ -1,12 +1,95 @@
 import { normalizeDiffStatSha, type RunDiffStat } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { changeRequests, runDiffStatJobs, runDiffStats, runs } from '@kitman/db'
-import { and, eq, sql } from 'drizzle-orm'
+import { changeRequests, repoBindings, runDiffStatJobs, runDiffStats, runs } from '@kitman/db'
+import { and, desc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { forgeTarget, type ChangeRequestRepository } from './program-run/forge-effects'
 import type { Transaction } from './program-journal'
 
 /** Matches ChangeRequests that do not come from a forked repository. */
 export const notForked = sql`coalesce(${changeRequests.providerMetadataJson} -> 'forked', 'false'::jsonb) <> 'true'::jsonb`
+
+export type RunDiffTarget =
+  | { readonly kind: 'ok'; readonly repository: ChangeRequestRepository; readonly base: string }
+  | { readonly kind: 'skip'; readonly reason: 'repo_binding_missing' | 'no_forge' | 'change_request_forked' }
+
+const resolveChangeRequestForDiff = (
+  db: Pick<Transaction, 'select'>,
+  run: Pick<typeof runs.$inferSelect, 'workspaceId' | 'repoBindingId' | 'branch'>,
+  explicitChangeRequestId?: string | null
+) =>
+  Effect.gen(function* () {
+    if (explicitChangeRequestId !== undefined && explicitChangeRequestId !== null) {
+      const [explicit] = yield* db
+        .select()
+        .from(changeRequests)
+        .where(and(eq(changeRequests.id, explicitChangeRequestId), eq(changeRequests.workspaceId, run.workspaceId)))
+        .limit(1)
+
+      if (explicit !== undefined) {
+        if (explicit.providerMetadataJson.forked === true) return { kind: 'forked' as const }
+
+        return { kind: 'resolved' as const, changeRequest: explicit }
+      }
+    }
+
+    if (run.repoBindingId === null || run.branch === null)
+      return { kind: 'resolved' as const, changeRequest: undefined }
+
+    const [found] = yield* db
+      .select()
+      .from(changeRequests)
+      .where(
+        and(
+          eq(changeRequests.workspaceId, run.workspaceId),
+          eq(changeRequests.repoBindingId, run.repoBindingId),
+          eq(changeRequests.sourceBranch, run.branch),
+          notForked
+        )
+      )
+      .orderBy(
+        sql`case when ${changeRequests.status} in ('open', 'draft') then 0 else 1 end`,
+        desc(changeRequests.lastObservedAt),
+        desc(changeRequests.updatedAt)
+      )
+      .limit(1)
+
+    return { kind: 'resolved' as const, changeRequest: found }
+  })
+
+/**
+ * Resolves the forge repository and base ref for comparing a Run's current head.
+ * Skips missing RepoBindings, plain git remotes (`no_forge`), and forked ChangeRequests.
+ */
+export const resolveRunDiffTarget = (
+  db: Pick<Transaction, 'select'>,
+  run: Pick<typeof runs.$inferSelect, 'workspaceId' | 'repoBindingId' | 'branch' | 'baseBranch'>,
+  explicitChangeRequestId?: string | null
+): Effect.Effect<RunDiffTarget, Error> =>
+  Effect.gen(function* () {
+    if (run.repoBindingId === null) return { kind: 'skip' as const, reason: 'repo_binding_missing' as const }
+
+    const [repo] = yield* db.select().from(repoBindings).where(eq(repoBindings.id, run.repoBindingId)).limit(1)
+
+    if (repo === undefined) return { kind: 'skip' as const, reason: 'repo_binding_missing' as const }
+
+    const repository = forgeTarget(repo)
+
+    if (repository === undefined) return { kind: 'skip' as const, reason: 'no_forge' as const }
+
+    const resolved = yield* resolveChangeRequestForDiff(db, run, explicitChangeRequestId)
+
+    if (resolved.kind === 'forked') return { kind: 'skip' as const, reason: 'change_request_forked' as const }
+
+    const { changeRequest } = resolved
+
+    const base =
+      changeRequest !== undefined
+        ? (changeRequest.providerMetadataJson.baseCommitSha ?? changeRequest.targetBranch)
+        : (run.baseBranch ?? repo.defaultTargetBranch)
+
+    return { kind: 'ok' as const, repository, base }
+  })
 
 /** Returns the persisted diff stat for `run`'s current head, or undefined when none is stored for that head. */
 export const diffStatFor = (

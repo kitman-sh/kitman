@@ -495,6 +495,27 @@ export class ForgeClient {
     )
   }
 
+  /**
+   * The changed files and unified patches between the merge base of `base` and `head` and `head`, marking `truncated`
+   * when the forge may have capped the list; undefined where the forge cannot compare revisions.
+   */
+  diffPatchesSince(base: string, head: string) {
+    if (!fullySupported(this.provider, 'contents.compare')) return Effect.undefined
+
+    return forgeCall(this.provider, 'compare', false, () => this.provider.contents.compare(this.repo, base, head)).pipe(
+      Effect.map(comparison => ({
+        baseSha: comparison.mergeBaseSha ?? comparison.base,
+        files: comparison.files.slice(0, fileLimit).map(file => ({
+          path: file.path,
+          ...(file.previousPath === undefined ? undefined : { previousPath: file.previousPath }),
+          ...(file.patch === undefined ? undefined : { patch: file.patch }),
+          ...(file.isBinary === true ? { isBinary: true } : undefined)
+        })),
+        ...(comparison.files.length >= fileLimit ? { truncated: true } : undefined)
+      }))
+    )
+  }
+
   /** Every file of the repository at `ref`, with `more` when the forge left some out; undefined where it cannot list them. */
   filesAt(ref: string) {
     if (isUnsupported(this.provider.support('contents.tree'))) return Effect.undefined

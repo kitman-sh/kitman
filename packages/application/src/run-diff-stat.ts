@@ -1,16 +1,22 @@
 import { normalizeDiffStatSha, type RunDiffStat, type RunDiffStatListing } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { changeRequests, repoBindings, runDiffStatJobs, runDiffStats, runs } from '@kitman/db'
-import { and, asc, desc, eq, sql } from 'drizzle-orm'
+import { runDiffStatJobs, runDiffStats, runs } from '@kitman/db'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb, type KitmanDbValue } from './db'
 import { ForgeWrites } from './host-effect'
-import { forgeTarget, type ChangeRequestRepository } from './program-run/forge-effects'
-import { diffStatFor, notForked } from './run-diff-stat-records'
+import type { ChangeRequestRepository } from './program-run/forge-effects'
+import { diffStatFor, resolveRunDiffTarget } from './run-diff-stat-records'
 
-export { diffStatFor, enqueueChangeRequestDiffStatsIn, enqueueRunDiffStatIn } from './run-diff-stat-records'
+export {
+  diffStatFor,
+  enqueueChangeRequestDiffStatsIn,
+  enqueueRunDiffStatIn,
+  resolveRunDiffTarget,
+  type RunDiffTarget
+} from './run-diff-stat-records'
 
 /** What diff stat reads ask of the forge; it never writes. */
 export type DiffStatReader = {
@@ -51,46 +57,6 @@ const markJobFailed = (db: KitmanDbValue, job: DiffStatJobRow, reason: string) =
       )
   })
 
-const resolveChangeRequest = (db: KitmanDbValue, job: DiffStatJobRow, run: typeof runs.$inferSelect) =>
-  Effect.gen(function* () {
-    if (job.changeRequestId !== null) {
-      const [explicit] = yield* db
-        .select()
-        .from(changeRequests)
-        .where(and(eq(changeRequests.id, job.changeRequestId), eq(changeRequests.workspaceId, run.workspaceId)))
-        .limit(1)
-
-      if (explicit !== undefined) {
-        if (explicit.providerMetadataJson.forked === true) return { kind: 'forked' as const }
-
-        return { kind: 'resolved' as const, changeRequest: explicit }
-      }
-    }
-
-    if (run.repoBindingId === null || run.branch === null)
-      return { kind: 'resolved' as const, changeRequest: undefined }
-
-    const [found] = yield* db
-      .select()
-      .from(changeRequests)
-      .where(
-        and(
-          eq(changeRequests.workspaceId, run.workspaceId),
-          eq(changeRequests.repoBindingId, run.repoBindingId),
-          eq(changeRequests.sourceBranch, run.branch),
-          notForked
-        )
-      )
-      .orderBy(
-        sql`case when ${changeRequests.status} in ('open', 'draft') then 0 else 1 end`,
-        desc(changeRequests.lastObservedAt),
-        desc(changeRequests.updatedAt)
-      )
-      .limit(1)
-
-    return { kind: 'resolved' as const, changeRequest: found }
-  })
-
 const processOne = (db: KitmanDbValue, forges: DiffStatReaders, job: DiffStatJobRow) =>
   Effect.gen(function* () {
     const [run] = yield* db.select().from(runs).where(eq(runs.id, job.runId)).limit(1)
@@ -101,45 +67,16 @@ const processOne = (db: KitmanDbValue, forges: DiffStatReaders, job: DiffStatJob
       return false
     }
 
-    if (run.repoBindingId === null) {
-      yield* markJobFailed(db, job, 'repo_binding_missing')
+    const target = yield* resolveRunDiffTarget(db, run, job.changeRequestId)
+
+    if (target.kind === 'skip') {
+      yield* markJobFailed(db, job, target.reason)
 
       return false
     }
 
-    const [repo] = yield* db.select().from(repoBindings).where(eq(repoBindings.id, run.repoBindingId)).limit(1)
-
-    if (repo === undefined) {
-      yield* markJobFailed(db, job, 'repo_binding_missing')
-
-      return false
-    }
-
-    const target = forgeTarget(repo)
-
-    if (target === undefined) {
-      yield* markJobFailed(db, job, 'no_forge')
-
-      return false
-    }
-
-    const resolved = yield* resolveChangeRequest(db, job, run)
-
-    if (resolved.kind === 'forked') {
-      yield* markJobFailed(db, job, 'change_request_forked')
-
-      return false
-    }
-
-    const { changeRequest } = resolved
-
-    const base =
-      changeRequest !== undefined
-        ? (changeRequest.providerMetadataJson.baseCommitSha ?? changeRequest.targetBranch)
-        : (run.baseBranch ?? repo.defaultTargetBranch)
-
-    const listing = yield* Effect.flatMap(forges.changeRequests(target), reader =>
-      reader.diffStat({ base, head: job.headSha })
+    const listing = yield* Effect.flatMap(forges.changeRequests(target.repository), reader =>
+      reader.diffStat({ base: target.base, head: job.headSha })
     ).pipe(
       Effect.catch(error =>
         Effect.logWarning('run_diff_stat.forge_failed', errorText(error)).pipe(

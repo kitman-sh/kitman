@@ -92,6 +92,7 @@ const resetFromProps = () => {
   draft.humanStage = next.humanStage
   draft.tags = next.tags
   draft.staticEntries = next.staticEntries
+  draft.modelStage = next.modelStage
   fieldErrors.value = {}
   submitError.value = ''
   saving.value = false

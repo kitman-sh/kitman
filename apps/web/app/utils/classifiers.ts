@@ -3,6 +3,7 @@ import type {
   ClassifierCardinality,
   ClassifierCreate,
   ClassifierHistory,
+  ClassifierModelStage,
   ClassifierRevision,
   ClassifierStage,
   ClassifierStaticEntry,
@@ -42,6 +43,8 @@ export type ClassifierDraft = {
   humanStage: boolean
   tags: ClassifierTagDraft[]
   staticEntries: ClassifierStaticEntryDraft[]
+  /** Preserved verbatim on edit until the UI exposes model-stage editing. */
+  modelStage?: ClassifierModelStage | undefined
 }
 
 export type ClassifierFieldErrors = {
@@ -94,6 +97,7 @@ export const emptyClassifierDraft = (): ClassifierDraft => ({
 export const draftFromClassifier = (classifier: Classifier): ClassifierDraft => {
   const humanStage = classifier.stages.some(stage => stage.kind === 'human')
   const staticStage = classifier.stages.find(stage => stage.kind === 'static')
+  const modelStage = classifier.stages.find((stage): stage is ClassifierModelStage => stage.kind === 'model')
 
   return {
     name: classifier.name,
@@ -106,7 +110,8 @@ export const draftFromClassifier = (classifier: Classifier): ClassifierDraft => 
       when: predicateToDraft(entry.when),
       tags: [...entry.tags],
       repoBinding: entry.repoBinding ?? ''
-    }))
+    })),
+    ...(modelStage === undefined ? undefined : { modelStage: { ...modelStage, inputs: [...modelStage.inputs] } })
   }
 }
 
@@ -233,8 +238,12 @@ const buildStages = (draft: ClassifierDraft): ClassifierStage[] => {
 
   if (draft.humanStage) stages.push({ kind: 'human' })
 
-  if (entries.length > 0 || !draft.humanStage) {
+  if (entries.length > 0 || (!draft.humanStage && draft.modelStage === undefined)) {
     stages.push({ kind: 'static', entries })
+  }
+
+  if (draft.modelStage !== undefined) {
+    stages.push({ kind: 'model', mode: draft.modelStage.mode, inputs: [...draft.modelStage.inputs] })
   }
 
   return stages
