@@ -6,12 +6,14 @@ import {
   ExperimentCreate,
   ExperimentErrorRate,
   ExperimentErrorRateHelp,
+  ExperimentUpdate,
   experimentMatches,
   experimentPerIntervalErrorRate,
   experimentsOverlap,
   isSimilarArmSet,
   resolveWithArm,
   validateExperimentArms,
+  validateSimilarExperimentUnit,
   type ExperimentArm
 } from './experiment'
 import type { ModelProfile } from './model-profile'
@@ -229,6 +231,117 @@ describe('experiment core', () => {
         'missing'
       )
     ).toMatch(/Baseline/)
+
+    // Mixed arm patch kinds must be rejected by validateExperimentArms and schema decode
+    expect(
+      validateExperimentArms(
+        [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { effort: 'high' } }
+        ],
+        'a'
+      )
+    ).toMatch(/same patch kind/)
+    expect(
+      validateExperimentArms(
+        [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { neighbourExamples: 'off' } }
+        ],
+        'a'
+      )
+    ).toMatch(/same patch kind/)
+    expect(
+      validateExperimentArms(
+        [
+          { name: 'a', set: { neighbourExamples: 'on' } },
+          { name: 'b', set: { effort: 'high' } }
+        ],
+        'a'
+      )
+    ).toMatch(/same patch kind/)
+
+    const decodeCreate = Schema.decodeUnknownSync(ExperimentCreate)
+    const decodeUpdate = Schema.decodeUnknownSync(ExperimentUpdate)
+
+    expect(() =>
+      decodeCreate({
+        name: 'Mixed similar + rule arms',
+        match: { agent: 'similar' },
+        arms: [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { effort: 'high' } }
+        ],
+        baseline: 'a',
+        design: 'split',
+        unit: 'person',
+        measure: { signals: ['similar.click'] }
+      })
+    ).toThrow(/same patch kind/)
+
+    expect(() =>
+      decodeCreate({
+        name: 'Mixed similar + classifier arms',
+        match: { agent: 'similar' },
+        arms: [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { neighbourExamples: 'off' } }
+        ],
+        baseline: 'a',
+        design: 'split',
+        unit: 'person',
+        measure: { signals: ['similar.click'] }
+      })
+    ).toThrow(/same patch kind/)
+
+    expect(() =>
+      decodeUpdate({
+        arms: [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { neighbourExamples: 'off' } }
+        ]
+      })
+    ).toThrow(/same patch kind/)
+
+    // Similar mode Experiments reject unit: 'step' | 'run' and accept 'person' | 'task'
+    for (const invalidUnit of ['step', 'run'] as const) {
+      expect(
+        validateSimilarExperimentUnit(
+          [
+            { name: 'hybrid', set: { mode: 'hybrid' } },
+            { name: 'lexical', set: { mode: 'lexical_only' } }
+          ],
+          invalidUnit
+        )
+      ).toMatch(/person.*task/)
+
+      expect(() =>
+        decodeCreate({
+          name: `Bad unit ${invalidUnit}`,
+          match: { agent: 'similar' },
+          arms: [
+            { name: 'hybrid', set: { mode: 'hybrid' } },
+            { name: 'lexical', set: { mode: 'lexical_only' } }
+          ],
+          baseline: 'hybrid',
+          design: 'split',
+          unit: invalidUnit,
+          measure: { signals: ['similar.click'] }
+        })
+      ).toThrow(/person.*task/)
+    }
+
+    for (const validUnit of ['person', 'task'] as const) {
+      expect(
+        validateSimilarExperimentUnit(
+          [
+            { name: 'hybrid', set: { mode: 'hybrid' } },
+            { name: 'lexical', set: { mode: 'lexical_only' } }
+          ],
+          validUnit
+        )
+      ).toBeUndefined()
+    }
   })
 
   it('checks overlap by disjoint agent, role, and loop keys and treats fact predicates as overlapping', () => {

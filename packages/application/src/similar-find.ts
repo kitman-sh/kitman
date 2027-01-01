@@ -20,7 +20,7 @@ import { digestSha256, hmacSha256, timingSafeEqualText } from '@kitman/core/cryp
 import { decodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { contextEmbeddings, embedders, runArtifacts, runs, similarImpressions, teams } from '@kitman/db'
+import { contextEmbeddings, embedders, runArtifacts, runs, similarImpressions, tasks, teams } from '@kitman/db'
 import {
   isTeamEmbeddingOptedOutIn,
   REVIEW_FINDING_ARTIFACT_KIND,
@@ -496,12 +496,24 @@ export const findSimilarIn = (
     let embedderId: string | null = null
     let dimensions: number | undefined
     let seedVectors: readonly (readonly number[])[] = []
+    let seedTeamId: string | null = null
     let experimentResolution: SimilarExperimentArmResolution | undefined
     const now = toDate(wallClockMillis())
 
     if ('text' in input.to) {
       lexicalText = input.to.text
-      experimentResolution = yield* resolveSimilarExperiment(db, input, scopeTeamId, now)
+
+      if (input.callSite === 'task_suggestions' && input.unit?.kind === 'task') {
+        const [unitTask] = yield* db
+          .select({ teamId: tasks.teamId })
+          .from(tasks)
+          .where(and(eq(tasks.id, input.unit.id), eq(tasks.workspaceId, input.workspaceId)))
+          .limit(1)
+
+        seedTeamId = unitTask?.teamId ?? null
+      }
+
+      experimentResolution = yield* resolveSimilarExperiment(db, input, scopeTeamId ?? seedTeamId ?? null, now)
 
       if (experimentResolution?.mode === 'lexical_only') {
         mode = 'lexical_only'
@@ -549,6 +561,9 @@ export const findSimilarIn = (
 
       exclude = { kind: seed.kind, id: seed.id }
       lexicalText = seed.text
+
+      if (seed.kind === 'task') seedTeamId = seed.ownerTeamId
+
       experimentResolution = yield* resolveSimilarExperiment(db, input, scopeTeamId ?? seed.ownerTeamId ?? null, now)
 
       if (experimentResolution?.mode === 'lexical_only') {
@@ -973,9 +988,14 @@ export const findSimilarIn = (
       })
 
       if (experimentResolution !== undefined) {
+        const signalTeamId =
+          input.callSite === 'task_suggestions' || (input.callSite === 'related' && seedTeamId !== null)
+            ? (seedTeamId ?? scopeTeamId ?? experimentResolution.teamId)
+            : experimentResolution.teamId
+
         yield* emitSignalIn(db, {
           workspaceId: input.workspaceId,
-          teamId: experimentResolution.teamId,
+          teamId: signalTeamId,
           subjectKind: 'impression',
           subjectId: impressionId,
           name: 'similar.click',

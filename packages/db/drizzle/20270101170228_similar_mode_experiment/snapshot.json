@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "68bfd863-0441-4dc1-a854-93cadd3a21a0",
+  "id": "d57b9659-f487-4634-9e0d-1a559b9550a4",
   "prevIds": [
     "af055528-dfb4-4471-a7ad-cbebfda103cf"
   ],
@@ -71,10 +71,10 @@
         "similar_impressions"
       ],
       "writes": [
-        "s|fk|public.similar_impressions.similar_impressions_experiment_id_experiments_id_fkey",
-        "n|fk|public.similar_impressions.similar_impressions_experiment_id_experiments_id_fkey",
-        "e|fk|public.similar_impressions.similar_impressions_experiment_id_experiments_id_fkey",
-        "n|con|public.similar_impressions.similar_impressions_experiment_id_experiments_id_fkey"
+        "s|fk|public.similar_impressions.similar_impressions_experiment_workspace_fkey",
+        "n|fk|public.similar_impressions.similar_impressions_experiment_workspace_fkey",
+        "e|fk|public.similar_impressions.similar_impressions_experiment_workspace_fkey",
+        "n|con|public.similar_impressions.similar_impressions_experiment_workspace_fkey"
       ],
       "reads": [
         "n|tbl|public.similar_impressions",
@@ -82,8 +82,10 @@
         "n|tbl|public.experiments",
         "n|sch|public",
         "n|col|public.similar_impressions.experiment_id",
+        "n|col|public.similar_impressions.workspace_id",
         "n|col|public.experiments.id",
-        "e|uniqueness|public.experiments.id"
+        "n|col|public.experiments.workspace_id",
+        "e|uniqueness|public.experiments.id.workspace_id"
       ]
     },
     {
@@ -258,15 +260,17 @@
       "row": {
         "schema": "public",
         "table": "similar_impressions",
-        "name": "similar_impressions_experiment_id_experiments_id_fkey",
-        "nameExplicit": false,
+        "name": "similar_impressions_experiment_workspace_fkey",
+        "nameExplicit": true,
         "columns": [
-          "experiment_id"
+          "experiment_id",
+          "workspace_id"
         ],
         "schemaTo": "public",
         "tableTo": "experiments",
         "columnsTo": [
-          "id"
+          "id",
+          "workspace_id"
         ],
         "onUpdate": "NO ACTION",
         "onDelete": "SET NULL",

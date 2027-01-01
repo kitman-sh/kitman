@@ -6,7 +6,7 @@ import {
   type SimilarResult
 } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { experiments, similarClicks, similarImpressions } from '@kitman/db'
+import { experiments, signals, similarClicks, similarImpressions, tasks } from '@kitman/db'
 import { recordOrSupersedeSignalIn } from '@kitman/db/signals'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
@@ -134,7 +134,10 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
             experimentTeamId: experiments.teamId
           })
           .from(similarImpressions)
-          .leftJoin(experiments, eq(experiments.id, similarImpressions.experimentId))
+          .leftJoin(
+            experiments,
+            and(eq(experiments.id, similarImpressions.experimentId), eq(experiments.workspaceId, input.workspaceId))
+          )
           .where(
             and(eq(similarImpressions.id, input.impressionId), eq(similarImpressions.workspaceId, input.workspaceId))
           )
@@ -173,9 +176,33 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
 
         if (inserted !== undefined) {
           if (impression.experimentId !== null) {
+            const [initialSignal] = yield* options.db
+              .select({ teamId: signals.teamId })
+              .from(signals)
+              .where(
+                and(
+                  eq(signals.workspaceId, input.workspaceId),
+                  eq(signals.subjectKind, 'impression'),
+                  eq(signals.subjectId, impression.id),
+                  eq(signals.name, 'similar.click'),
+                  eq(signals.key, impression.id)
+                )
+              )
+              .limit(1)
+
+            const fallbackTaskTeamId =
+              initialSignal === undefined && impression.unitKind === 'task' && impression.unitId !== null
+                ? yield* options.db
+                    .select({ teamId: tasks.teamId })
+                    .from(tasks)
+                    .where(and(eq(tasks.id, impression.unitId), eq(tasks.workspaceId, input.workspaceId)))
+                    .limit(1)
+                    .pipe(Effect.map(([row]) => row?.teamId ?? null))
+                : null
+
             yield* recordOrSupersedeSignalIn(options.db, {
               workspaceId: input.workspaceId,
-              teamId: impression.experimentTeamId ?? null,
+              teamId: initialSignal?.teamId ?? fallbackTaskTeamId ?? impression.experimentTeamId ?? null,
               subjectKind: 'impression',
               subjectId: impression.id,
               name: 'similar.click',

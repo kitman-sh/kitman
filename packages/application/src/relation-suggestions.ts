@@ -314,10 +314,14 @@ export const makeRelationSuggestionsService = (
     return Effect.succeed(actor)
   }
 
-  const verifyImpressionInWorkspace = (workspaceId: string, impressionId: string | undefined) => {
-    if (impressionId === undefined) return Effect.undefined
+  const readImpressionById = (
+    workspaceId: string,
+    impressionId: string | null | undefined,
+    options?: { readonly lock?: boolean }
+  ) => {
+    if (impressionId == null) return Effect.undefined
 
-    return db
+    const query = db
       .select({
         id: similarImpressions.id,
         callSite: similarImpressions.callSite,
@@ -331,37 +335,36 @@ export const makeRelationSuggestionsService = (
       })
       .from(similarImpressions)
       .where(and(eq(similarImpressions.id, impressionId), eq(similarImpressions.workspaceId, workspaceId)))
-      .for('share')
-      .limit(1)
-      .pipe(
-        Effect.flatMap(([row]) =>
-          row === undefined ? Effect.fail(new ApplicationNotFoundError('Impression not found')) : Effect.succeed(row)
+
+    return (options?.lock === true ? query.for('share') : query).limit(1).pipe(Effect.map(([row]) => row))
+  }
+
+  type ImpressionAttributionRow = NonNullable<Effect.Success<ReturnType<typeof readImpressionById>>>
+
+  const impressionMatchesTaskSuggestions = (impression: ImpressionAttributionRow, taskId: string): boolean =>
+    impression.callSite === 'task_suggestions' && impression.unitKind === 'task' && impression.unitId === taskId
+
+  const verifyImpressionForTask = (
+    workspaceId: string,
+    taskId: string,
+    impressionId: string | undefined
+  ): Effect.Effect<ImpressionAttributionRow | undefined, Error> =>
+    Effect.gen(function* () {
+      if (impressionId === undefined) return undefined
+
+      const row = yield* readImpressionById(workspaceId, impressionId, { lock: true })
+
+      if (row === undefined) return yield* new ApplicationNotFoundError('Impression not found')
+
+      if (!impressionMatchesTaskSuggestions(row, taskId)) {
+        return yield* new ApplicationError(
+          'invalid_relation_suggestion',
+          'The supplied impressionId does not match task_suggestions for this Task.'
         )
-      )
-  }
+      }
 
-  const readImpressionById = (workspaceId: string, impressionId: string | null) => {
-    if (impressionId === null) return Effect.undefined
-
-    return db
-      .select({
-        id: similarImpressions.id,
-        callSite: similarImpressions.callSite,
-        unitKind: similarImpressions.unitKind,
-        unitId: similarImpressions.unitId,
-        experimentId: similarImpressions.experimentId,
-        arm: similarImpressions.arm,
-        assignedMode: similarImpressions.assignedMode,
-        mode: similarImpressions.mode,
-        lexicalReason: similarImpressions.lexicalReason
-      })
-      .from(similarImpressions)
-      .where(and(eq(similarImpressions.id, impressionId), eq(similarImpressions.workspaceId, workspaceId)))
-      .limit(1)
-      .pipe(Effect.map(([row]) => row))
-  }
-
-  type ImpressionAttributionRow = NonNullable<Effect.Success<ReturnType<typeof verifyImpressionInWorkspace>>>
+      return row
+    })
 
   const emitSuggestionDecisionSignal = (input: {
     readonly workspaceId: string
@@ -371,8 +374,13 @@ export const makeRelationSuggestionsService = (
     readonly decision: 'accepted' | 'dismissed'
     readonly at: Date
     readonly impression: ImpressionAttributionRow | undefined
-  }) =>
-    recordOrSupersedeSignalIn(db, {
+  }) => {
+    const matched =
+      input.impression !== undefined && impressionMatchesTaskSuggestions(input.impression, input.taskId)
+        ? input.impression
+        : undefined
+
+    return recordOrSupersedeSignalIn(db, {
       workspaceId: input.workspaceId,
       teamId: input.teamId,
       subjectKind: 'task',
@@ -384,17 +392,18 @@ export const makeRelationSuggestionsService = (
       key: input.candidateTaskId,
       attributionJson: {
         kind: 'similar',
-        callSite: input.impression?.callSite ?? 'task_suggestions',
-        ...(input.impression === undefined ? undefined : { impressionId: input.impression.id }),
-        unitKind: input.impression?.unitKind ?? 'task',
-        unitId: input.impression?.unitId ?? input.taskId,
-        ...(input.impression?.experimentId == null ? undefined : { experimentId: input.impression.experimentId }),
-        ...(input.impression?.arm == null ? undefined : { arm: input.impression.arm }),
-        ...(input.impression?.assignedMode == null ? undefined : { assignedMode: input.impression.assignedMode }),
-        ...(input.impression === undefined ? undefined : { servedMode: input.impression.mode }),
-        ...(input.impression?.lexicalReason == null ? undefined : { lexicalReason: input.impression.lexicalReason })
+        callSite: matched?.callSite ?? 'task_suggestions',
+        ...(matched === undefined ? undefined : { impressionId: matched.id }),
+        unitKind: matched?.unitKind ?? 'task',
+        unitId: matched?.unitId ?? input.taskId,
+        ...(matched?.experimentId == null ? undefined : { experimentId: matched.experimentId }),
+        ...(matched?.arm == null ? undefined : { arm: matched.arm }),
+        ...(matched?.assignedMode == null ? undefined : { assignedMode: matched.assignedMode }),
+        ...(matched === undefined ? undefined : { servedMode: matched.mode }),
+        ...(matched?.lexicalReason == null ? undefined : { lexicalReason: matched.lexicalReason })
       }
     })
+  }
 
   const dismissExisting = (
     existing: SuggestionRow,
@@ -695,7 +704,7 @@ export const makeRelationSuggestionsService = (
 
         return yield* pg.withTransaction(
           Effect.gen(function* () {
-            const verifiedImpression = yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
+            const verifiedImpression = yield* verifyImpressionForTask(input.workspaceId, task.id, input.impressionId)
 
             const existing = yield* readSuggestionRow(input.workspaceId, task.id, candidate.id)
 
@@ -838,7 +847,7 @@ export const makeRelationSuggestionsService = (
 
         return yield* pg.withTransaction(
           Effect.gen(function* () {
-            const verifiedImpression = yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
+            const verifiedImpression = yield* verifyImpressionForTask(input.workspaceId, task.id, input.impressionId)
 
             const existing = yield* readSuggestionRow(input.workspaceId, task.id, candidate.id)
 

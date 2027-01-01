@@ -166,6 +166,49 @@ export const isClassifierArmSet = (set: ExperimentArmSet | ExperimentArmSetInput
 export const isSimilarArmSet = (set: ExperimentArmSet | ExperimentArmSetInput): set is ExperimentSimilarArmSet =>
   'mode' in set && set.mode !== undefined
 
+type ExperimentArmPatchKind = 'classifier' | 'similar' | 'agent_rule'
+
+const experimentArmPatchKind = (set: ExperimentArmSet | ExperimentArmSetInput): ExperimentArmPatchKind => {
+  if (isClassifierArmSet(set)) return 'classifier'
+
+  if (isSimilarArmSet(set)) return 'similar'
+
+  return 'agent_rule'
+}
+
+/** Returns an error message when arms mix different patch kinds (`classifier`, `similar`, `agent_rule`). */
+export const validateExperimentArmKinds = (
+  arms: readonly (ExperimentArm | ExperimentArmInput)[]
+): string | undefined => {
+  const firstArm = arms[0]
+
+  if (firstArm === undefined) return undefined
+
+  const expectedKind = experimentArmPatchKind(firstArm.set)
+
+  for (const arm of arms.slice(1)) {
+    const armKind = experimentArmPatchKind(arm.set)
+
+    if (armKind !== expectedKind) {
+      return `All arms in an Experiment must use the same patch kind (got "${expectedKind}" on "${firstArm.name}" and "${armKind}" on "${arm.name}").`
+    }
+  }
+
+  return undefined
+}
+
+/** Returns an error message when a `similar()` mode Experiment uses a unit other than `person` or `task`. */
+export const validateSimilarExperimentUnit = (
+  arms: readonly (ExperimentArm | ExperimentArmInput)[],
+  unit: ExperimentUnit
+): string | undefined => {
+  if (arms.length > 0 && arms.every(arm => isSimilarArmSet(arm.set)) && unit !== 'person' && unit !== 'task') {
+    return `Similar mode Experiments only support unit "person" or "task" (got "${unit}").`
+  }
+
+  return undefined
+}
+
 /** Snapshot of a Model Profile revision pinned onto an Experiment arm when the Experiment starts. */
 export const ExperimentPinnedProfile = Schema.Struct({
   name: ModelProfileName,
@@ -405,7 +448,7 @@ export const validateExperimentArms = (
 
   if (!seen.has(baseline)) return `Baseline "${baseline}" does not match any arm name.`
 
-  return undefined
+  return validateExperimentArmKinds(arms)
 }
 
 export interface ResolveWithArmStep {
@@ -695,14 +738,23 @@ export const ExperimentCreate = Schema.Struct({
   teamId: Schema.optionalKey(Id),
   name: ExperimentName,
   match: ExperimentMatch,
-  arms: Schema.Array(ExperimentArmInput).check(Schema.isMinLength(2)),
+  arms: Schema.Array(ExperimentArmInput).check(
+    Schema.isMinLength(2),
+    Schema.makeFilter(arms => validateExperimentArmKinds(arms) === undefined, {
+      expected: 'all arms to use the same patch kind'
+    })
+  ),
   baseline: ExperimentArmName,
   design: ExperimentDesign,
   unit: ExperimentUnit,
   measure: ExperimentMeasure,
   errorRate: Schema.optionalKey(ExperimentErrorRate),
   stop: Schema.optionalKey(ExperimentStop)
-})
+}).check(
+  Schema.makeFilter(exp => validateSimilarExperimentUnit(exp.arms, exp.unit) === undefined, {
+    expected: 'unit "person" or "task" for similar mode Experiments'
+  })
+)
 
 export type ExperimentCreate = (typeof ExperimentCreate)['Type']
 
@@ -710,14 +762,31 @@ export const ExperimentUpdate = Schema.Struct({
   teamId: Schema.optionalKey(Id),
   name: Schema.optionalKey(ExperimentName),
   match: Schema.optionalKey(ExperimentMatch),
-  arms: Schema.optionalKey(Schema.Array(ExperimentArmInput).check(Schema.isMinLength(2))),
+  arms: Schema.optionalKey(
+    Schema.Array(ExperimentArmInput).check(
+      Schema.isMinLength(2),
+      Schema.makeFilter(arms => validateExperimentArmKinds(arms) === undefined, {
+        expected: 'all arms to use the same patch kind'
+      })
+    )
+  ),
   baseline: Schema.optionalKey(ExperimentArmName),
   design: Schema.optionalKey(ExperimentDesign),
   unit: Schema.optionalKey(ExperimentUnit),
   measure: Schema.optionalKey(ExperimentMeasure),
   errorRate: Schema.optionalKey(ExperimentErrorRate),
   stop: Schema.optionalKey(ExperimentStop)
-})
+}).check(
+  Schema.makeFilter(
+    exp =>
+      exp.arms === undefined ||
+      exp.unit === undefined ||
+      validateSimilarExperimentUnit(exp.arms, exp.unit) === undefined,
+    {
+      expected: 'unit "person" or "task" for similar mode Experiments'
+    }
+  )
+)
 
 export type ExperimentUpdate = (typeof ExperimentUpdate)['Type']
 

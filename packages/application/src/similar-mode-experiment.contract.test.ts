@@ -5,11 +5,13 @@ import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   embedders,
   experimentAssignments,
+  experiments,
   members,
   organizations,
   runs,
   signals,
   similarImpressions,
+  teams,
   users
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
@@ -25,7 +27,13 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { EmbeddingStore, EmbeddingStoreLive } from './embedding-store'
-import { createExperiment, showExperiment, startExperiment } from './experiment'
+import {
+  createExperiment,
+  experimentHasNeighbourExamplesArm,
+  experimentHasSimilarModeArm,
+  showExperiment,
+  startExperiment
+} from './experiment'
 import { upsertRelationSuggestionIn } from './relation-suggestions'
 import { makeRelationSuggestionsService, type RelationSuggestionActor } from './relation-suggestions'
 import { querySignals } from './signals'
@@ -208,6 +216,7 @@ contract('similar() hybrid vs lexical_only Experiment on real Postgres (KIT-895)
     readonly userId: string
     readonly unit: 'person' | 'task'
     readonly name: string
+    readonly role?: string | undefined
   }) =>
     Effect.gen(function* () {
       const db = yield* KitmanDb
@@ -217,7 +226,7 @@ contract('similar() hybrid vs lexical_only Experiment on real Postgres (KIT-895)
         { workspaceId: input.workspaceId },
         {
           name: input.name,
-          match: { agent: 'similar' },
+          match: input.role === undefined ? { agent: 'similar' } : { agent: 'similar', role: input.role },
           arms: [
             { name: 'hybrid', set: { mode: 'hybrid' } },
             { name: 'lexical', set: { mode: 'lexical_only' } }
@@ -382,6 +391,34 @@ contract('similar() hybrid vs lexical_only Experiment on real Postgres (KIT-895)
             assignedMode: 'hybrid',
             mode: 'hybrid'
           })
+
+          // task_suggestions is NOT enrolled in a running 'person' Experiment
+          const unEnrolledTaskSuggestions = yield* similar
+            .find({
+              workspaceId: fx.workspaceId,
+              actor: asHumanActor(lexicalUser),
+              scope: 'workspace',
+              to: { kind: 'task', id: fx.t1.id },
+              kinds: ['task'],
+              callSite: 'task_suggestions',
+              unit: { kind: 'task', id: fx.t1.id }
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(lexicalUser)))
+
+          const [taskSugImp] = yield* db
+            .select()
+            .from(similarImpressions)
+            .where(eq(similarImpressions.id, requireDefined(unEnrolledTaskSuggestions.impressionId, 'taskSugImp')))
+
+          expect(taskSugImp?.experimentId).toBeNull()
+          expect(taskSugImp?.assignedMode).toBeNull()
+
+          const assignmentsAfterTaskSug = yield* db
+            .select()
+            .from(experimentAssignments)
+            .where(eq(experimentAssignments.experimentId, exp.id))
+
+          expect(assignmentsAfterTaskSug).toHaveLength(2)
         })
       )
   )
@@ -463,13 +500,40 @@ contract('similar() hybrid vs lexical_only Experiment on real Postgres (KIT-895)
           const firstClickItem = requireDefined(clickImp.items[0], 'clickImp.items[0]')
           const noClickImpressionId = requireDefined(noClickImp.impressionId, 'noClickImp.impressionId')
 
-          yield* similar.recordClick({
+          const clickResult1 = yield* similar.recordClick({
             workspaceId: fx.workspaceId,
             actor: asHumanActor(hybridUser),
             impressionId: clickImpressionId,
             ref: { kind: firstClickItem.kind, id: firstClickItem.id },
             rank: 1
           })
+
+          expect(clickResult1.recorded).toBe(true)
+
+          // Repeated click on the same (impressionId, ref) is idempotent and creates no duplicate Signal rows
+          const clickResult2 = yield* similar.recordClick({
+            workspaceId: fx.workspaceId,
+            actor: asHumanActor(hybridUser),
+            impressionId: clickImpressionId,
+            ref: { kind: firstClickItem.kind, id: firstClickItem.id },
+            rank: 1
+          })
+
+          expect(clickResult2.recorded).toBe(false)
+
+          const clickSignalRows = yield* db
+            .select()
+            .from(signals)
+            .where(
+              and(
+                eq(signals.workspaceId, fx.workspaceId),
+                eq(signals.subjectKind, 'impression'),
+                eq(signals.subjectId, clickImpressionId),
+                eq(signals.name, 'similar.click')
+              )
+            )
+
+          expect(clickSignalRows).toHaveLength(2) // initial false + single superseding true
 
           // Impression 3 (lexical-assigned, served lexical_only opted_out): NO CLICK
           const lexImp = yield* similar
@@ -768,5 +832,438 @@ contract('similar() hybrid vs lexical_only Experiment on real Postgres (KIT-895)
         })
       })
     )
+  )
+
+  it.effect(
+    'rejects mixed arm arrays, step/run units on similar Experiments, and enforces composite FK isolation & ON DELETE SET NULL (experiment_id)',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const fxA = yield* makeFixture('fk-a')
+          const fxB = yield* makeFixture('fk-b')
+
+          // Helper guards use .every(...)
+          expect(
+            experimentHasSimilarModeArm([
+              { name: 'a', set: { mode: 'hybrid' } },
+              { name: 'b', set: { neighbourExamples: 'off' } }
+            ])
+          ).toBe(false)
+          expect(
+            experimentHasNeighbourExamplesArm([
+              { name: 'a', set: { mode: 'hybrid' } },
+              { name: 'b', set: { neighbourExamples: 'off' } }
+            ])
+          ).toBe(false)
+
+          // createExperiment rejects mixed arm arrays
+          const mixedErr = yield* Effect.flip(
+            createExperiment(
+              db,
+              { workspaceId: fxA.workspaceId },
+              {
+                name: 'Mixed similar and rule',
+                match: { agent: 'similar' },
+                arms: [
+                  { name: 'a', set: { mode: 'hybrid' } },
+                  { name: 'b', set: { effort: 'high' } }
+                ],
+                baseline: 'a',
+                design: 'split',
+                unit: 'person',
+                measure: { signals: ['similar.click'] },
+                userId: fxA.ownerId
+              }
+            )
+          )
+
+          expect(mixedErr.message).toMatch(/same patch kind/)
+
+          // createExperiment rejects unit: 'step' | 'run' for similar mode Experiments
+          for (const badUnit of ['step', 'run'] as const) {
+            const unitErr = yield* Effect.flip(
+              createExperiment(
+                db,
+                { workspaceId: fxA.workspaceId },
+                {
+                  name: `Bad unit ${badUnit}`,
+                  match: { agent: 'similar' },
+                  arms: [
+                    { name: 'hybrid', set: { mode: 'hybrid' } },
+                    { name: 'lexical', set: { mode: 'lexical_only' } }
+                  ],
+                  baseline: 'hybrid',
+                  design: 'split',
+                  unit: badUnit,
+                  measure: { signals: ['similar.click'] },
+                  userId: fxA.ownerId
+                }
+              )
+            )
+
+            expect(unitErr.message).toMatch(/person.*task/)
+          }
+
+          // Cross-workspace experiment_id is rejected by composite FK
+          const expB = yield* startSimilarExperiment({
+            workspaceId: fxB.workspaceId,
+            userId: fxB.ownerId,
+            unit: 'person',
+            name: 'Workspace B exp'
+          })
+
+          const crossWsErr = yield* Effect.flip(
+            db.insert(similarImpressions).values({
+              id: `${prefix}-imp-cross-ws`,
+              workspaceId: fxA.workspaceId,
+              actorType: 'human',
+              actorId: fxA.ownerId,
+              callSite: 'search',
+              unitKind: 'person',
+              unitId: fxA.ownerId,
+              experimentId: expB.id,
+              arm: 'hybrid',
+              assignedMode: 'hybrid',
+              mode: 'hybrid',
+              lexicalReason: null,
+              returnedRefsJson: [],
+              createdAt: fxA.now
+            })
+          )
+
+          expect(crossWsErr).toMatchObject({
+            cause: {
+              reasons: [
+                {
+                  error: {
+                    cause: {
+                      cause: {
+                        code: '23503',
+                        constraint: 'similar_impressions_experiment_workspace_fkey'
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          })
+
+          // Deleting an Experiment sets experiment_id = NULL while preserving workspace_id
+          const sameWsImpId = `${prefix}-imp-delete-exp`
+
+          yield* db.insert(similarImpressions).values({
+            id: sameWsImpId,
+            workspaceId: fxB.workspaceId,
+            actorType: 'human',
+            actorId: fxB.ownerId,
+            callSite: 'search',
+            unitKind: 'person',
+            unitId: fxB.ownerId,
+            experimentId: expB.id,
+            arm: 'hybrid',
+            assignedMode: 'hybrid',
+            mode: 'hybrid',
+            lexicalReason: null,
+            returnedRefsJson: [],
+            createdAt: fxB.now
+          })
+
+          yield* db.delete(experiments).where(eq(experiments.id, expB.id))
+
+          const [afterDelete] = yield* db
+            .select()
+            .from(similarImpressions)
+            .where(eq(similarImpressions.id, sameWsImpId))
+
+          expect(afterDelete?.experimentId).toBeNull()
+          expect(afterDelete?.workspaceId).toBe(fxB.workspaceId)
+        })
+      )
+  )
+
+  it.effect(
+    'isolates private-team similar.click & similar.suggestion_decision Signals, keeps teamId consistent, rejects cross-call-site/cross-task impressionId, and emits 0 Signals without an Experiment',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const pg = yield* PgClient.PgClient
+          const teamCommands = yield* TeamCommands
+          const taskCommands = yield* TaskCommands
+          const taskQueries = yield* TaskQueries
+          const taskRepository = yield* TaskRepository
+          const embeddingStore = yield* EmbeddingStore
+          const fx = yield* makeFixture('priv')
+
+          const outsiderId = `${fx.workspaceId}-outsider`
+
+          yield* seedUser(fx.workspaceId, outsiderId, fx.now)
+
+          const privateTeam = yield* teamCommands.create({
+            workspaceId: fx.workspaceId,
+            name: 'Secret',
+            key: randomTeamKey('PR'),
+            creator: UserId.make(fx.ownerId),
+            actor: { type: 'human', id: UserId.make(fx.ownerId) }
+          })
+
+          yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeam.id))
+
+          const privT1 = yield* taskCommands
+            .create({
+              workspaceId: fx.workspaceId,
+              teamId: privateTeam.id,
+              title: 'Private billing migration plan',
+              description: 'Move private billing tables',
+              origin: { kind: 'manual' },
+              actor: { type: 'human', id: UserId.make(fx.ownerId) }
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+
+          const privT2 = yield* taskCommands
+            .create({
+              workspaceId: fx.workspaceId,
+              teamId: privateTeam.id,
+              title: 'Private billing migration rollout',
+              description: 'Roll out private billing tables',
+              origin: { kind: 'manual' },
+              actor: { type: 'human', id: UserId.make(fx.ownerId) }
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+
+          const similar = makeSimilarService({
+            db,
+            registry: makeSimilarKindRegistry([makeTaskSimilarHandler({ db, tasks: taskRepository })]),
+            embeddingStore,
+            queryEmbedding: {
+              embed: () => Effect.succeed({ ok: false as const, reason: 'no_runner' as const })
+            },
+            cursorSecret
+          })
+
+          // Non-experiment impression emits 0 Signals on find and recordClick
+          const noExpSearch = yield* similar
+            .find({
+              workspaceId: fx.workspaceId,
+              actor: asHumanActor(fx.ownerId),
+              scope: 'workspace',
+              to: { text: 'retry queue' },
+              kinds: ['task'],
+              callSite: 'search'
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+
+          const noExpImpId = requireDefined(noExpSearch.impressionId, 'noExpSearch.impressionId')
+          const noExpItem = requireDefined(noExpSearch.items[0], 'noExpSearch.items[0]')
+
+          yield* similar.recordClick({
+            workspaceId: fx.workspaceId,
+            actor: asHumanActor(fx.ownerId),
+            impressionId: noExpImpId,
+            ref: { kind: noExpItem.kind, id: noExpItem.id },
+            rank: 1
+          })
+
+          const signalsWithoutExp = yield* db.select().from(signals).where(eq(signals.workspaceId, fx.workspaceId))
+
+          expect(signalsWithoutExp).toHaveLength(0)
+
+          // Start Workspace-level Experiments (teamId = null) for both task and person units
+          const taskExp = yield* startSimilarExperiment({
+            workspaceId: fx.workspaceId,
+            userId: fx.ownerId,
+            unit: 'task',
+            name: 'WS task exp',
+            role: 'task_suggestions'
+          })
+
+          const suggestions = makeRelationSuggestionsService({
+            db,
+            sql: pg,
+            similar,
+            taskRepository,
+            taskQueries,
+            taskCommands
+          })
+
+          // task_suggestions on private-team Task emits similar.click with teamId = privateTeam.id
+          const privList = yield* suggestions
+            .list({
+              workspaceId: fx.workspaceId,
+              taskRef: privT1.id,
+              actor: humanSuggestionActor(fx.ownerId)
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+
+          const privImpId = requireDefined(privList.impressionId, 'privList.impressionId')
+
+          // Accept on private-team Task emits similar.suggestion_decision with teamId = privateTeam.id
+          yield* suggestions
+            .accept({
+              workspaceId: fx.workspaceId,
+              taskRef: privT1.id,
+              candidateRef: privT2.id,
+              kind: 'related',
+              actor: humanSuggestionActor(fx.ownerId),
+              impressionId: privImpId
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+
+          // Cross-call-site impressionId (from search) is rejected by accept/dismiss
+          const crossSiteErr = yield* Effect.flip(
+            suggestions
+              .dismiss({
+                workspaceId: fx.workspaceId,
+                taskRef: privT1.id,
+                candidateRef: fx.t1.id,
+                actor: humanSuggestionActor(fx.ownerId),
+                impressionId: noExpImpId
+              })
+              .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+          )
+
+          expect(crossSiteErr.message).toMatch(/task_suggestions/)
+
+          // Cross-task impressionId (privT1's impression used for fx.t1) is rejected by accept/dismiss
+          const crossTaskErr = yield* Effect.flip(
+            suggestions
+              .dismiss({
+                workspaceId: fx.workspaceId,
+                taskRef: fx.t1.id,
+                candidateRef: fx.t2.id,
+                actor: humanSuggestionActor(fx.ownerId),
+                impressionId: privImpId
+              })
+              .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+          )
+
+          expect(crossTaskErr.message).toMatch(/task_suggestions/)
+
+          // Click on the private-team task_suggestions impression preserves teamId = privateTeam.id
+          yield* similar.recordClick({
+            workspaceId: fx.workspaceId,
+            actor: asHumanActor(fx.ownerId),
+            impressionId: privImpId,
+            ref: { kind: 'task', id: privT2.id },
+            rank: 1
+          })
+
+          // Check stored teamId on both Signals
+          const storedPrivSignals = yield* db
+            .select()
+            .from(signals)
+            .where(and(eq(signals.workspaceId, fx.workspaceId), eq(signals.teamId, privateTeam.id)))
+
+          expect(storedPrivSignals.some(row => row.name === 'similar.click' && row.valueBoolean === true)).toBe(true)
+          expect(
+            storedPrivSignals.some(row => row.name === 'similar.suggestion_decision' && row.valueEnum === 'accepted')
+          ).toBe(true)
+
+          // Outsider (not in privateTeam) MUST see zero aggregate counts for both Signals
+          const outsiderQuery = yield* querySignals(db, {
+            workspaceId: fx.workspaceId,
+            since: toDate(fx.now.getTime() - 60_000).toISOString(),
+            signals: ['similar.click', 'similar.suggestion_decision'],
+            by: ['arm', 'mode'],
+            reader: asPerson(outsiderId)
+          })
+
+          expect(outsiderQuery.groups).toEqual([])
+
+          // Even if a similar.click signal row had team_id = NULL, readableImpressionSet still blocks outsiders
+          yield* db
+            .update(signals)
+            .set({ teamId: null })
+            .where(and(eq(signals.workspaceId, fx.workspaceId), eq(signals.subjectId, privImpId)))
+
+          const outsiderNullTeamQuery = yield* querySignals(db, {
+            workspaceId: fx.workspaceId,
+            since: toDate(fx.now.getTime() - 60_000).toISOString(),
+            signals: ['similar.click'],
+            by: ['arm', 'mode'],
+            reader: asPerson(outsiderId)
+          })
+
+          expect(outsiderNullTeamQuery.groups).toEqual([])
+
+          yield* db
+            .update(signals)
+            .set({ teamId: privateTeam.id })
+            .where(and(eq(signals.workspaceId, fx.workspaceId), eq(signals.subjectId, privImpId)))
+
+          // Private-team member filtering by teamId sees consistent counts for BOTH Signals
+          const teamMemberQuery = yield* querySignals(db, {
+            workspaceId: fx.workspaceId,
+            teamId: privateTeam.id,
+            since: toDate(fx.now.getTime() - 60_000).toISOString(),
+            signals: ['similar.click', 'similar.suggestion_decision'],
+            by: ['arm', 'mode'],
+            reader: asPerson(fx.ownerId)
+          })
+
+          expect(teamMemberQuery.groups.map(group => group.signal).sort()).toEqual([
+            'similar.click',
+            'similar.suggestion_decision'
+          ])
+
+          // Verify related on a private-team Task with a person Experiment also keeps teamId = privateTeam.id
+          const personExp = yield* startSimilarExperiment({
+            workspaceId: fx.workspaceId,
+            userId: fx.ownerId,
+            unit: 'person',
+            name: 'WS person exp',
+            role: 'related'
+          })
+
+          const relatedRes = yield* similar
+            .find({
+              workspaceId: fx.workspaceId,
+              actor: asHumanActor(fx.ownerId),
+              scope: 'workspace',
+              to: { kind: 'task', id: privT1.id },
+              kinds: ['task'],
+              callSite: 'related'
+            })
+            .pipe(Effect.provideService(TeamReader, asPerson(fx.ownerId)))
+
+          const relatedImpId = requireDefined(relatedRes.impressionId, 'relatedRes.impressionId')
+
+          yield* similar.recordClick({
+            workspaceId: fx.workspaceId,
+            actor: asHumanActor(fx.ownerId),
+            impressionId: relatedImpId,
+            ref: { kind: 'task', id: privT2.id },
+            rank: 1
+          })
+
+          const relatedClickSignals = yield* db
+            .select()
+            .from(signals)
+            .where(
+              and(
+                eq(signals.workspaceId, fx.workspaceId),
+                eq(signals.subjectKind, 'impression'),
+                eq(signals.subjectId, relatedImpId),
+                eq(signals.name, 'similar.click')
+              )
+            )
+
+          expect(relatedClickSignals).toHaveLength(2)
+          expect(relatedClickSignals.every(row => row.teamId === privateTeam.id)).toBe(true)
+
+          // Outsider still sees 0 Signals even for the person-unit `related` impression on privateTeam's Task
+          const outsiderAfterRelated = yield* querySignals(db, {
+            workspaceId: fx.workspaceId,
+            since: toDate(fx.now.getTime() - 60_000).toISOString(),
+            signals: ['similar.click', 'similar.suggestion_decision'],
+            by: ['arm', 'mode'],
+            reader: asPerson(outsiderId)
+          })
+
+          expect(outsiderAfterRelated.groups).toEqual([])
+          expect(taskExp.id).not.toBe(personExp.id)
+        })
+      )
   )
 })

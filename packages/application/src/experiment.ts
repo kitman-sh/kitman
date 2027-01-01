@@ -17,6 +17,7 @@ import {
   PinnedHarnessIds,
   validateAgentRuleFactsAgainstClassifiers,
   validateExperimentArms,
+  validateSimilarExperimentUnit,
   type AgentRuleCandidate,
   type AgentRuleInlineChoiceInput,
   type AgentRuleInstructionPatch,
@@ -490,6 +491,9 @@ export const createExperiment = (
         yield* lockExperimentOwner(tx, owner)
         yield* validateExperimentMatch(tx, owner, match)
         const arms = yield* validateArms(input.arms, input.baseline)
+        const unitError = validateSimilarExperimentUnit(arms, input.unit)
+
+        if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
 
         const id = createId()
 
@@ -576,6 +580,11 @@ export const updateExperiment = (
 
         const baseline = input.baseline ?? current.baseline
         const arms = yield* validateArms(input.arms ?? current.armsJson, baseline)
+        const unit = input.unit ?? current.unit
+        const unitError = validateSimilarExperimentUnit(arms, unit)
+
+        if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
+
         const revision = current.revision + 1
 
         const [row] = yield* tx
@@ -728,6 +737,10 @@ export const startExperiment = (
         const armError = validateExperimentArms(current.armsJson, current.baseline)
 
         if (armError !== undefined) return yield* new ApplicationError('experiment_invalid', armError)
+
+        const unitError = validateSimilarExperimentUnit(current.armsJson, current.unit)
+
+        if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
 
         const running = yield* tx
           .select({ id: experiments.id, name: experiments.name, matchJson: experiments.matchJson })
@@ -1036,11 +1049,11 @@ export const assignExperimentArm = (
 
 /** Returns true when an Experiment's arms patch `neighbourExamples` on a Classifier model stage. */
 export const experimentHasNeighbourExamplesArm = (arms: readonly ExperimentArm[]): boolean =>
-  arms.some(arm => isClassifierArmSet(arm.set) && arm.set.neighbourExamples !== undefined)
+  arms.length > 0 && arms.every(arm => isClassifierArmSet(arm.set) && arm.set.neighbourExamples !== undefined)
 
 /** Returns true when an Experiment's arms patch `mode` (`hybrid` | `lexical_only`) on `similar()`. */
 export const experimentHasSimilarModeArm = (arms: readonly ExperimentArm[]): boolean =>
-  arms.some(arm => isSimilarArmSet(arm.set))
+  arms.length > 0 && arms.every(arm => isSimilarArmSet(arm.set))
 
 /**
  * Returns the sticky randomization unit defined for a `similar()` call site (KIT-895):

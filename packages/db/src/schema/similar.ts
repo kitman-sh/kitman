@@ -27,7 +27,7 @@ export const similarImpressions = pgTable(
     callSite: text('call_site').$type<SimilarCallSite>().notNull(),
     unitKind: text('unit_kind'),
     unitId: text('unit_id'),
-    experimentId: text('experiment_id').references(() => experiments.id, { onDelete: 'set null' }),
+    experimentId: text('experiment_id'),
     arm: text('arm'),
     assignedMode: text('assigned_mode').$type<SimilarMode>(),
     mode: text('mode').$type<SimilarMode>().notNull(),
@@ -43,6 +43,11 @@ export const similarImpressions = pgTable(
     index('similar_impressions_experiment_id_idx')
       .on(table.experimentId)
       .where(sql`${table.experimentId} IS NOT NULL`),
+    foreignKey({
+      name: 'similar_impressions_experiment_workspace_fkey',
+      columns: [table.experimentId, table.workspaceId],
+      foreignColumns: [experiments.id, experiments.workspaceId]
+    }).onDelete('set null'),
     check('similar_impressions_actor_type_check', sql`${table.actorType} IN ('human', 'delegated_agent', 'agent')`),
     check(
       'similar_impressions_call_site_check',

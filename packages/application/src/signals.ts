@@ -15,6 +15,7 @@ import {
   changeRequests,
   classifierRevisions,
   classifiers,
+  experiments,
   runs,
   signals,
   similarImpressions,
@@ -25,7 +26,7 @@ import {
 import { signalsStartedAtIn, type SignalDb } from '@kitman/db/signals'
 import { readableRun, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { and, asc, desc, eq, gte, inArray, lte, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -479,11 +480,33 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
     const readableImpressionSet = new Set<string>()
 
     if (impressionIds.length > 0) {
+      const expTeamReadable = readableTeam(experiments.teamId, input.reader)
+      const taskTeamReadable = readableTeam(tasks.teamId, input.reader)
+
       const impressionRows = yield* db
         .select({ id: similarImpressions.id })
         .from(similarImpressions)
+        .leftJoin(
+          experiments,
+          and(eq(experiments.id, similarImpressions.experimentId), eq(experiments.workspaceId, input.workspaceId))
+        )
+        .leftJoin(
+          tasks,
+          and(
+            eq(similarImpressions.unitKind, 'task'),
+            eq(tasks.id, similarImpressions.unitId),
+            eq(tasks.workspaceId, input.workspaceId)
+          )
+        )
         .where(
-          and(eq(similarImpressions.workspaceId, input.workspaceId), inArray(similarImpressions.id, impressionIds))
+          and(
+            eq(similarImpressions.workspaceId, input.workspaceId),
+            inArray(similarImpressions.id, impressionIds),
+            expTeamReadable === undefined ? undefined : or(isNull(similarImpressions.experimentId), expTeamReadable),
+            taskTeamReadable === undefined
+              ? undefined
+              : or(isNull(similarImpressions.unitKind), ne(similarImpressions.unitKind, 'task'), taskTeamReadable)
+          )
         )
 
       for (const row of impressionRows) readableImpressionSet.add(row.id)

@@ -1,7 +1,7 @@
 ALTER TABLE "similar_impressions" ADD COLUMN "experiment_id" text;--> statement-breakpoint
 ALTER TABLE "similar_impressions" ADD COLUMN "assigned_mode" text;--> statement-breakpoint
 CREATE INDEX "similar_impressions_experiment_id_idx" ON "similar_impressions" ("experiment_id") WHERE "experiment_id" IS NOT NULL;--> statement-breakpoint
-ALTER TABLE "similar_impressions" ADD CONSTRAINT "similar_impressions_experiment_id_experiments_id_fkey" FOREIGN KEY ("experiment_id") REFERENCES "experiments"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "similar_impressions" ADD CONSTRAINT "similar_impressions_experiment_workspace_fkey" FOREIGN KEY ("experiment_id","workspace_id") REFERENCES "experiments"("id","workspace_id") ON DELETE SET NULL ("experiment_id");--> statement-breakpoint
 ALTER TABLE "similar_impressions" ADD CONSTRAINT "similar_impressions_assigned_mode_check" CHECK ("assigned_mode" IS NULL OR "assigned_mode" IN ('hybrid', 'lexical_only'));--> statement-breakpoint
 ALTER TABLE "signals" DROP CONSTRAINT "signals_subject_kind_check", ADD CONSTRAINT "signals_subject_kind_check" CHECK ("subject_kind" IN ('attempt', 'step', 'run', 'task', 'impression'));--> statement-breakpoint
 ALTER TABLE "signals" DROP CONSTRAINT "signals_name_check", ADD CONSTRAINT "signals_name_check" CHECK ("name" IN ('tokens.input', 'tokens.output', 'tokens.cache', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'finding.fate', 'finding.raised', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework', 'classifier.agreement', 'similar.click', 'similar.suggestion_decision'));--> statement-breakpoint
