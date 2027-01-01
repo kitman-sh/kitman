@@ -2,6 +2,7 @@
 import AgentCatalog from '~/components/loops/AgentCatalog.vue'
 import AgentRuleCatalog from '~/components/loops/AgentRuleCatalog.vue'
 import ClassifierCatalog from '~/components/loops/ClassifierCatalog.vue'
+import ExperimentCatalog from '~/components/loops/ExperimentCatalog.vue'
 import ModelProfileCatalog from '~/components/loops/ModelProfileCatalog.vue'
 import TeamScopeSelect from '~/components/shell/TeamScopeSelect.vue'
 import { agentListTab } from '~/utils/agent-catalog'
@@ -48,6 +49,7 @@ definePageMeta({ layout: 'dashboard' })
         <ModelProfileCatalog v-else-if="tab === 'profiles'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
         <ClassifierCatalog v-else-if="tab === 'classifiers'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
         <AgentRuleCatalog v-else-if="tab === 'rules'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
+        <ExperimentCatalog v-else-if="tab === 'experiments'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
       </main>
     </template>
   </UDashboardPanel>

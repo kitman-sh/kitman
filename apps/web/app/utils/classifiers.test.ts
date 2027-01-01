@@ -69,6 +69,7 @@ describe('classifier model stage helpers (KIT-831)', () => {
 
     expect(draft.modelStage.mode).toBe('shadow')
     expect(draft.modelStage.inputs).toEqual([])
+    expect(draft.modelStage.agreementErrorRate).toBe('0.05')
     expect(validateClassifierDraft(draft, { requireName: true }).modelStage).toBe(
       'Select at least one input for the model stage.'
     )
@@ -78,7 +79,7 @@ describe('classifier model stage helpers (KIT-831)', () => {
 
     expect(toClassifierCreatePayload(draft).stages).toEqual([
       { kind: 'human' },
-      { kind: 'model', mode: 'shadow', inputs: ['task.title', 'work.diff.excerpt'] }
+      { kind: 'model', mode: 'shadow', inputs: ['task.title', 'work.diff.excerpt'], agreementErrorRate: 0.05 }
     ])
   })
 
@@ -116,6 +117,20 @@ describe('classifier model stage helpers (KIT-831)', () => {
     expect(toClassifierCreatePayload(draft).stages).toEqual([
       { kind: 'human' },
       { kind: 'model', mode: 'shadow', inputs: ['task.title'], agreementErrorRate: 0.1 }
+    ])
+
+    // Hidden agreementErrorRate is ignored in live mode so an invalid or stale shadow value never blocks submit
+    draft.modelStage = { mode: 'live', inputs: ['task.title'], agreementErrorRate: '0' }
+    expect(validateClassifierDraft(draft, { requireName: true })).toEqual({})
+    expect(toClassifierCreatePayload(draft).stages).toEqual([
+      { kind: 'human' },
+      { kind: 'model', mode: 'live', inputs: ['task.title'] }
+    ])
+
+    draft.modelStage = { mode: 'live', inputs: ['task.title'], agreementErrorRate: '0.1' }
+    expect(toClassifierCreatePayload(draft).stages).toEqual([
+      { kind: 'human' },
+      { kind: 'model', mode: 'live', inputs: ['task.title'] }
     ])
   })
 

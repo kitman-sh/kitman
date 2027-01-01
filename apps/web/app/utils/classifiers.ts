@@ -21,10 +21,12 @@ import {
   ClassifierModelInputs,
   ClassifierModelModes,
   ClassifierShadowSkippedNotice,
+  DefaultExperimentErrorRate,
   ExperimentErrorRateHelp,
   factPredicateWords,
   isValidExperimentErrorRate
 } from '@kitman/core/browser'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { BrowserRequestError } from './browser-request'
 import {
   createPredicateKey,
@@ -54,7 +56,7 @@ export type ClassifierStaticEntryDraft = {
 export type ClassifierModelStageDraft = {
   mode: ClassifierModelMode
   inputs: ClassifierModelInput[]
-  agreementErrorRate?: string | undefined
+  agreementErrorRate?: string | number | undefined
 }
 
 export type ClassifierDraft = {
@@ -74,6 +76,7 @@ export type ClassifierFieldErrors = {
   staticEntries?: string
   entryErrors?: Record<string, string>
   modelStage?: string
+  agreementErrorRate?: string
 }
 
 export const classifierModelModeOptions: readonly {
@@ -136,11 +139,11 @@ export const normalizeClassifierModelInputs = (inputs: readonly ClassifierModelI
   return ClassifierModelInputs.filter(input => selected.has(input))
 }
 
-/** A new model stage always starts in `shadow` mode (ADR-0145). */
+/** A new model stage always starts in `shadow` mode (ADR-0145) with the default agreement error rate. */
 export const emptyClassifierModelStageDraft = (): ClassifierModelStageDraft => ({
   mode: 'shadow',
   inputs: [],
-  agreementErrorRate: ''
+  agreementErrorRate: String(DefaultExperimentErrorRate)
 })
 
 export { ClassifierShadowSkippedNotice, ExperimentErrorRateHelp }
@@ -323,14 +326,18 @@ export const validateClassifierDraft = (
       errors.modelStage = 'Select at least one input for the model stage.'
     } else if (draft.modelStage.inputs.some(input => !validInputs.has(input))) {
       errors.modelStage = 'Model stage inputs must come from the closed input list.'
-    } else {
-      const rawRate = draft.modelStage.agreementErrorRate?.trim() ?? ''
+    } else if (draft.modelStage.mode === 'shadow') {
+      const rawRate = draft.modelStage.agreementErrorRate
+      const trimmedRate = RuntimeType.isString(rawRate) ? rawRate.trim() : ''
+      const hasRate = RuntimeType.isNumber(rawRate) || trimmedRate.length > 0
 
-      if (rawRate.length > 0) {
-        const parsedRate = Number(rawRate)
+      if (hasRate) {
+        const parsedRate = RuntimeType.isNumber(rawRate) ? rawRate : Number(trimmedRate)
 
         if (!isValidExperimentErrorRate(parsedRate)) {
-          errors.modelStage = `Agreement error rate must be a number strictly between 0 and 1 (default 0.05).`
+          errors.agreementErrorRate =
+            'Agreement error rate must be a number strictly between 0 and 1 (cannot be 0 or 1).'
+          errors.modelStage = errors.agreementErrorRate
         }
       }
     }
@@ -364,14 +371,21 @@ const buildStages = (draft: ClassifierDraft): ClassifierStage[] => {
   }
 
   if (draft.modelStage !== undefined) {
-    const rawRate = draft.modelStage.agreementErrorRate?.trim() ?? ''
-    const parsedRate = rawRate.length > 0 ? Number(rawRate) : undefined
+    const isShadow = draft.modelStage.mode === 'shadow'
+    const rawRate = isShadow ? draft.modelStage.agreementErrorRate : undefined
+    const trimmedRate = RuntimeType.isString(rawRate) ? rawRate.trim() : ''
+
+    const parsedRate = RuntimeType.isNumber(rawRate)
+      ? rawRate
+      : trimmedRate.length > 0
+        ? Number(trimmedRate)
+        : undefined
 
     stages.push({
       kind: 'model',
       mode: draft.modelStage.mode,
       inputs: normalizeClassifierModelInputs(draft.modelStage.inputs),
-      ...(parsedRate !== undefined && isValidExperimentErrorRate(parsedRate)
+      ...(isShadow && parsedRate !== undefined && isValidExperimentErrorRate(parsedRate)
         ? { agreementErrorRate: parsedRate }
         : undefined)
     })
