@@ -29,7 +29,7 @@ import { agentListings, type LoopScope } from './loop-catalog'
 import { listModelProfiles } from './model-profile'
 import type { Transaction } from './program-journal'
 import { kitCandidatesOf } from './program-run/choice-record'
-import type { ChangeRequestRepository } from './program-run/forge-effects'
+import type { ChangeRequestRepository } from './program-run/forge-target'
 import { diffStatFor, resolveRunDiffTarget } from './run-diff-stat-records'
 import { onlineRunnersOf, reaches, type OnlineRunner } from './runner-fit'
 

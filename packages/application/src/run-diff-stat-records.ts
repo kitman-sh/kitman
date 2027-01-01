@@ -3,7 +3,7 @@ import { currentDate } from '@kitman/core/time'
 import { changeRequests, repoBindings, runDiffStatJobs, runDiffStats, runs } from '@kitman/db'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import { forgeTarget, type ChangeRequestRepository } from './program-run/forge-effects'
+import { forgeTarget, type ChangeRequestRepository } from './program-run/forge-target'
 import type { Transaction } from './program-journal'
 
 /** Matches ChangeRequests that do not come from a forked repository. */
