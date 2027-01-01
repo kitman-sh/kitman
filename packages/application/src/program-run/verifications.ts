@@ -1748,6 +1748,8 @@ export const verificationsStore = ({
             })
             .where(eq(runVerifications.id, verification.id))
 
+          yield* emitVerificationSignalIn(tx, { ...verification, status: outcome.status, resultJson: null }, now)
+
           yield* settleDeferred(
             tx,
             verification.runId,

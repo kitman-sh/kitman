@@ -259,6 +259,7 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
           gte(signals.at, since),
           until === undefined ? undefined : lte(signals.at, until),
           input.teamId === undefined ? undefined : eq(signals.teamId, input.teamId),
+          readableTeam(signals.teamId, input.reader),
           sql`NOT EXISTS (SELECT 1 FROM ${signals} AS newer WHERE newer.supersedes = ${signals.id})`
         )
       )
@@ -355,8 +356,8 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
 
         if (first === undefined) continue
 
-        // Serving attempt when served, else first candidate of the earliest attempt.
-        const serving = entries.findLast(entry => entry.status === 'completed')
+        // Serving attempt matches agents.report: the first completed attempt, else first candidate of the earliest attempt.
+        const serving = entries.find(entry => entry.status === 'completed')
         const chosenRaw = serving?.choiceRecordJson ?? first.choiceRecordJson
         const decodedChosen = decodeChoiceRecord(chosenRaw)
 
@@ -381,7 +382,7 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
     }
 
     const allRunIds = [...new Set([...runIdsFromSignals, ...reworkRunIds])]
-    const runMap = new Map<string, { readonly loopId: string }>()
+    const runMap = new Map<string, { readonly loopId: string; readonly agent?: ChoiceRecord['agent'] }>()
 
     if (allRunIds.length > 0) {
       const runRows = yield* db
@@ -390,6 +391,30 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
         .where(and(eq(runs.workspaceId, input.workspaceId), inArray(runs.id, allRunIds), readableRun(input.reader)))
 
       for (const row of runRows) runMap.set(row.id, { loopId: row.loopId })
+
+      const readableRunIds = runRows.map(row => row.id)
+
+      if (readableRunIds.length > 0) {
+        const runAttemptRows = yield* db
+          .select({ runId: stepAttempts.runId, choiceRecordJson: stepAttempts.choiceRecordJson })
+          .from(stepAttempts)
+          .where(and(eq(stepAttempts.workspaceId, input.workspaceId), inArray(stepAttempts.runId, readableRunIds)))
+          .orderBy(
+            asc(stepAttempts.runId),
+            asc(stepAttempts.createdAt),
+            asc(stepAttempts.attempt),
+            asc(stepAttempts.id)
+          )
+
+        for (const attemptRow of runAttemptRows) {
+          const entry = runMap.get(attemptRow.runId)
+
+          if (entry === undefined || entry.agent !== undefined) continue
+          const decoded = decodeChoiceRecord(attemptRow.choiceRecordJson)
+
+          if (Option.isSome(decoded)) runMap.set(attemptRow.runId, { loopId: entry.loopId, agent: decoded.value.agent })
+        }
+      }
     }
 
     const readableTaskSet = new Set<string>()
@@ -409,19 +434,35 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
       for (const row of taskRows) readableTaskSet.add(row.id)
     }
 
-    const crLoopMap = new Map<string, string>()
+    const crMap = new Map<string, { readonly loopId: string; readonly agent?: ChoiceRecord['agent'] }>()
 
     if (taskCrIds.length > 0) {
       const crRows = yield* db
-        .select({ crId: changeRequests.id, loopId: runs.loopId })
+        .select({
+          crId: changeRequests.id,
+          loopId: runs.loopId,
+          choiceRecordJson: stepAttempts.choiceRecordJson
+        })
         .from(changeRequests)
         .innerJoin(stepAttempts, eq(stepAttempts.id, changeRequests.stepAttemptId))
         .innerJoin(runs, eq(runs.id, stepAttempts.runId))
         .where(
-          and(eq(changeRequests.workspaceId, input.workspaceId), inArray(changeRequests.id, [...new Set(taskCrIds)]))
+          and(
+            eq(changeRequests.workspaceId, input.workspaceId),
+            eq(runs.workspaceId, input.workspaceId),
+            inArray(changeRequests.id, [...new Set(taskCrIds)]),
+            readableRun(input.reader)
+          )
         )
 
-      for (const row of crRows) crLoopMap.set(row.crId, row.loopId)
+      for (const row of crRows) {
+        const decoded = decodeChoiceRecord(row.choiceRecordJson)
+
+        crMap.set(row.crId, {
+          loopId: row.loopId,
+          ...(Option.isSome(decoded) ? { agent: decoded.value.agent } : undefined)
+        })
+      }
     }
 
     const exact = input.exact === true
@@ -429,15 +470,16 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
 
     for (const row of rows) {
       let attribution: Attribution
-      let record: ChoiceRecord | undefined
+      let agentRef: ChoiceRecord['agent'] | undefined
 
       if (row.subjectKind === 'attempt') {
         const entry = attemptMap.get(row.subjectId)
 
         if (entry === undefined) continue
         const decoded = decodeChoiceRecord(entry.choiceRecordJson)
+        const record = Option.isSome(decoded) ? decoded.value : undefined
 
-        record = Option.isSome(decoded) ? decoded.value : undefined
+        agentRef = record?.agent
         attribution =
           record === undefined
             ? unknownAttribution(entry.loopId)
@@ -446,30 +488,34 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
         const entry = stepMap.get(row.subjectId)
 
         if (entry === undefined) continue
-        record = entry.record
+        agentRef = entry.record?.agent
         attribution = entry.attribution
       } else if (row.subjectKind === 'run') {
         const entry = runMap.get(row.subjectId)
 
         if (entry === undefined) continue
-        attribution = unknownAttribution(entry.loopId)
+        agentRef = entry.agent
+        // Runs do not store an arm column yet (Experiments land in KIT-836).
+        attribution = { ...unknownAttribution(entry.loopId), agent: entry.agent?.id ?? unknownLabel }
       } else {
         if (!readableTaskSet.has(row.subjectId)) continue
 
-        const loopId =
-          row.name === 'rework'
-            ? (runMap.get(row.key)?.loopId ?? unknownLabel)
-            : (crLoopMap.get(row.key) ?? unknownLabel)
+        const origin = row.name === 'rework' ? runMap.get(row.key) : crMap.get(row.key)
 
-        attribution = unknownAttribution(loopId)
+        agentRef = origin?.agent
+        // Tasks do not store an arm column yet (Experiments land in KIT-836).
+        attribution = {
+          ...unknownAttribution(origin?.loopId ?? unknownLabel),
+          agent: origin?.agent?.id ?? unknownLabel
+        }
       }
 
       if (input.loop !== undefined && attribution.loop !== input.loop) continue
 
       if (input.agent !== undefined) {
-        if (record === undefined) continue
+        const target = agentRef ?? { id: attribution.agent, extendsChain: [] }
 
-        if (!matchesAgentFamily(record.agent, input.agent, exact)) continue
+        if (!matchesAgentFamily(target, input.agent, exact)) continue
       }
 
       const key = groupKeyFor(by, attribution)

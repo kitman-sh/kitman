@@ -110,6 +110,7 @@ export const recordOrSupersedeSignalIn = (tx: SignalDb, input: EmitSignalInput):
       .from(signals)
       .where(
         and(
+          eq(signals.workspaceId, input.workspaceId),
           eq(signals.subjectKind, input.subjectKind),
           eq(signals.subjectId, input.subjectId),
           eq(signals.name, input.name),

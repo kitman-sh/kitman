@@ -9,6 +9,7 @@ import {
   pgTable,
   text,
   timestamp,
+  unique,
   uniqueIndex
 } from 'drizzle-orm/pg-core'
 import { organizations, teams } from './better-auth'
@@ -18,9 +19,11 @@ import { organizations, teams } from './better-auth'
  *
  * Superseding linear-chain invariant:
  * - `signals_root_key_uidx` enforces at most one initial row (`supersedes IS NULL`)
- *   per `(subject_kind, subject_id, name, key)`, making emission idempotent with `ON CONFLICT DO NOTHING`.
+ *   per `(workspace_id, subject_kind, subject_id, name, key)`, making emission idempotent with `ON CONFLICT DO NOTHING`.
  * - `signals_supersedes_uidx` enforces at most one row referencing any prior row in `supersedes`
- *   (no branching/forking), so every `(subject_kind, subject_id, name, key)` forms a single linear chain
+ *   (no branching/forking), and the composite `signals_supersedes_fkey` referencing `signals_id_chain_key`
+ *   prevents cross-workspace or cross-`(subject_kind, subject_id, name, key)` superseding.
+ * - Together every `(workspace_id, subject_kind, subject_id, name, key)` forms a single linear chain
  *   with exactly one active head (the row with no newer row referencing it via `supersedes`).
  * - Queries read ONLY unsuperseded active heads (`NOT EXISTS (SELECT 1 FROM signals s2 WHERE s2.supersedes = signals.id)`).
  */
@@ -46,8 +49,16 @@ export const signals = pgTable(
     supersedes: text('supersedes')
   },
   table => [
+    unique('signals_id_chain_key').on(
+      table.id,
+      table.workspaceId,
+      table.subjectKind,
+      table.subjectId,
+      table.name,
+      table.key
+    ),
     uniqueIndex('signals_root_key_uidx')
-      .on(table.subjectKind, table.subjectId, table.name, table.key)
+      .on(table.workspaceId, table.subjectKind, table.subjectId, table.name, table.key)
       .where(sql`${table.supersedes} IS NULL`),
     uniqueIndex('signals_supersedes_uidx')
       .on(table.supersedes)
@@ -59,8 +70,8 @@ export const signals = pgTable(
       .where(sql`${table.teamId} IS NOT NULL`),
     foreignKey({
       name: 'signals_supersedes_fkey',
-      columns: [table.supersedes],
-      foreignColumns: [table.id]
+      columns: [table.supersedes, table.workspaceId, table.subjectKind, table.subjectId, table.name, table.key],
+      foreignColumns: [table.id, table.workspaceId, table.subjectKind, table.subjectId, table.name, table.key]
     }).onDelete('restrict'),
     check('signals_subject_kind_check', sql`${table.subjectKind} IN ('attempt', 'step', 'run', 'task')`),
     check(

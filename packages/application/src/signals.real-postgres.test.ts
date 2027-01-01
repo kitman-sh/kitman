@@ -1,22 +1,33 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
-import { createId, type ChoiceRecord } from '@kitman/core'
+import { createId, journalFailure, JournalOutputInvalid, type ChoiceRecord } from '@kitman/core'
+import { encodeJsonStringSync } from '@kitman/core/json'
+import { refusedRoundName } from '@kitman/core/agent-round'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
+  agentHosts,
+  agents,
   changeRequests,
   changeRequestTasks,
   organizations,
   repoBindings,
+  runnerReplicas,
+  runners,
   runs,
   runVerifications,
   signals,
-  stepAttempts
+  stepAttempts,
+  teamMembers,
+  teams,
+  users,
+  workUnits
 } from '@kitman/db'
 import { databaseBefore, Migrations, scratchDatabase } from '@kitman/db/migration-test-support'
 import { emitSignalIn, recordOrSupersedeSignalIn } from '@kitman/db/signals'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
+import { JudgeLauncher } from '@kitman/oversight'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
@@ -25,6 +36,9 @@ import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationError } from './errors'
+import { judgeLauncherOn } from './oversight'
+import { ProgramRunStore, ProgramRunStoreLive, recordMergeIn } from './program-run.store'
+import { stopIn } from './program-run/lifecycle'
 import {
   emitAttemptEndedSignalsIn,
   emitChangeRequestMergedSignalsIn,
@@ -44,8 +58,9 @@ const testLayer = Layer.suspend(() => {
   const client = scratchDatabase(`signals-${createId()}`)
   const database = KitmanDbLive.pipe(Layer.provide(client))
   const tasks = TasksLive.pipe(Layer.provide(client))
+  const store = ProgramRunStoreLive.pipe(Layer.provide(Layer.merge(database, tasks)))
 
-  return Layer.mergeAll(database, tasks, BunServices.layer)
+  return Layer.mergeAll(database, tasks, store, BunServices.layer)
 })
 
 const makeChoiceRecord = (input: {
@@ -92,7 +107,7 @@ const seedBase = (workspaceId: string, teamId: string, teamKey: string, now: Dat
     yield* seedTeam(db, { teamId, workspaceId, key: teamKey })
   })
 
-const seedRepo = (workspaceId: string, teamId: string, repoId: string, now: Date) =>
+const seedRepo = (workspaceId: string, teamId: string, repoId: string, now: Date, name = 'app') =>
   Effect.gen(function* () {
     const db = yield* KitmanDb
 
@@ -103,7 +118,7 @@ const seedRepo = (workspaceId: string, teamId: string, repoId: string, now: Date
       provider: 'github',
       host: 'github.com',
       owner: 'acme',
-      name: 'app',
+      name,
       defaultTargetBranch: 'main',
       createdAt: now,
       updatedAt: now
@@ -644,7 +659,6 @@ contract('signals storage, superseding, producers, attribution, and catch-up', (
       })
 
       expect(allowed.by).toEqual(['loop', 'arm'])
-      expect(ApplicationError).toBeDefined()
     }).pipe(Effect.provide(testLayer))
   )
 
@@ -909,6 +923,1168 @@ contract('signals storage, superseding, producers, attribution, and catch-up', (
       const thirdRows = yield* db.select().from(signals).where(eq(signals.workspaceId, wsId))
 
       expect(thirdRows).toHaveLength(firstRows.length)
+    }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live(
+    'enforces cross-workspace and cross-tuple supersede rejection at DB level and scopes lookup by workspace',
+    () =>
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const now = toDate(Date.parse('2027-01-01T10:00:00.000Z'))
+        const ws1 = createId()
+        const ws2 = createId()
+        const team1 = createId()
+        const team2 = createId()
+        const subjectId = createId()
+
+        yield* seedBase(ws1, team1, 'CW1', now)
+        yield* seedBase(ws2, team2, 'CW2', now)
+
+        expect(
+          yield* emitSignalIn(db, {
+            workspaceId: ws1,
+            teamId: team1,
+            subjectKind: 'attempt',
+            subjectId,
+            name: 'tokens.input',
+            value: { kind: 'number', value: 100 },
+            unit: 'tokens',
+            at: now,
+            source: 'attempt.ended',
+            key: subjectId
+          })
+        ).toBe(true)
+
+        const [root] = yield* db
+          .select()
+          .from(signals)
+          .where(and(eq(signals.workspaceId, ws1), eq(signals.subjectId, subjectId)))
+
+        expect(root).toBeDefined()
+
+        if (root === undefined) return
+
+        const badCases = [
+          {
+            workspaceId: ws2,
+            subjectKind: root.subjectKind,
+            subjectId: root.subjectId,
+            name: root.name,
+            key: root.key
+          },
+          { workspaceId: ws1, subjectKind: 'step' as const, subjectId: root.subjectId, name: root.name, key: root.key },
+          { workspaceId: ws1, subjectKind: root.subjectKind, subjectId: createId(), name: root.name, key: root.key },
+          {
+            workspaceId: ws1,
+            subjectKind: root.subjectKind,
+            subjectId: root.subjectId,
+            name: 'tokens.output' as const,
+            key: root.key
+          },
+          { workspaceId: ws1, subjectKind: root.subjectKind, subjectId: root.subjectId, name: root.name, key: 'other' }
+        ]
+
+        for (const bad of badCases) {
+          const exit = yield* Effect.exit(
+            db.insert(signals).values({
+              id: createId(),
+              workspaceId: bad.workspaceId,
+              teamId: bad.workspaceId === ws1 ? team1 : team2,
+              subjectKind: bad.subjectKind,
+              subjectId: bad.subjectId,
+              name: bad.name,
+              valueKind: 'number',
+              valueNumber: 999,
+              valueBoolean: null,
+              valueEnum: null,
+              unit: 'tokens',
+              at: now,
+              source: 'bad-supersede',
+              key: bad.key,
+              supersedes: root.id
+            })
+          )
+
+          expect(Exit.isFailure(exit)).toBe(true)
+        }
+
+        // recordOrSupersedeSignalIn in ws2 with identical (subjectKind, subjectId, name, key) creates a separate root in ws2.
+        expect(
+          yield* recordOrSupersedeSignalIn(db, {
+            workspaceId: ws2,
+            teamId: team2,
+            subjectKind: 'attempt',
+            subjectId,
+            name: 'tokens.input',
+            value: { kind: 'number', value: 777 },
+            unit: 'tokens',
+            at: now,
+            source: 'attempt.ended',
+            key: subjectId
+          })
+        ).toBe(true)
+
+        const ws1Rows = yield* db.select().from(signals).where(eq(signals.workspaceId, ws1))
+        const ws2Rows = yield* db.select().from(signals).where(eq(signals.workspaceId, ws2))
+
+        expect(ws1Rows).toHaveLength(1)
+        expect(ws1Rows[0]?.valueNumber).toBe(100)
+        expect(ws2Rows).toHaveLength(1)
+        expect(ws2Rows[0]?.supersedes).toBeNull()
+        expect(ws2Rows[0]?.valueNumber).toBe(777)
+      }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live('computes multi-value + unknown stats and selects the first completed attempt for step attribution', () =>
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const t0 = toDate(Date.parse('2027-01-01T10:00:00.000Z'))
+      const wsId = createId()
+      const teamId = createId()
+      const runId = createId()
+
+      yield* seedBase(wsId, teamId, 'STS', t0)
+      yield* seedRun({ id: runId, workspaceId: wsId, teamId, loopId: 'build', createdAt: t0, completedAt: t0 })
+
+      // 5 numeric values [10, 20, 30, 40, 100] + 2 unknown rows in one group.
+      const values: readonly (number | 'unknown')[] = [100, 10, 'unknown', 40, 20, 'unknown', 30]
+
+      for (const [idx, val] of values.entries()) {
+        const aid = createId()
+
+        yield* seedAttempt({
+          id: aid,
+          workspaceId: wsId,
+          teamId,
+          runId,
+          stepKey: `s-${idx}`,
+          attempt: 1,
+          status: 'completed',
+          choiceRecord: makeChoiceRecord({
+            agentId: 'implementer',
+            candidates: [{ harness: 'claude', model: 'claude-opus-5-5', source: { kind: 'run_override' } }],
+            chosen: { harness: 'claude', model: 'claude-opus-5-5' },
+            claimedAt: t0.toISOString()
+          }),
+          createdAt: t0,
+          completedAt: toDate(t0.getTime() + 1000)
+        })
+        yield* emitSignalIn(db, {
+          workspaceId: wsId,
+          teamId,
+          subjectKind: 'attempt',
+          subjectId: aid,
+          name: 'tokens.input',
+          value: val === 'unknown' ? { kind: 'unknown' } : { kind: 'number', value: val },
+          unit: val === 'unknown' ? undefined : 'tokens',
+          at: toDate(t0.getTime() + idx * 1000),
+          source: 'attempt.ended',
+          key: aid
+        })
+      }
+
+      const stats = yield* querySignals(db, {
+        workspaceId: wsId,
+        since: '2027-01-01T00:00:00.000Z',
+        signals: ['tokens.input'],
+        by: ['harness'],
+        reader: undefined
+      })
+
+      expect(stats.groups).toEqual([
+        {
+          key: { harness: 'claude' },
+          signal: 'tokens.input',
+          count: 5,
+          sum: 200,
+          mean: 40,
+          median: 30,
+          p90: 100,
+          unknown: 2
+        }
+      ])
+
+      // Step with two completed attempts: attempt 1 (claude) vs attempt 2 (codex) -> matches agents.report (FIRST completed: claude).
+      const multiStepRun = createId()
+
+      yield* seedRun({ id: multiStepRun, workspaceId: wsId, teamId, loopId: 'build', createdAt: t0, completedAt: t0 })
+      yield* seedAttempt({
+        id: createId(),
+        workspaceId: wsId,
+        teamId,
+        runId: multiStepRun,
+        stepKey: 'dual',
+        attempt: 1,
+        status: 'completed',
+        choiceRecord: makeChoiceRecord({
+          agentId: 'implementer',
+          candidates: [{ harness: 'claude', model: 'claude-opus-5-5', source: { kind: 'run_override' } }],
+          chosen: { harness: 'claude', model: 'claude-opus-5-5' },
+          claimedAt: t0.toISOString()
+        }),
+        createdAt: t0,
+        completedAt: toDate(t0.getTime() + 1000)
+      })
+      yield* seedAttempt({
+        id: createId(),
+        workspaceId: wsId,
+        teamId,
+        runId: multiStepRun,
+        stepKey: 'dual',
+        attempt: 2,
+        status: 'completed',
+        choiceRecord: makeChoiceRecord({
+          agentId: 'implementer',
+          candidates: [{ harness: 'codex', model: 'gpt-6.2', source: { kind: 'run_override' } }],
+          chosen: { harness: 'codex', model: 'gpt-6.2' },
+          claimedAt: t0.toISOString()
+        }),
+        createdAt: toDate(t0.getTime() + 2000),
+        completedAt: toDate(t0.getTime() + 3000)
+      })
+      yield* emitStepSettledSignalsIn(
+        db,
+        { workspaceId: wsId, teamId, runId: multiStepRun, stepKey: 'dual', status: 'completed', attemptCount: 1 },
+        toDate(t0.getTime() + 1000)
+      )
+
+      const stepRes = yield* querySignals(db, {
+        workspaceId: wsId,
+        since: '2027-01-01T00:00:00.000Z',
+        signals: ['attempts.to_serve'],
+        by: ['harness'],
+        reader: undefined
+      })
+
+      expect(stepRes.groups).toEqual([
+        {
+          key: { harness: 'claude' },
+          signal: 'attempts.to_serve',
+          count: 1,
+          sum: 1,
+          mean: 1,
+          median: 1,
+          p90: 1,
+          unknown: 0
+        }
+      ])
+    }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live('enforces private-Team isolation, avoids crLoopMap leakage, and filters/attributes Run/Task agent', () =>
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const t0 = toDate(Date.parse('2027-01-01T10:00:00.000Z'))
+      const wsId = createId()
+      const pubTeam = createId()
+      const privTeam = createId()
+      const repoId = createId()
+      const memberId = `user-member-${createId()}`
+      const outsiderId = `user-outsider-${createId()}`
+      const pubTaskId = createId()
+      const privRunId = createId()
+      const privAttemptId = createId()
+      const pubRunId = createId()
+      const pubRunNoAttempt = createId()
+      const pubAttemptId = createId()
+      const privCrId = createId()
+      const pubCrId = createId()
+
+      yield* seedBase(wsId, pubTeam, 'PUB', t0)
+      yield* seedTeam(db, { teamId: privTeam, workspaceId: wsId, key: 'PRV' })
+      yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privTeam))
+      yield* db.insert(users).values([
+        {
+          id: memberId,
+          name: 'Member',
+          email: `${memberId}@example.com`,
+          emailVerified: true,
+          createdAt: t0,
+          updatedAt: t0
+        },
+        {
+          id: outsiderId,
+          name: 'Outsider',
+          email: `${outsiderId}@example.com`,
+          emailVerified: true,
+          createdAt: t0,
+          updatedAt: t0
+        }
+      ])
+      yield* db.insert(teamMembers).values({
+        id: createId(),
+        teamId: privTeam,
+        userId: memberId,
+        createdAt: t0
+      })
+      const privRepoId = createId()
+
+      yield* seedRepo(wsId, pubTeam, repoId, t0)
+      yield* seedRepo(wsId, privTeam, privRepoId, t0, 'priv-app')
+      yield* seedTask(db, {
+        id: pubTaskId,
+        workspaceId: wsId,
+        teamId: pubTeam,
+        key: 'PUB-1',
+        number: 1,
+        title: 'Public Task',
+        createdAt: t0
+      })
+
+      const derivedChoice = (agentId: string): ChoiceRecord => ({
+        version: 1,
+        agent: { id: agentId, kit: 'test-kit', kitVersion: '1.0.0', extendsChain: [agentId, 'base-coder'] },
+        candidates: [{ harness: 'claude', model: 'claude-opus-5-5', source: { kind: 'run_override' } }],
+        claim: {
+          chosenIndex: 0,
+          chosen: { harness: 'claude', model: 'claude-opus-5-5' },
+          skipped: [],
+          runnerId: 'r-1',
+          claimedAt: t0.toISOString()
+        }
+      })
+
+      // Private Team Run + Attempt + CR linked to public Task.
+      yield* seedRun({
+        id: privRunId,
+        workspaceId: wsId,
+        teamId: privTeam,
+        loopId: 'secret-loop',
+        createdAt: t0,
+        completedAt: t0
+      })
+      yield* seedAttempt({
+        id: privAttemptId,
+        workspaceId: wsId,
+        teamId: privTeam,
+        runId: privRunId,
+        stepKey: 'priv',
+        attempt: 1,
+        status: 'completed',
+        choiceRecord: derivedChoice('secret-agent'),
+        createdAt: t0,
+        completedAt: toDate(t0.getTime() + 1000)
+      })
+      yield* db.insert(changeRequests).values({
+        id: privCrId,
+        workspaceId: wsId,
+        teamId: privTeam,
+        stepAttemptId: privAttemptId,
+        repoBindingId: privRepoId,
+        provider: 'github',
+        host: 'github.com',
+        owner: 'acme',
+        repositoryName: 'app',
+        providerRepositoryId: '123',
+        url: 'https://github.com/acme/app/pull/10',
+        externalId: '10',
+        title: 'Priv CR',
+        sourceBranch: 'priv',
+        targetBranch: 'main',
+        status: 'merged',
+        mergedAt: t0,
+        lastObservedAt: t0,
+        createdByActorType: 'agent',
+        createdByActorId: 'agent-1',
+        createdAt: t0,
+        updatedAt: t0
+      })
+
+      // Public Run with attempt by implementer (extends base-coder) + Public Run with NO attempts.
+      yield* seedRun({
+        id: pubRunId,
+        workspaceId: wsId,
+        teamId: pubTeam,
+        taskId: pubTaskId,
+        loopId: 'build',
+        createdAt: t0,
+        completedAt: t0
+      })
+      yield* seedAttempt({
+        id: pubAttemptId,
+        workspaceId: wsId,
+        teamId: pubTeam,
+        taskId: pubTaskId,
+        runId: pubRunId,
+        stepKey: 'code',
+        attempt: 1,
+        status: 'completed',
+        choiceRecord: derivedChoice('implementer'),
+        createdAt: t0,
+        completedAt: toDate(t0.getTime() + 1000)
+      })
+      yield* seedRun({
+        id: pubRunNoAttempt,
+        workspaceId: wsId,
+        teamId: pubTeam,
+        taskId: pubTaskId,
+        loopId: 'build',
+        createdAt: t0,
+        completedAt: t0
+      })
+      yield* db.insert(changeRequests).values({
+        id: pubCrId,
+        workspaceId: wsId,
+        teamId: pubTeam,
+        stepAttemptId: pubAttemptId,
+        repoBindingId: repoId,
+        provider: 'github',
+        host: 'github.com',
+        owner: 'acme',
+        repositoryName: 'app',
+        providerRepositoryId: '123',
+        url: 'https://github.com/acme/app/pull/11',
+        externalId: '11',
+        title: 'Pub CR',
+        sourceBranch: 'pub',
+        targetBranch: 'main',
+        status: 'merged',
+        mergedAt: t0,
+        lastObservedAt: t0,
+        createdByActorType: 'agent',
+        createdByActorId: 'agent-1',
+        createdAt: t0,
+        updatedAt: t0
+      })
+
+      yield* emitSignalIn(db, {
+        workspaceId: wsId,
+        teamId: privTeam,
+        subjectKind: 'attempt',
+        subjectId: privAttemptId,
+        name: 'tokens.input',
+        value: { kind: 'number', value: 500 },
+        unit: 'tokens',
+        at: t0,
+        source: 'attempt.ended',
+        key: privAttemptId
+      })
+      yield* emitSignalIn(db, {
+        workspaceId: wsId,
+        teamId: pubTeam,
+        subjectKind: 'attempt',
+        subjectId: pubAttemptId,
+        name: 'tokens.input',
+        value: { kind: 'number', value: 120 },
+        unit: 'tokens',
+        at: t0,
+        source: 'attempt.ended',
+        key: pubAttemptId
+      })
+      yield* emitSignalIn(db, {
+        workspaceId: wsId,
+        teamId: pubTeam,
+        subjectKind: 'run',
+        subjectId: pubRunId,
+        name: 'ci.result',
+        value: { kind: 'enum', value: 'passed' },
+        at: t0,
+        source: 'verification.settled',
+        key: createId()
+      })
+      yield* emitSignalIn(db, {
+        workspaceId: wsId,
+        teamId: pubTeam,
+        subjectKind: 'run',
+        subjectId: pubRunNoAttempt,
+        name: 'ci.result',
+        value: { kind: 'enum', value: 'failed' },
+        at: t0,
+        source: 'verification.settled',
+        key: createId()
+      })
+      // Public Task cr.merged pointing to private Run's CR + public Run's CR.
+      yield* emitChangeRequestMergedSignalsIn(
+        db,
+        { id: privCrId, workspaceId: wsId, teamId: pubTeam, stepAttemptId: privAttemptId },
+        t0,
+        [pubTaskId]
+      )
+      yield* emitChangeRequestMergedSignalsIn(
+        db,
+        { id: pubCrId, workspaceId: wsId, teamId: pubTeam, stepAttemptId: pubAttemptId },
+        t0,
+        [pubTaskId]
+      )
+
+      // Outsider sees ONLY public tokens, and on cr.merged for pubTaskId sees 'unknown' (NOT 'secret-loop' or 'secret-agent')!
+      const outsiderTokens = yield* querySignals(db, {
+        workspaceId: wsId,
+        since: '2027-01-01T00:00:00.000Z',
+        signals: ['tokens.input'],
+        by: ['loop'],
+        reader: { person: outsiderId }
+      })
+
+      expect(outsiderTokens.groups).toEqual([
+        {
+          key: { loop: 'build' },
+          signal: 'tokens.input',
+          count: 1,
+          sum: 120,
+          mean: 120,
+          median: 120,
+          p90: 120,
+          unknown: 0
+        }
+      ])
+
+      const outsiderCr = yield* querySignals(db, {
+        workspaceId: wsId,
+        since: '2027-01-01T00:00:00.000Z',
+        signals: ['cr.merged'],
+        by: ['loop', 'agent'],
+        reader: { person: outsiderId }
+      })
+
+      expect(outsiderCr.groups.some(g => g.key.loop === 'secret-loop' || g.key.agent === 'secret-agent')).toBe(false)
+      expect(outsiderCr.groups.some(g => g.key.loop === 'unknown' && g.key.agent === 'unknown')).toBe(true)
+      expect(outsiderCr.groups.some(g => g.key.loop === 'build' && g.key.agent === 'implementer')).toBe(true)
+
+      // Member sees private Team tokens AND private CR attribution.
+      const memberTokens = yield* querySignals(db, {
+        workspaceId: wsId,
+        since: '2027-01-01T00:00:00.000Z',
+        signals: ['tokens.input'],
+        by: ['loop'],
+        reader: { person: memberId }
+      })
+
+      expect(memberTokens.groups.map(g => g.key.loop)).toEqual(['build', 'secret-loop'])
+
+      // Run/Task agent family filter matches derived agents without dropping Run/Task signals blindly.
+      const byBaseCoder = yield* querySignals(db, {
+        workspaceId: wsId,
+        since: '2027-01-01T00:00:00.000Z',
+        signals: ['ci.result', 'cr.merged'],
+        agent: 'base-coder',
+        exact: false,
+        by: ['agent', 'loop'],
+        reader: { person: outsiderId }
+      })
+
+      expect(byBaseCoder.groups).toEqual([
+        {
+          key: { agent: 'implementer', loop: 'build' },
+          signal: 'ci.result',
+          count: 1,
+          unknown: 0,
+          counts: { passed: 1 }
+        },
+        {
+          key: { agent: 'implementer', loop: 'build' },
+          signal: 'cr.merged',
+          count: 2,
+          sum: 2,
+          mean: 1,
+          median: 1,
+          p90: 1,
+          unknown: 0,
+          counts: { true: 2 }
+        }
+      ])
+
+      const byBaseCoderExact = yield* querySignals(db, {
+        workspaceId: wsId,
+        since: '2027-01-01T00:00:00.000Z',
+        signals: ['ci.result', 'cr.merged'],
+        agent: 'base-coder',
+        exact: true,
+        by: ['agent', 'loop'],
+        reader: { person: outsiderId }
+      })
+
+      expect(byBaseCoderExact.groups).toEqual([])
+    }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live('checks exact millisecond boundaries for signals_started_at and strict rework exclusion', () =>
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const stamp = toDate(Date.parse('2027-01-01T10:00:00.000Z'))
+      const before1ms = toDate(stamp.getTime() - 1)
+      const after1ms = toDate(stamp.getTime() + 1)
+      const wsId = createId()
+      const teamId = createId()
+      const repoId = createId()
+      const taskId = createId()
+      const runBefore = createId()
+      const runAt = createId()
+      const runEqual = createId()
+      const runAfter = createId()
+      const aBefore = createId()
+      const aAt = createId()
+      const crId = createId()
+
+      yield* seedBase(wsId, teamId, 'BND', stamp)
+      yield* seedRepo(wsId, teamId, repoId, stamp)
+      yield* seedTask(db, {
+        id: taskId,
+        workspaceId: wsId,
+        teamId,
+        key: 'BND-1',
+        number: 1,
+        title: 'T1',
+        createdAt: before1ms
+      })
+      yield* seedRun({
+        id: runBefore,
+        workspaceId: wsId,
+        teamId,
+        taskId,
+        loopId: 'build',
+        createdAt: before1ms,
+        completedAt: before1ms
+      })
+      yield* seedRun({
+        id: runAt,
+        workspaceId: wsId,
+        teamId,
+        taskId,
+        loopId: 'build',
+        createdAt: stamp,
+        completedAt: stamp
+      })
+      yield* seedAttempt({
+        id: aBefore,
+        workspaceId: wsId,
+        teamId,
+        taskId,
+        runId: runBefore,
+        stepKey: 's1',
+        attempt: 1,
+        status: 'completed',
+        choiceRecord: null,
+        createdAt: before1ms,
+        completedAt: before1ms
+      })
+      yield* seedAttempt({
+        id: aAt,
+        workspaceId: wsId,
+        teamId,
+        taskId,
+        runId: runAt,
+        stepKey: 's1',
+        attempt: 1,
+        status: 'completed',
+        choiceRecord: null,
+        createdAt: stamp,
+        completedAt: stamp
+      })
+
+      // CR merged at exactly `stamp`.
+      yield* db.insert(changeRequests).values({
+        id: crId,
+        workspaceId: wsId,
+        teamId,
+        stepAttemptId: aAt,
+        repoBindingId: repoId,
+        provider: 'github',
+        host: 'github.com',
+        owner: 'acme',
+        repositoryName: 'app',
+        providerRepositoryId: '123',
+        url: 'https://github.com/acme/app/pull/20',
+        externalId: '20',
+        title: 'Boundary CR',
+        sourceBranch: 'bnd',
+        targetBranch: 'main',
+        status: 'merged',
+        mergedAt: stamp,
+        lastObservedAt: stamp,
+        createdByActorType: 'agent',
+        createdByActorId: 'agent-1',
+        createdAt: stamp,
+        updatedAt: stamp
+      })
+      yield* db.insert(changeRequestTasks).values({
+        changeRequestId: crId,
+        taskId,
+        workspaceId: wsId,
+        linkedByActorType: 'agent',
+        linkedByActorId: 'agent-1',
+        createdAt: stamp
+      })
+
+      // runEqual starts at exact merged_at (strict < excludes); runAfter starts 1ms later (included).
+      yield* seedRun({
+        id: runEqual,
+        workspaceId: wsId,
+        teamId,
+        taskId,
+        loopId: 'build',
+        status: 'running',
+        createdAt: stamp
+      })
+      yield* seedRun({
+        id: runAfter,
+        workspaceId: wsId,
+        teamId,
+        taskId,
+        loopId: 'build',
+        status: 'running',
+        createdAt: after1ms
+      })
+
+      yield* catchUpSignals(db)
+
+      const rows = yield* db.select().from(signals).where(eq(signals.workspaceId, wsId))
+
+      expect(rows.some(r => r.subjectKind === 'attempt' && r.subjectId === aBefore)).toBe(false)
+      expect(rows.some(r => r.subjectKind === 'attempt' && r.subjectId === aAt)).toBe(true)
+      expect(rows.some(r => r.name === 'rework' && r.key === runEqual)).toBe(false)
+      expect(rows.some(r => r.name === 'rework' && r.key === runAfter)).toBe(true)
+    }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live('emits and supersedes signals through live store write paths', () =>
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const store = yield* ProgramRunStore
+      const now = toDate(Date.parse('2027-01-01T10:00:00.000Z'))
+      const wsId = createId()
+      const teamId = createId()
+      const repoId = createId()
+      const taskId = createId()
+      const runId = createId()
+      const orchId = createId()
+      const verFailId = createId()
+      const verCancelId = createId()
+      const completedAttemptId = createId()
+      const canceledAttemptId = createId()
+      const withdrawAttemptId = createId()
+      const refusedAttemptId = createId()
+      const crId = createId()
+
+      const runnerId = `runner-${wsId}`
+      const replicaId = `rep-${wsId}`
+      const hostId = `host-${wsId}`
+      const agentIdentityId = `agent-${wsId}`
+
+      yield* seedBase(wsId, teamId, 'LIV', now)
+      yield* seedRepo(wsId, teamId, repoId, now)
+      yield* db.insert(agentHosts).values({ id: hostId, createdAt: now, updatedAt: now })
+      yield* db.insert(agents).values({
+        id: agentIdentityId,
+        name: 'runner',
+        hostId,
+        mode: 'autonomous',
+        publicKey: '{}',
+        metadata: encodeJsonStringSync({ workspaceId: wsId, runnerId }),
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* db.insert(runners).values({
+        id: runnerId,
+        workspaceId: wsId,
+        agentIdentityId,
+        scopeKind: 'workspace',
+        teamAccessMode: 'all',
+        name: runnerId,
+        status: 'active',
+        capabilitiesJson: {
+          harnesses: [],
+          configWriters: [],
+          sandboxBackends: [],
+          deliveryTools: [],
+          bun: { available: true },
+          secretProviderTypes: [],
+          resourceLimits: {}
+        },
+        lastHeartbeatAt: now,
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* db.insert(runnerReplicas).values({
+        id: replicaId,
+        workspaceId: wsId,
+        runnerId,
+        name: runnerId,
+        status: 'active',
+        healthStatus: 'healthy',
+        drainState: 'accepting',
+        capacityJson: {},
+        lastHeartbeatAt: now,
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* seedTask(db, {
+        id: taskId,
+        workspaceId: wsId,
+        teamId,
+        key: 'LIV-1',
+        number: 1,
+        title: 'Live Task',
+        createdAt: now
+      })
+      yield* seedRun({
+        id: runId,
+        workspaceId: wsId,
+        teamId,
+        taskId,
+        loopId: 'build',
+        status: 'running',
+        createdAt: now
+      })
+
+      // 1. Live verification failure via completeVerification.
+      yield* db.insert(workUnits).values({
+        id: verFailId,
+        workspaceId: wsId,
+        teamId,
+        runId,
+        kind: 'verification',
+        status: 'active',
+        leaseOwnerId: runnerId,
+        leaseRunnerReplicaId: replicaId,
+        leaseId: 'lease-ver-fail',
+        leaseAttempt: 1,
+        fencingToken: 'fence-1',
+        capacitySlot: 'slot-1',
+        leaseExpiresAt: toDate(wallClockMillis() + 60_000),
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* db.insert(runVerifications).values({
+        id: verFailId,
+        workspaceId: wsId,
+        teamId,
+        runId,
+        repoBindingId: repoId,
+        step: 'verify',
+        deferredName: 'verify/fail',
+        revision: 'abc1234',
+        checksJson: [],
+        requestJson: { tier: 'inner' },
+        status: 'waiting',
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* store.completeVerification(
+        {
+          workUnitId: verFailId,
+          leaseOwnerId: runnerId,
+          runnerReplicaId: replicaId,
+          leaseId: 'lease-ver-fail',
+          attempt: 1,
+          fencingToken: 'fence-1',
+          capacitySlot: 'slot-1'
+        },
+        { status: 'failed', failureSummary: 'tests failed' }
+      )
+
+      const [verFailSignal] = yield* db
+        .select()
+        .from(signals)
+        .where(and(eq(signals.name, 'ci.result'), eq(signals.key, verFailId)))
+
+      expect(verFailSignal?.valueEnum).toBe('failed')
+
+      // 2. Live recordMergeIn emits cr.merged on Run and linked Task.
+      yield* seedAttempt({
+        id: completedAttemptId,
+        workspaceId: wsId,
+        teamId,
+        taskId,
+        runId,
+        stepKey: 'impl',
+        attempt: 1,
+        status: 'completed',
+        choiceRecord: makeChoiceRecord({
+          agentId: 'implementer',
+          candidates: [{ harness: 'claude', model: 'claude-opus-5-5', source: { kind: 'run_override' } }],
+          chosen: { harness: 'claude', model: 'claude-opus-5-5' },
+          claimedAt: now.toISOString()
+        }),
+        createdAt: now,
+        completedAt: toDate(now.getTime() + 1000)
+      })
+      yield* db.insert(changeRequests).values({
+        id: crId,
+        workspaceId: wsId,
+        teamId,
+        stepAttemptId: completedAttemptId,
+        repoBindingId: repoId,
+        provider: 'github',
+        host: 'github.com',
+        owner: 'acme',
+        repositoryName: 'app',
+        providerRepositoryId: '123',
+        url: 'https://github.com/acme/app/pull/30',
+        externalId: '30',
+        title: 'Live CR',
+        sourceBranch: 'live',
+        targetBranch: 'main',
+        status: 'open',
+        lastObservedAt: now,
+        createdByActorType: 'agent',
+        createdByActorId: 'agent-1',
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* db.insert(changeRequestTasks).values({
+        changeRequestId: crId,
+        taskId,
+        workspaceId: wsId,
+        linkedByActorType: 'agent',
+        linkedByActorId: 'agent-1',
+        createdAt: now
+      })
+      yield* db.transaction(tx =>
+        recordMergeIn(tx, { workspaceId: wsId, changeRequestId: crId, observationId: 'obs-live' })
+      )
+
+      const mergedSignals = yield* db
+        .select()
+        .from(signals)
+        .where(and(eq(signals.name, 'cr.merged'), eq(signals.key, crId)))
+
+      expect(mergedSignals.some(r => r.subjectKind === 'run' && r.subjectId === runId && r.valueBoolean === true)).toBe(
+        true
+      )
+      expect(
+        mergedSignals.some(r => r.subjectKind === 'task' && r.subjectId === taskId && r.valueBoolean === true)
+      ).toBe(true)
+
+      // 3. Live refuseOutput via recordActivity supersedes served (true -> false), latency.ms (-> unknown), emits failed.reason, and supersedes step.
+      const roundName = 'agent/refused-step'
+
+      const [existingOrch] = yield* db
+        .select({ id: workUnits.id })
+        .from(workUnits)
+        .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'active')))
+        .limit(1)
+
+      const activeOrchId = existingOrch?.id ?? orchId
+
+      if (existingOrch === undefined)
+        yield* db.insert(workUnits).values({
+          id: activeOrchId,
+          workspaceId: wsId,
+          teamId,
+          runId,
+          kind: 'orchestration',
+          status: 'active',
+          leaseOwnerId: runnerId,
+          leaseRunnerReplicaId: replicaId,
+          leaseId: 'lease-orch',
+          leaseAttempt: 1,
+          fencingToken: 'fence-orch',
+          capacitySlot: 'slot-1',
+          leaseExpiresAt: toDate(wallClockMillis() + 60_000),
+          createdAt: now,
+          updatedAt: now
+        })
+      else
+        yield* db
+          .update(workUnits)
+          .set({
+            leaseOwnerId: runnerId,
+            leaseRunnerReplicaId: replicaId,
+            leaseId: 'lease-orch',
+            leaseAttempt: 1,
+            fencingToken: 'fence-orch',
+            capacitySlot: 'slot-1',
+            leaseExpiresAt: toDate(wallClockMillis() + 60_000),
+            updatedAt: now
+          })
+          .where(eq(workUnits.id, activeOrchId))
+      yield* db.insert(stepAttempts).values({
+        id: refusedAttemptId,
+        workspaceId: wsId,
+        teamId,
+        taskId,
+        runId,
+        stepKey: 'refused-step',
+        deferredName: roundName,
+        sequence: 1,
+        required: true,
+        attempt: 1,
+        status: 'completed',
+        choiceRecordJson: makeChoiceRecord({
+          agentId: 'implementer',
+          candidates: [{ harness: 'claude', model: 'claude-opus-5-5', source: { kind: 'run_override' } }],
+          chosen: { harness: 'claude', model: 'claude-opus-5-5' },
+          claimedAt: now.toISOString()
+        }),
+        inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
+        executionJson: { metadata: {} },
+        reviewEvidenceJson: [],
+        createdAt: now,
+        completedAt: toDate(now.getTime() + 2500),
+        updatedAt: toDate(now.getTime() + 2500)
+      })
+      const [refusedRow] = yield* db.select().from(stepAttempts).where(eq(stepAttempts.id, refusedAttemptId))
+
+      if (refusedRow === undefined) return yield* Effect.die('missing refused attempt')
+
+      yield* emitAttemptEndedSignalsIn(db, refusedRow, toDate(now.getTime() + 2500))
+      yield* emitStepSettledSignalsIn(
+        db,
+        { workspaceId: wsId, teamId, runId, stepKey: 'refused-step', status: 'completed', attemptCount: 1 },
+        toDate(now.getTime() + 2500)
+      )
+      yield* store.recordActivity(
+        {
+          workUnitId: activeOrchId,
+          leaseOwnerId: runnerId,
+          runnerReplicaId: replicaId,
+          leaseId: 'lease-orch',
+          attempt: 1,
+          fencingToken: 'fence-orch',
+          capacitySlot: 'slot-1'
+        },
+        {
+          name: refusedRoundName(roundName),
+          attempt: 1,
+          exit: journalFailure(JournalOutputInvalid.make({ step: 'refused-step', message: 'schema mismatch' }))
+        }
+      )
+
+      const refusedActive = yield* db
+        .select()
+        .from(signals)
+        .where(
+          and(
+            eq(signals.workspaceId, wsId),
+            eq(signals.subjectId, refusedAttemptId),
+            sql`NOT EXISTS (SELECT 1 FROM ${signals} AS newer WHERE newer.supersedes = ${signals.id})`
+          )
+        )
+
+      expect(refusedActive.find(r => r.name === 'served')?.valueBoolean).toBe(false)
+      expect(refusedActive.find(r => r.name === 'latency.ms')?.valueKind).toBe('unknown')
+      expect(refusedActive.find(r => r.name === 'failed.reason')).toBeDefined()
+
+      const refusedStepActive = yield* db
+        .select()
+        .from(signals)
+        .where(
+          and(
+            eq(signals.workspaceId, wsId),
+            eq(signals.subjectKind, 'step'),
+            eq(signals.subjectId, `${runId}:refused-step`),
+            sql`NOT EXISTS (SELECT 1 FROM ${signals} AS newer WHERE newer.supersedes = ${signals.id})`
+          )
+        )
+
+      expect(refusedStepActive.find(r => r.name === 'served')?.valueBoolean).toBe(false)
+      expect(refusedStepActive.find(r => r.name === 'attempts.to_serve')?.valueKind).toBe('unknown')
+
+      // 4. Live oversight withdraw emits attempt-ended and step-settled canceled signals.
+      yield* db.insert(workUnits).values({
+        id: withdrawAttemptId,
+        workspaceId: wsId,
+        teamId,
+        runId,
+        kind: 'agent_step',
+        status: 'active',
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* seedAttempt({
+        id: withdrawAttemptId,
+        workspaceId: wsId,
+        teamId,
+        taskId,
+        runId,
+        stepKey: 'judge-step',
+        attempt: 1,
+        status: 'waiting',
+        choiceRecord: null,
+        createdAt: now
+      })
+
+      const withdrawn = yield* db.transaction(tx =>
+        Effect.flatMap(JudgeLauncher, launcher => launcher.withdraw(withdrawAttemptId, 'no longer needed')).pipe(
+          Effect.provide(judgeLauncherOn(tx))
+        )
+      )
+
+      expect(withdrawn).toBe(true)
+
+      const withdrawnSignals = yield* db.select().from(signals).where(eq(signals.subjectId, withdrawAttemptId))
+
+      expect(withdrawnSignals.find(r => r.name === 'served')?.valueBoolean).toBe(false)
+
+      const withdrawnStep = yield* db
+        .select()
+        .from(signals)
+        .where(and(eq(signals.subjectKind, 'step'), eq(signals.subjectId, `${runId}:judge-step`)))
+
+      expect(withdrawnStep.find(r => r.name === 'served')?.valueBoolean).toBe(false)
+
+      // 5. Live stopIn cancels waiting attempt + verification and does NOT emit step canceled when attempt 1 already completed.
+      yield* db.insert(workUnits).values([
+        {
+          id: canceledAttemptId,
+          workspaceId: wsId,
+          teamId,
+          runId,
+          kind: 'agent_step',
+          status: 'active',
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: verCancelId,
+          workspaceId: wsId,
+          teamId,
+          runId,
+          kind: 'verification',
+          status: 'active',
+          createdAt: now,
+          updatedAt: now
+        }
+      ])
+      yield* seedAttempt({
+        id: canceledAttemptId,
+        workspaceId: wsId,
+        teamId,
+        taskId,
+        runId,
+        stepKey: 'impl',
+        attempt: 2,
+        status: 'waiting',
+        choiceRecord: null,
+        createdAt: now
+      })
+      yield* db.insert(runVerifications).values({
+        id: verCancelId,
+        workspaceId: wsId,
+        teamId,
+        runId,
+        repoBindingId: repoId,
+        step: 'verify',
+        deferredName: 'verify/cancel',
+        revision: 'abc1234',
+        checksJson: [],
+        requestJson: { tier: 'inner' },
+        status: 'waiting',
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* db.transaction(tx => stopIn(tx, runId, 'stopped by test'))
+
+      const stoppedAttempt = yield* db.select().from(signals).where(eq(signals.subjectId, canceledAttemptId))
+
+      expect(stoppedAttempt.find(r => r.name === 'served')?.valueBoolean).toBe(false)
+
+      const stoppedVer = yield* db
+        .select()
+        .from(signals)
+        .where(and(eq(signals.name, 'ci.result'), eq(signals.key, verCancelId)))
+
+      expect(stoppedVer[0]?.valueEnum).toBe('canceled')
+
+      // Because attempt 1 of `impl` already completed, stopIn must NOT emit step `served: false`.
+      const implStepSignals = yield* db
+        .select()
+        .from(signals)
+        .where(and(eq(signals.subjectKind, 'step'), eq(signals.subjectId, `${runId}:impl`)))
+
+      expect(implStepSignals).toHaveLength(0)
     }).pipe(Effect.provide(testLayer))
   )
 })

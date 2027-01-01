@@ -38,7 +38,7 @@ import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
 import { runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
 import { indexReviewRunFindingsIn } from '../review-findings'
-import { emitReviewRunRoundsSignalIn } from '../signal-producers'
+import { emitReviewRunRoundsSignalIn, supersedeRefusedAttemptSignalsIn } from '../signal-producers'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
 import { wakeStepsWaitingOnClassificationSweepIn } from './classification-wait'
@@ -289,14 +289,19 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
 
       if (submitted === undefined) return
 
-      yield* tx
+      const now = yield* currentDate
+
+      const [refused] = yield* tx
         .update(stepAttempts)
         .set({
           status: 'failed',
           failureSummary: yield* storedFailureSummary(submitted.runId, `The Output was refused: ${reason}`),
-          updatedAt: yield* currentDate
+          updatedAt: now
         })
         .where(eq(stepAttempts.id, submitted.id))
+        .returning()
+
+      if (refused !== undefined) yield* supersedeRefusedAttemptSignalsIn(tx, refused, now)
     })
 
   return {

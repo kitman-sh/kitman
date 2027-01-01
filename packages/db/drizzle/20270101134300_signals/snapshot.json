@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "37c1914c-04f2-4e60-9de1-af613a3d2873",
+  "id": "7960b1dc-b3e2-4245-ad15-1e6d1e8ec81f",
   "prevIds": [
     "27ce0bc8-e951-4dd5-9a38-a24718848ee4"
   ],
@@ -20,7 +20,8 @@
         "e|tbl|public.signals",
         "n|rel|public.signals",
         "n|type|public.signals",
-        "n|rel|public.signals_pkey"
+        "n|rel|public.signals_pkey",
+        "n|rel|public.signals_id_chain_key"
       ],
       "reads": [
         "n|sch|public"
@@ -61,6 +62,7 @@
       "reads": [
         "n|tbl|public.signals",
         "n|sch|public",
+        "n|col|public.signals.workspace_id",
         "n|col|public.signals.subject_kind",
         "n|col|public.signals.subject_id",
         "n|col|public.signals.name",
@@ -221,8 +223,18 @@
         "n|tbl|public.signals",
         "n|sch|public",
         "n|col|public.signals.supersedes",
+        "n|col|public.signals.workspace_id",
+        "n|col|public.signals.subject_kind",
+        "n|col|public.signals.subject_id",
+        "n|col|public.signals.name",
+        "n|col|public.signals.key",
         "n|col|public.signals.id",
-        "e|uniqueness|public.signals.id"
+        "n|col|public.signals.workspace_id",
+        "n|col|public.signals.subject_kind",
+        "n|col|public.signals.subject_id",
+        "n|col|public.signals.name",
+        "n|col|public.signals.key",
+        "e|uniqueness|public.signals.id.key.name.subject_id.subject_kind.workspace_id"
       ]
     }
   ],
@@ -501,6 +513,13 @@
         "nameExplicit": true,
         "columns": [
           {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
             "value": "subject_kind",
             "isExpression": false,
             "asc": true,
@@ -744,12 +763,22 @@
         "name": "signals_supersedes_fkey",
         "nameExplicit": true,
         "columns": [
-          "supersedes"
+          "supersedes",
+          "workspace_id",
+          "subject_kind",
+          "subject_id",
+          "name",
+          "key"
         ],
         "schemaTo": "public",
         "tableTo": "signals",
         "columnsTo": [
-          "id"
+          "id",
+          "workspace_id",
+          "subject_kind",
+          "subject_id",
+          "name",
+          "key"
         ],
         "onUpdate": "NO ACTION",
         "onDelete": "RESTRICT",
@@ -767,6 +796,25 @@
         ],
         "nameExplicit": false,
         "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_id_chain_key",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "workspace_id",
+          "subject_kind",
+          "subject_id",
+          "name",
+          "key"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
       }
     },
     {

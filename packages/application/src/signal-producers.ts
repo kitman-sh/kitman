@@ -192,6 +192,135 @@ export const supersedeAttemptTokenSignalsIn = (
   })
 
 /**
+ * Supersedes attempt and (when no other attempt settles or stays open) step Signals after `refuseOutput`
+ * flips an already-completed StepAttempt to `failed`.
+ */
+export const supersedeRefusedAttemptSignalsIn = (
+  tx: SignalDb,
+  attempt: Pick<AttemptSignalSource, 'id' | 'workspaceId' | 'teamId' | 'failureSummary'> & {
+    readonly runId: string
+    readonly stepKey: string
+  },
+  at: Date,
+  source = 'attempt.output_refused'
+) =>
+  Effect.gen(function* () {
+    yield* recordOrSupersedeSignalIn(tx, {
+      workspaceId: attempt.workspaceId,
+      teamId: attempt.teamId,
+      subjectKind: 'attempt',
+      subjectId: attempt.id,
+      name: 'served',
+      value: { kind: 'boolean', value: false },
+      at,
+      source,
+      key: attempt.id
+    })
+
+    yield* recordOrSupersedeSignalIn(tx, {
+      workspaceId: attempt.workspaceId,
+      teamId: attempt.teamId,
+      subjectKind: 'attempt',
+      subjectId: attempt.id,
+      name: 'latency.ms',
+      value: { kind: 'unknown' },
+      at,
+      source,
+      key: attempt.id
+    })
+
+    const reason = classifyAttemptFailureReason(attempt.failureSummary)
+
+    yield* recordOrSupersedeSignalIn(tx, {
+      workspaceId: attempt.workspaceId,
+      teamId: attempt.teamId,
+      subjectKind: 'attempt',
+      subjectId: attempt.id,
+      name: 'failed.reason',
+      value: reason === 'unknown' ? { kind: 'unknown' } : { kind: 'enum', value: reason },
+      at,
+      source,
+      key: attempt.id
+    })
+
+    const siblingAttempts = yield* tx
+      .select({ status: stepAttempts.status })
+      .from(stepAttempts)
+      .where(and(eq(stepAttempts.runId, attempt.runId), eq(stepAttempts.stepKey, attempt.stepKey)))
+
+    const stillOpen = siblingAttempts.some(row => row.status === 'pending' || row.status === 'waiting')
+    const anyCompleted = siblingAttempts.some(row => row.status === 'completed')
+
+    if (stillOpen || anyCompleted) return
+
+    const subjectId = stepSubjectId(attempt.runId, attempt.stepKey)
+
+    yield* recordOrSupersedeSignalIn(tx, {
+      workspaceId: attempt.workspaceId,
+      teamId: attempt.teamId,
+      subjectKind: 'step',
+      subjectId,
+      name: 'served',
+      value: { kind: 'boolean', value: false },
+      at,
+      source,
+      key: subjectId
+    })
+
+    yield* recordOrSupersedeSignalIn(tx, {
+      workspaceId: attempt.workspaceId,
+      teamId: attempt.teamId,
+      subjectKind: 'step',
+      subjectId,
+      name: 'attempts.to_serve',
+      value: { kind: 'unknown' },
+      at,
+      source,
+      key: subjectId
+    })
+  })
+
+/**
+ * Emits Step-subject Signals with `status: 'canceled'` only when no attempt for the Step remains
+ * active (`pending`/`waiting`) and no earlier attempt already `completed`.
+ */
+export const emitCanceledStepSettledIfDoneIn = (
+  tx: SignalDb,
+  step: {
+    readonly workspaceId: string
+    readonly teamId: string | null
+    readonly runId: string
+    readonly stepKey: string
+  },
+  at: Date,
+  source = 'step.settled'
+) =>
+  Effect.gen(function* () {
+    const siblingAttempts = yield* tx
+      .select({ status: stepAttempts.status })
+      .from(stepAttempts)
+      .where(and(eq(stepAttempts.runId, step.runId), eq(stepAttempts.stepKey, step.stepKey)))
+
+    if (siblingAttempts.some(row => row.status === 'pending' || row.status === 'waiting')) return
+
+    if (siblingAttempts.some(row => row.status === 'completed')) return
+
+    yield* emitStepSettledSignalsIn(
+      tx,
+      {
+        workspaceId: step.workspaceId,
+        teamId: step.teamId,
+        runId: step.runId,
+        stepKey: step.stepKey,
+        status: 'canceled',
+        attemptCount: siblingAttempts.length
+      },
+      at,
+      source
+    )
+  })
+
+/**
  * Emits Step-subject Signals (`attempts.to_serve`, `served`) when a Step settles.
  */
 export const emitStepSettledSignalsIn = (
@@ -282,7 +411,7 @@ export const emitReviewRunRoundsSignalIn = (
             eq(runs.role, 'review'),
             eq(runs.status, 'completed'),
             sql`(${runs.inputJson}->>'changeRequestId') = ${requestedCrId}`,
-            sql`coalesce(${runs.completedAt}, ${runs.updatedAt}) <= ${at.toISOString()}::timestamp`
+            sql`(coalesce(${runs.completedAt}, ${runs.updatedAt}) AT TIME ZONE 'UTC') <= ${at.toISOString()}::timestamptz`
           )
         )
 
@@ -301,7 +430,7 @@ export const emitReviewRunRoundsSignalIn = (
         JOIN lineage l ON l.id = r.id
         WHERE r.role = 'review'
           AND r.status = 'completed'
-          AND coalesce(r.completed_at, r.updated_at) <= ${at.toISOString()}::timestamp
+          AND (coalesce(r.completed_at, r.updated_at) AT TIME ZONE 'UTC') <= ${at.toISOString()}::timestamptz
       `)
 
       const counted = Array.isArray(rows) ? decodeCountRow(rows[0]) : Option.none()
