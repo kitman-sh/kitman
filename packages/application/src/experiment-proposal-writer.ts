@@ -1,6 +1,7 @@
 import {
   canonicalAgentRuleMatch,
   createId,
+  DefaultExperimentErrorRate,
   evaluateArmQualification,
   findForbiddenProposalPayloadPath,
   formatAgentRuleMatch,
@@ -17,6 +18,7 @@ import {
   type AgentRuleOwner,
   type AgentRuleProposalDiff,
   type AgentRuleSet,
+  type ClassifierModelStage,
   type ClassifierProposalDiff,
   type ClassifierStage,
   type Experiment,
@@ -54,6 +56,7 @@ import {
 } from './agent-rule'
 import {
   classifierAgreementChallengerRevision,
+  startClassifierAgreementExperimentIn,
   stopRunningClassifierAgreementExperimentsIn
 } from './classifier-agreement-experiment'
 import type { KitmanDbValue } from './db'
@@ -1401,6 +1404,21 @@ export const revertClassifierProposalIn = (
       createdBy: userId,
       createdAt: now
     })
+
+    yield* stopRunningClassifierAgreementExperimentsIn(tx, diff.owner, current.id, { userId, now })
+
+    const restoredModelStage = target.stagesJson.find((stage): stage is ClassifierModelStage => stage.kind === 'model')
+
+    if (restoredModelStage !== undefined && restoredModelStage.mode === 'shadow') {
+      yield* startClassifierAgreementExperimentIn(tx, diff.owner, {
+        classifierId: current.id,
+        classifierName: current.name,
+        revision: nextRevision,
+        errorRate: restoredModelStage.agreementErrorRate ?? DefaultExperimentErrorRate,
+        userId,
+        now
+      })
+    }
 
     return {
       targetId: current.id,

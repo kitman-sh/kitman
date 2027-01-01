@@ -617,7 +617,15 @@ contract('classifier shadow default, agreement Experiment, and classifier Propos
 
         if (expId === undefined) throw new Error('Expected agreementExperimentId')
 
-        const now = yield* currentDate
+        const [expRow] = yield* Effect.promise(() =>
+          runtime.runPromise(Db.use(db => db.select().from(experiments).where(eq(experiments.id, expId)).limit(1)))
+        )
+
+        if (expRow === undefined || expRow.startedAt === null) {
+          throw new Error('Expected running agreement experiment row with startedAt')
+        }
+
+        const now = expRow.startedAt
 
         const insertAgreement = (taskId: string, stage: 'static' | 'model', agrees: boolean, atOffsetMs: number) =>
           Effect.promise(() =>
@@ -689,12 +697,6 @@ contract('classifier shadow default, agreement Experiment, and classifier Propos
 
         yield* Effect.promise(() => seedTask(tMissing, 3))
         yield* insertCorrection(tMissing, 3000)
-
-        const [expRow] = yield* Effect.promise(() =>
-          runtime.runPromise(Db.use(db => db.select().from(experiments).where(eq(experiments.id, expId)).limit(1)))
-        )
-
-        if (expRow === undefined) throw new Error('Expected agreement experiment row')
 
         const preSeries = yield* Effect.promise(() =>
           runtime.runPromise(Db.use(db => computeClassifierAgreementSeriesIn(db, { workspaceId: workspaceA }, expRow)))
@@ -894,6 +896,23 @@ contract('classifier shadow default, agreement Experiment, and classifier Propos
 
         expect(afterRevert.revision).toBe(4)
         expect(afterRevert.stages[2]?.kind === 'model' ? afterRevert.stages[2].mode : undefined).toBe('shadow')
+        expect(afterRevert.agreementExperimentId).toBeDefined()
+        expect(afterRevert.agreementExperimentId).not.toBe(expId)
+
+        const revertedExpRes = yield* jsonReq(
+          ownerApp,
+          'GET',
+          `/workspaces/${workspaceA}/experiments/${afterRevert.agreementExperimentId}`
+        )
+
+        expect(revertedExpRes.status).toBe(200)
+        const revertedExp = yield* decodeExperimentShow(yield* readJson(revertedExpRes))
+
+        expect(revertedExp.status).toBe('running')
+        expect(revertedExp.arms).toEqual([
+          { name: 'baseline', set: { classifierRevision: 1 } },
+          { name: 'challenger', set: { classifierRevision: 4 } }
+        ])
 
         // Applying a Proposal pinned to rev 2 after the Classifier moved to rev 4 is refused as 409 stale.
         const stalePropId = createId()
@@ -995,6 +1014,367 @@ contract('classifier shadow default, agreement Experiment, and classifier Propos
         expect(clfA.agreementExperimentId).toBeDefined()
         expect(clfB.agreementExperimentId).toBeDefined()
         expect(clfA.agreementExperimentId).not.toBe(clfB.agreementExperimentId)
+      })
+  )
+
+  it.effect('Major #1: scopes agreement Experiment series and missingData to experiment.startedAt', () =>
+    Effect.gen(function* () {
+      const createRes = yield* jsonReq(ownerApp, 'POST', `/workspaces/${workspaceA}/classifiers`, {
+        name: 'window-scoped',
+        description: 'Window scoping test',
+        cardinality: 'one',
+        tags: [
+          { name: 'frontend', description: 'UI' },
+          { name: 'backend', description: 'API' }
+        ],
+        stages: [{ kind: 'human' }, { kind: 'static', entries: [] }]
+      })
+
+      expect(createRes.status).toBe(200)
+
+      const addShadowRes = yield* jsonReq(ownerApp, 'PATCH', `/workspaces/${workspaceA}/classifiers/window-scoped`, {
+        stages: [{ kind: 'human' }, { kind: 'static', entries: [] }, { kind: 'model', inputs: ['task.title'] }]
+      })
+
+      expect(addShadowRes.status).toBe(200)
+      const rev2 = yield* decodeClassifier(yield* readJson(addShadowRes))
+
+      const reinputRes = yield* jsonReq(ownerApp, 'PATCH', `/workspaces/${workspaceA}/classifiers/window-scoped`, {
+        stages: [
+          { kind: 'human' },
+          { kind: 'static', entries: [] },
+          { kind: 'model', inputs: ['task.title', 'work.paths'] }
+        ]
+      })
+
+      expect(reinputRes.status).toBe(200)
+      const rev3 = yield* decodeClassifier(yield* readJson(reinputRes))
+      const exp2Id = rev3.agreementExperimentId
+
+      if (exp2Id === undefined) throw new Error('Expected agreementExperimentId on rev 3')
+
+      const [exp2Row] = yield* Effect.promise(() =>
+        runtime.runPromise(Db.use(db => db.select().from(experiments).where(eq(experiments.id, exp2Id)).limit(1)))
+      )
+
+      if (exp2Row === undefined || exp2Row.startedAt === null) {
+        throw new Error('Expected running exp2 row with startedAt')
+      }
+
+      const startedMs = exp2Row.startedAt.getTime()
+
+      const seedCorrectionAndSignal = (
+        taskId: string,
+        keyNum: number,
+        atMs: number,
+        signalsToInsert: readonly {
+          readonly stage: 'static' | 'model'
+          readonly revision: number
+          readonly agrees: boolean
+        }[]
+      ) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() => seedTask(taskId, keyNum))
+          yield* Effect.promise(() =>
+            runtime.runPromise(
+              Db.use(db =>
+                Effect.gen(function* () {
+                  yield* db.insert(taskClassifierCorrections).values({
+                    id: `corr-${taskId}`,
+                    workspaceId: workspaceA,
+                    taskId,
+                    classifierId: rev3.id,
+                    classifierRevision: signalsToInsert[0]?.revision ?? rev2.revision,
+                    revision: 1,
+                    tagsJson: ['frontend'],
+                    by: ownerUser,
+                    at: toDate(atMs)
+                  })
+
+                  for (const sig of signalsToInsert) {
+                    yield* db.insert(signals).values({
+                      id: createId(),
+                      workspaceId: workspaceA,
+                      teamId: teamOpen,
+                      subjectKind: 'task',
+                      subjectId: taskId,
+                      name: 'classifier.agreement',
+                      valueKind: 'boolean',
+                      valueBoolean: sig.agrees,
+                      valueNumber: null,
+                      valueEnum: null,
+                      unit: null,
+                      at: toDate(atMs),
+                      source: 'classifier.correction',
+                      key: classifierAgreementSignalKey(rev3.id, sig.stage),
+                      attributionJson: {
+                        kind: 'classifier.agreement',
+                        classifierId: rev3.id,
+                        classifierName: rev3.name,
+                        revision: sig.revision,
+                        stage: sig.stage,
+                        ...(sig.stage === 'model' ? { mode: 'shadow' as const } : undefined),
+                        correctionId: `corr-${taskId}`
+                      }
+                    })
+                  }
+                })
+              )
+            )
+          )
+        })
+
+      // Pre-window static-only correction (would have become net = 0 without startedAt scoping).
+      yield* seedCorrectionAndSignal(`${prefix}-win-pre-static`, 501, startedMs - 10_000, [
+        { stage: 'static', revision: 1, agrees: true }
+      ])
+
+      // Pre-window rev-2 correction with static + rev-2 model (would have become net = 0 without startedAt scoping).
+      yield* seedCorrectionAndSignal(`${prefix}-win-pre-rev2`, 502, startedMs - 5_000, [
+        { stage: 'static', revision: 2, agrees: false },
+        { stage: 'model', revision: 2, agrees: true }
+      ])
+
+      // Pre-window correction without signals (must not enter rev 3 missingData).
+      yield* seedCorrectionAndSignal(`${prefix}-win-pre-miss`, 503, startedMs - 5_000, [])
+
+      // In-window rev-3 model agreement signal (must be included as +1).
+      yield* seedCorrectionAndSignal(`${prefix}-win-in-ok`, 504, startedMs + 1_000, [
+        { stage: 'model', revision: 3, agrees: true }
+      ])
+
+      // In-window correction without signals (must be counted as missingData = 1).
+      yield* seedCorrectionAndSignal(`${prefix}-win-in-miss`, 505, startedMs + 2_000, [])
+
+      const series = yield* Effect.promise(() =>
+        runtime.runPromise(Db.use(db => computeClassifierAgreementSeriesIn(db, { workspaceId: workspaceA }, exp2Row)))
+      )
+
+      expect(series.stats).toEqual([1])
+      expect(series.excluded.missingData).toBe(1)
+      expect(series.excluded.total).toBe(1)
+    })
+  )
+
+  it.effect(
+    'Major #2: restarts agreement Experiment on non-input and static edits so rev predictions count and Proposal applies cleanly',
+    () =>
+      Effect.gen(function* () {
+        const createRes = yield* jsonReq(ownerApp, 'POST', `/workspaces/${workspaceA}/classifiers`, {
+          name: 'non-input-restart',
+          description: 'Initial description',
+          cardinality: 'one',
+          tags: [
+            { name: 'frontend', description: 'UI' },
+            { name: 'backend', description: 'API' }
+          ],
+          stages: [
+            { kind: 'human' },
+            { kind: 'static', entries: [] },
+            { kind: 'model', inputs: ['task.title'], agreementErrorRate: 0.2 }
+          ]
+        })
+
+        expect(createRes.status).toBe(200)
+        const rev1 = yield* decodeClassifier(yield* readJson(createRes))
+        const exp1Id = rev1.agreementExperimentId
+
+        if (exp1Id === undefined) throw new Error('Expected agreementExperimentId on rev 1')
+
+        // Non-input edit (description + tags) bumps revision 1 -> 2 while keeping shadow model stage.
+        const descEditRes = yield* jsonReq(
+          ownerApp,
+          'PATCH',
+          `/workspaces/${workspaceA}/classifiers/non-input-restart`,
+          {
+            description: 'Updated description',
+            tags: [
+              { name: 'frontend', description: 'Web UI' },
+              { name: 'backend', description: 'API' },
+              { name: 'infra', description: 'Infrastructure' }
+            ]
+          }
+        )
+
+        expect(descEditRes.status).toBe(200)
+        const rev2 = yield* decodeClassifier(yield* readJson(descEditRes))
+        const exp2Id = rev2.agreementExperimentId
+
+        expect(rev2.revision).toBe(2)
+        expect(exp2Id).toBeDefined()
+        expect(exp2Id).not.toBe(exp1Id)
+
+        const exp1AfterDesc = yield* decodeExperimentShow(
+          yield* readJson(yield* jsonReq(ownerApp, 'GET', `/workspaces/${workspaceA}/experiments/${exp1Id}`))
+        )
+
+        expect(exp1AfterDesc.status).toBe('stopped')
+
+        const exp2AfterDesc = yield* decodeExperimentShow(
+          yield* readJson(yield* jsonReq(ownerApp, 'GET', `/workspaces/${workspaceA}/experiments/${exp2Id}`))
+        )
+
+        expect(exp2AfterDesc.status).toBe('running')
+        expect(exp2AfterDesc.errorRate).toBe(0.2)
+        expect(exp2AfterDesc.arms).toEqual([
+          { name: 'baseline', set: { classifierRevision: 0 } },
+          { name: 'challenger', set: { classifierRevision: 2 } }
+        ])
+
+        // Static-entry edit keeping identical shadow model stage bumps revision 2 -> 3.
+        const staticEditRes = yield* jsonReq(
+          ownerApp,
+          'PATCH',
+          `/workspaces/${workspaceA}/classifiers/non-input-restart`,
+          {
+            stages: [
+              { kind: 'human' },
+              {
+                kind: 'static',
+                entries: [{ when: { fact: 'work.paths.planned', matchesAny: ['apps/web/**'] }, tags: ['frontend'] }]
+              },
+              { kind: 'model', mode: 'shadow', inputs: ['task.title'], agreementErrorRate: 0.2 }
+            ]
+          }
+        )
+
+        expect(staticEditRes.status).toBe(200)
+        const rev3 = yield* decodeClassifier(yield* readJson(staticEditRes))
+        const exp3Id = rev3.agreementExperimentId
+
+        expect(rev3.revision).toBe(3)
+        expect(exp3Id).toBeDefined()
+        expect(exp3Id).not.toBe(exp2Id)
+
+        const exp2AfterStatic = yield* decodeExperimentShow(
+          yield* readJson(yield* jsonReq(ownerApp, 'GET', `/workspaces/${workspaceA}/experiments/${exp2Id}`))
+        )
+
+        expect(exp2AfterStatic.status).toBe('stopped')
+
+        const exp3AfterStatic = yield* decodeExperimentShow(
+          yield* readJson(yield* jsonReq(ownerApp, 'GET', `/workspaces/${workspaceA}/experiments/${exp3Id}`))
+        )
+
+        expect(exp3AfterStatic.status).toBe('running')
+        expect(exp3AfterStatic.errorRate).toBe(0.2)
+        expect(exp3AfterStatic.arms).toEqual([
+          { name: 'baseline', set: { classifierRevision: 0 } },
+          { name: 'challenger', set: { classifierRevision: 3 } }
+        ])
+
+        const [exp3Row] = yield* Effect.promise(() =>
+          runtime.runPromise(
+            Db.use(db =>
+              db
+                .select()
+                .from(experiments)
+                .where(eq(experiments.id, exp3Id ?? ''))
+                .limit(1)
+            )
+          )
+        )
+
+        if (exp3Row === undefined || exp3Row.startedAt === null) {
+          throw new Error('Expected running exp3 row with startedAt')
+        }
+
+        const exp3StartedMs = exp3Row.startedAt.getTime()
+        const evalNow = toDate(exp3StartedMs + 50_000)
+
+        for (let i = 0; i < 25; i++) {
+          const tid = `${prefix}-nonin-${i}`
+
+          yield* Effect.promise(() => seedTask(tid, 600 + i))
+          yield* Effect.promise(() =>
+            runtime.runPromise(
+              Db.use(db =>
+                Effect.gen(function* () {
+                  const at = toDate(exp3StartedMs + 1000 + i * 100)
+
+                  yield* db.insert(taskClassifierCorrections).values({
+                    id: `corr-${tid}`,
+                    workspaceId: workspaceA,
+                    taskId: tid,
+                    classifierId: rev3.id,
+                    classifierRevision: 3,
+                    revision: 1,
+                    tagsJson: ['frontend'],
+                    by: ownerUser,
+                    at
+                  })
+
+                  yield* db.insert(signals).values({
+                    id: createId(),
+                    workspaceId: workspaceA,
+                    teamId: teamOpen,
+                    subjectKind: 'task',
+                    subjectId: tid,
+                    name: 'classifier.agreement',
+                    valueKind: 'boolean',
+                    valueBoolean: true,
+                    valueNumber: null,
+                    valueEnum: null,
+                    unit: null,
+                    at,
+                    source: 'classifier.correction',
+                    key: classifierAgreementSignalKey(rev3.id, 'model'),
+                    attributionJson: {
+                      kind: 'classifier.agreement',
+                      classifierId: rev3.id,
+                      classifierName: rev3.name,
+                      revision: 3,
+                      stage: 'model',
+                      mode: 'shadow',
+                      correctionId: `corr-${tid}`
+                    }
+                  })
+                })
+              )
+            )
+          )
+        }
+
+        const results = yield* Effect.promise(() =>
+          runtime.runPromise(
+            Db.use(db => evaluateAgreementExperimentsForClassifier(db, workspaceA, teamOpen, rev3.id, { now: evalNow }))
+          )
+        )
+
+        expect(results.length).toBe(1)
+        expect(results[0]?.concluded).toBe(true)
+        expect(results[0]?.verdicts.measures[0]?.nClusters).toBe(25)
+        expect(results[0]?.verdicts.measures[0]?.excluded.missingData).toBe(0)
+
+        const proposalId = results[0]?.proposalId
+
+        if (proposalId === undefined) throw new Error('Expected auto-opened proposalId')
+
+        const propDetail = yield* decodeProposalDetail(
+          yield* readJson(yield* jsonReq(ownerApp, 'GET', `/proposals/${proposalId}`))
+        )
+
+        const revId = propDetail.revisions[0]?.id
+
+        if (revId === undefined) throw new Error('Expected proposal revision id')
+
+        const approveRes = yield* jsonReq(ownerApp, 'POST', `/proposals/${proposalId}/approve`, { revisionId: revId })
+
+        expect(approveRes.status).toBe(200)
+
+        const applyRes = yield* jsonReq(ownerApp, 'POST', `/proposals/${proposalId}/apply`, { revisionId: revId })
+
+        expect(applyRes.status).toBe(200)
+        const applied = yield* decodeAppliedBody(yield* readJson(applyRes))
+
+        expect(applied.targetVersionBefore).toBe('3')
+        expect(applied.targetVersionAfter).toBe('4')
+
+        const afterApply = yield* decodeClassifier(
+          yield* readJson(yield* jsonReq(ownerApp, 'GET', `/workspaces/${workspaceA}/classifiers/non-input-restart`))
+        )
+
+        expect(afterApply.stages[2]?.kind === 'model' ? afterApply.stages[2].mode : undefined).toBe('live')
       })
   )
 })

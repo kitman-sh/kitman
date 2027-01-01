@@ -10,7 +10,7 @@ import {
   type ExperimentVerdictExcludedCounts
 } from '@kitman/core'
 import { classifierRevisions, experimentRevisions, experiments, signals, taskClassifierCorrections } from '@kitman/db'
-import { and, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
@@ -286,6 +286,7 @@ export const computeClassifierAgreementSeriesIn = (
           eq(signals.subjectKind, 'task'),
           eq(signals.name, 'classifier.agreement'),
           inArray(signals.key, [staticKey, modelKey]),
+          ...(experiment.startedAt === null ? [] : [gte(signals.at, experiment.startedAt)]),
           sql`NOT EXISTS (SELECT 1 FROM signals s2 WHERE s2.supersedes = ${signals.id})`
         )
       )
@@ -355,7 +356,8 @@ export const computeClassifierAgreementSeriesIn = (
       .where(
         and(
           eq(taskClassifierCorrections.workspaceId, owner.workspaceId),
-          eq(taskClassifierCorrections.classifierId, classifierId)
+          eq(taskClassifierCorrections.classifierId, classifierId),
+          ...(experiment.startedAt === null ? [] : [gte(taskClassifierCorrections.at, experiment.startedAt)])
         )
       )
       .orderBy(taskClassifierCorrections.taskId, desc(taskClassifierCorrections.revision))

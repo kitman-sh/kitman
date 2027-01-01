@@ -386,6 +386,17 @@ export const updateClassifier = (
 
         yield* assertValidDefinition({ name, cardinality, tags, stages })
 
+        // Any edit that bumps classifiers.revision while a model stage remains in shadow must
+        // stop the prior agreement Experiment and start one pinned to the new revision so
+        // subsequent model predictions are counted and any auto-opened Proposal targets it.
+        const nextModel = stages.find((stage): stage is ClassifierModelStage => stage.kind === 'model')
+
+        if (nextModel !== undefined && nextModel.mode === 'shadow' && !startAgreementExperiment) {
+          stopAgreementExperiment = true
+          startAgreementExperiment = true
+          agreementErrorRate = nextModel.agreementErrorRate ?? DefaultExperimentErrorRate
+        }
+
         const revision = current.revision + 1
 
         const [row] = yield* tx
