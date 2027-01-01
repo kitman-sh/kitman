@@ -209,6 +209,7 @@ const shortSha = (sha: string) => sha.slice(0, 8)
               variant="ghost"
               label="Clear"
               :disabled="saving"
+              :title="saving ? 'Wait until the tag correction finishes' : undefined"
               :data-clear-button="entry.classifier.name"
               @click="clearCorrection(entry)"
             />
@@ -278,10 +279,23 @@ const shortSha = (sha: string) => sha.slice(0, 8)
               :disabled="
                 entry.classifier.cardinality === 'one' ? draftOne === undefined : draftMany.length === 0
               "
+              :title="
+                (entry.classifier.cardinality === 'one' ? draftOne === undefined : draftMany.length === 0)
+                  ? 'Choose a tag first'
+                  : undefined
+              "
               :data-save-correction="entry.classifier.name"
               @click="saveCorrection(entry)"
             />
-            <UButton size="xs" color="neutral" variant="ghost" label="Cancel" :disabled="saving" @click="cancelEdit" />
+            <UButton
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              label="Cancel"
+              :disabled="saving"
+              :title="saving ? 'Wait until the tag correction finishes' : undefined"
+              @click="cancelEdit"
+            />
           </div>
         </div>
       </li>
