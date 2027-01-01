@@ -9,6 +9,7 @@ import {
   experimentPerIntervalErrorRate,
   experimentProfileNames,
   experimentsOverlap,
+  isAAExperiment,
   isClassifierArmSet,
   isKnownHarness,
   isSimilarArmSet,
@@ -46,6 +47,7 @@ import {
   type ExperimentServedModeCount,
   type ExperimentShow,
   type ExperimentUnit,
+  type ExperimentVerdictSummary,
   type FactSnapshot,
   type ModelProfile,
   type ModelProfileHarness,
@@ -72,6 +74,7 @@ import {
 import { experimentPairProgressIn, markIncompletePairElementsOnStopIn } from './experiment-pair-elements'
 import { drawReplaySample, replayProgressIn, type ReplayCommitChecker } from './experiment-replay'
 import { cancelExperimentSideAttemptsIn } from './experiment-side-attempts'
+import { computeExperimentVerdictsIn, findConcludedAAExperimentIn, toExperimentRow } from './experiment-verdicts'
 import type { Transaction } from './program-journal'
 
 export {
@@ -309,27 +312,7 @@ const toPinnedProfile = (profile: ModelProfile): ExperimentPinnedProfile => ({
   ...(profile.contextWindow === undefined ? undefined : { contextWindow: profile.contextWindow })
 })
 
-const toExperiment = (row: typeof experiments.$inferSelect): Experiment => ({
-  id: row.id,
-  owner: ownerOfRow(row),
-  name: row.name,
-  match: row.matchJson,
-  arms: row.armsJson,
-  baseline: row.baseline,
-  design: row.design,
-  ...(row.sampleJson === null ? undefined : { sample: row.sampleJson }),
-  unit: row.unit,
-  measure: row.measureJson,
-  errorRate: row.errorRate,
-  stop: row.stop,
-  status: row.status,
-  revision: row.revision,
-  ...(row.startedAt === null ? undefined : { startedAt: row.startedAt.toISOString() }),
-  ...(row.stoppedAt === null ? undefined : { stoppedAt: row.stoppedAt.toISOString() }),
-  createdBy: row.createdBy,
-  createdAt: row.createdAt.toISOString(),
-  updatedAt: row.updatedAt.toISOString()
-})
+const toExperiment = toExperimentRow
 
 const toExperimentShow = (
   experiment: Experiment,
@@ -337,13 +320,15 @@ const toExperimentShow = (
     readonly servedModes?: readonly ExperimentServedModeCount[] | undefined
     readonly replay?: ReplayProgress | undefined
     readonly pairs?: ExperimentPairProgress | undefined
+    readonly verdicts?: ExperimentVerdictSummary | undefined
   }
 ): ExperimentShow => ({
   ...experiment,
   perInterval: experimentPerIntervalErrorRate(experiment),
   ...(extras?.servedModes === undefined ? undefined : { servedModes: extras.servedModes }),
   ...(extras?.replay === undefined ? undefined : { replay: extras.replay }),
-  ...(extras?.pairs === undefined ? undefined : { pairs: extras.pairs })
+  ...(extras?.pairs === undefined ? undefined : { pairs: extras.pairs }),
+  ...(extras?.verdicts === undefined ? undefined : { verdicts: extras.verdicts })
 })
 
 const toExperimentRevision = (row: typeof experimentRevisions.$inferSelect): ExperimentRevision => ({
@@ -424,6 +409,7 @@ export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): 
     if (row === undefined) return yield* new ApplicationNotFoundError(`Experiment "${id}" not found`)
 
     const experiment = toExperiment(row)
+    const computedVerdicts = yield* computeExperimentVerdictsIn(db, owner, row)
 
     const replay =
       experiment.design === 'replay' ? yield* replayProgressIn(db, owner, row.id, experiment.arms) : undefined
@@ -434,15 +420,11 @@ export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): 
         : undefined
 
     if (!experimentHasSimilarModeArm(experiment.arms))
-      return toExperimentShow(
-        experiment,
-        replay === undefined && pairs === undefined
-          ? undefined
-          : {
-              ...(replay === undefined ? undefined : { replay }),
-              ...(pairs === undefined ? undefined : { pairs })
-            }
-      )
+      return toExperimentShow(experiment, {
+        verdicts: computedVerdicts.verdicts,
+        ...(replay === undefined ? undefined : { replay }),
+        ...(pairs === undefined ? undefined : { pairs })
+      })
 
     const modeRows = yield* db
       .select({
@@ -493,6 +475,7 @@ export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): 
 
     return toExperimentShow(experiment, {
       servedModes,
+      verdicts: computedVerdicts.verdicts,
       ...(replay === undefined ? undefined : { replay }),
       ...(pairs === undefined ? undefined : { pairs })
     })
@@ -807,6 +790,26 @@ export const startExperiment = (
 
         if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
 
+        let matchedAA: { readonly id: string; readonly aaFloor: number; readonly aaErrorRate: number } | undefined
+
+        if (current.measureJson.quality !== undefined && !isAAExperiment(current.armsJson)) {
+          const baselineArm = current.armsJson.find(arm => arm.name === current.baseline)
+
+          if (baselineArm === undefined)
+            return yield* new ApplicationError(
+              'experiment_invalid',
+              `Baseline "${current.baseline}" does not match any arm name.`
+            )
+
+          matchedAA = yield* findConcludedAAExperimentIn(tx, owner, current.matchJson, baselineArm.set)
+
+          if (matchedAA === undefined)
+            return yield* new ApplicationError(
+              'experiment_aa_required',
+              `Cannot start quality A/B Experiment "${current.name}" until an A/A Experiment on the same match and baseline arm has concluded.`
+            )
+        }
+
         const running = yield* tx
           .select({ id: experiments.id, name: experiments.name, matchJson: experiments.matchJson })
           .from(experiments)
@@ -897,7 +900,14 @@ export const startExperiment = (
             status: 'running',
             revision,
             startedAt: now,
-            updatedAt: now
+            updatedAt: now,
+            ...(matchedAA === undefined
+              ? undefined
+              : {
+                  aaExperimentId: matchedAA.id,
+                  aaFloor: matchedAA.aaFloor,
+                  aaErrorRate: matchedAA.aaErrorRate
+                })
           })
           .where(eq(experiments.id, current.id))
           .returning()
@@ -917,6 +927,14 @@ export const startExperiment = (
       })
 
       yield* input.reader === undefined ? drawEffect : drawEffect.pipe(Effect.provideService(TeamReader, input.reader))
+
+      const [refreshed] = yield* db
+        .select()
+        .from(experiments)
+        .where(and(ownerWhere(owner), eq(experiments.id, started.id), isNull(experiments.deletedAt)))
+        .limit(1)
+
+      if (refreshed !== undefined) return toExperiment(refreshed)
     }
 
     return started

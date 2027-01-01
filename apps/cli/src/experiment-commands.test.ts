@@ -306,4 +306,98 @@ describe('kitman experiment CLI (KIT-836)', () => {
         })
       )
   )
+
+  it.live('prints errorRate, perInterval, and each measure verdict, interval, n, excluded counts, and A/A floor', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const showPayload: ExperimentShow = {
+          id: 'exp-verdict-1',
+          owner: { workspaceId: 'workspace-1' },
+          name: 'Quality verdict trial',
+          match: { agent: 'reviewer' },
+          arms: [
+            { name: 'control', set: {} },
+            { name: 'challenger', set: { effort: 'high' } }
+          ],
+          baseline: 'control',
+          design: 'paired',
+          unit: 'run',
+          measure: { signals: ['tokens.input'], quality: 'finding_fates' },
+          errorRate: 0.05,
+          perInterval: 0.025,
+          stop: 'auto',
+          status: 'concluded',
+          concludedReason: 'all_decided',
+          aaExperimentId: 'aa-1',
+          aaFloor: 0.14,
+          aaErrorRate: 0.05,
+          revision: 4,
+          createdBy: 'user-1',
+          createdAt: '2027-01-01T00:00:00.000Z',
+          updatedAt: '2027-01-01T01:00:00.000Z',
+          verdicts: {
+            errorRate: 0.05,
+            perInterval: 0.025,
+            isAA: false,
+            concludedReason: 'all_decided',
+            aaFloor: { experimentId: 'aa-1', floor: 0.14, errorRate: 0.05, nClusters: 12 },
+            measures: [
+              {
+                challenger: 'challenger',
+                baseline: 'control',
+                measure: 'tokens.input',
+                kind: 'sign',
+                direction: 'lower_is_better',
+                verdict: 'better',
+                interval: { low: 0.54, high: 0.92 },
+                nClusters: 18,
+                excluded: { incomplete: 1, armUnavailable: 2, skipped: 0, missingData: 0, total: 3 }
+              },
+              {
+                challenger: 'challenger',
+                baseline: 'control',
+                measure: 'finding_fates',
+                kind: 'quality',
+                direction: 'higher_is_better',
+                verdict: 'not_worse',
+                interval: { low: -0.09, high: 0.12 },
+                nClusters: 18,
+                excluded: { incomplete: 1, armUnavailable: 2, skipped: 0, missingData: 0, total: 3 },
+                floor: { experimentId: 'aa-1', floor: 0.14, errorRate: 0.05, nClusters: 12 }
+              }
+            ]
+          }
+        }
+
+        const fetch = fakeFetch((rawUrl, init) => {
+          const url = new URL(rawUrl)
+
+          if (
+            (init?.method ?? 'GET') === 'GET' &&
+            url.pathname === '/v1/workspaces/workspace-1/experiments/exp-verdict-1'
+          ) {
+            return Response.json(showPayload)
+          }
+
+          return Response.json({ error: { code: 'not_found', message: url.pathname } }, { status: 404 })
+        })
+
+        yield* kitman(['experiment', 'show', 'exp-verdict-1'], fetch)
+        const output = yield* logged
+
+        expect(output).toContain('errorRate=0.05')
+        expect(output).toContain('perInterval=0.025')
+        expect(output).toContain('concludedReason=all_decided')
+        expect(output).toContain('aaFloor=0.1400 aaErrorRate=0.05')
+        expect(output).toContain('tokens.input (challenger vs control): verdict=better interval=[0.5400, 0.9200] n=18')
+        expect(output).toContain(
+          'finding_fates (challenger vs control): verdict=not_worse interval=[-0.0900, 0.1200] n=18'
+        )
+        expect(output).toContain('floor=0.1400 (aaErrorRate=0.05)')
+        expect(output.toLowerCase()).not.toContain('cost')
+      })
+    )
+  )
 })
