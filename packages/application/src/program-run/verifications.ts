@@ -111,6 +111,7 @@ import { authorizeDeliveryActIn, settleGrantActIn } from '../mission-delivery-gr
 import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } from '../program-journal'
 import { boundaryReachedIn } from '../oversight'
 import { enqueueRunDiffStatIn } from '../run-diff-stat-records'
+import { triggerRunClassificationsIn } from '../run-classifications'
 import { deliveryOwnerOf, deployWaitCause, notify, resolveDeployWait } from '../notifications'
 import { platformAmong, verificationPlatform } from '../project-platform'
 import { claimableRun, existsPerRow, resolvesRevisions, takenBesideSlots, unpausedRun } from '../runner-eligibility'
@@ -1797,6 +1798,9 @@ export const verificationsStore = ({
           if (pushed !== undefined && verification.commandJson.branch !== undefined) {
             yield* tx.update(runs).set({ headRevision: pushed, updatedAt: now }).where(eq(runs.id, verification.runId))
             yield* enqueueRunDiffStatIn(tx, { runId: verification.runId, headSha: pushed })
+            const [updatedRun] = yield* tx.select().from(runs).where(eq(runs.id, verification.runId)).limit(1)
+
+            if (updatedRun !== undefined) yield* triggerRunClassificationsIn(tx, updatedRun, { now })
             // Its change reaches Oversight's rules as an agent Step's does.
             yield* noticed(
               boundaryReachedIn(

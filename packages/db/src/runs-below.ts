@@ -13,6 +13,9 @@ export const inRunsBelow = (runIds: readonly string[], each: SQL | undefined) =>
 /** A judge StepAttempt's deferred name; it belongs to no Loop Step, so no journal waits on it. */
 export const judgementPrefix = 'judgement/'
 
+/** A Classifier model-stage StepAttempt's deferred name; it belongs to no Loop Step, so no journal waits on it. */
+export const classifierStepPrefix = 'classify/'
+
 /** The JSONPath of the string items in a Run output's `unsettled`. */
 export const reportsUnsettled = sql.raw(`'strict $.unsettled[*] ? (@.type() == "string")'`)
 
@@ -68,6 +71,9 @@ export const attemptRanAgent = sql<boolean>`coalesce(${stepAttempts.launchJson} 
 /** The StepAttempt is a judge whose agent never ran, such as one no Harness could start: it did none of the Run's work. */
 export const unstartedJudge = sql<boolean>`(${stepAttempts.deferredName} like ${`${judgementPrefix}%`} and not (${attemptRanAgent}))`
 
+/** The StepAttempt is a background Classifier model-stage Step; its failure resolves to `unknown` rather than leaving the Run partial. */
+export const classifierAttempt = sql<boolean>`(${stepAttempts.deferredName} like ${`${classifierStepPrefix}%`})`
+
 /** The verification only has a Runner read a Repository Profile. */
 export const onlyReadsProfile = sql<boolean>`${runVerifications.requestJson}->>'profileOf' IS NOT NULL`
 
@@ -77,7 +83,7 @@ export const failedCheck = sql<boolean>`(${runVerifications.status} = 'failed' a
 /** As `missingParts`, reading only the Child Runs whose Team `reader` holds for. */
 export const missingPartsWhere = (reader: ReadableTeam) => {
   // A Step's latest attempt failed: its attempts ordered as `stepsOf` orders them.
-  const stepFailed = sql`exists (select 1 from ${stepAttempts} where ${stepAttempts.runId} = ${runs.id} and ${stepAttempts.deferredName} is not null and not ${unstartedJudge} and ${stepAttempts.status} = 'failed' and not exists (select 1 from ${stepAttempts} as ${sql.identifier(laterName)} where ${later.runId} = ${stepAttempts.runId} and ${later.stepKey} = ${stepAttempts.stepKey} and ${later.deferredName} is not null and (${later.createdAt}, ${later.attempt}) > (${stepAttempts.createdAt}, ${stepAttempts.attempt})) and ${startedBeforeSettled})`
+  const stepFailed = sql`exists (select 1 from ${stepAttempts} where ${stepAttempts.runId} = ${runs.id} and ${stepAttempts.deferredName} is not null and not ${unstartedJudge} and not ${classifierAttempt} and ${stepAttempts.status} = 'failed' and not exists (select 1 from ${stepAttempts} as ${sql.identifier(laterName)} where ${later.runId} = ${stepAttempts.runId} and ${later.stepKey} = ${stepAttempts.stepKey} and ${later.deferredName} is not null and (${later.createdAt}, ${later.attempt}) > (${stepAttempts.createdAt}, ${stepAttempts.attempt})) and ${startedBeforeSettled})`
 
   const checkFailed = sql`exists (select 1 from ${runVerifications} where ${runVerifications.runId} = ${runs.id} and ${failedCheck})`
 

@@ -69,6 +69,7 @@ import { KitmanDb } from './db'
 import { lockEventWaits } from './event-waits'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { isJudgement } from './oversight'
+import { isClassifierStep } from './program-run/classifier-step'
 import { requestNetworkHostIn } from './network-host-requests'
 import type { RunFileScope } from './run-file.store'
 import { settleAgentStep, type Transaction } from './program-journal'
@@ -739,6 +740,21 @@ export const RunServiceLive = Layer.effect(
             } else yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
 
             return { status: 'accepted' } as const
+          }
+
+          if (isClassifierStep(row)) {
+            yield* settleAgentStep(
+              tx,
+              row,
+              {
+                status: 'failed',
+                reason: `Invalid Output: ${validation.message}`,
+                rawOutput: output
+              },
+              now
+            )
+
+            return { status: 'failed', message: validation.message } as const
           }
 
           if (row.outputRejections < 1) {

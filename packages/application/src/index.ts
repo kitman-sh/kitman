@@ -61,6 +61,20 @@ export {
   type DiffStatReaders
 } from './run-diff-stat'
 
+export {
+  classifierStepPrefix,
+  classifierStepSettledIn,
+  isClassifierStep,
+  readRunClassificationForStep,
+  resolveVisibilityPartition,
+  triggerRunClassificationsForRun,
+  triggerRunClassificationsIn,
+  type ClassificationTriggerRun,
+  type ClassifierStepSettledOutcome,
+  type RunClassificationTriggerAction,
+  type RunClassificationTriggerResult
+} from './run-classifications'
+
 export { pmLoop, type PmRun, type PmSubject } from './pm'
 
 export type { PmAction, PmInterruptions, PmShow, PmShowRequest, PmSpend, PmState } from './pm-show'

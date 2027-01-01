@@ -16,6 +16,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
+import { classifierStepSettledIn, isClassifierStep } from './program-run/classifier-step'
 import { occupationEnded } from './run-idle'
 import { enqueueRunDiffStatIn } from './run-diff-stat-records'
 import { failPendingSteers } from './steering'
@@ -204,6 +205,8 @@ export type AgentStepResult =
       readonly code?: string
       /** How a Step that ran past its time budget spent its time, when it waited on a person. */
       readonly time?: StepTime
+      /** Raw invalid Output payload preserved for Classifier invalid-output recording. */
+      readonly rawOutput?: JsonValue
     }
 
 /** The Questions of every attempt at the Step's work the attempt belongs to. */
@@ -271,6 +274,20 @@ export const settleAgentStep = (
         tx,
         { runId: attempt.runId, deferredName: attempt.deferredName },
         result.status === 'completed' ? { status: 'completed', output: result.output } : result
+      )
+
+    if (isClassifierStep(attempt))
+      return yield* classifierStepSettledIn(
+        tx,
+        attempt,
+        result.status === 'completed'
+          ? { status: 'completed', output: result.output }
+          : {
+              status: result.status,
+              reason: result.reason,
+              ...(result.rawOutput === undefined ? undefined : { rawOutput: result.rawOutput })
+            },
+        now
       )
 
     if (result.status === 'completed' && result.revision !== undefined) {

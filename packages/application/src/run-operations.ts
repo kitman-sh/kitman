@@ -130,6 +130,7 @@ import { failedCheck } from './runs-below'
 import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
+import { isClassifierStep } from './program-run/classifier-step'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
 import { createAgentStepAttempt, freshChoiceRecord } from './program-run/choice-record'
 import { withFullBudget } from './program-run/step-budget'
@@ -968,7 +969,8 @@ const resumeRunIn = (
       if (
         (attempt.status !== 'failed' && attempt.status !== 'canceled') ||
         !unfinished(attempt.deferredName) ||
-        isJudgement(attempt)
+        isJudgement(attempt) ||
+        isClassifierStep(attempt)
       )
         continue
       retried.push(attempt.deferredName)

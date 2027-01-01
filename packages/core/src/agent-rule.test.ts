@@ -1158,4 +1158,54 @@ describe('agent-rule core helpers', () => {
       { id: 'rule-be', matched: true }
     ])
   })
+
+  it('skips rules reading tag.* Facts when skipTagFacts is true and records skippedReason', () => {
+    const wsOwner = { workspaceId: 'ws-1' } as const
+
+    const resolved = resolveAgentRules({
+      target: { agent: { id: 'classifier', extendsChain: ['classifier'] }, role: 'judge', loop: 'build' },
+      workspaceRules: [
+        {
+          id: 'tag-rule',
+          owner: wsOwner,
+          match: { agent: 'classifier', facts: { fact: 'tag.area', is: 'frontend' } },
+          set: { effort: 'high' },
+          position: 0,
+          revision: 1,
+          flags: [],
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T00:00:00.000Z'
+        },
+        {
+          id: 'uncond-rule',
+          owner: wsOwner,
+          match: { agent: 'classifier' },
+          set: { effort: 'low' },
+          position: 1,
+          revision: 1,
+          flags: [],
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T00:00:00.000Z'
+        }
+      ],
+      teamRules: [],
+      profiles: [],
+      facts: { 'tag.area': { status: 'known', value: 'frontend' } },
+      skipTagFacts: true
+    })
+
+    expect(resolved.effort).toBe('low')
+    expect(resolved.hasConditionalRules).toBe(true)
+    expect(resolved.evaluatedRules).toEqual([
+      { ruleId: 'uncond-rule', revision: 1, owner: wsOwner, fields: ['effort'] },
+      {
+        ruleId: 'tag-rule',
+        revision: 1,
+        owner: wsOwner,
+        fields: [],
+        matched: false,
+        skippedReason: 'tag_fact_for_classifier'
+      }
+    ])
+  })
 })

@@ -1,4 +1,4 @@
-import { normalizeDiffStatSha, type RunDiffStat, type RunDiffStatListing } from '@kitman/core'
+import { normalizeDiffStatSha, type RunDiffPatchListing, type RunDiffStat, type RunDiffStatListing } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { runDiffStatJobs, runDiffStats, runs } from '@kitman/db'
 import { and, asc, eq, sql } from 'drizzle-orm'
@@ -8,6 +8,7 @@ import * as Layer from 'effect/Layer'
 import { KitmanDb, type KitmanDbValue } from './db'
 import { ForgeWrites } from './host-effect'
 import type { ChangeRequestRepository } from './program-run/forge-effects'
+import { triggerRunClassificationsForRun } from './run-classifications'
 import { diffStatFor, resolveRunDiffTarget } from './run-diff-stat-records'
 
 export {
@@ -24,6 +25,10 @@ export type DiffStatReader = {
     readonly base: string
     readonly head: string
   }) => Effect.Effect<RunDiffStatListing | undefined, Error>
+  readonly diffPatches?: (input: {
+    readonly base: string
+    readonly head: string
+  }) => Effect.Effect<RunDiffPatchListing | undefined, Error>
 }
 
 export type DiffStatReaders = {
@@ -128,6 +133,14 @@ const processOne = (db: KitmanDbValue, forges: DiffStatReaders, job: DiffStatJob
             )
           )
       })
+    )
+
+    yield* triggerRunClassificationsForRun(db, job.runId, { forges, now }).pipe(
+      Effect.catch(error =>
+        Effect.logWarning('run_diff_stat.classification_trigger_failed', errorText(error)).pipe(
+          Effect.annotateLogs({ run_id: job.runId, head_sha: job.headSha })
+        )
+      )
     )
 
     return true

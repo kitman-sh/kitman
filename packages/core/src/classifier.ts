@@ -1,4 +1,5 @@
 import * as Effect from 'effect/Effect'
+import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import * as SchemaIssue from 'effect/SchemaIssue'
 import { Id, Timestamp } from './common'
@@ -158,6 +159,36 @@ export const ClassifierModelModes = ['live', 'shadow'] as const
 export const ClassifierModelMode = Schema.Literals(ClassifierModelModes)
 
 export type ClassifierModelMode = (typeof ClassifierModelMode)['Type']
+
+/** Status stored on a cacheable model stage outcome (`tags` or `unsure`). Failures and invalid Outputs are never cached. */
+export const ClassifierModelCachedStatuses = ['tags', 'unsure'] as const
+
+export const ClassifierModelCachedStatus = Schema.Literals(ClassifierModelCachedStatuses)
+
+export type ClassifierModelCachedStatus = (typeof ClassifierModelCachedStatus)['Type']
+
+/** Why a Run classification settled as `unknown`. */
+export const ClassifierModelUnknownReasons = ['unsure', 'invalid_output', 'step_failed'] as const
+
+export const ClassifierModelUnknownReason = Schema.Literals(ClassifierModelUnknownReasons)
+
+export type ClassifierModelUnknownReason = (typeof ClassifierModelUnknownReason)['Type']
+
+/** Lifecycle status of a `run_classifications` row. */
+export const RunClassificationStatuses = ['pending', 'tags', 'unknown'] as const
+
+export const RunClassificationStatus = Schema.Literals(RunClassificationStatuses)
+
+export type RunClassificationStatus = (typeof RunClassificationStatus)['Type']
+
+/** Formats the cache visibility partition key for a Run (ADR-0076): private Teams never share entries with other Teams. */
+export const classifierVisibilityPartition = (input: {
+  readonly workspaceId: string
+  readonly privateTeamId?: string | null | undefined
+}): string =>
+  input.privateTeamId !== undefined && input.privateTeamId !== null
+    ? `team:${input.privateTeamId}`
+    : `workspace:${input.workspaceId}`
 
 /** Human stage: reads Task labels of the form `<classifier>:<tag>`. */
 export const ClassifierHumanStage = Schema.Struct({
@@ -466,6 +497,17 @@ export interface ClassifyTaskInput {
 /** Minimal Classifier fields needed by `classify`. */
 export type ClassifyTarget = Pick<Classifier, 'name' | 'cardinality' | 'tags' | 'stages'>
 
+/** Model stage classification outcome supplied to `classify` when `human` and `static` stages are `unknown`. */
+export interface ClassifyModelInput {
+  readonly mode: ClassifierModelMode
+  readonly status: RunClassificationStatus
+  readonly tags?: readonly string[] | undefined
+  readonly unknownReason?: ClassifierModelUnknownReason | undefined
+  readonly reason?: string | undefined
+  readonly tentativeTags?: readonly string[] | undefined
+  readonly model?: string | undefined
+}
+
 export type ClassifierReason =
   | {
       readonly stage: 'human'
@@ -497,6 +539,16 @@ export type ClassifierReason =
   | {
       readonly stage: 'static'
       readonly code: 'no_match'
+    }
+  | {
+      readonly stage: 'model'
+      readonly code: 'model_tags' | 'shadow_mode' | 'unsure' | 'invalid_output' | 'step_failed' | 'pending'
+      readonly mode?: ClassifierModelMode
+      readonly tags?: readonly string[]
+      readonly tentativeTags?: readonly string[]
+      readonly unknownReason?: ClassifierModelUnknownReason
+      readonly reason?: string
+      readonly model?: string
     }
 
 export type ClassifierResultValue =
@@ -666,22 +718,150 @@ const evaluateStaticStage = (
   }
 }
 
+const evaluateModelStage = (
+  classifier: ClassifyTarget,
+  stage: ClassifierModelStage,
+  allowedTags: ReadonlySet<string>,
+  modelResult: ClassifyModelInput | undefined
+): ClassifierStageOutcome => {
+  if (modelResult === undefined) {
+    return {
+      value: { status: 'unknown' },
+      reasons: []
+    }
+  }
+
+  const mode = modelResult.mode ?? stage.mode
+
+  if (modelResult.status === 'pending') {
+    return {
+      value: { status: 'unknown' },
+      reasons: [{ stage: 'model', code: 'pending', mode }]
+    }
+  }
+
+  if (modelResult.status === 'unknown') {
+    const unknownReason = modelResult.unknownReason ?? 'unsure'
+
+    return {
+      value: { status: 'unknown' },
+      reasons: [
+        {
+          stage: 'model',
+          code: unknownReason,
+          mode,
+          unknownReason,
+          ...(modelResult.reason === undefined ? undefined : { reason: modelResult.reason }),
+          ...(modelResult.tentativeTags === undefined || modelResult.tentativeTags.length === 0
+            ? undefined
+            : { tentativeTags: sortUnique(modelResult.tentativeTags) }),
+          ...(modelResult.model === undefined ? undefined : { model: modelResult.model })
+        }
+      ]
+    }
+  }
+
+  const validTags = sortUnique((modelResult.tags ?? []).filter(tag => allowedTags.has(tag)))
+
+  if (validTags.length === 0 || (classifier.cardinality === 'one' && validTags.length !== 1)) {
+    return {
+      value: { status: 'unknown' },
+      reasons: [
+        {
+          stage: 'model',
+          code: 'invalid_output',
+          mode,
+          unknownReason: 'invalid_output',
+          ...(modelResult.reason === undefined ? undefined : { reason: modelResult.reason }),
+          ...(validTags.length === 0 ? undefined : { tentativeTags: validTags }),
+          ...(modelResult.model === undefined ? undefined : { model: modelResult.model })
+        }
+      ]
+    }
+  }
+
+  if (mode === 'shadow') {
+    return {
+      value: { status: 'unknown' },
+      reasons: [
+        {
+          stage: 'model',
+          code: 'shadow_mode',
+          mode: 'shadow',
+          tags: validTags,
+          ...(modelResult.reason === undefined ? undefined : { reason: modelResult.reason }),
+          ...(modelResult.model === undefined ? undefined : { model: modelResult.model })
+        }
+      ]
+    }
+  }
+
+  if (classifier.cardinality === 'one') {
+    const [only] = validTags
+
+    if (only !== undefined) {
+      return {
+        value: { status: 'known', value: only },
+        reasons: [
+          {
+            stage: 'model',
+            code: 'model_tags',
+            mode: 'live',
+            tags: validTags,
+            ...(modelResult.reason === undefined ? undefined : { reason: modelResult.reason }),
+            ...(modelResult.model === undefined ? undefined : { model: modelResult.model })
+          }
+        ]
+      }
+    }
+  }
+
+  return {
+    value: { status: 'known', value: validTags },
+    reasons: [
+      {
+        stage: 'model',
+        code: 'model_tags',
+        mode: 'live',
+        tags: validTags,
+        ...(modelResult.reason === undefined ? undefined : { reason: modelResult.reason }),
+        ...(modelResult.model === undefined ? undefined : { model: modelResult.model })
+      }
+    ]
+  }
+}
+
 /**
- * Evaluates a Classifier over a Fact snapshot and optional Task labels (ADR-0145).
- * Runs stages in declared order (`human`, then `static`); the first non-unknown stage decides
- * and later stages are skipped. Model stages are skipped here because they execute asynchronously
- * via the `classifier` Agent.
+ * Evaluates a Classifier over a Fact snapshot, optional Task labels, and optional model stage outcome (ADR-0145).
+ * Runs stages in declared order (`human`, `static`, `model`); the first non-unknown stage decides
+ * and later stages are skipped. A `shadow`-mode model stage records its tags in `reasons` while
+ * returning `unknown` so routing never depends on shadow predictions.
  */
 export const classify = (
   classifier: ClassifyTarget,
   snapshot: FactSnapshot,
-  task?: ClassifyTaskInput
+  task?: ClassifyTaskInput,
+  modelResult?: ClassifyModelInput
 ): ClassifierResult => {
   const allowedTags = new Set(classifier.tags.map(tag => tag.name))
   const reasons: ClassifierReason[] = []
 
   for (const stage of classifier.stages) {
-    if (stage.kind === 'model') continue
+    if (stage.kind === 'model') {
+      const outcome = evaluateModelStage(classifier, stage, allowedTags, modelResult)
+
+      reasons.push(...outcome.reasons)
+
+      if (outcome.value.status === 'known') {
+        return {
+          value: outcome.value,
+          stage: 'model',
+          reasons
+        }
+      }
+
+      continue
+    }
 
     const outcome =
       stage.kind === 'human'
@@ -780,3 +960,113 @@ export const classifierOutputSchema = (input: ClassifierOutputSchemaInput) => {
 export const classifierOutputJsonSchema = (input: ClassifierOutputSchemaInput): RuntimeType.JsonObject =>
   // SAFETY: `jsonSchema` produces a draft 2020-12 JSON Schema object with closed objects.
   jsonSchema(classifierOutputSchema(input)) as RuntimeType.JsonObject
+
+export type ParsedClassifierModelOutput =
+  | { readonly kind: 'tags'; readonly tags: readonly string[]; readonly reason: string }
+  | { readonly kind: 'unsure'; readonly reason: string; readonly tentativeTags?: readonly string[] }
+  | { readonly kind: 'invalid_output'; readonly reason: string; readonly tentativeTags?: readonly string[] }
+
+const extractStringList = (value: RuntimeType.JsonValue | undefined): string[] => {
+  if (!Array.isArray(value)) return []
+
+  const items: string[] = []
+
+  for (const entry of value) {
+    if (RuntimeType.isString(entry) && entry.trim().length > 0) items.push(entry)
+  }
+
+  return sortUnique(items)
+}
+
+const extractRawTentativeTags = (rawOutput: RuntimeType.JsonValue | undefined): readonly string[] | undefined => {
+  if (!RuntimeType.isJsonObject(rawOutput)) return undefined
+
+  const collected = new Set<string>()
+
+  for (const tag of extractStringList(rawOutput['tentativeTags'])) collected.add(tag)
+
+  for (const tag of extractStringList(rawOutput['tags'])) collected.add(tag)
+
+  if (RuntimeType.isString(rawOutput['tag']) && rawOutput['tag'].trim().length > 0 && rawOutput['tag'] !== 'unsure') {
+    collected.add(rawOutput['tag'])
+  }
+
+  return collected.size === 0 ? undefined : sortUnique(collected)
+}
+
+const extractRawReason = (rawOutput: RuntimeType.JsonValue | undefined): string | undefined => {
+  if (!RuntimeType.isJsonObject(rawOutput)) return undefined
+
+  const raw = rawOutput['reason']
+
+  return RuntimeType.isString(raw) && raw.trim().length > 0 ? raw.trim().slice(0, classifierReasonMaxLength) : undefined
+}
+
+/**
+ * Validates raw output from a `classifier` Agent Step against `classifierOutputSchema({ tags, cardinality })`.
+ * - Valid tag(s) -> `{ kind: 'tags', tags, reason }` (cacheable).
+ * - Valid `unsure` -> `{ kind: 'unsure', reason, tentativeTags? }` (cacheable).
+ * - Invalid output -> `{ kind: 'invalid_output', reason, tentativeTags? }` (never cacheable).
+ */
+export const parseClassifierModelOutput = (
+  input: ClassifierOutputSchemaInput,
+  rawOutput: RuntimeType.JsonValue | undefined,
+  fallbackReason = 'Classifier Output failed schema validation.'
+): ParsedClassifierModelOutput => {
+  const schema = classifierOutputSchema(input)
+  const decoded = Schema.decodeUnknownResult(schema)(rawOutput, { onExcessProperty: 'error' })
+
+  if (Result.isFailure(decoded)) {
+    const tentativeTags = extractRawTentativeTags(rawOutput)
+    const reason = extractRawReason(rawOutput) ?? fallbackReason
+
+    return {
+      kind: 'invalid_output',
+      reason,
+      ...(tentativeTags === undefined ? undefined : { tentativeTags })
+    }
+  }
+
+  const value = decoded.success
+
+  if (input.cardinality === 'one' && 'tag' in value && RuntimeType.isString(value.tag)) {
+    if (value.tag === 'unsure') {
+      const tentativeTags = extractRawTentativeTags(rawOutput)
+
+      return {
+        kind: 'unsure',
+        reason: value.reason,
+        ...(tentativeTags === undefined ? undefined : { tentativeTags })
+      }
+    }
+
+    return {
+      kind: 'tags',
+      tags: [value.tag],
+      reason: value.reason
+    }
+  }
+
+  if ('tags' in value && Array.isArray(value.tags)) {
+    const tags = sortUnique(value.tags.filter((tag): tag is string => RuntimeType.isString(tag)))
+
+    if ('unsure' in value && value.unsure === true) {
+      return {
+        kind: 'unsure',
+        reason: value.reason,
+        ...(tags.length === 0 ? undefined : { tentativeTags: tags })
+      }
+    }
+
+    return {
+      kind: 'tags',
+      tags,
+      reason: value.reason
+    }
+  }
+
+  return {
+    kind: 'invalid_output',
+    reason: fallbackReason
+  }
+}

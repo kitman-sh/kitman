@@ -69,6 +69,7 @@ import { refuseNewRunIn } from '../admission-hold'
 import { insertOrchestration, type Transaction } from '../program-journal'
 import { requireRunnableLoop } from '../kit-compatibility'
 import { resolveCarriedInstalls } from '../kit.store'
+import { triggerRunClassificationsIn } from '../run-classifications'
 import { runFromRow } from '../run.service'
 import { secretsWithoutValue } from '../secret.store'
 import { seedIntentIn } from '../oversight'
@@ -1493,6 +1494,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
       })
 
     yield* insertOrchestration(tx, run, now)
+    yield* triggerRunClassificationsIn(tx, run, { now })
     yield* notifyIfNoRunner(tx, run, now)
 
     if (input.taskId !== undefined) yield* resolveTask(input.taskId, ['start_blocked'])

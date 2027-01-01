@@ -1,6 +1,6 @@
 import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
-import { ClassifierStageKind } from './classifier'
+import { ClassifierModelMode, ClassifierModelUnknownReason, ClassifierStageKind } from './classifier'
 import { Timestamp } from './common'
 import { FactSnapshot } from './facts'
 import { SkippedChoice } from './loop'
@@ -173,7 +173,9 @@ export const ChoiceRecordRule = Schema.Struct({
   /** True when all candidates declared by this rule were dropped for data-terms consent (ADR-0117). */
   candidatesDropped: Schema.optionalKey(Schema.Literal(true)),
   /** Skills named by this rule that were skipped because no Kit provides them. */
-  skippedSkills: Schema.optionalKey(Schema.Array(Schema.String))
+  skippedSkills: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Reason a rule was skipped without evaluating (e.g. `tag_fact_for_classifier` for classification Steps). */
+  skippedReason: Schema.optionalKey(Schema.String)
 })
 
 export type ChoiceRecordRule = (typeof ChoiceRecordRule)['Type']
@@ -186,8 +188,13 @@ export const ChoiceRecordClassifierReason = Schema.Struct({
   ignoredLabels: Schema.optionalKey(Schema.Array(Schema.String)),
   entryIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   tags: Schema.optionalKey(Schema.Array(Schema.String)),
+  tentativeTags: Schema.optionalKey(Schema.Array(Schema.String)),
   facts: Schema.optionalKey(Schema.Array(Schema.String)),
-  repoBinding: Schema.optionalKey(Schema.String)
+  repoBinding: Schema.optionalKey(Schema.String),
+  mode: Schema.optionalKey(ClassifierModelMode),
+  unknownReason: Schema.optionalKey(ClassifierModelUnknownReason),
+  reason: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(Schema.String)
 })
 
 export type ChoiceRecordClassifierReason = (typeof ChoiceRecordClassifierReason)['Type']
