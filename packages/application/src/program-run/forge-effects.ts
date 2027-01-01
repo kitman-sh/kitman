@@ -57,6 +57,7 @@ import {
 } from './shared'
 import { taskBranchLayers } from '../target-branch'
 import { recordReleaseIn } from '../release-records'
+import { emitChangeRequestMergedSignalsIn } from '../signal-producers'
 import { announceDelivery } from '../task-delivery'
 import { requireVerificationLease, verificationChecks } from './verifications'
 import { repositoryProfileChecksAt, repositoryProfileChecksOn } from '../repository-profile-checks'
@@ -1622,11 +1623,14 @@ export const recordMergeIn = (
 
     if (after === undefined) return
 
+    const taskIds = yield* tasksOf(tx, after.id)
+
+    yield* emitChangeRequestMergedSignalsIn(tx, after, after.mergedAt ?? now, taskIds)
     yield* observedChangeRequest({
       tx,
       before,
       after,
-      taskIds: yield* tasksOf(tx, after.id),
+      taskIds,
       observationId: merge.observationId
     })
     yield* announceDelivery(tx, before, after)

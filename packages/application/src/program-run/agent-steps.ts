@@ -134,6 +134,7 @@ import {
   recordChoiceClaim
 } from './choice-record'
 import { insertAgentStepUnit, settleAgentStep, settleWorkUnit, type Transaction } from '../program-journal'
+import { emitAttemptEndedSignalsIn, supersedeAttemptTokenSignalsIn } from '../signal-producers'
 import {
   forgetCheckpoints,
   forgetFailedSessions,
@@ -2794,7 +2795,7 @@ const recordTokens = (
 
     if (tokens === undefined) return
 
-    yield* tx
+    const [updatedTokens] = yield* tx
       .update(stepAttempts)
       .set({
         tokensLease: lease.fencingToken,
@@ -2813,6 +2814,10 @@ const recordTokens = (
           or(isNull(stepAttempts.tokensLease), sql`${stepAttempts.tokensLease} <> ${lease.fencingToken}`)
         )
       )
+      .returning()
+
+    if (updatedTokens !== undefined && updatedTokens.completedAt !== null)
+      yield* supersedeAttemptTokenSignalsIn(tx, updatedTokens, yield* currentDate)
   })
 
 /** A retry's own token columns, so it does not repeat what the attempt it copies spent. */
@@ -2999,10 +3004,22 @@ const startNextAttempt = (
     // Finished work held for a person stays finished: the next attempt pushes it, and completes with its Output.
     const finished = attempt.launchJson?.finishedWork === true
 
-    yield* tx
+    const [failedAttempt] = yield* tx
       .update(stepAttempts)
       .set({ status: 'failed', failureSummary: safeFailureSummary(failureSummary), completedAt: now, updatedAt: now })
       .where(eq(stepAttempts.id, attempt.id))
+      .returning()
+
+    yield* emitAttemptEndedSignalsIn(
+      tx,
+      failedAttempt ?? {
+        ...attempt,
+        status: 'failed',
+        failureSummary: safeFailureSummary(failureSummary),
+        completedAt: now
+      },
+      now
+    )
     yield* settleWorkUnit(tx, unit.id, 'failed', now)
     yield* failPendingSteers(tx, attempt.id)
     // The next attempt goes on from the work Kitman asks about, so that Question stays.

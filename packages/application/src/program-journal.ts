@@ -20,6 +20,7 @@ import { classifierStepSettledIn, isClassifierStep } from './program-run/classif
 import { wakeStepsWaitingOnClassificationIn } from './program-run/classification-wait'
 import { occupationEnded } from './run-idle'
 import { enqueueRunDiffStatIn } from './run-diff-stat-records'
+import { emitAttemptEndedSignalsIn, emitStepSettledSignalsIn } from './signal-producers'
 import { failPendingSteers } from './steering'
 
 export { insertAgentStepUnit, rootRunCreatedAt, type Transaction }
@@ -200,7 +201,7 @@ export const settleAgentStep = (
     // The Run before its Judgements: a sibling Step settling at once waits here instead of deadlocking on them.
     yield* tx.select({ id: runs.id }).from(runs).where(eq(runs.id, attempt.runId)).for('no key update')
 
-    yield* tx
+    const [endedAttempt] = yield* tx
       .update(stepAttempts)
       .set({
         status: result.status,
@@ -211,6 +212,20 @@ export const settleAgentStep = (
         updatedAt: now
       })
       .where(eq(stepAttempts.id, attempt.id))
+      .returning()
+
+    yield* emitAttemptEndedSignalsIn(tx, endedAttempt ?? { ...attempt, status: result.status, completedAt: now }, now)
+    yield* emitStepSettledSignalsIn(
+      tx,
+      {
+        workspaceId: attempt.workspaceId,
+        teamId: attempt.teamId,
+        runId: attempt.runId,
+        stepKey: attempt.stepKey,
+        status: result.status
+      },
+      now
+    )
     yield* settleWorkUnit(tx, attempt.id, result.status, now)
     yield* occupationEnded(tx, attempt.runId, now)
     yield* failPendingSteers(tx, attempt.id)

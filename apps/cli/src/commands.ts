@@ -109,6 +109,9 @@ import type {
   KitSummary,
   AgentReport,
   AgentReportDimension,
+  SignalGroupDimension,
+  SignalName,
+  SignalQueryResult,
   ProgramAgent,
   ProgramAgentScopedRule,
   ProgramLoop,
@@ -746,6 +749,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'routing') return yield* routingCommand(rest)
 
     if (command === 'similar') return yield* similarCommand(rest)
+
+    if (command === 'signals') return yield* signalsCommand(rest)
 
     if (command === 'profile') return yield* profileCommand(args)
 
@@ -1907,6 +1912,160 @@ function resolveSimilarTarget(client: KitmanEffectClient, flags: CommandFlags, t
     if (task === undefined) return yield* new CliError({ message: `Task not found: ${target.key}` })
 
     return { kind: 'task' as const, id: task.id }
+  })
+}
+
+const formatSignalsLines = (result: SignalQueryResult): readonly string[] => {
+  if (result.groups.length === 0) return ['No signals matched.']
+
+  const lines: string[] = []
+
+  for (const group of result.groups) {
+    const keyParts = result.by.map(dimension => `${dimension}=${group.key[dimension] ?? 'unknown'}`)
+    const header = keyParts.length === 0 ? group.signal : `${group.signal} (${keyParts.join(', ')})`
+    const stats: string[] = [`count=${group.count}`]
+
+    if (group.sum !== undefined) stats.push(`sum=${group.sum}`)
+
+    if (group.mean !== undefined) stats.push(`mean=${group.mean}`)
+
+    if (group.median !== undefined) stats.push(`median=${group.median}`)
+
+    if (group.p90 !== undefined) stats.push(`p90=${group.p90}`)
+
+    if (group.unknown > 0) stats.push(`unknown=${group.unknown}`)
+
+    if (group.counts !== undefined) stats.push(`counts=${formatAgentReportCounts(group.counts)}`)
+
+    lines.push(`${header}: ${stats.join(' ')}`)
+  }
+
+  return lines
+}
+
+function signalsCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const signalNames: string[] = []
+    let agent: string | undefined
+    let exact: boolean | undefined
+    let loop: string | undefined
+    let teamRef: string | undefined
+    let since: string | undefined
+    let until: string | undefined
+    let by: string[] | undefined
+    let json = false
+    let apiUrlFlag: string | undefined
+    let workspace: string | undefined
+
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]
+
+      if (arg === undefined) continue
+
+      if (arg === '--json') json = true
+      else if (arg === '--exact') exact = true
+      else if (arg === '--agent') {
+        const value = args[++index]
+
+        if (!value) return yield* new CliError({ message: '--agent requires an Agent id' })
+        agent = value
+      } else if (arg === '--loop') {
+        const value = args[++index]
+
+        if (!value) return yield* new CliError({ message: '--loop requires a Loop id' })
+        loop = value
+      } else if (arg === '--team') {
+        const value = args[++index]
+
+        if (!value) return yield* new CliError({ message: '--team requires a Team' })
+        teamRef = value
+      } else if (arg === '--since') {
+        const value = args[++index]
+        const parsed = value === undefined ? Number.NaN : Date.parse(value)
+
+        if (Number.isNaN(parsed))
+          return yield* new CliError({ message: '--since requires an ISO timestamp, such as 2026-12-18T00:00:00Z' })
+        since = toIso(parsed)
+      } else if (arg === '--until') {
+        const value = args[++index]
+        const parsed = value === undefined ? Number.NaN : Date.parse(value)
+
+        if (Number.isNaN(parsed))
+          return yield* new CliError({ message: '--until requires an ISO timestamp, such as 2026-12-18T23:59:59Z' })
+        until = toIso(parsed)
+      } else if (arg === '--by') {
+        const value = args[++index]
+
+        if (value === undefined)
+          return yield* new CliError({
+            message: '--by requires a comma-separated list of harness, model, effort, profile, agent, arm, loop'
+          })
+        by =
+          value === ''
+            ? []
+            : value
+                .split(',')
+                .map(part => part.trim())
+                .filter(part => part.length > 0)
+      } else if (arg === '--api-url') {
+        const value = args[++index]
+
+        if (!value) return yield* new CliError({ message: '--api-url requires a URL' })
+        apiUrlFlag = value
+      } else if (arg === '--workspace') {
+        const value = args[++index]
+
+        if (!value) return yield* new CliError({ message: '--workspace requires a Workspace' })
+        workspace = value
+      } else if (arg.startsWith('-'))
+        return yield* new CliError({ message: `Unknown option for kitman signals: ${arg}` })
+      else signalNames.push(arg)
+    }
+
+    if (signalNames.length === 0)
+      return yield* new CliError({
+        message:
+          'kitman signals requires at least one signal name. Usage: kitman signals <signal>... [--agent <agent>] [--loop <loop>] --since <time> [--by <dim,...>] [--json]'
+      })
+
+    if (since === undefined) return yield* new CliError({ message: 'kitman signals requires --since <time>' })
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const flags: CommandFlags = {
+      ...(apiUrlFlag === undefined ? undefined : { apiUrl: apiUrlFlag }),
+      ...(workspace === undefined ? undefined : { workspace })
+    }
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(flags)
+
+    const result = yield* client
+      .signalsQuery(workspaceId, {
+        // SAFETY: validated server-side against the closed SignalNames set.
+        signal: signalNames as readonly SignalName[],
+        since,
+        ...(until === undefined ? undefined : { until }),
+        ...(teamRef === undefined ? undefined : { teamId: teamRef }),
+        ...(agent === undefined ? undefined : { agent }),
+        ...(exact === undefined ? undefined : { exact }),
+        ...(loop === undefined ? undefined : { loop }),
+        // SAFETY: validated server-side against SignalGroupDimensions and run/task refusal rules.
+        ...(by === undefined ? undefined : { by: by as readonly SignalGroupDimension[] })
+      })
+      .pipe(
+        Effect.catchIf(
+          error => teamRef !== undefined && error.status === 404,
+          () => Effect.fail(new CliError({ message: `No Team ${teamRef} in the Workspace` }))
+        )
+      )
+
+    if (json) return yield* printJson(result)
+
+    return yield* Effect.forEach(formatSignalsLines(result), line => Console.log(line), { discard: true })
   })
 }
 
