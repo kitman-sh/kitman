@@ -519,7 +519,7 @@ describe('extends', () => {
           checks: { unit: { command: 'bun test', directory: 'pkg' } },
           commands: {
             setup: { command: 'make setup', directory: 'tools' },
-            start: { command: 'make start', url: 'http://localhost:3000', directory: 'web' },
+            start: { command: 'make start', directory: 'web' },
             'after-merge': { command: 'make after', directory: 'hooks' },
             build: { command: 'make build', directory: 'ops' },
             deploy: { command: 'make deploy', directory: 'deploy', files: ['chart/', '../common/values.yaml'] },
@@ -535,7 +535,7 @@ describe('extends', () => {
         checks: { unit: { command: 'bun test', directory: 'shared/pkg' } },
         commands: {
           setup: { command: 'make setup', directory: 'shared/tools' },
-          start: { command: 'make start', url: 'http://localhost:3000', directory: 'shared/web' },
+          start: { command: 'make start', directory: 'shared/web' },
           'after-merge': { command: 'make after', directory: 'shared/hooks' },
           build: { command: 'make build', directory: 'shared/ops' },
           deploy: {
@@ -733,7 +733,7 @@ describe('extends', () => {
           checks: { lint: { command: 'golangci-lint run', directory: 'pkg' } },
           commands: {
             setup: { command: 'make setup', directory: 'tools' },
-            start: { command: 'air', url: 'http://localhost:3000', directory: 'web' },
+            start: { command: 'air', directory: 'web' },
             'after-merge': { command: 'make after', directory: 'hooks' },
             build: { command: 'make build', directory: 'ops' },
             deploy: { command: 'make deploy', directory: 'deploy' },
@@ -753,7 +753,7 @@ describe('extends', () => {
         checks: { lint: { command: 'golangci-lint run', directory: 'pkg' } },
         commands: {
           setup: { command: 'make setup', directory: 'tools' },
-          start: { command: 'air', url: 'http://localhost:3000', directory: 'web' },
+          start: { command: 'air', directory: 'web' },
           'after-merge': { command: 'make after', directory: 'hooks' },
           build: { command: 'make build', directory: 'ops' },
           deploy: { command: 'make deploy', directory: 'deploy' },

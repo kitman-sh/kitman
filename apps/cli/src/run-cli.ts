@@ -34,7 +34,7 @@ export const runCli = (args: readonly string[]) => {
       if (Exit.isFailure(exit) && Cause.squash(exit.cause) instanceof RunnerDrained)
         return onExit(RunnerDrainedExitCode)
 
-      onExit(Exit.isSuccess(exit) ? 0 : 1)
+      Runtime.defaultTeardown(exit, onExit)
     }
   })
 }

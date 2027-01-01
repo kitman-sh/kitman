@@ -8441,6 +8441,7 @@ function taskCommand(args: readonly string[]) {
           items: [
             {
               ...row,
+              projectedStatus: task.projectedStatus,
               ...(task.plannedPaths === undefined || task.plannedPaths.length === 0
                 ? undefined
                 : { plannedPaths: task.plannedPaths })

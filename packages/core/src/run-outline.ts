@@ -437,11 +437,11 @@ const assign = function* (
   ending: Ending | undefined
 ) {
   const candidates = nodesOf(outline)
-  const phaseAround = phasesAround(outline)
+  const phaseAround = phasesEntered.size === 0 ? undefined : phasesAround(outline)
 
   /** Of `options`, those in no phase the Run had yet to enter at `start`; all when that leaves none. */
   const enteredBy = (start: number, options: readonly HappeningOption[]) => {
-    if (phasesEntered.size === 0) return options
+    if (phaseAround === undefined) return options
 
     const entered = options.filter(({ node }) => {
       const title = phaseAround.get(node)
