@@ -18,6 +18,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
+import { pairCompletedSideAttemptsForReferenceRunIn } from './experiment-finding-pairings'
 import type { Transaction } from './program-journal'
 import { emitFindingFateSignalsIn, emitFindingRaisedSignalIn } from './signal-producers'
 
@@ -285,6 +286,8 @@ export const indexReviewRunFindingsIn = (
         })
       }
 
+      yield* pairCompletedSideAttemptsForReferenceRunIn(tx, { ...run, outputJson }, now)
+
       return
     }
 
@@ -475,6 +478,8 @@ export const indexReviewRunFindingsIn = (
       for (const updated of updatedRows)
         yield* emitFindingFateSignalsIn(tx, updated, updated.fate, now, run.id, run.teamId)
     }
+
+    yield* pairCompletedSideAttemptsForReferenceRunIn(tx, { ...run, outputJson }, now)
   })
 
 /**

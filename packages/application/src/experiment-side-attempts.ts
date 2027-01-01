@@ -32,6 +32,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { pairSideAttemptWithReferenceIn } from './experiment-finding-pairings'
 import { insertAgentStepUnit, type Transaction } from './program-run/agent-step-unit'
 import { buildChoiceRecord, createAgentStepAttempt, freshChoiceRecord } from './program-run/choice-record'
 import { failPendingSteers } from './steering'
@@ -115,6 +116,8 @@ export interface EnqueueExperimentSideAttemptInput {
   readonly pinnedCommitSha: string
   readonly checkout: ExperimentSideAttemptCheckout
   readonly role: string
+  readonly seat?: string | undefined
+  readonly round?: number | undefined
   readonly prompt: string
   readonly outputSchema: JsonValue
   readonly step: ResolveWithArmStep
@@ -323,7 +326,7 @@ export const enqueueExperimentSideAttemptIn = (
         teamId: run.teamId,
         ...(run.taskId === null ? undefined : { taskId: run.taskId }),
         runId: run.id,
-        stepKey: `experiment:${experiment.id}:${input.pairElementId}:${attemptNumber}`,
+        stepKey: `experiment:${experiment.id}:${arm.name}:${input.pairElementId}:${attemptNumber}`,
         sequence: 0,
         required: false,
         outputRejections: 0,
@@ -343,7 +346,9 @@ export const enqueueExperimentSideAttemptIn = (
             role: input.role,
             experimentId: experiment.id,
             arm: arm.name,
-            pairElementId: input.pairElementId
+            pairElementId: input.pairElementId,
+            ...(input.seat === undefined ? undefined : { seat: input.seat }),
+            ...(input.round === undefined ? undefined : { round: input.round })
           }
         },
         launchJson,
@@ -550,7 +555,7 @@ export const settleExperimentSideAttemptIn = (
     })()
 
     if (settled.status === 'completed') {
-      yield* tx
+      const [completedRow] = yield* tx
         .update(experimentSideAttempts)
         .set({
           status: 'completed',
@@ -560,6 +565,9 @@ export const settleExperimentSideAttemptIn = (
           updatedAt: now
         })
         .where(eq(experimentSideAttempts.id, row.id))
+        .returning()
+
+      yield* pairSideAttemptWithReferenceIn(tx, completedRow ?? row, attempt, settled.output, now)
 
       return { yielded: false }
     }
@@ -602,7 +610,7 @@ export const settleExperimentSideAttemptIn = (
           teamId: attempt.teamId,
           ...(attempt.taskId === null ? undefined : { taskId: attempt.taskId }),
           runId: attempt.runId,
-          stepKey: `experiment:${row.experimentId}:${row.pairElementId}:${nextAttemptNumber}`,
+          stepKey: `experiment:${row.experimentId}:${row.arm}:${row.pairElementId}:${nextAttemptNumber}`,
           sequence: 0,
           required: false,
           outputRejections: 0,
