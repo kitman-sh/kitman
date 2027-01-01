@@ -1,8 +1,25 @@
-import { ChoiceRecord, classifyAttemptFailureReason } from '@kitman/core'
+import {
+  ChoiceRecord,
+  classify,
+  classifyAttemptFailureReason,
+  classifierAgreementSignalKey,
+  createId,
+  FactSnapshot,
+  findingFateSignalKey,
+  sortUniqueStrings,
+  type ClassifierAgreementAttribution,
+  type ReviewFindingFate
+} from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { changeRequestTasks, runs, stepAttempts } from '@kitman/db'
-import { emitSignalIn, recordOrSupersedeSignalIn, type SignalDb, type SignalValueInput } from '@kitman/db/signals'
-import { and, count, eq, isNull, sql } from 'drizzle-orm'
+import { changeRequestTasks, classifierRevisions, runClassifications, runs, signals, stepAttempts } from '@kitman/db'
+import {
+  emitSignalIn,
+  recordOrSupersedeSignalIn,
+  replaceSignalHeadIn,
+  type SignalDb,
+  type SignalValueInput
+} from '@kitman/db/signals'
+import { and, count, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -19,6 +36,11 @@ const decodeChangeRequestInput = Schema.decodeUnknownOption(
 const decodeVerifyResult = Schema.decodeUnknownOption(Schema.Struct({ passed: Schema.Boolean }))
 
 const decodeCountRow = Schema.decodeUnknownOption(Schema.Struct({ total: Schema.Finite }))
+
+const decodeFactSnapshot = Schema.decodeUnknownOption(FactSnapshot)
+
+const sameSortedStrings = (left: readonly string[], right: readonly string[]): boolean =>
+  left.length === right.length && left.every((value, index) => value === right[index])
 
 export const stepSubjectId = (runId: string, stepKey: string) => `${runId}:${stepKey}`
 
@@ -645,4 +667,337 @@ export const emitReworkSignalIfNeededIn = (
       source,
       key: run.id
     })
+  })
+
+/**
+ * Emits or supersedes `finding.fate` on every raising StepAttempt of a Review finding.
+ * Keyed by `(reviewLineage, findingId, raisingAttemptId)` so fate changes supersede only
+ * that finding's Signal on that attempt while leaving other findings untouched.
+ */
+export const emitFindingFateSignalsIn = (
+  tx: SignalDb,
+  finding: {
+    readonly workspaceId: string
+    readonly reviewLineage: string
+    readonly findingId: string
+    readonly raisedBy: readonly string[]
+  },
+  fate: ReviewFindingFate,
+  at: Date,
+  source: string,
+  fallbackTeamId?: string | null
+) =>
+  Effect.gen(function* () {
+    if (finding.raisedBy.length === 0) return
+
+    const uniqueAttemptIds = [...new Set(finding.raisedBy)]
+
+    const attemptRows = yield* tx
+      .select({ id: stepAttempts.id, teamId: stepAttempts.teamId })
+      .from(stepAttempts)
+      .where(and(eq(stepAttempts.workspaceId, finding.workspaceId), inArray(stepAttempts.id, uniqueAttemptIds)))
+
+    const teamByAttempt = new Map(attemptRows.map(row => [row.id, row.teamId]))
+
+    for (const attemptId of uniqueAttemptIds) {
+      yield* recordOrSupersedeSignalIn(tx, {
+        workspaceId: finding.workspaceId,
+        teamId: teamByAttempt.get(attemptId) ?? fallbackTeamId ?? null,
+        subjectKind: 'attempt',
+        subjectId: attemptId,
+        name: 'finding.fate',
+        value: { kind: 'enum', value: fate },
+        at,
+        source,
+        key: findingFateSignalKey(finding.reviewLineage, finding.findingId, attemptId)
+      })
+    }
+  })
+
+/**
+ * Emits `finding.raised` (count) on a raising StepAttempt idempotently (`key = attemptId`).
+ */
+export const emitFindingRaisedSignalIn = (
+  tx: SignalDb,
+  input: {
+    readonly workspaceId: string
+    readonly teamId: string | null
+    readonly attemptId: string
+    readonly count: number
+    readonly at: Date
+    readonly source: string
+  }
+) =>
+  emitSignalIn(tx, {
+    workspaceId: input.workspaceId,
+    teamId: input.teamId,
+    subjectKind: 'attempt',
+    subjectId: input.attemptId,
+    name: 'finding.raised',
+    value: { kind: 'number', value: input.count },
+    unit: 'count',
+    at: input.at,
+    source: input.source,
+    key: input.attemptId
+  })
+
+const clearedAgreementSource = 'classifier.correction.cleared'
+
+const clearActiveAgreementSignalIfPresentIn = (
+  tx: SignalDb,
+  input: {
+    readonly workspaceId: string
+    readonly teamId: string | null
+    readonly taskId: string
+    readonly classifierId: string
+    readonly stage: 'static' | 'model'
+    readonly correctionId: string
+    readonly at: Date
+  }
+) =>
+  Effect.gen(function* () {
+    const key = classifierAgreementSignalKey(input.classifierId, input.stage)
+
+    const [active] = yield* tx
+      .select()
+      .from(signals)
+      .where(
+        and(
+          eq(signals.workspaceId, input.workspaceId),
+          eq(signals.subjectKind, 'task'),
+          eq(signals.subjectId, input.taskId),
+          eq(signals.name, 'classifier.agreement'),
+          eq(signals.key, key),
+          sql`NOT EXISTS (SELECT 1 FROM ${signals} AS newer WHERE newer.supersedes = ${signals.id})`
+        )
+      )
+      .limit(1)
+
+    if (active === undefined || active.source === clearedAgreementSource) return
+
+    const attribution: ClassifierAgreementAttribution | null =
+      active.attributionJson === null ? null : { ...active.attributionJson, correctionId: input.correctionId }
+
+    yield* tx
+      .insert(signals)
+      .values({
+        id: createId(),
+        workspaceId: input.workspaceId,
+        teamId: input.teamId,
+        subjectKind: 'task',
+        subjectId: input.taskId,
+        name: 'classifier.agreement',
+        valueKind: 'unknown',
+        valueNumber: null,
+        valueBoolean: null,
+        valueEnum: null,
+        unit: null,
+        at: input.at,
+        source: clearedAgreementSource,
+        key,
+        supersedes: active.id,
+        attributionJson: attribution
+      })
+      .onConflictDoNothing()
+  })
+
+/**
+ * Evaluates a Classifier's saved predictions (static stage on latest Step Fact snapshot at the revision
+ * current when taken, human stage excluded; latest non-pending model result in live or shadow mode)
+ * against a newly saved human correction, emitting one `classifier.agreement` Signal per deciding stage.
+ * A later correction of the same Task and Classifier supersedes prior active Signals on that stage chain.
+ */
+export const emitClassifierAgreementSignalsIn = (
+  tx: SignalDb,
+  input: {
+    readonly workspaceId: string
+    readonly teamId: string
+    readonly taskId: string
+    readonly classifierId: string
+    readonly classifierName: string
+    readonly correctionId: string
+    /** Sorted unique tags, or `null` when the correction clears prior tags. */
+    readonly tags: readonly string[] | null
+    readonly at: Date
+  }
+) =>
+  Effect.gen(function* () {
+    const emittedStages = new Set<'static' | 'model'>()
+
+    if (input.tags !== null && input.tags.length > 0) {
+      const correctionTags = sortUniqueStrings(input.tags)
+
+      // 1. Static stage: `classify` (human stage excluded) on latest Step Fact snapshot at revision current then.
+      const [snapshotRow] = yield* tx
+        .select({
+          createdAt: stepAttempts.createdAt,
+          factsJson: sql<unknown>`${stepAttempts.launchJson}->'facts'`
+        })
+        .from(stepAttempts)
+        .innerJoin(runs, eq(runs.id, stepAttempts.runId))
+        .where(
+          and(
+            eq(stepAttempts.workspaceId, input.workspaceId),
+            eq(runs.workspaceId, input.workspaceId),
+            eq(runs.taskId, input.taskId),
+            sql`jsonb_typeof(${stepAttempts.launchJson}->'facts') = 'object'`
+          )
+        )
+        .orderBy(desc(stepAttempts.createdAt), desc(stepAttempts.id))
+        .limit(1)
+
+      if (snapshotRow !== undefined) {
+        const decodedFacts = decodeFactSnapshot(snapshotRow.factsJson)
+
+        if (Option.isSome(decodedFacts)) {
+          const [rev] = yield* tx
+            .select({
+              name: classifierRevisions.name,
+              revision: classifierRevisions.revision,
+              action: classifierRevisions.action,
+              cardinality: classifierRevisions.cardinality,
+              tagsJson: classifierRevisions.tagsJson,
+              stagesJson: classifierRevisions.stagesJson
+            })
+            .from(classifierRevisions)
+            .where(
+              and(
+                eq(classifierRevisions.classifierId, input.classifierId),
+                eq(classifierRevisions.workspaceId, input.workspaceId),
+                lte(classifierRevisions.createdAt, snapshotRow.createdAt)
+              )
+            )
+            .orderBy(desc(classifierRevisions.revision))
+            .limit(1)
+
+          const staticStages =
+            rev !== undefined && rev.action !== 'deleted' ? rev.stagesJson.filter(stage => stage.kind === 'static') : []
+
+          if (rev !== undefined && staticStages.length > 0) {
+            const evaluated = classify(
+              {
+                name: rev.name,
+                cardinality: rev.cardinality,
+                tags: rev.tagsJson,
+                stages: staticStages
+              },
+              decodedFacts.value,
+              undefined
+            )
+
+            if (evaluated.value.status === 'known') {
+              const predicted = sortUniqueStrings(
+                Array.isArray(evaluated.value.value) ? evaluated.value.value : [evaluated.value.value]
+              )
+
+              const agrees = sameSortedStrings(predicted, correctionTags)
+
+              yield* replaceSignalHeadIn(
+                tx,
+                {
+                  workspaceId: input.workspaceId,
+                  teamId: input.teamId,
+                  subjectKind: 'task',
+                  subjectId: input.taskId,
+                  name: 'classifier.agreement',
+                  value: { kind: 'boolean', value: agrees },
+                  at: input.at,
+                  source: 'classifier.correction',
+                  key: classifierAgreementSignalKey(input.classifierId, 'static'),
+                  attributionJson: {
+                    kind: 'classifier.agreement',
+                    classifierId: input.classifierId,
+                    classifierName: rev.name,
+                    revision: rev.revision,
+                    stage: 'static',
+                    correctionId: input.correctionId
+                  }
+                },
+                active => active.attributionJson?.correctionId !== input.correctionId
+              )
+
+              emittedStages.add('static')
+            }
+          }
+        }
+      }
+
+      // 2. Model stage: latest stored non-pending model result for this Task and Classifier (live or shadow).
+      const [latestModel] = yield* tx
+        .select({
+          classifierName: runClassifications.classifierName,
+          classifierRevision: runClassifications.classifierRevision,
+          inputHash: runClassifications.inputHash,
+          mode: runClassifications.mode,
+          status: runClassifications.status,
+          tagsJson: runClassifications.tagsJson,
+          model: runClassifications.model
+        })
+        .from(runClassifications)
+        .innerJoin(runs, eq(runs.id, runClassifications.runId))
+        .where(
+          and(
+            eq(runClassifications.workspaceId, input.workspaceId),
+            eq(runs.workspaceId, input.workspaceId),
+            eq(runs.taskId, input.taskId),
+            eq(runClassifications.classifierId, input.classifierId),
+            ne(runClassifications.status, 'pending')
+          )
+        )
+        .orderBy(desc(runClassifications.at), desc(runClassifications.updatedAt), desc(runClassifications.id))
+        .limit(1)
+
+      if (
+        latestModel !== undefined &&
+        latestModel.status === 'tags' &&
+        latestModel.tagsJson !== null &&
+        latestModel.tagsJson.length > 0
+      ) {
+        const predicted = sortUniqueStrings(latestModel.tagsJson)
+        const agrees = sameSortedStrings(predicted, correctionTags)
+
+        yield* replaceSignalHeadIn(
+          tx,
+          {
+            workspaceId: input.workspaceId,
+            teamId: input.teamId,
+            subjectKind: 'task',
+            subjectId: input.taskId,
+            name: 'classifier.agreement',
+            value: { kind: 'boolean', value: agrees },
+            at: input.at,
+            source: 'classifier.correction',
+            key: classifierAgreementSignalKey(input.classifierId, 'model'),
+            attributionJson: {
+              kind: 'classifier.agreement',
+              classifierId: input.classifierId,
+              classifierName: latestModel.classifierName,
+              revision: latestModel.classifierRevision,
+              stage: 'model',
+              mode: latestModel.mode,
+              ...(latestModel.model === null ? undefined : { model: latestModel.model }),
+              inputHash: latestModel.inputHash,
+              correctionId: input.correctionId
+            }
+          },
+          active => active.attributionJson?.correctionId !== input.correctionId
+        )
+
+        emittedStages.add('model')
+      }
+    }
+
+    // Supersede any prior active head whose stage did not decide under this correction (including clears).
+    for (const stage of ['static', 'model'] as const) {
+      if (emittedStages.has(stage)) continue
+      yield* clearActiveAgreementSignalIfPresentIn(tx, {
+        workspaceId: input.workspaceId,
+        teamId: input.teamId,
+        taskId: input.taskId,
+        classifierId: input.classifierId,
+        stage,
+        correctionId: input.correctionId,
+        at: input.at
+      })
+    }
   })

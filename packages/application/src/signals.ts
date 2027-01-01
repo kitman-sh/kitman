@@ -10,11 +10,20 @@ import {
   type SignalQueryResult
 } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
-import { changeRequests, runs, signals, stepAttempts, tasks } from '@kitman/db'
+import {
+  changeRequests,
+  classifierRevisions,
+  classifiers,
+  runs,
+  signals,
+  stepAttempts,
+  taskClassifierCorrections,
+  tasks
+} from '@kitman/db'
 import { signalsStartedAtIn, type SignalDb } from '@kitman/db/signals'
 import { readableRun, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { and, asc, eq, gte, inArray, lte, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -112,6 +121,10 @@ interface Attribution {
   readonly agent: string
   readonly arm: string
   readonly loop: string
+  readonly classifier: string
+  readonly revision: string
+  readonly stage: string
+  readonly mode: string
 }
 
 const unknownAttribution = (loop = unknownLabel): Attribution => ({
@@ -121,7 +134,11 @@ const unknownAttribution = (loop = unknownLabel): Attribution => ({
   profile: unknownLabel,
   agent: unknownLabel,
   arm: unknownLabel,
-  loop
+  loop,
+  classifier: unknownLabel,
+  revision: unknownLabel,
+  stage: unknownLabel,
+  mode: unknownLabel
 })
 
 const attributionFromChosen = (raw: ChoiceRecord | null, record: ChoiceRecord, loop: string): Attribution => {
@@ -135,7 +152,11 @@ const attributionFromChosen = (raw: ChoiceRecord | null, record: ChoiceRecord, l
     profile: claim === undefined ? unknownLabel : (profileFromCandidate(record, claim.chosenIndex) ?? unknownLabel),
     agent: record.agent.id,
     arm: readArm(raw) ?? unknownLabel,
-    loop
+    loop,
+    classifier: unknownLabel,
+    revision: unknownLabel,
+    stage: unknownLabel,
+    mode: unknownLabel
   }
 }
 
@@ -149,7 +170,11 @@ const attributionFromFirstCandidate = (raw: ChoiceRecord | null, record: ChoiceR
     profile: profileFromCandidate(record, 0) ?? unknownLabel,
     agent: record.agent.id,
     arm: readArm(raw) ?? unknownLabel,
-    loop
+    loop,
+    classifier: unknownLabel,
+    revision: unknownLabel,
+    stage: unknownLabel,
+    mode: unknownLabel
   }
 }
 
@@ -160,7 +185,11 @@ const groupKeyFor = (by: readonly SignalGroupDimension[], attribution: Attributi
   ...(by.includes('profile') ? { profile: attribution.profile } : undefined),
   ...(by.includes('agent') ? { agent: attribution.agent } : undefined),
   ...(by.includes('arm') ? { arm: attribution.arm } : undefined),
-  ...(by.includes('loop') ? { loop: attribution.loop } : undefined)
+  ...(by.includes('loop') ? { loop: attribution.loop } : undefined),
+  ...(by.includes('classifier') ? { classifier: attribution.classifier } : undefined),
+  ...(by.includes('revision') ? { revision: attribution.revision } : undefined),
+  ...(by.includes('stage') ? { stage: attribution.stage } : undefined),
+  ...(by.includes('mode') ? { mode: attribution.mode } : undefined)
 })
 
 const serializeGroup = (by: readonly SignalGroupDimension[], key: SignalQueryGroupKey, signal: SignalName): string =>
@@ -192,6 +221,8 @@ type GroupAccumulator = {
   readonly numbers: number[]
   readonly enumCounts: Map<string, number>
 }
+
+const correctionStageKey = (correctionId: string, stage: 'static' | 'model'): string => `${correctionId}\0${stage}`
 
 const splitStepSubjectId = (subjectId: string): { readonly runId: string; readonly stepKey: string } | undefined => {
   const separator = subjectId.indexOf(':')
@@ -249,7 +280,9 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
         valueBoolean: signals.valueBoolean,
         valueEnum: signals.valueEnum,
         at: signals.at,
-        key: signals.key
+        source: signals.source,
+        key: signals.key,
+        attributionJson: signals.attributionJson
       })
       .from(signals)
       .where(
@@ -467,8 +500,11 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
 
     const exact = input.exact === true
     const accumulators = new Map<string, GroupAccumulator>()
+    const coveredCorrectionStages = new Set<string>()
 
     for (const row of rows) {
+      if (row.name === 'classifier.agreement' && row.source === 'classifier.correction.cleared') continue
+
       let attribution: Attribution
       let agentRef: ChoiceRecord['agent'] | undefined
 
@@ -497,6 +533,20 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
         agentRef = entry.agent
         // Runs do not store an arm column yet (Experiments land in KIT-836).
         attribution = { ...unknownAttribution(entry.loopId), agent: entry.agent?.id ?? unknownLabel }
+      } else if (row.name === 'classifier.agreement') {
+        if (!readableTaskSet.has(row.subjectId)) continue
+
+        const attr = row.attributionJson
+
+        if (attr !== null) coveredCorrectionStages.add(correctionStageKey(attr.correctionId, attr.stage))
+
+        attribution = {
+          ...unknownAttribution(),
+          classifier: attr?.classifierName ?? unknownLabel,
+          revision: attr === null ? unknownLabel : String(attr.revision),
+          stage: attr?.stage ?? unknownLabel,
+          mode: attr?.mode ?? unknownLabel
+        }
       } else {
         if (!readableTaskSet.has(row.subjectId)) continue
 
@@ -541,6 +591,140 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
         acc.count += 1
         acc.enumCounts.set(row.valueEnum, (acc.enumCounts.get(row.valueEnum) ?? 0) + 1)
       } else acc.unknown += 1
+    }
+
+    // Count `no_prediction` for active corrections whose prediction stage(s) wrote no `classifier.agreement` Signal.
+    if (
+      requestedSignals.includes('classifier.agreement') &&
+      (input.loop === undefined || input.loop === unknownLabel) &&
+      (input.agent === undefined || input.agent === unknownLabel)
+    ) {
+      const latestCorrections = yield* db
+        .selectDistinctOn([taskClassifierCorrections.taskId, taskClassifierCorrections.classifierId], {
+          id: taskClassifierCorrections.id,
+          taskId: taskClassifierCorrections.taskId,
+          classifierId: taskClassifierCorrections.classifierId,
+          classifierRevision: taskClassifierCorrections.classifierRevision,
+          tagsJson: taskClassifierCorrections.tagsJson,
+          at: taskClassifierCorrections.at
+        })
+        .from(taskClassifierCorrections)
+        .innerJoin(tasks, eq(tasks.id, taskClassifierCorrections.taskId))
+        .where(
+          and(
+            eq(taskClassifierCorrections.workspaceId, input.workspaceId),
+            eq(tasks.workspaceId, input.workspaceId),
+            input.teamId === undefined ? undefined : eq(tasks.teamId, input.teamId),
+            readableTeam(tasks.teamId, input.reader)
+          )
+        )
+        .orderBy(
+          taskClassifierCorrections.taskId,
+          taskClassifierCorrections.classifierId,
+          desc(taskClassifierCorrections.revision)
+        )
+
+      const activeInWindow = latestCorrections.filter(
+        row =>
+          row.tagsJson !== null &&
+          row.tagsJson.length > 0 &&
+          row.at.getTime() >= since.getTime() &&
+          (until === undefined || row.at.getTime() <= until.getTime())
+      )
+
+      if (activeInWindow.length > 0) {
+        const revPairs = [
+          ...new Map(activeInWindow.map(row => [`${row.classifierId}:${row.classifierRevision}`, row])).values()
+        ]
+
+        const revRows = yield* db
+          .select({
+            classifierId: classifierRevisions.classifierId,
+            revision: classifierRevisions.revision,
+            name: classifierRevisions.name,
+            stagesJson: classifierRevisions.stagesJson
+          })
+          .from(classifierRevisions)
+          .where(
+            and(
+              eq(classifierRevisions.workspaceId, input.workspaceId),
+              or(
+                ...revPairs.map(pair =>
+                  and(
+                    eq(classifierRevisions.classifierId, pair.classifierId),
+                    eq(classifierRevisions.revision, pair.classifierRevision)
+                  )
+                )
+              )
+            )
+          )
+
+        const revMap = new Map(revRows.map(row => [`${row.classifierId}:${row.revision}`, row]))
+
+        const missingClassifierIds = [
+          ...new Set(
+            activeInWindow
+              .filter(row => !revMap.has(`${row.classifierId}:${row.classifierRevision}`))
+              .map(row => row.classifierId)
+          )
+        ]
+
+        const fallbackMap = new Map<
+          string,
+          { readonly name: string; readonly stagesJson: (typeof revRows)[number]['stagesJson'] }
+        >()
+
+        if (missingClassifierIds.length > 0) {
+          const fallbackRows = yield* db
+            .select({
+              id: classifiers.id,
+              name: classifiers.name,
+              stagesJson: classifiers.stagesJson
+            })
+            .from(classifiers)
+            .where(and(eq(classifiers.workspaceId, input.workspaceId), inArray(classifiers.id, missingClassifierIds)))
+
+          for (const row of fallbackRows) fallbackMap.set(row.id, { name: row.name, stagesJson: row.stagesJson })
+        }
+
+        const addNoPrediction = (classifierName: string, revision: number, stage: 'static' | 'model', mode: string) => {
+          const attribution: Attribution = {
+            ...unknownAttribution(),
+            classifier: classifierName,
+            revision: String(revision),
+            stage,
+            mode
+          }
+
+          const key = groupKeyFor(by, attribution)
+          const groupId = serializeGroup(by, key, 'classifier.agreement')
+          let acc = accumulators.get(groupId)
+
+          if (acc === undefined) {
+            acc = { signal: 'classifier.agreement', key, count: 0, unknown: 0, numbers: [], enumCounts: new Map() }
+            accumulators.set(groupId, acc)
+          }
+
+          acc.enumCounts.set('no_prediction', (acc.enumCounts.get('no_prediction') ?? 0) + 1)
+        }
+
+        for (const correction of activeInWindow) {
+          const rev =
+            revMap.get(`${correction.classifierId}:${correction.classifierRevision}`) ??
+            fallbackMap.get(correction.classifierId)
+
+          if (rev === undefined) continue
+
+          const staticStage = rev.stagesJson.find(stage => stage.kind === 'static')
+          const modelStage = rev.stagesJson.find(stage => stage.kind === 'model')
+
+          if (staticStage !== undefined && !coveredCorrectionStages.has(correctionStageKey(correction.id, 'static')))
+            addNoPrediction(rev.name, correction.classifierRevision, 'static', unknownLabel)
+
+          if (modelStage !== undefined && !coveredCorrectionStages.has(correctionStageKey(correction.id, 'model')))
+            addNoPrediction(rev.name, correction.classifierRevision, 'model', modelStage.mode)
+        }
+      }
     }
 
     const groups: SignalQueryGroup[] = [...accumulators.values()]

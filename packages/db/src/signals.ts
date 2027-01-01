@@ -1,4 +1,4 @@
-import { createId, type SignalName, type SignalSubjectKind } from '@kitman/core'
+import { createId, type ClassifierAgreementAttribution, type SignalName, type SignalSubjectKind } from '@kitman/core'
 import { and, eq, sql } from 'drizzle-orm'
 import type * as PgDrizzle from 'drizzle-orm/effect-postgres'
 import * as Effect from 'effect/Effect'
@@ -25,6 +25,7 @@ export interface EmitSignalInput {
   readonly at: Date
   readonly source: string
   readonly key: string
+  readonly attributionJson?: ClassifierAgreementAttribution | null | undefined
 }
 
 const toColumns = (value: SignalValueInput) => {
@@ -92,18 +93,23 @@ export const emitSignalIn = (tx: SignalDb, input: EmitSignalInput): Effect.Effec
       at: input.at,
       source: input.source,
       key: input.key,
-      supersedes: null
+      supersedes: null,
+      attributionJson: input.attributionJson ?? null
     })
     .onConflictDoNothing()
     .returning({ id: signals.id })
     .pipe(Effect.map(rows => rows.length > 0))
 
 /**
- * Emits a Signal if none exists for `(subjectKind, subjectId, name, key)`, or appends a new row that
- * `supersedes` the current active head if its value differs.
- * Returns `true` if a row was inserted, `false` if an identical active head already existed or a concurrent supersede won.
+ * Emits a Signal if none exists for `(workspaceId, subjectKind, subjectId, name, key)`, or appends a new row that
+ * `supersedes` the current active head when `shouldSupersede(active)` returns `true`.
+ * Returns `true` if a row was inserted, `false` if skipped or a concurrent supersede won.
  */
-export const recordOrSupersedeSignalIn = (tx: SignalDb, input: EmitSignalInput): Effect.Effect<boolean, Error> =>
+export const replaceSignalHeadIn = (
+  tx: SignalDb,
+  input: EmitSignalInput,
+  shouldSupersede: (active: SignalRow) => boolean
+): Effect.Effect<boolean, Error> =>
   Effect.gen(function* () {
     const [active] = yield* tx
       .select()
@@ -122,7 +128,7 @@ export const recordOrSupersedeSignalIn = (tx: SignalDb, input: EmitSignalInput):
 
     if (active === undefined) return yield* emitSignalIn(tx, input)
 
-    if (sameValue(active, input.value)) return false
+    if (!shouldSupersede(active)) return false
 
     const inserted = yield* tx
       .insert(signals)
@@ -138,13 +144,22 @@ export const recordOrSupersedeSignalIn = (tx: SignalDb, input: EmitSignalInput):
         at: input.at,
         source: input.source,
         key: input.key,
-        supersedes: active.id
+        supersedes: active.id,
+        attributionJson: input.attributionJson ?? null
       })
       .onConflictDoNothing()
       .returning({ id: signals.id })
 
     return inserted.length > 0
   })
+
+/**
+ * Emits a Signal if none exists for `(subjectKind, subjectId, name, key)`, or appends a new row that
+ * `supersedes` the current active head if its value differs.
+ * Returns `true` if a row was inserted, `false` if an identical active head already existed or a concurrent supersede won.
+ */
+export const recordOrSupersedeSignalIn = (tx: SignalDb, input: EmitSignalInput): Effect.Effect<boolean, Error> =>
+  replaceSignalHeadIn(tx, input, active => !sameValue(active, input.value))
 
 /** Reads the immutable `signals_started_at` stamp for a Workspace. */
 export const signalsStartedAtIn = (db: SignalDb, workspaceId: string): Effect.Effect<Date | undefined, Error> =>

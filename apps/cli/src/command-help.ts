@@ -31,7 +31,7 @@ export const Usage = [
   '  kitman similar --text "<words>" [--kinds <kind,...>] [--team <team>] [--limit <n>] [--json]',
   '',
   'Query platform Signals (active, unsuperseded measurements):',
-  '  kitman signals <signal>... [--agent <agent>] [--exact] [--loop <loop>] [--team <team>] --since <time> [--until <time>] [--by <harness,model,effort,profile,agent,arm,loop>] [--json]',
+  '  kitman signals <signal>... [--agent <agent>] [--exact] [--loop <loop>] [--team <team>] --since <time> [--until <time>] [--by <harness,model,effort,profile,agent,arm,loop,classifier,revision,stage,mode>] [--json]',
   '',
   'Runs:',
   '  kitman run start <loop> "<words>" [--input <json>|--input <field>=<value>...] [--team <team>|--no-team] [--type <task type>] [--constraint <text>]... [--fresh] [--sandbox vm|current] [--override-blockers]',

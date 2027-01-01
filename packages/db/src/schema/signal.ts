@@ -1,4 +1,4 @@
-import type { SignalName, SignalSubjectKind, SignalValueKind } from '@kitman/core'
+import type { ClassifierAgreementAttribution, SignalName, SignalSubjectKind, SignalValueKind } from '@kitman/core'
 import { sql } from 'drizzle-orm'
 import {
   boolean,
@@ -6,6 +6,7 @@ import {
   doublePrecision,
   foreignKey,
   index,
+  jsonb,
   pgTable,
   text,
   timestamp,
@@ -46,7 +47,8 @@ export const signals = pgTable(
     at: timestamp('at', { withTimezone: true }).notNull(),
     source: text('source').notNull(),
     key: text('key').notNull(),
-    supersedes: text('supersedes')
+    supersedes: text('supersedes'),
+    attributionJson: jsonb('attribution_json').$type<ClassifierAgreementAttribution | null>()
   },
   table => [
     unique('signals_id_chain_key').on(
@@ -76,7 +78,7 @@ export const signals = pgTable(
     check('signals_subject_kind_check', sql`${table.subjectKind} IN ('attempt', 'step', 'run', 'task')`),
     check(
       'signals_name_check',
-      sql`${table.name} IN ('tokens.input', 'tokens.output', 'tokens.cache', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework')`
+      sql`${table.name} IN ('tokens.input', 'tokens.output', 'tokens.cache', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'finding.fate', 'finding.raised', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework', 'classifier.agreement')`
     ),
     check('signals_value_kind_check', sql`${table.valueKind} IN ('number', 'boolean', 'enum', 'unknown')`),
     check(
@@ -84,7 +86,11 @@ export const signals = pgTable(
       sql`(${table.valueKind} = 'number' AND ${table.valueNumber} IS NOT NULL AND ${table.valueBoolean} IS NULL AND ${table.valueEnum} IS NULL) OR (${table.valueKind} = 'boolean' AND ${table.valueBoolean} IS NOT NULL AND ${table.valueNumber} IS NULL AND ${table.valueEnum} IS NULL) OR (${table.valueKind} = 'enum' AND ${table.valueEnum} IS NOT NULL AND ${table.valueNumber} IS NULL AND ${table.valueBoolean} IS NULL) OR (${table.valueKind} = 'unknown' AND ${table.valueNumber} IS NULL AND ${table.valueBoolean} IS NULL AND ${table.valueEnum} IS NULL)`
     ),
     check('signals_supersedes_not_self_check', sql`${table.supersedes} IS NULL OR ${table.supersedes} <> ${table.id}`),
-    check('signals_key_nonempty_check', sql`length(trim(${table.key})) > 0`)
+    check('signals_key_nonempty_check', sql`length(trim(${table.key})) > 0`),
+    check(
+      'signals_attribution_object_check',
+      sql`${table.attributionJson} IS NULL OR jsonb_typeof(${table.attributionJson}) = 'object'`
+    )
   ]
 )
 

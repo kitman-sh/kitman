@@ -1,0 +1,3 @@
+ALTER TABLE "signals" ADD COLUMN "attribution_json" jsonb;--> statement-breakpoint
+ALTER TABLE "signals" ADD CONSTRAINT "signals_attribution_object_check" CHECK ("attribution_json" IS NULL OR jsonb_typeof("attribution_json") = 'object');--> statement-breakpoint
+ALTER TABLE "signals" DROP CONSTRAINT "signals_name_check", ADD CONSTRAINT "signals_name_check" CHECK ("name" IN ('tokens.input', 'tokens.output', 'tokens.cache', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'finding.fate', 'finding.raised', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework', 'classifier.agreement'));
