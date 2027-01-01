@@ -6,7 +6,8 @@ import {
   type SimilarResult
 } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { similarClicks, similarImpressions } from '@kitman/db'
+import { experiments, similarClicks, similarImpressions } from '@kitman/db'
+import { recordOrSupersedeSignalIn } from '@kitman/db/signals'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -121,9 +122,19 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
           .select({
             id: similarImpressions.id,
             actorType: similarImpressions.actorType,
-            actorId: similarImpressions.actorId
+            actorId: similarImpressions.actorId,
+            callSite: similarImpressions.callSite,
+            unitKind: similarImpressions.unitKind,
+            unitId: similarImpressions.unitId,
+            experimentId: similarImpressions.experimentId,
+            arm: similarImpressions.arm,
+            assignedMode: similarImpressions.assignedMode,
+            mode: similarImpressions.mode,
+            lexicalReason: similarImpressions.lexicalReason,
+            experimentTeamId: experiments.teamId
           })
           .from(similarImpressions)
+          .leftJoin(experiments, eq(experiments.id, similarImpressions.experimentId))
           .where(
             and(eq(similarImpressions.id, input.impressionId), eq(similarImpressions.workspaceId, input.workspaceId))
           )
@@ -140,6 +151,8 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
           )
         }
 
+        const now = toDate(wallClockMillis())
+
         const [inserted] = yield* options.db
           .insert(similarClicks)
           .values({
@@ -151,7 +164,7 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
             refKind: input.ref.kind,
             refId: input.ref.id,
             rank: input.rank,
-            createdAt: toDate(wallClockMillis())
+            createdAt: now
           })
           .onConflictDoNothing({
             target: [similarClicks.impressionId, similarClicks.refKind, similarClicks.refId]
@@ -159,6 +172,32 @@ export const makeSimilarService = (options: MakeSimilarServiceOptions): SimilarS
           .returning()
 
         if (inserted !== undefined) {
+          if (impression.experimentId !== null) {
+            yield* recordOrSupersedeSignalIn(options.db, {
+              workspaceId: input.workspaceId,
+              teamId: impression.experimentTeamId ?? null,
+              subjectKind: 'impression',
+              subjectId: impression.id,
+              name: 'similar.click',
+              value: { kind: 'boolean', value: true },
+              at: now,
+              source: 'similar.click',
+              key: impression.id,
+              attributionJson: {
+                kind: 'similar',
+                callSite: impression.callSite,
+                impressionId: impression.id,
+                ...(impression.unitKind === null ? undefined : { unitKind: impression.unitKind }),
+                ...(impression.unitId === null ? undefined : { unitId: impression.unitId }),
+                experimentId: impression.experimentId,
+                ...(impression.arm === null ? undefined : { arm: impression.arm }),
+                ...(impression.assignedMode === null ? undefined : { assignedMode: impression.assignedMode }),
+                servedMode: impression.mode,
+                ...(impression.lexicalReason === null ? undefined : { lexicalReason: impression.lexicalReason })
+              }
+            })
+          }
+
           return { click: toClickRecord(inserted), recorded: true }
         }
 

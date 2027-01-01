@@ -13,6 +13,7 @@ import {
 } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { relationSuggestions, similarImpressions, taskRelations, taskTeams, teams, workflowStates } from '@kitman/db'
+import { recordOrSupersedeSignalIn } from '@kitman/db/signals'
 import type { TaskCommands, TaskQueries, TaskRepository } from '@kitman/tasks/application'
 import { TaskId, type Actor, type TaskChangeCause } from '@kitman/tasks/domain'
 import { and, eq, inArray, or, sql } from 'drizzle-orm'
@@ -314,24 +315,92 @@ export const makeRelationSuggestionsService = (
   }
 
   const verifyImpressionInWorkspace = (workspaceId: string, impressionId: string | undefined) => {
-    if (impressionId === undefined) return Effect.void
+    if (impressionId === undefined) return Effect.undefined
 
     return db
-      .select({ id: similarImpressions.id })
+      .select({
+        id: similarImpressions.id,
+        callSite: similarImpressions.callSite,
+        unitKind: similarImpressions.unitKind,
+        unitId: similarImpressions.unitId,
+        experimentId: similarImpressions.experimentId,
+        arm: similarImpressions.arm,
+        assignedMode: similarImpressions.assignedMode,
+        mode: similarImpressions.mode,
+        lexicalReason: similarImpressions.lexicalReason
+      })
       .from(similarImpressions)
       .where(and(eq(similarImpressions.id, impressionId), eq(similarImpressions.workspaceId, workspaceId)))
       .for('share')
       .limit(1)
       .pipe(
         Effect.flatMap(([row]) =>
-          row === undefined ? Effect.fail(new ApplicationNotFoundError('Impression not found')) : Effect.void
+          row === undefined ? Effect.fail(new ApplicationNotFoundError('Impression not found')) : Effect.succeed(row)
         )
       )
   }
 
+  const readImpressionById = (workspaceId: string, impressionId: string | null) => {
+    if (impressionId === null) return Effect.undefined
+
+    return db
+      .select({
+        id: similarImpressions.id,
+        callSite: similarImpressions.callSite,
+        unitKind: similarImpressions.unitKind,
+        unitId: similarImpressions.unitId,
+        experimentId: similarImpressions.experimentId,
+        arm: similarImpressions.arm,
+        assignedMode: similarImpressions.assignedMode,
+        mode: similarImpressions.mode,
+        lexicalReason: similarImpressions.lexicalReason
+      })
+      .from(similarImpressions)
+      .where(and(eq(similarImpressions.id, impressionId), eq(similarImpressions.workspaceId, workspaceId)))
+      .limit(1)
+      .pipe(Effect.map(([row]) => row))
+  }
+
+  type ImpressionAttributionRow = NonNullable<Effect.Success<ReturnType<typeof verifyImpressionInWorkspace>>>
+
+  const emitSuggestionDecisionSignal = (input: {
+    readonly workspaceId: string
+    readonly teamId: string
+    readonly taskId: string
+    readonly candidateTaskId: string
+    readonly decision: 'accepted' | 'dismissed'
+    readonly at: Date
+    readonly impression: ImpressionAttributionRow | undefined
+  }) =>
+    recordOrSupersedeSignalIn(db, {
+      workspaceId: input.workspaceId,
+      teamId: input.teamId,
+      subjectKind: 'task',
+      subjectId: input.taskId,
+      name: 'similar.suggestion_decision',
+      value: { kind: 'enum', value: input.decision },
+      at: input.at,
+      source: input.decision === 'accepted' ? 'relation_suggestion.accept' : 'relation_suggestion.dismiss',
+      key: input.candidateTaskId,
+      attributionJson: {
+        kind: 'similar',
+        callSite: input.impression?.callSite ?? 'task_suggestions',
+        ...(input.impression === undefined ? undefined : { impressionId: input.impression.id }),
+        unitKind: input.impression?.unitKind ?? 'task',
+        unitId: input.impression?.unitId ?? input.taskId,
+        ...(input.impression?.experimentId == null ? undefined : { experimentId: input.impression.experimentId }),
+        ...(input.impression?.arm == null ? undefined : { arm: input.impression.arm }),
+        ...(input.impression?.assignedMode == null ? undefined : { assignedMode: input.impression.assignedMode }),
+        ...(input.impression === undefined ? undefined : { servedMode: input.impression.mode }),
+        ...(input.impression?.lexicalReason == null ? undefined : { lexicalReason: input.impression.lexicalReason })
+      }
+    })
+
   const dismissExisting = (
     existing: SuggestionRow,
     decider: Exclude<RelationSuggestionActor, { readonly actorType: 'agent' }>,
+    teamId: string,
+    impression: ImpressionAttributionRow | undefined,
     impressionId?: string
   ): Effect.Effect<RelationSuggestionRecord, Error> =>
     Effect.gen(function* () {
@@ -364,6 +433,18 @@ export const makeRelationSuggestionsService = (
           'This suggestion was already decided.'
         )
       }
+
+      const effectiveImpression = impression ?? (yield* readImpressionById(updated.workspaceId, updated.impressionId))
+
+      yield* emitSuggestionDecisionSignal({
+        workspaceId: updated.workspaceId,
+        teamId,
+        taskId: updated.taskId,
+        candidateTaskId: updated.candidateTaskId,
+        decision: 'dismissed',
+        at: now,
+        impression: effectiveImpression
+      })
 
       return toRecord(updated)
     })
@@ -614,7 +695,7 @@ export const makeRelationSuggestionsService = (
 
         return yield* pg.withTransaction(
           Effect.gen(function* () {
-            yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
+            const verifiedImpression = yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
 
             const existing = yield* readSuggestionRow(input.workspaceId, task.id, candidate.id)
 
@@ -712,6 +793,19 @@ export const makeRelationSuggestionsService = (
               )
             }
 
+            const effectiveImpression =
+              verifiedImpression ?? (yield* readImpressionById(stored.workspaceId, stored.impressionId))
+
+            yield* emitSuggestionDecisionSignal({
+              workspaceId: stored.workspaceId,
+              teamId: task.teamId,
+              taskId: stored.taskId,
+              candidateTaskId: stored.candidateTaskId,
+              decision: 'accepted',
+              at: now,
+              impression: effectiveImpression
+            })
+
             return {
               suggestion: toRecord(stored),
               relation: {
@@ -744,11 +838,13 @@ export const makeRelationSuggestionsService = (
 
         return yield* pg.withTransaction(
           Effect.gen(function* () {
-            yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
+            const verifiedImpression = yield* verifyImpressionInWorkspace(input.workspaceId, input.impressionId)
 
             const existing = yield* readSuggestionRow(input.workspaceId, task.id, candidate.id)
 
-            if (existing !== undefined) return yield* dismissExisting(existing, decider, input.impressionId)
+            if (existing !== undefined) {
+              return yield* dismissExisting(existing, decider, task.teamId, verifiedImpression, input.impressionId)
+            }
 
             const now = toDate(wallClockMillis())
 
@@ -774,7 +870,19 @@ export const makeRelationSuggestionsService = (
               .onConflictDoNothing({ target: [relationSuggestions.taskId, relationSuggestions.candidateTaskId] })
               .returning()
 
-            if (inserted !== undefined) return toRecord(inserted)
+            if (inserted !== undefined) {
+              yield* emitSuggestionDecisionSignal({
+                workspaceId: inserted.workspaceId,
+                teamId: task.teamId,
+                taskId: inserted.taskId,
+                candidateTaskId: inserted.candidateTaskId,
+                decision: 'dismissed',
+                at: now,
+                impression: verifiedImpression
+              })
+
+              return toRecord(inserted)
+            }
 
             const raced = yield* readSuggestionRow(input.workspaceId, task.id, candidate.id)
 
@@ -785,7 +893,7 @@ export const makeRelationSuggestionsService = (
               )
             }
 
-            return yield* dismissExisting(raced, decider, input.impressionId)
+            return yield* dismissExisting(raced, decider, task.teamId, verifiedImpression, input.impressionId)
           })
         )
       })

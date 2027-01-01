@@ -21773,6 +21773,22 @@ false
 {
 "type": "object",
 "properties": {
+"mode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+}
+},
+"required": [
+"mode"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
 "candidates": {
 "type": "array",
 "items": {
@@ -21912,7 +21928,8 @@ false
 "enum": [
 "step",
 "run",
-"task"
+"task",
+"person"
 ]
 },
 "measure": {
@@ -22056,6 +22073,22 @@ false
 ]
 }
 },
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+}
+},
+"required": [
+"mode"
+],
 "additionalProperties": false
 },
 {
@@ -22283,7 +22316,8 @@ false
 "enum": [
 "step",
 "run",
-"task"
+"task",
+"person"
 ]
 },
 "measure": {
@@ -37506,6 +37540,22 @@ true
 {
 "type": "object",
 "properties": {
+"mode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+}
+},
+"required": [
+"mode"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
 "candidates": {
 "type": "array",
 "items": {
@@ -37728,7 +37778,8 @@ true
 "enum": [
 "step",
 "run",
-"task"
+"task",
+"person"
 ]
 },
 "measure": {
@@ -66889,6 +66940,22 @@ true
 {
 "type": "object",
 "properties": {
+"mode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+}
+},
+"required": [
+"mode"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
 "candidates": {
 "type": "array",
 "items": {
@@ -67111,7 +67178,8 @@ true
 "enum": [
 "step",
 "run",
-"task"
+"task",
+"person"
 ]
 },
 "measure": {
@@ -143802,6 +143870,22 @@ null
 {
 "type": "object",
 "properties": {
+"mode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+}
+},
+"required": [
+"mode"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
 "candidates": {
 "type": "array",
 "items": {
@@ -144024,7 +144108,8 @@ null
 "enum": [
 "step",
 "run",
-"task"
+"task",
+"person"
 ]
 },
 "measure": {
@@ -144098,6 +144183,55 @@ null
 "number",
 "null"
 ]
+},
+"servedModes": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"arm": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"assignedMode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+},
+"servedMode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+},
+"lexicalReason": {
+"type": "string",
+"enum": [
+"no_embedder",
+"no_vectors",
+"opted_out",
+"no_runner",
+"timed_out"
+]
+},
+"count": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"arm",
+"assignedMode",
+"servedMode",
+"count"
+],
+"additionalProperties": false
+}
 }
 },
 "required": [
@@ -158919,7 +159053,9 @@ false
 "cr.merged",
 "cr.reverted",
 "rework",
-"classifier.agreement"
+"classifier.agreement",
+"similar.click",
+"similar.suggestion_decision"
 ]
 }
 },
@@ -159016,7 +159152,9 @@ false
 "cr.merged",
 "cr.reverted",
 "rework",
-"classifier.agreement"
+"classifier.agreement",
+"similar.click",
+"similar.suggestion_decision"
 ]
 }
 },
@@ -159102,7 +159240,9 @@ false
 "cr.merged",
 "cr.reverted",
 "rework",
-"classifier.agreement"
+"classifier.agreement",
+"similar.click",
+"similar.suggestion_decision"
 ]
 },
 "count": {
@@ -160898,6 +161038,22 @@ false
 {
 "type": "object",
 "properties": {
+"mode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+}
+},
+"required": [
+"mode"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
 "candidates": {
 "type": "array",
 "items": {
@@ -161120,7 +161276,8 @@ false
 "enum": [
 "step",
 "run",
-"task"
+"task",
+"person"
 ]
 },
 "measure": {
@@ -162928,6 +163085,22 @@ false
 {
 "type": "object",
 "properties": {
+"mode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+}
+},
+"required": [
+"mode"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
 "candidates": {
 "type": "array",
 "items": {
@@ -163150,7 +163323,8 @@ false
 "enum": [
 "step",
 "run",
-"task"
+"task",
+"person"
 ]
 },
 "measure": {
@@ -169355,6 +169529,22 @@ null
 {
 "type": "object",
 "properties": {
+"mode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+}
+},
+"required": [
+"mode"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
 "candidates": {
 "type": "array",
 "items": {
@@ -169494,7 +169684,8 @@ null
 "enum": [
 "step",
 "run",
-"task"
+"task",
+"person"
 ]
 },
 "measure": {
@@ -169629,6 +169820,22 @@ null
 ]
 }
 },
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mode": {
+"type": "string",
+"enum": [
+"hybrid",
+"lexical_only"
+]
+}
+},
+"required": [
+"mode"
+],
 "additionalProperties": false
 },
 {
@@ -169856,7 +170063,8 @@ null
 "enum": [
 "step",
 "run",
-"task"
+"task",
+"person"
 ]
 },
 "measure": {

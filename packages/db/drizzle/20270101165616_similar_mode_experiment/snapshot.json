@@ -1,0 +1,322 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "68bfd863-0441-4dc1-a854-93cadd3a21a0",
+  "prevIds": [
+    "af055528-dfb4-4471-a7ad-cbebfda103cf"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "similar_impressions",
+        "experiment_id"
+      ],
+      "writes": [
+        "s|col|public.similar_impressions.experiment_id",
+        "n|col|public.similar_impressions.experiment_id",
+        "e|col|public.similar_impressions.experiment_id"
+      ],
+      "reads": [
+        "n|tbl|public.similar_impressions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "similar_impressions",
+        "assigned_mode"
+      ],
+      "writes": [
+        "s|col|public.similar_impressions.assigned_mode",
+        "n|col|public.similar_impressions.assigned_mode",
+        "e|col|public.similar_impressions.assigned_mode"
+      ],
+      "reads": [
+        "n|tbl|public.similar_impressions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "similar_impressions",
+        "similar_impressions_experiment_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.similar_impressions_experiment_id_idx",
+        "n|idx|public.similar_impressions_experiment_id_idx",
+        "e|idx|public.similar_impressions_experiment_id_idx",
+        "n|rel|public.similar_impressions_experiment_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.similar_impressions",
+        "n|sch|public",
+        "n|col|public.similar_impressions.experiment_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "similar_impressions"
+      ],
+      "writes": [
+        "s|fk|public.similar_impressions.similar_impressions_experiment_id_experiments_id_fkey",
+        "n|fk|public.similar_impressions.similar_impressions_experiment_id_experiments_id_fkey",
+        "e|fk|public.similar_impressions.similar_impressions_experiment_id_experiments_id_fkey",
+        "n|con|public.similar_impressions.similar_impressions_experiment_id_experiments_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.similar_impressions",
+        "n|sch|public",
+        "n|tbl|public.experiments",
+        "n|sch|public",
+        "n|col|public.similar_impressions.experiment_id",
+        "n|col|public.experiments.id",
+        "e|uniqueness|public.experiments.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "similar_impressions"
+      ],
+      "writes": [
+        "s|ck|public.similar_impressions.similar_impressions_assigned_mode_check",
+        "n|ck|public.similar_impressions.similar_impressions_assigned_mode_check",
+        "e|ck|public.similar_impressions.similar_impressions_assigned_mode_check",
+        "n|con|public.similar_impressions.similar_impressions_assigned_mode_check"
+      ],
+      "reads": [
+        "n|tbl|public.similar_impressions",
+        "n|sch|public",
+        "n|col|public.similar_impressions.assigned_mode"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "signals"
+      ],
+      "writes": [
+        "s|ck|public.signals.signals_subject_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|col|public.signals.subject_kind",
+        "e|col|public.signals.subject_kind"
+      ],
+      "sqlHash": "2d8665ebe8281582"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "signals"
+      ],
+      "writes": [
+        "s|ck|public.signals.signals_name_check"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|col|public.signals.name",
+        "e|col|public.signals.name"
+      ],
+      "sqlHash": "c009dae57c87cd88"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_assignments"
+      ],
+      "writes": [
+        "s|ck|public.experiment_assignments.experiment_assignments_unit_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_assignments",
+        "n|sch|public",
+        "n|col|public.experiment_assignments.unit",
+        "e|col|public.experiment_assignments.unit"
+      ],
+      "sqlHash": "feb8d2c229184696"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_revisions"
+      ],
+      "writes": [
+        "s|ck|public.experiment_revisions.experiment_revisions_unit_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_revisions",
+        "n|sch|public",
+        "n|col|public.experiment_revisions.unit",
+        "e|col|public.experiment_revisions.unit"
+      ],
+      "sqlHash": "0181015828628de6"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiments"
+      ],
+      "writes": [
+        "s|ck|public.experiments.experiments_unit_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public",
+        "n|col|public.experiments.unit",
+        "e|col|public.experiments.unit"
+      ],
+      "sqlHash": "53dfd39ae549480b"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "experiment_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "assigned_mode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_experiment_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "experiment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"experiment_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_experiment_id_experiments_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "experiment_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "experiments",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "similar_impressions",
+        "name": "similar_impressions_assigned_mode_check",
+        "value": "\"assigned_mode\" IS NULL OR \"assigned_mode\" IN ('hybrid', 'lexical_only')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"signals\",\"signals_subject_kind_check\"]",
+      "set": {
+        "value": "\"subject_kind\" IN ('attempt', 'step', 'run', 'task', 'impression')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"signals\",\"signals_name_check\"]",
+      "set": {
+        "value": "\"name\" IN ('tokens.input', 'tokens.output', 'tokens.cache', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'finding.fate', 'finding.raised', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework', 'classifier.agreement', 'similar.click', 'similar.suggestion_decision')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"experiment_assignments\",\"experiment_assignments_unit_check\"]",
+      "set": {
+        "value": "\"unit\" IN ('step', 'run', 'task', 'person')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"experiment_revisions\",\"experiment_revisions_unit_check\"]",
+      "set": {
+        "value": "\"unit\" IN ('step', 'run', 'task', 'person')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"experiments\",\"experiments_unit_check\"]",
+      "set": {
+        "value": "\"unit\" IN ('step', 'run', 'task', 'person')"
+      }
+    }
+  ]
+}

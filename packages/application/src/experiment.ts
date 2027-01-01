@@ -11,6 +11,7 @@ import {
   experimentsOverlap,
   isClassifierArmSet,
   isKnownHarness,
+  isSimilarArmSet,
   isValidExperimentErrorRate,
   normalizeExperimentMatch,
   PinnedHarnessIds,
@@ -39,16 +40,26 @@ import {
   type ExperimentOwner,
   type ExperimentPinnedProfile,
   type ExperimentRevision,
+  type ExperimentServedModeCount,
   type ExperimentShow,
   type ExperimentUnit,
   type FactSnapshot,
   type ModelProfile,
-  type ModelProfileHarness
+  type ModelProfileHarness,
+  type SimilarCallSite,
+  type SimilarMode
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
-import { classifiers, experimentAssignments, experimentRevisions, experiments, modelProfiles } from '@kitman/db'
+import {
+  classifiers,
+  experimentAssignments,
+  experimentRevisions,
+  experiments,
+  modelProfiles,
+  similarImpressions
+} from '@kitman/db'
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
@@ -146,6 +157,13 @@ const validateArmSet = (set: ExperimentArmSetInput | ExperimentArmSet): Effect.E
         ...(set.classifierRevision === undefined ? undefined : { classifierRevision: set.classifierRevision }),
         ...(set.neighbourExamples === undefined ? undefined : { neighbourExamples: set.neighbourExamples })
       }
+    }
+
+    if (isSimilarArmSet(set)) {
+      if (set.mode !== 'hybrid' && set.mode !== 'lexical_only')
+        return yield* new ApplicationError('experiment_invalid', 'mode must be either "hybrid" or "lexical_only".')
+
+      return { mode: set.mode }
     }
 
     const candidates =
@@ -295,9 +313,13 @@ const toExperiment = (row: typeof experiments.$inferSelect): Experiment => ({
   updatedAt: row.updatedAt.toISOString()
 })
 
-const toExperimentShow = (experiment: Experiment): ExperimentShow => ({
+const toExperimentShow = (
+  experiment: Experiment,
+  servedModes?: readonly ExperimentServedModeCount[]
+): ExperimentShow => ({
   ...experiment,
-  perInterval: experimentPerIntervalErrorRate(experiment)
+  perInterval: experimentPerIntervalErrorRate(experiment),
+  ...(servedModes === undefined ? undefined : { servedModes })
 })
 
 const toExperimentRevision = (row: typeof experimentRevisions.$inferSelect): ExperimentRevision => ({
@@ -375,7 +397,7 @@ export const listExperiments = (db: Reader, owner: ExperimentOwner): Effect.Effe
     }
   })
 
-/** Shows an active Experiment by id for an Owner, including its Bonferroni `perInterval` error rate. */
+/** Shows an active Experiment by id for an Owner, including its Bonferroni `perInterval` error rate and served-mode breakdown for `similar()` Experiments. */
 export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): Effect.Effect<ExperimentShow, Error> =>
   Effect.gen(function* () {
     const [row] = yield* db
@@ -386,7 +408,58 @@ export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): 
 
     if (row === undefined) return yield* new ApplicationNotFoundError(`Experiment "${id}" not found`)
 
-    return toExperimentShow(toExperiment(row))
+    const experiment = toExperiment(row)
+
+    if (!experimentHasSimilarModeArm(experiment.arms)) return toExperimentShow(experiment)
+
+    const modeRows = yield* db
+      .select({
+        arm: similarImpressions.arm,
+        assignedMode: similarImpressions.assignedMode,
+        servedMode: similarImpressions.mode,
+        lexicalReason: similarImpressions.lexicalReason,
+        total: sql<number>`count(*)::int`
+      })
+      .from(similarImpressions)
+      .where(and(eq(similarImpressions.workspaceId, owner.workspaceId), eq(similarImpressions.experimentId, row.id)))
+      .groupBy(
+        similarImpressions.arm,
+        similarImpressions.assignedMode,
+        similarImpressions.mode,
+        similarImpressions.lexicalReason
+      )
+
+    const servedModes: ExperimentServedModeCount[] = modeRows
+      .flatMap(entry =>
+        entry.arm === null || entry.assignedMode === null
+          ? []
+          : [
+              {
+                arm: entry.arm,
+                assignedMode: entry.assignedMode,
+                servedMode: entry.servedMode,
+                ...(entry.lexicalReason === null ? undefined : { lexicalReason: entry.lexicalReason }),
+                count: Number(entry.total)
+              }
+            ]
+      )
+      .sort((left, right) => {
+        const armCmp = left.arm.localeCompare(right.arm)
+
+        if (armCmp !== 0) return armCmp
+
+        const assignedCmp = left.assignedMode.localeCompare(right.assignedMode)
+
+        if (assignedCmp !== 0) return assignedCmp
+
+        const servedCmp = left.servedMode.localeCompare(right.servedMode)
+
+        if (servedCmp !== 0) return servedCmp
+
+        return (left.lexicalReason ?? '').localeCompare(right.lexicalReason ?? '')
+      })
+
+    return toExperimentShow(experiment, servedModes)
   })
 
 /** Creates a draft Experiment, storing `errorRate` explicitly (0.05 when omitted), and writes revision 1. */
@@ -715,7 +788,7 @@ export const startExperiment = (
         }
 
         const pinnedArms: ExperimentArm[] = current.armsJson.map(arm => {
-          if (isClassifierArmSet(arm.set)) return arm
+          if (isClassifierArmSet(arm.set) || isSimilarArmSet(arm.set)) return arm
           const names = new Set<string>()
 
           for (const candidate of arm.set.candidates ?? []) {
@@ -812,16 +885,21 @@ export const stopExperiment = (
     )
   })
 
-/** Computes the sticky unit key for an Experiment unit (`step`, `run`, or `task`). */
+/** Computes the sticky unit key for an Experiment unit (`step`, `run`, `task`, or `person`). */
 export const experimentUnitKey = (
   unit: ExperimentUnit,
   context: {
     readonly stepKey?: string | undefined
     readonly runId?: string | undefined
     readonly taskId?: string | null
+    readonly personId?: string | null
   }
 ): string => {
   switch (unit) {
+    case 'person':
+      if (context.personId !== undefined && context.personId !== null && context.personId.length > 0)
+        return `person:${context.personId}`
+      throw new Error('Cannot compute person unit key without personId')
     case 'task':
       if (context.taskId !== undefined && context.taskId !== null && context.taskId.length > 0)
         return `task:${context.taskId}`
@@ -959,6 +1037,120 @@ export const assignExperimentArm = (
 /** Returns true when an Experiment's arms patch `neighbourExamples` on a Classifier model stage. */
 export const experimentHasNeighbourExamplesArm = (arms: readonly ExperimentArm[]): boolean =>
   arms.some(arm => isClassifierArmSet(arm.set) && arm.set.neighbourExamples !== undefined)
+
+/** Returns true when an Experiment's arms patch `mode` (`hybrid` | `lexical_only`) on `similar()`. */
+export const experimentHasSimilarModeArm = (arms: readonly ExperimentArm[]): boolean =>
+  arms.some(arm => isSimilarArmSet(arm.set))
+
+/**
+ * Returns the sticky randomization unit defined for a `similar()` call site (KIT-895):
+ * - `person` for `search`, `related`, and `create_dialog`
+ * - `task` for `task_suggestions`
+ * - `undefined` for `classifier` (KIT-891) and `dedupe` (no Signal).
+ */
+export const similarExperimentCallSiteUnit = (callSite: SimilarCallSite | undefined): 'person' | 'task' | undefined => {
+  switch (callSite) {
+    case 'search':
+    case 'related':
+    case 'create_dialog':
+      return 'person'
+    case 'task_suggestions':
+      return 'task'
+    default:
+      return undefined
+  }
+}
+
+export interface SimilarExperimentArmResolution {
+  readonly experimentId: string
+  readonly teamId: string | null
+  readonly design: ExperimentDesign
+  readonly role: ExperimentArmRole
+  readonly arm: string
+  readonly mode: SimilarMode
+  readonly unit: 'person' | 'task'
+  readonly unitId: string
+  readonly unitKey: string
+}
+
+/**
+ * Matches a person-facing `similar()` call site against running live-arm (`split`/`canary`/`bandit`)
+ * Experiments patching `mode` (Team takes precedence over Workspace) and returns the sticky arm
+ * assignment for the call site's unit (`person` or `task`), creating it on first sight.
+ */
+export const resolveSimilarModeArmIn = (
+  tx: Transaction,
+  input: {
+    readonly workspaceId: string
+    readonly teamId: string | null
+    readonly callSite: SimilarCallSite
+    readonly unit: 'person' | 'task'
+    readonly unitId: string
+    readonly now?: Date | undefined
+  }
+): Effect.Effect<SimilarExperimentArmResolution | undefined, Error> =>
+  Effect.gen(function* () {
+    const ownerCondition =
+      input.teamId === null
+        ? isNull(experiments.teamId)
+        : or(isNull(experiments.teamId), eq(experiments.teamId, input.teamId))
+
+    const rows = yield* tx
+      .select()
+      .from(experiments)
+      .where(
+        and(
+          eq(experiments.workspaceId, input.workspaceId),
+          ownerCondition,
+          eq(experiments.status, 'running'),
+          eq(experiments.unit, input.unit),
+          isNull(experiments.deletedAt)
+        )
+      )
+      .orderBy(asc(experiments.createdAt), asc(experiments.id))
+
+    if (rows.length === 0) return undefined
+
+    const ordered = [...rows.filter(row => row.teamId !== null), ...rows.filter(row => row.teamId === null)]
+    const target = { agent: { id: 'similar', extendsChain: ['similar'] }, role: input.callSite }
+
+    for (const row of ordered) {
+      if (row.design !== 'split' && row.design !== 'canary' && row.design !== 'bandit') continue
+
+      if (!experimentHasSimilarModeArm(row.armsJson)) continue
+
+      if (!experimentMatches(row.matchJson, target)) continue
+
+      const unitKey = experimentUnitKey(
+        input.unit,
+        input.unit === 'person' ? { personId: input.unitId } : { taskId: input.unitId }
+      )
+
+      const assignment = yield* assignExperimentArmIn(tx, {
+        experimentId: row.id,
+        unitKey,
+        ...(input.now === undefined ? undefined : { now: input.now })
+      })
+
+      const chosenArm = row.armsJson.find(arm => arm.name === assignment.arm)
+
+      if (chosenArm === undefined || !isSimilarArmSet(chosenArm.set)) continue
+
+      return {
+        experimentId: row.id,
+        teamId: row.teamId,
+        design: row.design,
+        role: 'live_arm',
+        arm: assignment.arm,
+        mode: chosenArm.set.mode,
+        unit: input.unit,
+        unitId: input.unitId,
+        unitKey
+      }
+    }
+
+    return undefined
+  })
 
 const neighbourExamplesOfArm = (arm: ExperimentArm): ExperimentNeighbourExamples =>
   isClassifierArmSet(arm.set) && arm.set.neighbourExamples !== undefined ? arm.set.neighbourExamples : 'on'

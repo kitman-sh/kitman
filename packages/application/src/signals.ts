@@ -1,6 +1,7 @@
 import {
   attemptOnlyGroupDimensionSet,
   ChoiceRecord,
+  impressionSignalNameSet,
   matchesAgentFamily,
   runOrTaskSignalNameSet,
   type SignalGroupDimension,
@@ -16,6 +17,7 @@ import {
   classifiers,
   runs,
   signals,
+  similarImpressions,
   stepAttempts,
   taskClassifierCorrections,
   tasks
@@ -259,12 +261,13 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
 
     const by = normalizeBy(input.by)
     const hasRunOrTaskSignal = requestedSignals.some(name => runOrTaskSignalNameSet.has(name))
+    const hasImpressionSignal = requestedSignals.some(name => impressionSignalNameSet.has(name))
     const hasAttemptOnlyDimension = by.some(dimension => attemptOnlyGroupDimensionSet.has(dimension))
 
-    if (hasRunOrTaskSignal && hasAttemptOnlyDimension)
+    if ((hasRunOrTaskSignal || hasImpressionSignal) && hasAttemptOnlyDimension)
       return yield* new ApplicationError(
         'invalid_grouping',
-        `Run and Task signals (${requestedSignals.filter(name => runOrTaskSignalNameSet.has(name)).join(', ')}) cannot be grouped by ${by.filter(dimension => attemptOnlyGroupDimensionSet.has(dimension)).join(', ')}. Group them only by agent, loop, or arm.`
+        `Run, Task, and Impression signals (${requestedSignals.filter(name => runOrTaskSignalNameSet.has(name) || impressionSignalNameSet.has(name)).join(', ')}) cannot be grouped by ${by.filter(dimension => attemptOnlyGroupDimensionSet.has(dimension)).join(', ')}. Group them only by agent, loop, arm, or mode.`
       )
 
     const since = yield* parseRequiredTimestamp(input.since, 'since')
@@ -322,6 +325,7 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
       .map(row => row.key)
 
     const taskIds = [...new Set(rows.filter(row => row.subjectKind === 'task').map(row => row.subjectId))]
+    const impressionIds = [...new Set(rows.filter(row => row.subjectKind === 'impression').map(row => row.subjectId))]
 
     // Attribution & readability lookups (bounded to matched subject ids).
     const attemptMap = new Map<string, { readonly loopId: string; readonly choiceRecordJson: ChoiceRecord | null }>()
@@ -472,6 +476,19 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
       for (const row of taskRows) readableTaskSet.add(row.id)
     }
 
+    const readableImpressionSet = new Set<string>()
+
+    if (impressionIds.length > 0) {
+      const impressionRows = yield* db
+        .select({ id: similarImpressions.id })
+        .from(similarImpressions)
+        .where(
+          and(eq(similarImpressions.workspaceId, input.workspaceId), inArray(similarImpressions.id, impressionIds))
+        )
+
+      for (const row of impressionRows) readableImpressionSet.add(row.id)
+    }
+
     const crMap = new Map<string, { readonly loopId: string; readonly agent?: ChoiceRecord['agent'] }>()
 
     if (taskCrIds.length > 0) {
@@ -538,10 +555,30 @@ export const querySignals = (db: SignalDb, input: SignalQueryInput): Effect.Effe
         agentRef = entry.agent
         // Runs do not store an arm column yet (Experiments land in KIT-836).
         attribution = { ...unknownAttribution(entry.loopId), agent: entry.agent?.id ?? unknownLabel }
+      } else if (row.subjectKind === 'impression') {
+        if (!readableImpressionSet.has(row.subjectId)) continue
+
+        const attr = row.attributionJson?.kind === 'similar' ? row.attributionJson : null
+
+        attribution = {
+          ...unknownAttribution(),
+          arm: attr?.arm ?? unknownLabel,
+          mode: attr?.servedMode ?? unknownLabel
+        }
+      } else if (row.name === 'similar.suggestion_decision') {
+        if (!readableTaskSet.has(row.subjectId)) continue
+
+        const attr = row.attributionJson?.kind === 'similar' ? row.attributionJson : null
+
+        attribution = {
+          ...unknownAttribution(),
+          arm: attr?.arm ?? unknownLabel,
+          mode: attr?.servedMode ?? unknownLabel
+        }
       } else if (row.name === 'classifier.agreement') {
         if (!readableTaskSet.has(row.subjectId)) continue
 
-        const attr = row.attributionJson
+        const attr = row.attributionJson?.kind === 'classifier.agreement' ? row.attributionJson : null
 
         if (attr !== null) coveredCorrectionStages.add(correctionStageKey(attr.correctionId, attr.stage))
 

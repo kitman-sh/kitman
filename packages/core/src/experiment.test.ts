@@ -9,6 +9,7 @@ import {
   experimentMatches,
   experimentPerIntervalErrorRate,
   experimentsOverlap,
+  isSimilarArmSet,
   resolveWithArm,
   validateExperimentArms,
   type ExperimentArm
@@ -104,6 +105,73 @@ describe('experiment core', () => {
         { onExcessProperty: 'error' }
       )
     ).toThrow(/Expected "on" \| "off"/)
+
+    const similarExp = decode(
+      {
+        name: 'Hybrid vs lexical similar()',
+        match: { agent: 'similar' },
+        arms: [
+          { name: 'hybrid', set: { mode: 'hybrid' } },
+          { name: 'lexical', set: { mode: 'lexical_only' } }
+        ],
+        baseline: 'hybrid',
+        design: 'split',
+        unit: 'person',
+        measure: { signals: ['similar.click'] }
+      },
+      { onExcessProperty: 'error' }
+    )
+
+    expect(similarExp.unit).toBe('person')
+    const firstArm = similarExp.arms[0]
+
+    expect(firstArm !== undefined && isSimilarArmSet(firstArm.set)).toBe(true)
+    expect(similarExp.arms[0]?.set).toEqual({ mode: 'hybrid' })
+    expect(similarExp.arms[1]?.set).toEqual({ mode: 'lexical_only' })
+
+    const resolvedSimilar = resolveWithArm(
+      { agent: { id: 'similar', extendsChain: ['similar'] }, role: 'search' },
+      { id: 'exp-similar' },
+      { name: 'lexical', set: { mode: 'lexical_only' } }
+    )
+
+    expect(resolvedSimilar.similarMode).toBe('lexical_only')
+
+    expect(() =>
+      decode(
+        {
+          name: 'Bad similar mode',
+          match: { agent: 'similar' },
+          arms: [
+            { name: 'a', set: { mode: 'vector_only' } },
+            { name: 'b', set: { mode: 'hybrid' } }
+          ],
+          baseline: 'a',
+          design: 'split',
+          unit: 'person',
+          measure: { signals: ['similar.click'] }
+        },
+        { onExcessProperty: 'error' }
+      )
+    ).toThrow(/Expected "hybrid" \| "lexical_only"/)
+
+    expect(() =>
+      decode(
+        {
+          name: 'Mixed similar + rule arm patch',
+          match: { agent: 'similar' },
+          arms: [
+            { name: 'a', set: { mode: 'hybrid', effort: 'high' } },
+            { name: 'b', set: { mode: 'lexical_only' } }
+          ],
+          baseline: 'a',
+          design: 'split',
+          unit: 'person',
+          measure: { signals: ['similar.click'] }
+        },
+        { onExcessProperty: 'error' }
+      )
+    ).toThrow(/Unexpected key|Expected/)
   })
 
   it('computes Bonferroni perInterval = errorRate / (m * k) and returns null when m * k === 0', () => {

@@ -20,6 +20,7 @@ import {
   ModelProfileOwner,
   type ModelProfile
 } from './model-profile'
+import { SimilarLexicalReason, SimilarMode } from './similar'
 
 /** The Owner of an Experiment: the Workspace, or one of its Teams. */
 export const ExperimentOwner = ModelProfileOwner
@@ -32,7 +33,7 @@ export const ExperimentDesign = Schema.Literals(ExperimentDesigns)
 
 export type ExperimentDesign = (typeof ExperimentDesign)['Type']
 
-export const ExperimentUnits = ['step', 'run', 'task'] as const
+export const ExperimentUnits = ['step', 'run', 'task', 'person'] as const
 
 export const ExperimentUnit = Schema.Literals(ExperimentUnits)
 
@@ -135,13 +136,24 @@ export const ExperimentClassifierArmSet = Schema.Struct({
 
 export type ExperimentClassifierArmSet = (typeof ExperimentClassifierArmSet)['Type']
 
-/** Input `set` for an Experiment arm: either a Classifier arm patch or an Agent Rule `set`. */
-export const ExperimentArmSetInput = Schema.Union([ExperimentClassifierArmSet, AgentRuleSetInput])
+/** Arm patch selecting the retrieval mode (`hybrid` or `lexical_only`) for `similar()`. */
+export const ExperimentSimilarArmSet = Schema.Struct({
+  mode: SimilarMode
+})
+
+export type ExperimentSimilarArmSet = (typeof ExperimentSimilarArmSet)['Type']
+
+/** Input `set` for an Experiment arm: a Classifier arm patch, a `similar()` mode patch, or an Agent Rule `set`. */
+export const ExperimentArmSetInput = Schema.Union([
+  ExperimentClassifierArmSet,
+  ExperimentSimilarArmSet,
+  AgentRuleSetInput
+])
 
 export type ExperimentArmSetInput = (typeof ExperimentArmSetInput)['Type']
 
-/** Stored `set` for an Experiment arm: either a Classifier arm patch or a validated Agent Rule `set`. */
-export const ExperimentArmSet = Schema.Union([ExperimentClassifierArmSet, AgentRuleSet])
+/** Stored `set` for an Experiment arm: a Classifier arm patch, a `similar()` mode patch, or a validated Agent Rule `set`. */
+export const ExperimentArmSet = Schema.Union([ExperimentClassifierArmSet, ExperimentSimilarArmSet, AgentRuleSet])
 
 export type ExperimentArmSet = (typeof ExperimentArmSet)['Type']
 
@@ -149,6 +161,10 @@ export type ExperimentArmSet = (typeof ExperimentArmSet)['Type']
 export const isClassifierArmSet = (set: ExperimentArmSet | ExperimentArmSetInput): set is ExperimentClassifierArmSet =>
   ('classifierRevision' in set && set.classifierRevision !== undefined) ||
   ('neighbourExamples' in set && set.neighbourExamples !== undefined)
+
+/** Returns true when an arm's `set` patches `similar()` retrieval mode (`hybrid` or `lexical_only`). */
+export const isSimilarArmSet = (set: ExperimentArmSet | ExperimentArmSetInput): set is ExperimentSimilarArmSet =>
+  'mode' in set && set.mode !== undefined
 
 /** Snapshot of a Model Profile revision pinned onto an Experiment arm when the Experiment starts. */
 export const ExperimentPinnedProfile = Schema.Struct({
@@ -226,10 +242,22 @@ export const Experiment = Schema.Struct({
 
 export type Experiment = (typeof Experiment)['Type']
 
-/** Returned by `experiments.show`: the Experiment together with its Bonferroni `perInterval` error rate. */
+/** Served-mode breakdown entry reported alongside a `similar()` Experiment so fallback rates sit beside the verdict. */
+export const ExperimentServedModeCount = Schema.Struct({
+  arm: ExperimentArmName,
+  assignedMode: SimilarMode,
+  servedMode: SimilarMode,
+  lexicalReason: Schema.optionalKey(SimilarLexicalReason),
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type ExperimentServedModeCount = (typeof ExperimentServedModeCount)['Type']
+
+/** Returned by `experiments.show`: the Experiment together with its Bonferroni `perInterval` error rate and optional served-mode counts. */
 export const ExperimentShow = Schema.Struct({
   ...Experiment.fields,
-  perInterval: Schema.NullOr(Schema.Finite)
+  perInterval: Schema.NullOr(Schema.Finite),
+  servedModes: Schema.optionalKey(Schema.Array(ExperimentServedModeCount))
 })
 
 export type ExperimentShow = (typeof ExperimentShow)['Type']
@@ -339,7 +367,7 @@ export const experimentMatches = (
 
 /** Returns the unique Model Profile names referenced by an Experiment arm's `set.candidates`. */
 export const experimentArmProfileNames = (set: ExperimentArmSet | ExperimentArmSetInput): string[] => {
-  if (isClassifierArmSet(set)) return []
+  if (isClassifierArmSet(set) || isSimilarArmSet(set)) return []
 
   const names = new Set<string>()
 
@@ -408,6 +436,7 @@ export interface ResolveWithArmResult {
   readonly skippedSkills: readonly string[]
   readonly classifierRevision?: number
   readonly neighbourExamples?: ExperimentNeighbourExamples
+  readonly similarMode?: SimilarMode
 }
 
 const pinnedProfileToCandidateProfile = (pinned: ExperimentPinnedProfile) => ({
@@ -444,6 +473,22 @@ export const resolveWithArm = (
       skippedSkills: [],
       ...(arm.set.classifierRevision === undefined ? undefined : { classifierRevision: arm.set.classifierRevision }),
       ...(arm.set.neighbourExamples === undefined ? undefined : { neighbourExamples: arm.set.neighbourExamples })
+    }
+  }
+
+  if (isSimilarArmSet(arm.set)) {
+    return {
+      experimentId: experiment.id,
+      armName: arm.name,
+      arm,
+      ...(step.candidates === undefined ? undefined : { candidates: step.candidates }),
+      ...(step.effort === undefined ? undefined : { effort: step.effort }),
+      ...(step.skills === undefined ? undefined : { skills: step.skills }),
+      ...(step.instructions === undefined ? undefined : { instructions: step.instructions }),
+      profiles: step.profiles ?? [],
+      missingProfiles: [],
+      skippedSkills: [],
+      similarMode: arm.set.mode
     }
   }
 
