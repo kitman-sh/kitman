@@ -2793,7 +2793,7 @@ const stepAttempt =
         return yield* deliverHeldWork(input, checkouts, { ...work, repoBinding, branch: work.branch }, logins)
 
       const point =
-        input.checkpoints === undefined
+        isSideAttempt || input.checkpoints === undefined
           ? undefined
           : yield* input.checkpoints
               .resume(work)
@@ -3160,7 +3160,7 @@ const stepAttempt =
         return !running
       })
 
-      const { checkpoints } = input
+      const checkpoints = isSideAttempt ? undefined : input.checkpoints
 
       // `ended`: the attempt's Harness was stopped, so what it resumes from beside its session file may be read.
       const takeCheckpoint = (ended: boolean) =>

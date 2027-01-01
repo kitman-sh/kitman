@@ -1344,4 +1344,232 @@ describe('experiment side attempts (KIT-837)', () => {
         expect(sampleWorkUnit.experimentSide?.discardWriteCheckout).toBe(true)
       })
   )
+
+  it.effect('hides side attempts from listStepAttempts and listTaskStepAttempts', () =>
+    Effect.gen(function* () {
+      const fixture = yield* run(seedFixture({ withRepo: true }))
+      const owner = { workspaceId: fixture.workspaceId, teamId: fixture.teamId }
+      const { experiment } = yield* run(seedRunningExperiment(owner, fixture.ownerUserId))
+
+      yield* run(
+        KitmanDb.use(db =>
+          enqueueExperimentSideAttempt(db, {
+            owner,
+            experimentId: experiment.id,
+            runId: fixture.runId,
+            arm: 'challenger',
+            pairElementId: 'hidden-from-list',
+            pinnedCommitSha: 'feedfacefeedfacefeedfacefeedfacefeedface',
+            checkout: 'read',
+            role: 'builder',
+            prompt: 'Hidden side attempt',
+            outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+            step: { agent: { id: 'builder', extendsChain: ['builder'] } }
+          })
+        )
+      )
+
+      const runAttempts = yield* run(
+        Effect.flatMap(RunService, rs => requiredService(rs.listStepAttempts, 'listStepAttempts')(fixture.runId))
+      )
+
+      const taskAttempts = yield* run(
+        Effect.flatMap(RunService, rs =>
+          requiredService(rs.listTaskStepAttempts, 'listTaskStepAttempts')(fixture.taskId, 50)
+        )
+      )
+
+      expect(runAttempts.some(attempt => attempt.stepKey.startsWith('experiment:'))).toBe(false)
+      expect(taskAttempts.some(attempt => attempt.stepKey.startsWith('experiment:'))).toBe(false)
+    })
+  )
+
+  it.effect('clears outputJson when a write-checkout side attempt yields after submitting output', () =>
+    Effect.gen(function* () {
+      const fixture = yield* run(seedFixture({ withRepo: true, maxConcurrentRuns: 1 }))
+      const owner = { workspaceId: fixture.workspaceId, teamId: fixture.teamId }
+      const { experiment } = yield* run(seedRunningExperiment(owner, fixture.ownerUserId))
+
+      const queued = yield* run(
+        KitmanDb.use(db =>
+          enqueueExperimentSideAttempt(db, {
+            owner,
+            experimentId: experiment.id,
+            runId: fixture.runId,
+            arm: 'challenger',
+            pairElementId: 'yield-clears-output',
+            pinnedCommitSha: 'feedfacefeedfacefeedfacefeedfacefeedface',
+            checkout: 'write',
+            role: 'builder',
+            prompt: 'Write experiment then yield',
+            outputSchema: { type: 'object', properties: { note: { type: 'string' } }, required: ['note'] },
+            step: { agent: { id: 'builder', extendsChain: ['builder'] } }
+          })
+        )
+      )
+
+      const claimed = yield* run(claimNext(fixture.claimant))
+      const lease = leaseOf(requiredClaimed(claimed.work))
+
+      yield* run(
+        Effect.flatMap(RunService, rs =>
+          requiredService(
+            rs.recordStepBrief,
+            'recordStepBrief'
+          )({
+            attemptId: queued.stepAttemptId,
+            brief: {
+              stepAttemptId: queued.stepAttemptId,
+              harness: 'pi',
+              prompt: 'Write experiment then yield',
+              outputSchema: { type: 'object', properties: { note: { type: 'string' } }, required: ['note'] }
+            }
+          })
+        )
+      )
+
+      const credential = mintStepCredential(testSecret, {
+        stepAttemptId: queued.stepAttemptId,
+        leaseId: lease.leaseId,
+        fencingToken: lease.fencingToken
+      })
+
+      expect(
+        yield* run(
+          Effect.flatMap(RunService, rs =>
+            requiredService(
+              rs.submitStepOutput,
+              'submitStepOutput'
+            )({
+              attemptId: queued.stepAttemptId,
+              credential,
+              secret: testSecret,
+              output: { note: 'partial before yield' }
+            })
+          )
+        )
+      ).toEqual({ status: 'accepted' })
+
+      yield* run(seedLiveStep(fixture, toDate(wallClockMillis())))
+
+      const yielded = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.yieldExperimentSideAttempt(lease, Effect.succeed(fixture.claimant))
+        )
+      )
+
+      expect(yielded).toBe(true)
+
+      const [sideRow] = yield* run(
+        KitmanDb.use(db =>
+          db.select().from(experimentSideAttempts).where(eq(experimentSideAttempts.stepAttemptId, queued.stepAttemptId))
+        )
+      )
+
+      expect(sideRow?.status).toBe('yielded')
+      expect(sideRow?.overhead).toBe(true)
+      expect(sideRow?.outputJson).toBeNull()
+    })
+  )
+
+  it.effect('handles concurrent stopExperiment and submitStepOutput without 40P01 deadlocks', () =>
+    Effect.gen(function* () {
+      const rounds = 8
+
+      for (let round = 0; round < rounds; round++) {
+        const fixture = yield* run(seedFixture({ withRepo: true }))
+        const owner = { workspaceId: fixture.workspaceId, teamId: fixture.teamId }
+        const { experiment } = yield* run(seedRunningExperiment(owner, fixture.ownerUserId))
+
+        const queued = yield* run(
+          KitmanDb.use(db =>
+            enqueueExperimentSideAttempt(db, {
+              owner,
+              experimentId: experiment.id,
+              runId: fixture.runId,
+              arm: 'challenger',
+              pairElementId: `race-${round}`,
+              pinnedCommitSha: 'feedfacefeedfacefeedfacefeedfacefeedface',
+              checkout: 'read',
+              role: 'builder',
+              prompt: 'Concurrent race test',
+              outputSchema: { type: 'object', properties: { round: { type: 'number' } }, required: ['round'] },
+              step: { agent: { id: 'builder', extendsChain: ['builder'] } }
+            })
+          )
+        )
+
+        const claimed = yield* run(claimNext(fixture.claimant))
+        const lease = leaseOf(requiredClaimed(claimed.work))
+
+        yield* run(
+          Effect.flatMap(RunService, rs =>
+            requiredService(
+              rs.recordStepBrief,
+              'recordStepBrief'
+            )({
+              attemptId: queued.stepAttemptId,
+              brief: {
+                stepAttemptId: queued.stepAttemptId,
+                harness: 'pi',
+                prompt: 'Concurrent race test',
+                outputSchema: { type: 'object', properties: { round: { type: 'number' } }, required: ['round'] }
+              }
+            })
+          )
+        )
+
+        const credential = mintStepCredential(testSecret, {
+          stepAttemptId: queued.stepAttemptId,
+          leaseId: lease.leaseId,
+          fencingToken: lease.fencingToken
+        })
+
+        const [stopResult, submitResult] = yield* Effect.all(
+          [
+            Effect.promise(() =>
+              runtime
+                .runPromise(
+                  KitmanDb.use(db => stopExperiment(db, owner, experiment.id, { userId: fixture.ownerUserId }))
+                )
+                .then(
+                  () => ({ ok: true as const }),
+                  error => ({ ok: false as const, error })
+                )
+            ),
+            Effect.promise(() =>
+              runtime
+                .runPromise(
+                  Effect.flatMap(RunService, rs =>
+                    requiredService(
+                      rs.submitStepOutput,
+                      'submitStepOutput'
+                    )({
+                      attemptId: queued.stepAttemptId,
+                      credential,
+                      secret: testSecret,
+                      output: { round }
+                    })
+                  )
+                )
+                .then(
+                  () => ({ ok: true as const }),
+                  error => ({ ok: false as const, error })
+                )
+            )
+          ],
+          { concurrency: 'unbounded' }
+        )
+
+        // stopExperiment always succeeds; submitStepOutput either succeeds or fails cleanly with stale_lease — never 40P01.
+        expect(stopResult.ok).toBe(true)
+
+        if (!submitResult.ok) {
+          const message = String(submitResult.error)
+          expect(message).not.toContain('40P01')
+          expect(message).not.toContain('deadlock')
+        }
+      }
+    })
+  )
 })

@@ -389,9 +389,7 @@ const refuseSideAttemptWrite = (request: Request) =>
 
     if (attemptId === undefined) return
 
-    const db = Option.getOrUndefined(yield* Effect.serviceOption(KitmanDb))
-
-    if (db === undefined) return
+    const db = yield* KitmanDb
 
     const [side] = yield* db
       .select({ id: stepAttempts.id })
@@ -416,7 +414,7 @@ const writesFromElsewhere = (request: Request, actor: ActorContext, origins: Rea
 }
 
 export function actorPlugin(
-  run: RunEffect<BetterAuthService | AgentBindings>,
+  run: RunEffect<BetterAuthService | AgentBindings | KitmanDb>,
   config: Pick<AppConfigValue, 'cliOauthClientId' | 'betterAuthUrl' | 'webAppUrl' | 'corsOrigins'>
 ) {
   const { cliOauthClientId } = config

@@ -3,7 +3,7 @@ import { hoistDefinitions, withNullableEnums } from '@kitman/core/schema'
 import { cors } from '@elysia/cors'
 import { openapi } from '@elysia/openapi'
 import { oauthProviderAuthServerMetadata, oauthProviderOpenIdConfigMetadata } from '@better-auth/oauth-provider'
-import { ApplicationError, StorageQuotaExceeded } from '@kitman/application'
+import { ApplicationError, type KitmanDb, StorageQuotaExceeded } from '@kitman/application'
 import {
   attachRequestTraceContext,
   formatTraceparent,
@@ -300,7 +300,7 @@ function buildApp<R>(
   }
 
   // SAFETY: the app context is built from layers that provide these services.
-  const run = Effect.runPromiseWith(appContext as Context.Context<R | BetterAuthService | AgentBindings>)
+  const run = Effect.runPromiseWith(appContext as Context.Context<R | BetterAuthService | AgentBindings | KitmanDb>)
 
   const runAgentTool = Effect.runPromiseWith(
     // SAFETY: the app context is built from layers that provide these services.

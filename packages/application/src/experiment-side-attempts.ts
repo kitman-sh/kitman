@@ -27,7 +27,7 @@ import {
 } from '@kitman/db'
 import { experimentStepPrefix } from '@kitman/db/runs-below'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, like, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
@@ -407,6 +407,34 @@ export const enqueueExperimentSideAttemptIn = (
 export const enqueueExperimentSideAttempt = (db: KitmanDbValue, input: EnqueueExperimentSideAttemptInput) =>
   db.transaction(tx => enqueueExperimentSideAttemptIn(tx, input))
 
+/**
+ * Locks a side attempt's owning Experiment (`FOR NO KEY UPDATE`) before locking `step_attempts`, `work_units`, or
+ * `experiment_side_attempts`, matching `stopExperiment`'s lock order and preventing AB-BA deadlocks.
+ */
+export const lockExperimentOfSideAttemptIn = (tx: Transaction, stepAttemptId: string) =>
+  Effect.gen(function* () {
+    const [side] = yield* tx
+      .select({
+        experimentId: experimentSideAttempts.experimentId,
+        workspaceId: experimentSideAttempts.workspaceId
+      })
+      .from(stepAttempts)
+      .innerJoin(experimentSideAttempts, eq(experimentSideAttempts.stepAttemptId, stepAttempts.id))
+      .where(and(eq(stepAttempts.id, stepAttemptId), like(stepAttempts.deferredName, `${experimentStepPrefix}%`)))
+      .limit(1)
+
+    if (side === undefined) return false
+
+    yield* tx
+      .select({ id: experiments.id })
+      .from(experiments)
+      .where(and(eq(experiments.id, side.experimentId), eq(experiments.workspaceId, side.workspaceId)))
+      .for('no key update')
+      .limit(1)
+
+    return true
+  })
+
 /** Marks a queued side attempt as `running` when a Runner claims it. */
 export const markExperimentSideAttemptRunningIn = (tx: Transaction, stepAttemptId: string, now: Date) =>
   tx
@@ -542,6 +570,7 @@ export const settleExperimentSideAttemptIn = (
         .set({
           status: 'yielded',
           overhead: true,
+          outputJson: null,
           failureSummary: safeFailureSummary(settled.reason),
           ...tokenFields,
           completedAt: now,
@@ -661,7 +690,9 @@ export const cancelExperimentSideAttemptsIn = (
   Effect.gen(function* () {
     const safeReason = safeFailureSummary(reason)
 
-    const active = yield* tx
+    // Read candidates unlocked, then lock in canonical order: step_attempts -> work_units -> experiment_side_attempts
+    // (the caller already holds experiments FOR UPDATE), matching submitStepOutput / completeAgentStep / yieldExperimentSideAttempt.
+    const candidates = yield* tx
       .select({
         id: experimentSideAttempts.id,
         stepAttemptId: experimentSideAttempts.stepAttemptId
@@ -674,6 +705,42 @@ export const cancelExperimentSideAttemptsIn = (
           inArray(experimentSideAttempts.status, ['queued', 'running'])
         )
       )
+      .orderBy(asc(experimentSideAttempts.stepAttemptId), asc(experimentSideAttempts.id))
+
+    if (candidates.length === 0) return { canceledCount: 0 }
+
+    const candidateSideIds = candidates.map(row => row.id)
+    const candidateStepAttemptIds = candidates.map(row => row.stepAttemptId)
+
+    yield* tx
+      .select({ id: stepAttempts.id })
+      .from(stepAttempts)
+      .where(inArray(stepAttempts.id, candidateStepAttemptIds))
+      .orderBy(asc(stepAttempts.id))
+      .for('update')
+
+    yield* tx
+      .select({ id: workUnits.id })
+      .from(workUnits)
+      .where(inArray(workUnits.id, candidateStepAttemptIds))
+      .orderBy(asc(workUnits.id))
+      .for('update')
+
+    const active = yield* tx
+      .select({
+        id: experimentSideAttempts.id,
+        stepAttemptId: experimentSideAttempts.stepAttemptId
+      })
+      .from(experimentSideAttempts)
+      .where(
+        and(
+          ownerWhere(experimentSideAttempts, owner),
+          eq(experimentSideAttempts.experimentId, experimentId),
+          inArray(experimentSideAttempts.id, candidateSideIds),
+          inArray(experimentSideAttempts.status, ['queued', 'running'])
+        )
+      )
+      .orderBy(asc(experimentSideAttempts.id))
       .for('update')
 
     if (active.length === 0) return { canceledCount: 0 }

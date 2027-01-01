@@ -37,8 +37,27 @@ describe('agentStepExecutor — Experiment side attempts (KIT-837)', () => {
 
       const sideWork = baseWork
 
+      const checkpointCalls: string[] = []
+
       const execute = agentStepExecutor({
         rootDir,
+        checkpoints: {
+          resume: () => {
+            checkpointCalls.push('resume')
+
+            return Effect.undefined
+          },
+          save: () => {
+            checkpointCalls.push('save')
+
+            return Effect.void
+          },
+          sessionUpdated: () => {
+            checkpointCalls.push('sessionUpdated')
+
+            return Effect.never
+          }
+        },
         forgeAccess: (_workUnit, purpose) =>
           Effect.gen(function* () {
             purposes.push(purpose)
@@ -69,6 +88,8 @@ describe('agentStepExecutor — Experiment side attempts (KIT-837)', () => {
       // No push or agent forge token was ever requested.
       expect(purposes).not.toContain('push')
       expect(purposes).not.toContain('agent')
+      // Side attempts skip non-git session checkpoints entirely.
+      expect(checkpointCalls).toEqual([])
       // Origin still only has the initial main commit and no extra branch.
       const refs = (yield* runCommand('git', ['-C', origin, 'show-ref'])).trim()
       expect(refs).toBe(`${pinnedSha} refs/heads/main`)

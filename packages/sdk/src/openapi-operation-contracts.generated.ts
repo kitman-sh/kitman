@@ -12260,6 +12260,76 @@ true
 "minimum": 1,
 "maximum": 9007199254740991
 },
+"experimentSide": {
+"type": "object",
+"properties": {
+"experimentId": {
+"type": "string",
+"minLength": 1
+},
+"arm": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"pairElementId": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"pinnedCommitSha": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+},
+"checkout": {
+"type": "string",
+"enum": [
+"read",
+"write"
+]
+},
+"attemptNumber": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"kitmanGrant": {
+"type": "string",
+"enum": [
+"read_only_output"
+]
+},
+"allowPush": {
+"type": "boolean",
+"enum": [
+false
+]
+},
+"allowChangeRequest": {
+"type": "boolean",
+"enum": [
+false
+]
+},
+"discardWriteCheckout": {
+"type": "boolean"
+}
+},
+"required": [
+"experimentId",
+"arm",
+"pairElementId",
+"pinnedCommitSha",
+"checkout",
+"attemptNumber",
+"kitmanGrant",
+"allowPush",
+"allowChangeRequest",
+"discardWriteCheckout"
+],
+"additionalProperties": false
+},
 "storageOrigin": {
 "type": "string",
 "minLength": 1,

@@ -58,8 +58,9 @@ import {
 } from '@kitman/db'
 import { cursorInstantOf } from '@kitman/db/cursor-instant'
 import { beforeCommit } from '@kitman/db/pg'
+import { experimentSideAttempt } from '@kitman/db/runs-below'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, getTableColumns, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, not, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -72,6 +73,7 @@ import { isJudgement } from './oversight'
 import {
   hasExperimentSideAttemptOutputIn,
   isExperimentSideAttempt,
+  lockExperimentOfSideAttemptIn,
   recordExperimentSideAttemptOutputIn
 } from './experiment-side-attempts'
 import { isClassifierStep } from './program-run/classifier-step'
@@ -699,6 +701,9 @@ export const RunServiceLive = Layer.effect(
             }
           }
 
+          // Lock a side attempt's Experiment before step_attempts/work_units to match stopExperiment's lock order.
+          yield* lockExperimentOfSideAttemptIn(tx, submitted.id)
+
           const [locked] = yield* tx
             .select({ row: stepAttempts, fencingToken: workUnits.fencingToken })
             .from(stepAttempts)
@@ -923,7 +928,7 @@ export const RunServiceLive = Layer.effect(
             .select(stepAttemptColumns)
             .from(stepAttempts)
             .leftJoin(workUnits, eq(workUnits.id, stepAttempts.id))
-            .where(eq(stepAttempts.runId, runId))
+            .where(and(eq(stepAttempts.runId, runId), not(experimentSideAttempt)))
             .orderBy(desc(stepAttempts.sequence), desc(stepAttempts.attempt))
 
           return rows.map(stepAttemptFromRow)
@@ -980,7 +985,7 @@ export const RunServiceLive = Layer.effect(
             .select(options?.brief === false ? stepAttemptSummaryColumns : stepAttemptColumns)
             .from(stepAttempts)
             .leftJoin(workUnits, eq(workUnits.id, stepAttempts.id))
-            .where(eq(stepAttempts.taskId, taskId))
+            .where(and(eq(stepAttempts.taskId, taskId), not(experimentSideAttempt)))
             .orderBy(desc(stepAttempts.updatedAt), desc(stepAttempts.id))
             .limit(limit)
 

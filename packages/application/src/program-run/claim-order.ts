@@ -372,7 +372,14 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
         input.pool === 'io'
           ? oldestStep(db, input, now, turn, offeredFinishedJudgement(db, input, now))
           : Effect.succeed([]),
-        oldestStep(db, input, now, turn, offeredExperimentSideAttempt(db, input, now))
+        // Plain FIFO (createdAt, id) ignores Runner Priority even among competing side attempts.
+        db
+          .select({ kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind') })
+          .from(workUnits)
+          .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
+          .where(offeredExperimentSideAttempt(db, input, now))
+          .orderBy(asc(workUnits.createdAt), asc(workUnits.id))
+          .limit(1)
       ])
 
       const heads = [...orchestration, ...step, ...verification]

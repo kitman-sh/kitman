@@ -153,6 +153,7 @@ import { budgetAtClaim, carriedBudget, spentTime, stopBudgetClockOnPark } from '
 import {
   experimentStepPrefix,
   isExperimentSideAttempt,
+  lockExperimentOfSideAttemptIn,
   markExperimentSideAttemptRunningIn,
   readExperimentSideAttemptOutputIn,
   recordExperimentSideAttemptTokensIn
@@ -1790,8 +1791,12 @@ export const agentStepsStore = ({
             const candidates = yield* leased()
               .where(offeredWhere(tx))
               .orderBy(
-                desc(sql`${takesAgain(input, now)}::int + 0`),
-                ...claimOrderBy(now, turn, claimOverdueSince(now, input))
+                ...(input.experimentSideAttempt === true
+                  ? [asc(workUnits.createdAt), asc(workUnits.id)]
+                  : [
+                      desc(sql`${takesAgain(input, now)}::int + 0`),
+                      ...claimOrderBy(now, turn, claimOverdueSince(now, input))
+                    ])
               )
               .limit(20)
 
@@ -2146,7 +2151,12 @@ export const agentStepsStore = ({
     Effect.andThen(
       tokens === undefined && ranModel === undefined
         ? Effect.void
-        : db.transaction(tx => recordTokens(tx, lease, tokens, ranModel, redactorFor)),
+        : db.transaction(tx =>
+            Effect.andThen(
+              lockExperimentOfSideAttemptIn(tx, lease.workUnitId),
+              recordTokens(tx, lease, tokens, ranModel, redactorFor)
+            )
+          ),
       db
         .transaction(tx =>
           Effect.gen(function* () {
@@ -2253,6 +2263,9 @@ export const agentStepsStore = ({
     db
       .transaction(tx =>
         Effect.gen(function* () {
+          // Lock a side attempt's Experiment before step_attempts/work_units to match stopExperiment's lock order.
+          yield* lockExperimentOfSideAttemptIn(tx, lease.workUnitId)
+
           // A Harness that failed to start reports what it spent, but it ran no agent.
           yield* recordTokens(tx, lease, reported.tokens, reported.ranModel, redactorFor, {
             harnessRan:
