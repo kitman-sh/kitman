@@ -234,4 +234,111 @@ contract('Experiment Layer 4 live Step treatment against Postgres (KIT-836)', ()
       yield* run(withDb(db => stopExperiment(db, { workspaceId, teamId }, replay.id, { userId: 'user-1' })))
     })
   )
+
+  it.live('a running Team replay Experiment does not mask a running Workspace paired or shadow Experiment', () =>
+    Effect.gen(function* () {
+      const wsPaired = yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            const created = yield* createExperiment(
+              db,
+              { workspaceId },
+              {
+                name: 'Workspace paired under Team replay',
+                match: { agent: 'exp-builder' },
+                arms: [
+                  { name: 'control', set: {} },
+                  { name: 'challenger', set: { effort: 'xhigh' } }
+                ],
+                baseline: 'control',
+                design: 'paired',
+                unit: 'step',
+                measure: { signals: ['latency.ms'] },
+                userId: 'user-1'
+              }
+            )
+
+            return yield* startExperiment(db, { workspaceId }, created.id, { userId: 'user-1' })
+          })
+        )
+      )
+
+      const teamReplay = yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            const created = yield* createExperiment(
+              db,
+              { workspaceId, teamId },
+              {
+                name: 'Team replay',
+                match: { agent: 'exp-builder' },
+                arms: [
+                  { name: 'control', set: {} },
+                  { name: 'challenger', set: { effort: 'xhigh' } }
+                ],
+                baseline: 'control',
+                design: 'replay',
+                unit: 'step',
+                measure: { signals: ['latency.ms'] },
+                userId: 'user-1'
+              }
+            )
+
+            return yield* startExperiment(db, { workspaceId, teamId }, created.id, { userId: 'user-1' })
+          })
+        )
+      )
+
+      const pairedAttemptId = yield* startStep('exp-builder', 'step-team-replay-ws-paired')
+      const pairedAttempt = yield* attemptOf(pairedAttemptId)
+
+      expect(pairedAttempt?.launchJson?.arm).toEqual({
+        experimentId: wsPaired.id,
+        arm: null,
+        design: 'paired',
+        role: 'live_not_arm'
+      })
+
+      yield* run(withDb(db => stopExperiment(db, { workspaceId }, wsPaired.id, { userId: 'user-1' })))
+
+      const wsShadow = yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            const created = yield* createExperiment(
+              db,
+              { workspaceId },
+              {
+                name: 'Workspace shadow under Team replay',
+                match: { agent: 'exp-builder' },
+                arms: [
+                  { name: 'control', set: {} },
+                  { name: 'challenger', set: { effort: 'xhigh' } }
+                ],
+                baseline: 'control',
+                design: 'shadow',
+                unit: 'step',
+                measure: { signals: ['latency.ms'] },
+                userId: 'user-1'
+              }
+            )
+
+            return yield* startExperiment(db, { workspaceId }, created.id, { userId: 'user-1' })
+          })
+        )
+      )
+
+      const shadowAttemptId = yield* startStep('exp-builder', 'step-team-replay-ws-shadow')
+      const shadowAttempt = yield* attemptOf(shadowAttemptId)
+
+      expect(shadowAttempt?.launchJson?.arm).toEqual({
+        experimentId: wsShadow.id,
+        arm: null,
+        design: 'shadow',
+        role: 'baseline_live'
+      })
+
+      yield* run(withDb(db => stopExperiment(db, { workspaceId }, wsShadow.id, { userId: 'user-1' })))
+      yield* run(withDb(db => stopExperiment(db, { workspaceId, teamId }, teamReplay.id, { userId: 'user-1' })))
+    })
+  )
 })

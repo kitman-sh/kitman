@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "796bb7cb-1d25-4b8f-82e7-dd533469498c",
+  "id": "68b34cdc-9578-490f-9275-55b0f545dde0",
   "prevIds": [
     "c1f4dd3a-569c-49e3-a586-7170160cb87b"
   ],
@@ -183,6 +183,29 @@
         "experiment_assignments"
       ],
       "writes": [
+        "s|fk|public.experiment_assignments.experiment_assignments_team_id_teams_id_fkey",
+        "n|fk|public.experiment_assignments.experiment_assignments_team_id_teams_id_fkey",
+        "e|fk|public.experiment_assignments.experiment_assignments_team_id_teams_id_fkey",
+        "n|con|public.experiment_assignments.experiment_assignments_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_assignments",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.experiment_assignments.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_assignments"
+      ],
+      "writes": [
         "s|fk|public.experiment_assignments.experiment_assignments_experiment_workspace_fkey",
         "n|fk|public.experiment_assignments.experiment_assignments_experiment_workspace_fkey",
         "e|fk|public.experiment_assignments.experiment_assignments_experiment_workspace_fkey",
@@ -198,6 +221,31 @@
         "n|col|public.experiments.id",
         "n|col|public.experiments.workspace_id",
         "e|uniqueness|public.experiments.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_assignments"
+      ],
+      "writes": [
+        "s|fk|public.experiment_assignments.experiment_assignments_team_workspace_fkey",
+        "n|fk|public.experiment_assignments.experiment_assignments_team_workspace_fkey",
+        "e|fk|public.experiment_assignments.experiment_assignments_team_workspace_fkey",
+        "n|con|public.experiment_assignments.experiment_assignments_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_assignments",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.experiment_assignments.team_id",
+        "n|col|public.experiment_assignments.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
       ]
     },
     {
@@ -1309,6 +1357,26 @@
       "row": {
         "schema": "public",
         "table": "experiment_assignments",
+        "name": "experiment_assignments_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_assignments",
         "name": "experiment_assignments_experiment_workspace_fkey",
         "nameExplicit": true,
         "columns": [
@@ -1320,6 +1388,28 @@
         "columnsTo": [
           "id",
           "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_assignments",
+        "name": "experiment_assignments_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
         ],
         "onUpdate": "NO ACTION",
         "onDelete": "CASCADE",

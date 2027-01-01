@@ -78,7 +78,9 @@ CREATE INDEX "experiment_revisions_owner_experiment_idx" ON "experiment_revision
 CREATE UNIQUE INDEX "experiments_id_workspace_uidx" ON "experiments" ("id","workspace_id");--> statement-breakpoint
 CREATE INDEX "experiments_workspace_team_status_idx" ON "experiments" ("workspace_id","team_id","status");--> statement-breakpoint
 ALTER TABLE "experiment_assignments" ADD CONSTRAINT "experiment_assignments_workspace_id_organizations_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "organizations"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "experiment_assignments" ADD CONSTRAINT "experiment_assignments_team_id_teams_id_fkey" FOREIGN KEY ("team_id") REFERENCES "teams"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "experiment_assignments" ADD CONSTRAINT "experiment_assignments_experiment_workspace_fkey" FOREIGN KEY ("experiment_id","workspace_id") REFERENCES "experiments"("id","workspace_id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "experiment_assignments" ADD CONSTRAINT "experiment_assignments_team_workspace_fkey" FOREIGN KEY ("team_id","workspace_id") REFERENCES "teams"("id","organization_id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "experiment_revisions" ADD CONSTRAINT "experiment_revisions_experiment_id_experiments_id_fkey" FOREIGN KEY ("experiment_id") REFERENCES "experiments"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "experiment_revisions" ADD CONSTRAINT "experiment_revisions_workspace_id_organizations_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "organizations"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "experiment_revisions" ADD CONSTRAINT "experiment_revisions_team_id_teams_id_fkey" FOREIGN KEY ("team_id") REFERENCES "teams"("id") ON DELETE CASCADE;--> statement-breakpoint

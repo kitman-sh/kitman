@@ -154,7 +154,7 @@ export const experimentAssignments = pgTable(
     workspaceId: text('workspace_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
-    teamId: text('team_id'),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
     unit: text('unit').$type<ExperimentUnit>().notNull(),
     unitKey: text('unit_key').notNull(),
     arm: text('arm').notNull(),
@@ -168,6 +168,11 @@ export const experimentAssignments = pgTable(
       name: 'experiment_assignments_experiment_workspace_fkey',
       columns: [table.experimentId, table.workspaceId],
       foreignColumns: [experiments.id, experiments.workspaceId]
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'experiment_assignments_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
     }).onDelete('cascade'),
     check('experiment_assignments_unit_check', sql`${table.unit} IN ('step', 'run', 'task')`),
     check(

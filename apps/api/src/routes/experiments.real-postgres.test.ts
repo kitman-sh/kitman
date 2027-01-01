@@ -636,7 +636,7 @@ contract('ExperimentRoutes against Postgres (KIT-836)', () => {
   )
 
   it.live(
-    'AC7: errorRate defaults to 0.05, honors 0.1, refuses 0 and 1 at create/update/start, and computes perInterval = errorRate / 2',
+    'AC7: errorRate defaults to 0.05, honors 0.1, refuses 0 and 1 at create/update (DB CHECK guards start), and computes perInterval = errorRate / 2',
     () =>
       Effect.gen(function* () {
         const owner = makeApp(actorOf(ownerUser))
@@ -718,6 +718,7 @@ contract('ExperimentRoutes against Postgres (KIT-836)', () => {
 
         expect(appBadUpdate._tag).toBe('Failure')
 
+        // DB CHECK (`experiments_error_rate_check`) prevents inserting invalid errorRate rows to exercise at start.
         // Start explicitExp, verify errorRate cannot change while running
         yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments/${explicitExp.id}/start`, {})
 

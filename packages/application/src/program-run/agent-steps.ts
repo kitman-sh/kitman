@@ -1549,19 +1549,21 @@ export const agentStepsStore = ({
         const experimentArm =
           earlierLaunch !== undefined
             ? earlierLaunch.arm
-            : yield* matchLiveExperiment(tx, {
-                workspaceId: run.workspaceId,
-                teamId: run.teamId,
-                target: {
-                  agent: {
-                    id: launch.agentId,
-                    extendsChain: resolvedAgent?.extendsChain ?? [launch.agentId]
+            : waitingFor !== null
+              ? undefined
+              : yield* matchLiveExperiment(tx, {
+                  workspaceId: run.workspaceId,
+                  teamId: run.teamId,
+                  target: {
+                    agent: {
+                      id: launch.agentId,
+                      extendsChain: resolvedAgent?.extendsChain ?? [launch.agentId]
+                    },
+                    role: launch.role,
+                    loop: run.loopId
                   },
-                  role: launch.role,
-                  loop: run.loopId
-                },
-                facts
-              })
+                  facts
+                })
 
         const choiceRecord =
           !hasOverride && earlier !== undefined && earlier.choiceRecordJson !== null

@@ -931,7 +931,7 @@ export const assignExperimentArm = (
 /**
  * Matches a live Step against running Experiments (Team takes precedence over Workspace).
  * In S3, layer 4 changes no live attempt:
- * - `replay` returns `undefined` (never affects live Steps).
+ * - `replay` (and unimplemented S4/S5 designs) are skipped so lower-precedence `paired`/`shadow` Experiments can still match.
  * - `paired` returns `{ experimentId, arm: null, design: 'paired', role: 'live_not_arm' }`.
  * - `shadow` returns `{ experimentId, arm: null, design: 'shadow', role: 'baseline_live', pinnedProfiles? }`.
  */
@@ -1004,7 +1004,7 @@ export const matchLiveExperiment = (
         } satisfies ChoiceRecordArm
       }
 
-      return undefined
+      continue
     }
 
     return undefined
