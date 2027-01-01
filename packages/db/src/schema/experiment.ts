@@ -5,12 +5,17 @@ import type {
   ExperimentMeasure,
   ExperimentPinnedProfile,
   ExperimentRevisionAction,
+  ExperimentSideAttemptCheckout,
+  ExperimentSideAttemptStatus,
   ExperimentStatus,
   ExperimentStop,
   ExperimentUnit
 } from '@kitman/core'
+import type { JsonValue } from '@kitman/core/runtime-type'
 import { sql } from 'drizzle-orm'
 import {
+  bigint,
+  boolean,
   check,
   doublePrecision,
   foreignKey,
@@ -21,9 +26,11 @@ import {
   text,
   timestamp,
   unique,
-  uniqueIndex
+  uniqueIndex,
+  type AnyPgColumn
 } from 'drizzle-orm/pg-core'
 import { organizations, teams } from './better-auth'
+import { runs, stepAttempts } from './kitman'
 
 /**
  * Experiment owned by a Workspace or one of its Teams (ADR-0145).
@@ -178,6 +185,81 @@ export const experimentAssignments = pgTable(
     check(
       'experiment_assignments_pinned_profiles_array_check',
       sql`jsonb_typeof(${table.pinnedProfilesJson}) = 'array'`
+    )
+  ]
+)
+
+/**
+ * Isolated Experiment side attempt (KIT-837).
+ * Stores Outputs and overhead token accounting on the Experiment only, never on the Run.
+ */
+export const experimentSideAttempts = pgTable(
+  'experiment_side_attempts',
+  {
+    id: text('id').primaryKey(),
+    experimentId: text('experiment_id').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    stepAttemptId: text('step_attempt_id')
+      .notNull()
+      .references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    arm: text('arm').notNull(),
+    pairElementId: text('pair_element_id').notNull(),
+    pinnedCommitSha: text('pinned_commit_sha').notNull(),
+    checkout: text('checkout').$type<ExperimentSideAttemptCheckout>().notNull(),
+    status: text('status').$type<ExperimentSideAttemptStatus>().default('queued').notNull(),
+    attemptNumber: integer('attempt_number').default(1).notNull(),
+    yieldedFromAttemptId: text('yielded_from_attempt_id').references((): AnyPgColumn => experimentSideAttempts.id, {
+      onDelete: 'set null'
+    }),
+    failureSummary: text('failure_summary'),
+    outputJson: jsonb('output_json').$type<JsonValue>(),
+    tokensReported: boolean('tokens_reported'),
+    inputTokens: bigint('input_tokens', { mode: 'number' }),
+    outputTokens: bigint('output_tokens', { mode: 'number' }),
+    cachedTokens: bigint('cached_tokens', { mode: 'number' }),
+    overhead: boolean('overhead').default(false).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true })
+  },
+  table => [
+    unique('experiment_side_attempts_step_attempt_unique').on(table.stepAttemptId),
+    index('experiment_side_attempts_experiment_status_idx').on(table.experimentId, table.status),
+    index('experiment_side_attempts_experiment_pair_idx').on(
+      table.experimentId,
+      table.pairElementId,
+      table.attemptNumber
+    ),
+    index('experiment_side_attempts_workspace_run_idx').on(table.workspaceId, table.runId),
+    foreignKey({
+      name: 'experiment_side_attempts_experiment_workspace_fkey',
+      columns: [table.experimentId, table.workspaceId],
+      foreignColumns: [experiments.id, experiments.workspaceId]
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'experiment_side_attempts_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('cascade'),
+    check('experiment_side_attempts_checkout_check', sql`${table.checkout} IN ('read', 'write')`),
+    check(
+      'experiment_side_attempts_status_check',
+      sql`${table.status} IN ('queued', 'running', 'completed', 'failed', 'canceled', 'yielded')`
+    ),
+    check('experiment_side_attempts_attempt_number_check', sql`${table.attemptNumber} >= 1`),
+    check(
+      'experiment_side_attempts_tokens_check',
+      sql`(${table.tokensReported} IS TRUE) = (${table.inputTokens} IS NOT NULL AND ${table.outputTokens} IS NOT NULL AND ${table.cachedTokens} IS NOT NULL)`
+    ),
+    check(
+      'experiment_side_attempts_yielded_overhead_check',
+      sql`${table.status} <> 'yielded' OR ${table.overhead} IS TRUE`
     )
   ]
 )

@@ -67,6 +67,8 @@ import { overranReason } from '@kitman/core/step-time'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
   changeRequests,
+  experiments,
+  experimentSideAttempts,
   questions,
   repoBindings,
   runJournalDeferreds,
@@ -97,6 +99,7 @@ import {
   not,
   notExists,
   notInArray,
+  notLike,
   or,
   sql,
   type SQL
@@ -147,6 +150,14 @@ import {
 } from '../step-checkpoints'
 import { failedRunner, lostEnvironment, recordLoss } from './lost-runners'
 import { budgetAtClaim, carriedBudget, spentTime, stopBudgetClockOnPark } from './step-budget'
+import {
+  experimentStepPrefix,
+  isExperimentSideAttempt,
+  lockExperimentOfSideAttemptIn,
+  markExperimentSideAttemptRunningIn,
+  readExperimentSideAttemptOutputIn,
+  recordExperimentSideAttemptTokensIn
+} from '../experiment-side-attempts'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
 import { readSubscriptionsBlockedBy } from '../subscription-policy'
@@ -341,6 +352,8 @@ export interface AgentStepsStore {
       readonly leaseDurationSeconds?: number
       /** Claims a completed Run's Judgement instead of a Step that moves a Run forward. */
       readonly finishedJudgement?: boolean
+      /** Claims an isolated Experiment side attempt instead of live work or Judgements. */
+      readonly experimentSideAttempt?: boolean
       /** The Steps parked in an Environment the Runner has already, which are never held back for memory. */
       readonly carriesOn?: readonly string[] | undefined
       /** Takes back only a lease this claim already holds, never offered work. */
@@ -973,6 +986,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
 export const offeredStep = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) =>
   and(
     offeredAttempt(q, input, now),
+    notLike(stepAttempts.deferredName, `${experimentStepPrefix}%`),
     claimableRun(q, workUnits.runId, input),
     or(takesAgain(input, now), unpausedRun(workUnits.runId))
   )
@@ -983,6 +997,35 @@ export const offeredFinishedJudgement = (q: Pick<Transaction, 'select'>, input: 
     offeredAttempt(q, input, now),
     like(stepAttempts.deferredName, `${judgementPrefix}%`),
     claimableRun(q, workUnits.runId, input, ['completed'])
+  )
+
+/** An isolated Experiment side attempt: claimed only after live work and finished Judgements, while its Experiment runs. */
+export const offeredExperimentSideAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) =>
+  and(
+    offeredAttempt(q, input, now),
+    like(stepAttempts.deferredName, `${experimentStepPrefix}%`),
+    claimableRun(q, workUnits.runId, input, [
+      'pending',
+      'running',
+      'blocked',
+      'completed',
+      'failed',
+      'canceled',
+      'expired'
+    ]),
+    exists(
+      q
+        .select({ id: experiments.id })
+        .from(experiments)
+        .where(
+          and(
+            eq(experiments.id, sql`${stepAttempts.launchJson}->'experimentSide'->>'experimentId'`),
+            eq(experiments.workspaceId, stepAttempts.workspaceId),
+            eq(experiments.status, 'running'),
+            isNull(experiments.deletedAt)
+          )
+        )
+    )
   )
 
 export const agentStepsStore = ({
@@ -1695,7 +1738,11 @@ export const agentStepsStore = ({
       )
 
       const offeredWhere = (q: Pick<Transaction, 'select'>) =>
-        input.finishedJudgement === true ? offeredFinishedJudgement(q, input, now) : offeredStep(q, input, now)
+        input.experimentSideAttempt === true
+          ? offeredExperimentSideAttempt(q, input, now)
+          : input.finishedJudgement === true
+            ? offeredFinishedJudgement(q, input, now)
+            : offeredStep(q, input, now)
 
       const unitIds = () =>
         db.select({ id: workUnits.id }).from(workUnits).innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
@@ -1744,8 +1791,12 @@ export const agentStepsStore = ({
             const candidates = yield* leased()
               .where(offeredWhere(tx))
               .orderBy(
-                desc(sql`${takesAgain(input, now)}::int + 0`),
-                ...claimOrderBy(now, turn, claimOverdueSince(now, input))
+                ...(input.experimentSideAttempt === true
+                  ? [asc(workUnits.createdAt), asc(workUnits.id)]
+                  : [
+                      desc(sql`${takesAgain(input, now)}::int + 0`),
+                      ...claimOrderBy(now, turn, claimOverdueSince(now, input))
+                    ])
               )
               .limit(20)
 
@@ -1908,6 +1959,8 @@ export const agentStepsStore = ({
 
           if (claimed === undefined) return undefined
           const { attempt, unit } = claimed
+
+          if (isExperimentSideAttempt(attempt)) yield* markExperimentSideAttemptRunningIn(tx, attempt.id, now)
           const launch = attempt.launchJson
           const harness = launch?.harness
 
@@ -1971,7 +2024,8 @@ export const agentStepsStore = ({
 
           const judge = isJudgement(attempt)
           const classifierJob = isClassifierStep(attempt)
-          const intent = judge || classifierJob ? undefined : yield* intentBriefIn(tx, run.id)
+          const sideJob = isExperimentSideAttempt(attempt)
+          const intent = judge || classifierJob || sideJob ? undefined : yield* intentBriefIn(tx, run.id)
 
           const runBaseRevision = yield* runBaseRevisionIn(tx, run, repoBinding?.defaultTargetBranch)
 
@@ -1992,7 +2046,7 @@ export const agentStepsStore = ({
             handoff,
             // Steers are for the agents doing the Run's work; a judge, a classifier, a base sync or a side job reads only its brief.
             steering:
-              judge || classifierJob || launch.finishedWork === true
+              judge || classifierJob || sideJob || launch.finishedWork === true
                 ? []
                 : yield* takeQueuedSteers(
                     tx,
@@ -2071,7 +2125,7 @@ export const agentStepsStore = ({
 
       const [attempt] = yield* db
         .select({
-          outputSubmitted: sql<boolean>`${stepAttempts.submittedOutputJson} IS NOT NULL`,
+          outputSubmitted: sql<boolean>`${stepAttempts.submittedOutputJson} IS NOT NULL OR EXISTS (SELECT 1 FROM ${experimentSideAttempts} WHERE ${experimentSideAttempts.stepAttemptId} = ${stepAttempts.id} AND ${experimentSideAttempts.outputJson} IS NOT NULL)`,
           outputMerged: sql<boolean>`COALESCE(${stepAttempts.submittedOutputJson} ->> 'status' = CASE WHEN ${stepAttempts.launchJson} -> 'applyChange' IS NULL THEN 'merged' ELSE 'applied' END, false)`,
           deadlineAt: stepAttempts.deadlineAt,
           hasBudget: sql<boolean>`COALESCE(${stepAttempts.launchJson} ? 'timeoutMillis', false)`,
@@ -2097,7 +2151,12 @@ export const agentStepsStore = ({
     Effect.andThen(
       tokens === undefined && ranModel === undefined
         ? Effect.void
-        : db.transaction(tx => recordTokens(tx, lease, tokens, ranModel, redactorFor)),
+        : db.transaction(tx =>
+            Effect.andThen(
+              lockExperimentOfSideAttemptIn(tx, lease.workUnitId),
+              recordTokens(tx, lease, tokens, ranModel, redactorFor)
+            )
+          ),
       db
         .transaction(tx =>
           Effect.gen(function* () {
@@ -2204,6 +2263,9 @@ export const agentStepsStore = ({
     db
       .transaction(tx =>
         Effect.gen(function* () {
+          // Lock a side attempt's Experiment before step_attempts/work_units to match stopExperiment's lock order.
+          yield* lockExperimentOfSideAttemptIn(tx, lease.workUnitId)
+
           // A Harness that failed to start reports what it spent, but it ran no agent.
           yield* recordTokens(tx, lease, reported.tokens, reported.ranModel, redactorFor, {
             harnessRan:
@@ -2255,8 +2317,9 @@ export const agentStepsStore = ({
 
           const restart = outcome.status === 'failed' ? outcome.restart : undefined
           const plan = restart === undefined ? undefined : restartPlan(restart, attempt.launchJson)
+          const sideAttempt = isExperimentSideAttempt(attempt)
 
-          if (outcome.status === 'failed' && plan?.again !== undefined) {
+          if (!sideAttempt && outcome.status === 'failed' && plan?.again !== undefined) {
             const next = nextLaunch(attempt.launchJson)
 
             if (next !== null) {
@@ -2292,7 +2355,7 @@ export const agentStepsStore = ({
                 ? outcome.failureSummary
                 : clipped(plan.exhausted.prefix, outcome.failureSummary)
 
-          if (harnessHold !== undefined && failureSummary !== undefined) {
+          if (!sideAttempt && harnessHold !== undefined && failureSummary !== undefined) {
             const unit = yield* requireLease(tx, lease, 'agent_step')
 
             const { reason, scope } = harnessHold
@@ -2432,7 +2495,9 @@ export const agentStepsStore = ({
             (baseSync && (outcome.cleanSync !== undefined || outcome.unsettledSync !== undefined)) ||
             (changeApply && outcome.appliedChange !== undefined && appliedWithoutAgent(outcome.appliedChange))
 
-          const submitted = attempt.submittedOutputJson ?? (ranNoAgent ? {} : null)
+          const submitted = sideAttempt
+            ? yield* readExperimentSideAttemptOutputIn(tx, attempt.id)
+            : (attempt.submittedOutputJson ?? (ranNoAgent ? {} : null))
 
           if (submitted === null)
             return yield* settleAgentStep(
@@ -2443,6 +2508,7 @@ export const agentStepsStore = ({
             )
 
           if (
+            !sideAttempt &&
             outcome.boundary?.kind === 'change' &&
             outcome.boundary.changedPaths.length > 0 &&
             attempt.launchJson !== null
@@ -2463,15 +2529,20 @@ export const agentStepsStore = ({
                   ? withApplyReport(submitted, outcome.appliedChange)
                   : submitted,
               // A dropped merge pushed nothing, so the next Step starts from the branch as the forge has it by then.
-              ...(outcome.revision === undefined || outcome.unsettledSync !== undefined
+              ...(sideAttempt || outcome.revision === undefined || outcome.unsettledSync !== undefined
                 ? undefined
                 : { revision: outcome.revision }),
-              ...(outcome.boundary === undefined ? undefined : { boundary: outcome.boundary })
+              ...(sideAttempt || outcome.boundary === undefined ? undefined : { boundary: outcome.boundary })
             },
             now
           )
 
-          if (outcome.revision !== undefined && outcome.unsettledSync === undefined && !isClassifierStep(attempt)) {
+          if (
+            !sideAttempt &&
+            outcome.revision !== undefined &&
+            outcome.unsettledSync === undefined &&
+            !isClassifierStep(attempt)
+          ) {
             const [updatedRun] = yield* tx.select().from(runs).where(eq(runs.id, attempt.runId)).limit(1)
 
             if (updatedRun !== undefined)
@@ -2838,8 +2909,12 @@ const recordTokens = (
       )
       .returning()
 
-    if (updatedTokens !== undefined && updatedTokens.completedAt !== null)
-      yield* supersedeAttemptTokenSignalsIn(tx, updatedTokens, yield* currentDate)
+    if (updatedTokens !== undefined) {
+      if (isExperimentSideAttempt(updatedTokens))
+        yield* recordExperimentSideAttemptTokensIn(tx, updatedTokens, yield* currentDate)
+      else if (updatedTokens.completedAt !== null)
+        yield* supersedeAttemptTokenSignalsIn(tx, updatedTokens, yield* currentDate)
+    }
   })
 
 /** A retry's own token columns, so it does not repeat what the attempt it copies spent. */

@@ -263,6 +263,21 @@ export const AgentStepWorkUnit = Schema.Struct({
   steers: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
   transcriptSequence: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** Set for an isolated Experiment side attempt: read-only Kitman grant, no push/ChangeRequest, scratch write checkout discarded. */
+  experimentSide: Schema.optionalKey(
+    Schema.Struct({
+      experimentId: Id,
+      arm: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+      pairElementId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+      pinnedCommitSha: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+      checkout: Schema.Literals(['read', 'write']),
+      attemptNumber: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+      kitmanGrant: Schema.Literal('read_only_output'),
+      allowPush: Schema.Literal(false),
+      allowChangeRequest: Schema.Literal(false),
+      discardWriteCheckout: Schema.Boolean
+    })
+  ),
   storageOrigin: StorageOrigin
 })
 

@@ -1,6 +1,6 @@
 import { getProcessTelemetry, layerProcessTelemetryExport } from '@kitman/core'
 import { kitmanConfig } from '@kitman/core/config-provider'
-import { BranchSyncs, ReleaseRecords, RunDiffStats, type ScheduleHost } from '@kitman/application'
+import { BranchSyncs, type KitmanDb, ReleaseRecords, RunDiffStats, type ScheduleHost } from '@kitman/application'
 import * as BunRuntime from '@effect/platform-bun/BunRuntime'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Cause from 'effect/Cause'
@@ -85,6 +85,7 @@ type ApiRuntimeServices =
   | RepoBindingService
   | ForgeTokens
   | RepoTokens
+  | KitmanDb
 
 /** Telemetry is logs-only in development and opt-out there via KITMAN_API_TELEMETRY. */
 const apiTelemetryEnabled = Effect.gen(function* () {

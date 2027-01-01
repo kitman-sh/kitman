@@ -51,6 +51,7 @@ import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { cancelExperimentSideAttemptsIn } from './experiment-side-attempts'
 import type { Transaction } from './program-journal'
 
 type Reader = KitmanDbValue | Transaction
@@ -793,6 +794,7 @@ export const stopExperiment = (
         if (row === undefined) return yield* new ApplicationError('internal', 'Failed to stop Experiment')
 
         yield* writeRevision(tx, row, 'stopped', input.userId, now)
+        yield* cancelExperimentSideAttemptsIn(tx, owner, row.id, `Experiment "${current.name}" stopped`, now)
 
         return toExperiment(row)
       })

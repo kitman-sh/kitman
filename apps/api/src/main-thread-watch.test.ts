@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { mintStepCredential } from '@kitman/core'
+import { KitmanDb } from '@kitman/application'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
@@ -90,7 +91,9 @@ describe('watchMainThread', () => {
         Context.add(
           AgentBindings,
           AgentBindings.of({ holdsRunner: () => Effect.succeed(true), find: () => Effect.undefined })
-        )
+        ),
+        // SAFETY: test double; GET requests never invoke the side-attempt write guard query.
+        Context.add(KitmanDb, {} as never)
       )
 
       const app = new Elysia()
