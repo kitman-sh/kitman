@@ -26,6 +26,7 @@ CREATE TABLE "run_classifications" (
 	"classifier_name" text NOT NULL,
 	"classifier_revision" integer NOT NULL,
 	"input_hash" text NOT NULL,
+	"base_input_hash" text,
 	"head_sha" text,
 	"excerpt" text NOT NULL,
 	"mode" text NOT NULL,
@@ -49,13 +50,16 @@ CREATE TABLE "run_classifications" (
 	CONSTRAINT "run_classifications_tentative_tags_array_check" CHECK ("tentative_tags_json" IS NULL OR jsonb_typeof("tentative_tags_json") = 'array')
 );
 --> statement-breakpoint
+CREATE UNIQUE INDEX "runs_id_workspace_uidx" ON "runs" ("id","workspace_id");--> statement-breakpoint
 CREATE INDEX "classifier_model_cache_workspace_idx" ON "classifier_model_cache" ("workspace_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "classifiers_id_workspace_uidx" ON "classifiers" ("id","workspace_id");--> statement-breakpoint
 CREATE INDEX "run_classifications_workspace_idx" ON "run_classifications" ("workspace_id");--> statement-breakpoint
 CREATE INDEX "run_classifications_step_attempt_idx" ON "run_classifications" ("step_attempt_id");--> statement-breakpoint
 CREATE INDEX "run_classifications_run_classifier_rev_idx" ON "run_classifications" ("run_id","classifier_id","classifier_revision");--> statement-breakpoint
+CREATE INDEX "run_classifications_run_classifier_rev_head_base_idx" ON "run_classifications" ("run_id","classifier_id","classifier_revision","head_sha","base_input_hash");--> statement-breakpoint
 ALTER TABLE "classifier_model_cache" ADD CONSTRAINT "classifier_model_cache_workspace_id_organizations_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "organizations"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "classifier_model_cache" ADD CONSTRAINT "classifier_model_cache_classifier_id_classifiers_id_fkey" FOREIGN KEY ("classifier_id") REFERENCES "classifiers"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "classifier_model_cache" ADD CONSTRAINT "classifier_model_cache_classifier_workspace_fkey" FOREIGN KEY ("classifier_id","workspace_id") REFERENCES "classifiers"("id","workspace_id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "run_classifications" ADD CONSTRAINT "run_classifications_workspace_id_organizations_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "organizations"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "run_classifications" ADD CONSTRAINT "run_classifications_run_id_runs_id_fkey" FOREIGN KEY ("run_id") REFERENCES "runs"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "run_classifications" ADD CONSTRAINT "run_classifications_classifier_id_classifiers_id_fkey" FOREIGN KEY ("classifier_id") REFERENCES "classifiers"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "run_classifications" ADD CONSTRAINT "run_classifications_step_attempt_id_step_attempts_id_fkey" FOREIGN KEY ("step_attempt_id") REFERENCES "step_attempts"("id") ON DELETE SET NULL;
+ALTER TABLE "run_classifications" ADD CONSTRAINT "run_classifications_step_attempt_id_step_attempts_id_fkey" FOREIGN KEY ("step_attempt_id") REFERENCES "step_attempts"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "run_classifications" ADD CONSTRAINT "run_classifications_run_workspace_fkey" FOREIGN KEY ("run_id","workspace_id") REFERENCES "runs"("id","workspace_id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "run_classifications" ADD CONSTRAINT "run_classifications_classifier_workspace_fkey" FOREIGN KEY ("classifier_id","workspace_id") REFERENCES "classifiers"("id","workspace_id") ON DELETE CASCADE;

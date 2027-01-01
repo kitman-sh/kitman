@@ -5,11 +5,13 @@ import { and, asc, eq, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
 import { KitmanDb, type KitmanDbValue } from './db'
 import { ForgeWrites } from './host-effect'
 import type { ChangeRequestRepository } from './program-run/forge-effects'
 import { triggerRunClassificationsForRun } from './run-classifications'
 import { diffStatFor, resolveRunDiffTarget } from './run-diff-stat-records'
+import { SecretStore, type SecretStoreValue } from './secret.store'
 
 export {
   diffStatFor,
@@ -62,7 +64,12 @@ const markJobFailed = (db: KitmanDbValue, job: DiffStatJobRow, reason: string) =
       )
   })
 
-const processOne = (db: KitmanDbValue, forges: DiffStatReaders, job: DiffStatJobRow) =>
+const processOne = (
+  db: KitmanDbValue,
+  forges: DiffStatReaders,
+  job: DiffStatJobRow,
+  secretStore: SecretStoreValue | undefined
+) =>
   Effect.gen(function* () {
     const [run] = yield* db.select().from(runs).where(eq(runs.id, job.runId)).limit(1)
 
@@ -135,7 +142,11 @@ const processOne = (db: KitmanDbValue, forges: DiffStatReaders, job: DiffStatJob
       })
     )
 
-    yield* triggerRunClassificationsForRun(db, job.runId, { forges, now }).pipe(
+    yield* triggerRunClassificationsForRun(db, job.runId, {
+      forges,
+      now,
+      ...(secretStore === undefined ? undefined : { resolveRedact: () => secretStore.redactor(job.runId) })
+    }).pipe(
       Effect.catch(error =>
         Effect.logWarning('run_diff_stat.classification_trigger_failed', errorText(error)).pipe(
           Effect.annotateLogs({ run_id: job.runId, head_sha: job.headSha })
@@ -149,10 +160,11 @@ const processOne = (db: KitmanDbValue, forges: DiffStatReaders, job: DiffStatJob
 /** Drains up to `limit` pending diff stat jobs, storing rows only when the forge answers. */
 export const processPendingRunDiffStats = (
   forges: DiffStatReaders,
-  options: { readonly limit?: number | undefined } = {}
+  options: { readonly limit?: number | undefined; readonly secretStore?: SecretStoreValue | undefined } = {}
 ) =>
   Effect.gen(function* () {
     const db = yield* KitmanDb
+    const secretStore = options.secretStore ?? Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
     const limit = options.limit ?? 50
 
     const pending = yield* db
@@ -162,7 +174,10 @@ export const processPendingRunDiffStats = (
       .orderBy(asc(runDiffStatJobs.enqueuedAt))
       .limit(limit)
 
-    const outcomes = yield* Effect.forEach(pending, job => processOne(db, forges, job), { concurrency: 4 })
+    const outcomes = yield* Effect.forEach(pending, job => processOne(db, forges, job, secretStore), {
+      concurrency: 4
+    })
+
     const stored = outcomes.filter(Boolean).length
 
     return { processed: pending.length, stored, failed: pending.length - stored }
@@ -187,9 +202,10 @@ export const RunDiffStatsLive = Layer.effect(
   Effect.gen(function* () {
     const db = yield* KitmanDb
     const forges = yield* ForgeWrites
+    const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
 
     return RunDiffStats.of({
-      processPending: processPendingRunDiffStats(forges).pipe(Effect.provideService(KitmanDb, db)),
+      processPending: processPendingRunDiffStats(forges, { secretStore }).pipe(Effect.provideService(KitmanDb, db)),
       diffStatFor: run => diffStatFor(db, run)
     })
   })

@@ -10,7 +10,18 @@ import type {
   RunClassificationStatus
 } from '@kitman/core'
 import { sql } from 'drizzle-orm'
-import { check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique } from 'drizzle-orm/pg-core'
+import {
+  check,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex
+} from 'drizzle-orm/pg-core'
 import { organizations, teams } from './better-auth'
 import { runs, stepAttempts } from './kitman'
 
@@ -38,6 +49,7 @@ export const classifiers = pgTable(
   },
   table => [
     unique('classifiers_owner_name_unique').on(table.workspaceId, table.teamId, table.name).nullsNotDistinct(),
+    uniqueIndex('classifiers_id_workspace_uidx').on(table.id, table.workspaceId),
     index('classifiers_workspace_team_idx').on(table.workspaceId, table.teamId),
     check('classifiers_revision_check', sql`${table.revision} >= 1`),
     check('classifiers_name_slug_check', sql`${table.name} ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'`),
@@ -102,9 +114,7 @@ export const classifierModelCache = pgTable(
     workspaceId: text('workspace_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
-    classifierId: text('classifier_id')
-      .notNull()
-      .references(() => classifiers.id, { onDelete: 'cascade' }),
+    classifierId: text('classifier_id').notNull(),
     classifierRevision: integer('classifier_revision').notNull(),
     visibilityPartition: text('visibility_partition').notNull(),
     inputHash: text('input_hash').notNull(),
@@ -123,6 +133,11 @@ export const classifierModelCache = pgTable(
       table.inputHash
     ),
     index('classifier_model_cache_workspace_idx').on(table.workspaceId),
+    foreignKey({
+      name: 'classifier_model_cache_classifier_workspace_fkey',
+      columns: [table.classifierId, table.workspaceId],
+      foreignColumns: [classifiers.id, classifiers.workspaceId]
+    }).onDelete('cascade'),
     check('classifier_model_cache_revision_check', sql`${table.classifierRevision} >= 1`),
     check('classifier_model_cache_status_check', sql`${table.status} IN ('tags', 'unsure')`),
     check(
@@ -147,15 +162,12 @@ export const runClassifications = pgTable(
     workspaceId: text('workspace_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
-    runId: text('run_id')
-      .notNull()
-      .references(() => runs.id, { onDelete: 'cascade' }),
-    classifierId: text('classifier_id')
-      .notNull()
-      .references(() => classifiers.id, { onDelete: 'cascade' }),
+    runId: text('run_id').notNull(),
+    classifierId: text('classifier_id').notNull(),
     classifierName: text('classifier_name').notNull(),
     classifierRevision: integer('classifier_revision').notNull(),
     inputHash: text('input_hash').notNull(),
+    baseInputHash: text('base_input_hash'),
     headSha: text('head_sha'),
     excerpt: text('excerpt').$type<ClassifierModelExcerptStatus>().notNull(),
     mode: text('mode').$type<ClassifierModelMode>().notNull(),
@@ -175,6 +187,23 @@ export const runClassifications = pgTable(
     index('run_classifications_workspace_idx').on(table.workspaceId),
     index('run_classifications_step_attempt_idx').on(table.stepAttemptId),
     index('run_classifications_run_classifier_rev_idx').on(table.runId, table.classifierId, table.classifierRevision),
+    index('run_classifications_run_classifier_rev_head_base_idx').on(
+      table.runId,
+      table.classifierId,
+      table.classifierRevision,
+      table.headSha,
+      table.baseInputHash
+    ),
+    foreignKey({
+      name: 'run_classifications_run_workspace_fkey',
+      columns: [table.runId, table.workspaceId],
+      foreignColumns: [runs.id, runs.workspaceId]
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'run_classifications_classifier_workspace_fkey',
+      columns: [table.classifierId, table.workspaceId],
+      foreignColumns: [classifiers.id, classifiers.workspaceId]
+    }).onDelete('cascade'),
     check('run_classifications_revision_check', sql`${table.classifierRevision} >= 1`),
     check('run_classifications_excerpt_check', sql`${table.excerpt} IN ('included', 'left_out', 'none')`),
     check('run_classifications_mode_check', sql`${table.mode} IN ('live', 'shadow')`),

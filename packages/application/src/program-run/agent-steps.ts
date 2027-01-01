@@ -1130,13 +1130,17 @@ export const agentStepsStore = ({
                       | undefined
 
                     if (modelStage !== undefined && precheck?.value.status !== 'known') {
-                      const snapshot = yield* classificationInput(tx, run, classifier)
+                      const redact = yield* redactorFor(run.id)
+                      const snapshot = yield* classificationInput(tx, run, classifier, { redact })
 
                       const stored = yield* readRunClassificationForStep(tx, {
                         runId: run.id,
                         classifierId: classifier.id,
                         classifierRevision: classifier.revision,
-                        inputHash: snapshot.inputHash
+                        inputHash: snapshot.inputHash,
+                        baseInputHash: snapshot.baseInputHash,
+                        headSha: snapshot.headSha,
+                        usesDiffExcerpt: modelStage.inputs.includes('work.diff.excerpt')
                       })
 
                       if (stored !== undefined) {
@@ -2335,7 +2339,12 @@ export const agentStepsStore = ({
           if (outcome.revision !== undefined && outcome.unsettledSync === undefined && !isClassifierStep(attempt)) {
             const [updatedRun] = yield* tx.select().from(runs).where(eq(runs.id, attempt.runId)).limit(1)
 
-            if (updatedRun !== undefined) yield* triggerRunClassificationsIn(tx, updatedRun, { now })
+            if (updatedRun !== undefined)
+              yield* triggerRunClassificationsIn(tx, updatedRun, {
+                now,
+                skipDiffInputs: true,
+                resolveRedact: () => redactorFor(updatedRun.id)
+              })
           }
         })
       )

@@ -21,22 +21,22 @@ import {
 import { currentDate } from '@kitman/core/time'
 import { classifierModelCache, runClassifications, runs, tasks, taskTypes } from '@kitman/db'
 import { priorityFromValue } from '@kitman/tasks/domain'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, lt } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { listAgentRules } from './agent-rule'
-import { classificationInput, type ClassificationInputOptions } from './classification-input'
+import {
+  classificationInput,
+  type ClassificationInputOptions,
+  type ClassificationInputResult
+} from './classification-input'
 import { listClassifiers } from './classifier'
 import type { KitmanDbValue } from './db'
 import { readTaskFactInputs, workFactProvider } from './facts'
 import { resolveProgramAgentWithProvenance } from './loop-catalog'
 import { listModelProfiles } from './model-profile'
-import { insertAgentStepUnit, type Transaction } from './program-journal'
+import { insertAgentStepUnit, type Transaction } from './program-run/agent-step-unit'
 import { buildChoiceRecord, createAgentStepAttempt } from './program-run/choice-record'
-import {
-  classifierStepPrefix,
-  readRunClassificationForStep,
-  resolveVisibilityPartition
-} from './program-run/classifier-step'
+import { classifierStepPrefix, resolveVisibilityPartition } from './program-run/classifier-step'
 import { loadWorkspaceModelRoutingPolicy, resolveRunStepRouting, routedThatCanRun } from './program-run/model-routing'
 
 export {
@@ -214,6 +214,16 @@ const resolveAdmissionClassifiers = (
 
 const modelStageOf = (classifier: Classifier): ClassifierModelStage | undefined =>
   classifier.stages.find((stage): stage is ClassifierModelStage => stage.kind === 'model')
+
+const declaresDiffInputs = (stage: ClassifierModelStage): boolean =>
+  stage.inputs.some(input => input === 'work.diff.stat' || input === 'work.paths' || input === 'work.diff.excerpt')
+
+export interface TriggerRunClassificationsOptions extends ClassificationInputOptions {
+  /** Skip Classifiers declaring `work.diff.stat`, `work.paths`, or `work.diff.excerpt` (triggered by `run-diff-stat.ts` once ready). */
+  readonly skipDiffInputs?: boolean | undefined
+  /** Optional lazy secret-value redactor factory, called only when a model-stage Classifier snapshot is actually built. */
+  readonly resolveRedact?: (() => Effect.Effect<((text: string) => string) | undefined, Error>) | undefined
+}
 
 const enqueueClassifierStep = (
   tx: Transaction,
@@ -412,7 +422,7 @@ const enqueueClassifierStep = (
         teamId: run.teamId,
         ...(run.taskId === null ? undefined : { taskId: run.taskId }),
         runId: run.id,
-        stepKey: `classify:${classifier.name}:${inputHash.slice(0, 8)}`,
+        stepKey: `classify:${classifier.name}:r${classifier.revision}:${inputHash.slice(0, 16)}`,
         sequence: 0,
         required: false,
         outputRejections: 0,
@@ -455,24 +465,240 @@ const enqueueClassifierStep = (
     return { stepAttemptId }
   })
 
-/**
- * Triggers model-stage Classifier evaluations for a Run at admission or after a head update.
- * - Takes active Classifiers (Team shadows Workspace) referenced by any Agent Rule of the Run's
- *   Owners whose `match.loop` is unset or equals `run.loopId` (does not evaluate `agent`, `role`, or `facts`).
- * - Skips any Classifier whose `human` or `static` stage already decides from known Facts.
- * - Reuses existing `run_classifications` rows for `(runId, classifierId, inputHash)`.
- * - Reuses `classifier_model_cache` hits for `(classifierId, classifierRevision, visibilityPartition, inputHash)`.
- * - On miss, enqueues ONE parallel toolless `classifier` StepAttempt (`checkout: 'none'`).
- * - Never stores `promptText` in `run_classifications` or `classifier_model_cache`.
- */
-export const triggerRunClassificationsIn = (
+const enqueueAndLinkRow = (
+  tx: Transaction,
+  input: {
+    readonly run: ClassificationTriggerRun
+    readonly classifier: Classifier
+    readonly row: typeof runClassifications.$inferSelect
+    readonly snapshot: ClassificationInputResult
+    readonly workspaceRules: Effect.Success<ReturnType<typeof listAgentRules>>['items']
+    readonly teamRules: Effect.Success<ReturnType<typeof listAgentRules>>['items']
+    readonly now: Date
+  }
+): Effect.Effect<RunClassificationTriggerResult, Error> =>
+  Effect.gen(function* () {
+    const { run, classifier, row, snapshot, workspaceRules, teamRules, now } = input
+
+    const pendingGuard = and(
+      eq(runClassifications.id, row.id),
+      eq(runClassifications.classifierRevision, classifier.revision),
+      eq(runClassifications.status, 'pending')
+    )
+
+    const enqueued = yield* enqueueClassifierStep(tx, {
+      run,
+      classifier,
+      classificationRow: row,
+      promptText: snapshot.promptText,
+      inputHash: snapshot.inputHash,
+      workspaceRules,
+      teamRules,
+      now
+    })
+
+    if ('error' in enqueued) {
+      const [failedRow] = yield* tx
+        .update(runClassifications)
+        .set({
+          status: 'unknown',
+          unknownReason: 'step_failed',
+          reason: enqueued.error,
+          updatedAt: now
+        })
+        .where(pendingGuard)
+        .returning()
+
+      return {
+        classifierId: classifier.id,
+        classifierName: classifier.name,
+        action: 'unlaunchable' as const,
+        inputHash: snapshot.inputHash,
+        row: failedRow ?? row
+      }
+    }
+
+    const [linkedRow] = yield* tx
+      .update(runClassifications)
+      .set({
+        stepAttemptId: enqueued.stepAttemptId,
+        updatedAt: now
+      })
+      .where(pendingGuard)
+      .returning()
+
+    return {
+      classifierId: classifier.id,
+      classifierName: classifier.name,
+      action: 'enqueued' as const,
+      inputHash: snapshot.inputHash,
+      row: linkedRow ?? row,
+      stepAttemptId: enqueued.stepAttemptId
+    }
+  })
+
+const reclassifyExistingRow = (
+  tx: Transaction,
+  input: {
+    readonly run: ClassificationTriggerRun
+    readonly classifier: Classifier
+    readonly modelStage: ClassifierModelStage
+    readonly existingRow: typeof runClassifications.$inferSelect
+    readonly snapshot: ClassificationInputResult
+    readonly visibilityPartition: string
+    readonly workspaceRules: Effect.Success<ReturnType<typeof listAgentRules>>['items']
+    readonly teamRules: Effect.Success<ReturnType<typeof listAgentRules>>['items']
+    readonly now: Date
+  }
+): Effect.Effect<RunClassificationTriggerResult, Error> =>
+  Effect.gen(function* () {
+    const { run, classifier, modelStage, existingRow, snapshot, visibilityPartition, workspaceRules, teamRules, now } =
+      input
+
+    // Same or newer revision already stored: reuse it rather than downgrading or duplicating work.
+    if (existingRow.classifierRevision >= classifier.revision) {
+      return {
+        classifierId: classifier.id,
+        classifierName: classifier.name,
+        action: 'reused' as const,
+        inputHash: snapshot.inputHash,
+        row: existingRow
+      }
+    }
+
+    const revisionGuard = and(
+      eq(runClassifications.id, existingRow.id),
+      lt(runClassifications.classifierRevision, classifier.revision)
+    )
+
+    const [cached] = yield* tx
+      .select()
+      .from(classifierModelCache)
+      .where(
+        and(
+          eq(classifierModelCache.classifierId, classifier.id),
+          eq(classifierModelCache.classifierRevision, classifier.revision),
+          eq(classifierModelCache.visibilityPartition, visibilityPartition),
+          eq(classifierModelCache.inputHash, snapshot.inputHash)
+        )
+      )
+      .limit(1)
+
+    if (cached !== undefined) {
+      const [updated] = yield* tx
+        .update(runClassifications)
+        .set({
+          classifierName: classifier.name,
+          classifierRevision: classifier.revision,
+          baseInputHash: snapshot.baseInputHash,
+          headSha: snapshot.headSha ?? null,
+          excerpt: snapshot.excerpt,
+          mode: modelStage.mode,
+          stepAttemptId: null,
+          status: cached.status === 'tags' ? 'tags' : 'unknown',
+          tagsJson: cached.status === 'tags' ? cached.tagsJson : null,
+          unknownReason: cached.status === 'unsure' ? 'unsure' : null,
+          reason: cached.reason,
+          tentativeTagsJson: cached.tentativeTagsJson,
+          model: cached.model,
+          at: now,
+          updatedAt: now
+        })
+        .where(revisionGuard)
+        .returning()
+
+      if (updated === undefined) {
+        const [raced] = yield* tx
+          .select()
+          .from(runClassifications)
+          .where(eq(runClassifications.id, existingRow.id))
+          .limit(1)
+
+        return {
+          classifierId: classifier.id,
+          classifierName: classifier.name,
+          action: 'reused' as const,
+          inputHash: snapshot.inputHash,
+          row: raced ?? existingRow
+        }
+      }
+
+      return {
+        classifierId: classifier.id,
+        classifierName: classifier.name,
+        action: 'cache_hit' as const,
+        inputHash: snapshot.inputHash,
+        row: updated
+      }
+    }
+
+    const [resetRow] = yield* tx
+      .update(runClassifications)
+      .set({
+        classifierName: classifier.name,
+        classifierRevision: classifier.revision,
+        baseInputHash: snapshot.baseInputHash,
+        headSha: snapshot.headSha ?? null,
+        excerpt: snapshot.excerpt,
+        mode: modelStage.mode,
+        stepAttemptId: null,
+        status: 'pending',
+        tagsJson: null,
+        unknownReason: null,
+        reason: null,
+        tentativeTagsJson: null,
+        model: null,
+        at: now,
+        updatedAt: now
+      })
+      .where(revisionGuard)
+      .returning()
+
+    if (resetRow === undefined) {
+      const [raced] = yield* tx
+        .select()
+        .from(runClassifications)
+        .where(eq(runClassifications.id, existingRow.id))
+        .limit(1)
+
+      return {
+        classifierId: classifier.id,
+        classifierName: classifier.name,
+        action: 'reused' as const,
+        inputHash: snapshot.inputHash,
+        row: raced ?? existingRow
+      }
+    }
+
+    return yield* enqueueAndLinkRow(tx, {
+      run,
+      classifier,
+      row: resetRow,
+      snapshot,
+      workspaceRules,
+      teamRules,
+      now
+    })
+  })
+
+const triggerRunClassificationsInWithSnapshots = (
   tx: Transaction,
   run: ClassificationTriggerRun,
-  options: ClassificationInputOptions = {}
+  options: TriggerRunClassificationsOptions,
+  precomputedSnapshots: ReadonlyMap<string, ClassificationInputResult> | undefined
 ): Effect.Effect<readonly RunClassificationTriggerResult[], Error> =>
   Effect.gen(function* () {
     const { classifiers: targets, workspaceRules, teamRules } = yield* resolveAdmissionClassifiers(tx, run)
-    const modelTargets = targets.filter(classifier => modelStageOf(classifier) !== undefined)
+
+    const modelTargets = targets.filter(classifier => {
+      const modelStage = modelStageOf(classifier)
+
+      if (modelStage === undefined) return false
+
+      if (options.skipDiffInputs === true && declaresDiffInputs(modelStage)) return false
+
+      return true
+    })
 
     if (modelTargets.length === 0) return []
 
@@ -481,6 +707,8 @@ export const triggerRunClassificationsIn = (
     const taskInput = labels === undefined ? undefined : { labels }
     const visibilityPartition = yield* resolveVisibilityPartition(tx, run)
     const results: RunClassificationTriggerResult[] = []
+    let resolvedRedact = options.redact
+    let redactLoaded = options.redact !== undefined || options.resolveRedact === undefined
 
     for (const classifier of modelTargets) {
       const modelStage = modelStageOf(classifier)
@@ -499,7 +727,19 @@ export const triggerRunClassificationsIn = (
         continue
       }
 
-      const snapshot = yield* classificationInput(tx, run, classifier, options)
+      let snapshot = precomputedSnapshots?.get(classifier.id)
+
+      if (snapshot === undefined) {
+        if (!redactLoaded && options.resolveRedact !== undefined) {
+          resolvedRedact = yield* options.resolveRedact()
+          redactLoaded = true
+        }
+
+        snapshot = yield* classificationInput(tx, run, classifier, {
+          ...options,
+          ...(resolvedRedact === undefined ? undefined : { redact: resolvedRedact })
+        })
+      }
 
       const existing = yield* tx
         .select()
@@ -514,13 +754,19 @@ export const triggerRunClassificationsIn = (
         .limit(1)
 
       if (existing[0] !== undefined) {
-        results.push({
-          classifierId: classifier.id,
-          classifierName: classifier.name,
-          action: 'reused',
-          inputHash: snapshot.inputHash,
-          row: existing[0]
-        })
+        results.push(
+          yield* reclassifyExistingRow(tx, {
+            run,
+            classifier,
+            modelStage,
+            existingRow: existing[0],
+            snapshot,
+            visibilityPartition,
+            workspaceRules,
+            teamRules,
+            now
+          })
+        )
         continue
       }
 
@@ -548,6 +794,7 @@ export const triggerRunClassificationsIn = (
             classifierName: classifier.name,
             classifierRevision: classifier.revision,
             inputHash: snapshot.inputHash,
+            baseInputHash: snapshot.baseInputHash,
             headSha: snapshot.headSha ?? null,
             excerpt: snapshot.excerpt,
             mode: modelStage.mode,
@@ -567,22 +814,45 @@ export const triggerRunClassificationsIn = (
           })
           .returning()
 
-        const row =
-          inserted ??
-          (yield* readRunClassificationForStep(tx, {
-            runId: run.id,
+        if (inserted !== undefined) {
+          results.push({
             classifierId: classifier.id,
-            classifierRevision: classifier.revision,
-            inputHash: snapshot.inputHash
-          }))
+            classifierName: classifier.name,
+            action: 'cache_hit',
+            inputHash: snapshot.inputHash,
+            row: inserted
+          })
+          continue
+        }
 
-        results.push({
-          classifierId: classifier.id,
-          classifierName: classifier.name,
-          action: inserted === undefined ? 'reused' : 'cache_hit',
-          inputHash: snapshot.inputHash,
-          row
-        })
+        const [raced] = yield* tx
+          .select()
+          .from(runClassifications)
+          .where(
+            and(
+              eq(runClassifications.runId, run.id),
+              eq(runClassifications.classifierId, classifier.id),
+              eq(runClassifications.inputHash, snapshot.inputHash)
+            )
+          )
+          .limit(1)
+
+        if (raced !== undefined) {
+          results.push(
+            yield* reclassifyExistingRow(tx, {
+              run,
+              classifier,
+              modelStage,
+              existingRow: raced,
+              snapshot,
+              visibilityPartition,
+              workspaceRules,
+              teamRules,
+              now
+            })
+          )
+        }
+
         continue
       }
 
@@ -596,6 +866,7 @@ export const triggerRunClassificationsIn = (
           classifierName: classifier.name,
           classifierRevision: classifier.revision,
           inputHash: snapshot.inputHash,
+          baseInputHash: snapshot.baseInputHash,
           headSha: snapshot.headSha ?? null,
           excerpt: snapshot.excerpt,
           mode: modelStage.mode,
@@ -628,81 +899,127 @@ export const triggerRunClassificationsIn = (
           )
           .limit(1)
 
-        results.push({
-          classifierId: classifier.id,
-          classifierName: classifier.name,
-          action: 'reused',
-          inputHash: snapshot.inputHash,
-          row: raced
-        })
+        if (raced !== undefined) {
+          results.push(
+            yield* reclassifyExistingRow(tx, {
+              run,
+              classifier,
+              modelStage,
+              existingRow: raced,
+              snapshot,
+              visibilityPartition,
+              workspaceRules,
+              teamRules,
+              now
+            })
+          )
+        }
+
         continue
       }
 
-      const enqueued = yield* enqueueClassifierStep(tx, {
-        run,
-        classifier,
-        classificationRow: pendingRow,
-        promptText: snapshot.promptText,
-        inputHash: snapshot.inputHash,
-        workspaceRules,
-        teamRules,
-        now
-      })
-
-      if ('error' in enqueued) {
-        const [failedRow] = yield* tx
-          .update(runClassifications)
-          .set({
-            status: 'unknown',
-            unknownReason: 'step_failed',
-            reason: enqueued.error,
-            updatedAt: now
-          })
-          .where(eq(runClassifications.id, pendingRow.id))
-          .returning()
-
-        results.push({
-          classifierId: classifier.id,
-          classifierName: classifier.name,
-          action: 'unlaunchable',
-          inputHash: snapshot.inputHash,
-          row: failedRow ?? pendingRow
+      results.push(
+        yield* enqueueAndLinkRow(tx, {
+          run,
+          classifier,
+          row: pendingRow,
+          snapshot,
+          workspaceRules,
+          teamRules,
+          now
         })
-        continue
-      }
-
-      const [linkedRow] = yield* tx
-        .update(runClassifications)
-        .set({
-          stepAttemptId: enqueued.stepAttemptId,
-          updatedAt: now
-        })
-        .where(eq(runClassifications.id, pendingRow.id))
-        .returning()
-
-      results.push({
-        classifierId: classifier.id,
-        classifierName: classifier.name,
-        action: 'enqueued',
-        inputHash: snapshot.inputHash,
-        row: linkedRow ?? pendingRow,
-        stepAttemptId: enqueued.stepAttemptId
-      })
+      )
     }
 
     return results
   })
 
-/** Loads `runId` and triggers model-stage Classifier evaluations (for head updates or background jobs). */
+/**
+ * Triggers model-stage Classifier evaluations for a Run at admission or after a head update.
+ * - Takes active Classifiers (Team shadows Workspace) referenced by any Agent Rule of the Run's
+ *   Owners whose `match.loop` is unset or equals `run.loopId` (does not evaluate `agent`, `role`, or `facts`).
+ * - Skips any Classifier whose `human` or `static` stage already decides from known Facts.
+ * - Reuses existing `run_classifications` rows for `(runId, classifierId, inputHash)` only when the revision matches;
+ *   if the Classifier revision bumped, re-evaluates in-place (checking cache for the new revision first).
+ * - Reuses `classifier_model_cache` hits for `(classifierId, classifierRevision, visibilityPartition, inputHash)`.
+ * - On miss, enqueues ONE parallel toolless `classifier` StepAttempt (`checkout: 'none'`).
+ * - Never stores `promptText` in `run_classifications` or `classifier_model_cache`.
+ */
+export const triggerRunClassificationsIn = (
+  tx: Transaction,
+  run: ClassificationTriggerRun,
+  options: TriggerRunClassificationsOptions = {}
+): Effect.Effect<readonly RunClassificationTriggerResult[], Error> =>
+  triggerRunClassificationsInWithSnapshots(tx, run, options, undefined)
+
+/**
+ * Loads `runId` and triggers model-stage Classifier evaluations (for head updates or background jobs).
+ * Computes `classificationInput` (including external forge `diffPatches` I/O) OUTSIDE `db.transaction`
+ * so no DB transaction is ever held open across forge HTTP requests.
+ */
 export const triggerRunClassificationsForRun = (
   db: KitmanDbValue,
   runId: string,
-  options: ClassificationInputOptions = {}
+  options: TriggerRunClassificationsOptions = {}
 ): Effect.Effect<readonly RunClassificationTriggerResult[], Error> =>
   Effect.gen(function* () {
     const [run] = yield* db.select().from(runs).where(eq(runs.id, runId)).limit(1)
 
     if (run === undefined) return []
 
-    return yield* db.transaction(tx => triggerRunClassificationsIn(tx, run, options))
+    const now = options.now ?? (yield* currentDate)
+    const { classifiers: targets } = yield* resolveAdmissionClassifiers(db, run)
+
+    const modelTargets = targets.filter(classifier => {
+      const modelStage = modelStageOf(classifier)
+
+      if (modelStage === undefined) return false
+
+      if (options.skipDiffInputs === true && declaresDiffInputs(modelStage)) return false
+
+      return true
+    })
+
+    if (modelTargets.length === 0) return []
+
+    const { facts, labels } = yield* admissionFactsForRun(db, run)
+    const taskInput = labels === undefined ? undefined : { labels }
+    const precomputedSnapshots = new Map<string, ClassificationInputResult>()
+    let resolvedRedact = options.redact
+    let redactLoaded = options.redact !== undefined || options.resolveRedact === undefined
+
+    for (const classifier of modelTargets) {
+      const nonModelStages = classifier.stages.filter(stage => stage.kind !== 'model')
+      const precheck = classify({ ...classifier, stages: nonModelStages }, facts, taskInput)
+
+      if (precheck.value.status === 'known') continue
+
+      if (!redactLoaded && options.resolveRedact !== undefined) {
+        resolvedRedact = yield* options.resolveRedact()
+        redactLoaded = true
+      }
+
+      precomputedSnapshots.set(
+        classifier.id,
+        yield* classificationInput(db, run, classifier, {
+          ...options,
+          now,
+          ...(resolvedRedact === undefined ? undefined : { redact: resolvedRedact })
+        })
+      )
+    }
+
+    return yield* db.transaction(tx =>
+      triggerRunClassificationsInWithSnapshots(
+        tx,
+        run,
+        {
+          ...options,
+          now,
+          forges: undefined,
+          ...(resolvedRedact === undefined ? undefined : { redact: resolvedRedact })
+        },
+        precomputedSnapshots
+      )
+    )
   })

@@ -27,7 +27,7 @@ import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import { agentListings, type LoopScope } from './loop-catalog'
 import { listModelProfiles } from './model-profile'
-import type { Transaction } from './program-journal'
+import type { Transaction } from './program-run/agent-step-unit'
 import { kitCandidatesOf } from './program-run/choice-record'
 import type { ChangeRequestRepository } from './program-run/forge-target'
 import { diffStatFor, resolveRunDiffTarget } from './run-diff-stat-records'
@@ -78,6 +78,8 @@ export interface ClassificationInputOptions {
 export interface ClassificationInputResult {
   readonly promptText: string
   readonly inputHash: string
+  /** Hash of the prompt built with the same inputs/redact/windows WITHOUT `diffFiles`. Equals `inputHash` when `diffFiles` is absent/empty. */
+  readonly baseInputHash: string
   readonly headSha?: string | undefined
   readonly excerpt: ClassifierModelExcerptStatus
   readonly budget: ClassifierInputBudget
@@ -326,9 +328,12 @@ export const classificationInput = (
     const modelStage = classifier.stages.find((stage): stage is ClassifierModelStage => stage.kind === 'model')
 
     if (modelStage === undefined) {
+      const emptyHash = digestSha256('', 'hex')
+
       return {
         promptText: '',
-        inputHash: digestSha256('', 'hex'),
+        inputHash: emptyHash,
+        baseInputHash: emptyHash,
         excerpt: 'none',
         budget: {
           maxOutputTokens: 0,
@@ -403,14 +408,18 @@ export const classificationInput = (
       ? [...(task?.plannedPathsJson ?? []), ...(diffStat?.files.map(file => file.path) ?? [])]
       : undefined
 
+    const baseSources = {
+      ...(task === undefined ? undefined : { taskTitle: task.title }),
+      ...(task?.description == null ? undefined : { taskDescription: task.description }),
+      ...(task === undefined ? undefined : { planTicket: formatPlanTicket(task) }),
+      ...(workPaths === undefined ? undefined : { workPaths }),
+      ...(diffStat === undefined ? undefined : { diffStat: diffStat.files })
+    }
+
     const built = buildClassificationInput({
       inputs: modelStage.inputs,
       sources: {
-        ...(task === undefined ? undefined : { taskTitle: task.title }),
-        ...(task?.description == null ? undefined : { taskDescription: task.description }),
-        ...(task === undefined ? undefined : { planTicket: formatPlanTicket(task) }),
-        ...(workPaths === undefined ? undefined : { workPaths }),
-        ...(diffStat === undefined ? undefined : { diffStat: diffStat.files }),
+        ...baseSources,
         ...(diffFiles === undefined ? undefined : { diffFiles })
       },
       candidateWindows,
@@ -419,9 +428,23 @@ export const classificationInput = (
 
     const inputHash = digestSha256(built.promptText, 'hex')
 
+    const baseInputHash =
+      diffFiles !== undefined && diffFiles.length > 0
+        ? digestSha256(
+            buildClassificationInput({
+              inputs: modelStage.inputs,
+              sources: baseSources,
+              candidateWindows,
+              redact: options.redact
+            }).promptText,
+            'hex'
+          )
+        : inputHash
+
     return {
       promptText: built.promptText,
       inputHash,
+      baseInputHash,
       ...(headSha === undefined ? undefined : { headSha }),
       excerpt: built.excerpt,
       budget: built.budget

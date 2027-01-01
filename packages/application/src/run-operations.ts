@@ -167,6 +167,8 @@ import {
   stepFallback,
   stepsOf,
   unsettledBelow,
+  classifierAttemptColumns,
+  classifierStepsOf,
   unstartedJudgeColumns,
   unstartedJudgesOf
 } from './run-displays'
@@ -2598,7 +2600,12 @@ export const RunOperationsLive = Layer.effect(
           } = yield* Effect.all(
             {
               attempts: db
-                .select({ ...launchedColumns, ...launchedAttemptColumns, ...unstartedJudgeColumns })
+                .select({
+                  ...launchedColumns,
+                  ...launchedAttemptColumns,
+                  ...unstartedJudgeColumns,
+                  ...classifierAttemptColumns
+                })
                 .from(stepAttempts)
                 .where(and(eq(stepAttempts.runId, runId), isNotNull(stepAttempts.deferredName)))
                 .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
@@ -2762,6 +2769,7 @@ export const RunOperationsLive = Layer.effect(
               runnerOnline,
               failedChecks: failedChecks.map(check => check.step),
               unstartedJudges: unstartedJudgesOf(attempts),
+              classifierSteps: classifierStepsOf(attempts),
               questionsBelow: asksBelow
             }),
             graph,

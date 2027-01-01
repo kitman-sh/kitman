@@ -9,7 +9,10 @@ import {
   agents,
   classifierModelCache,
   classifiers,
+  kitVersions,
   members,
+  organizations,
+  repoBindings,
   runClassifications,
   runDiffStats,
   runnerReplicas,
@@ -17,11 +20,13 @@ import {
   runnerTeamGrants,
   runs,
   stepAttempts,
+  tasks,
   teamMembers,
   teams,
   users,
   workUnits
 } from '@kitman/db'
+import { missingParts } from '@kitman/db/runs-below'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -30,13 +35,15 @@ import { classificationInput } from './classification-input'
 import { createClassifier, updateClassifier } from './classifier'
 import { KitmanDb } from './db'
 import { settleAgentStep, type AgentStepResult } from './program-journal'
+import { readRunClassificationForStep } from './program-run/classifier-step'
 import { ProgramRunStore } from './program-run.store'
 import { contract, createProgramRunHarness, withDb } from './program-run.store.test-support'
 import {
   classifierStepPrefix,
   isClassifierStep,
   resolveVisibilityPartition,
-  triggerRunClassificationsForRun
+  triggerRunClassificationsForRun,
+  triggerRunClassificationsIn
 } from './run-classifications'
 
 const { id, workspaceId, teamId, run } = createProgramRunHarness('run-classifications')
@@ -347,7 +354,14 @@ const makeLoopWithTagClassifier = (options: {
   readonly staticEntries?: Classifier['stages'][number] extends infer _
     ? readonly { readonly when: JsonObject; readonly tags: readonly string[] }[]
     : never
-  readonly inputs?: readonly ('task.title' | 'task.description' | 'plan.ticket' | 'work.paths' | 'work.diff.stat')[]
+  readonly inputs?: readonly (
+    | 'task.title'
+    | 'task.description'
+    | 'plan.ticket'
+    | 'work.paths'
+    | 'work.diff.stat'
+    | 'work.diff.excerpt'
+  )[]
   readonly loop?: string
 }) =>
   Effect.gen(function* () {
@@ -1082,6 +1096,574 @@ contract('run_classifications and classifier model stage execution (KIT-828)', (
         const plannerAtHead3 = yield* startAndReadPlannerStep(runAtHead3)
 
         expect(plannerAtHead3.launchJson?.facts?.[`tag.${classifier.name}`]).toEqual({ status: 'unknown' })
+      })
+  )
+
+  it.effect(
+    'matches work.diff.excerpt rows via baseInputHash without forges, runs diffPatches outside tx, skips diff triggers at settlement, and uses 16-char stepKey',
+    () =>
+      Effect.gen(function* () {
+        const slug = `excerpt-${createId().slice(0, 6)}`
+        const nonDiffSlug = `nondiff-${createId().slice(0, 6)}`
+
+        const { classifier: excerptClf } = yield* makeLoopWithTagClassifier({
+          slug,
+          mode: 'live',
+          inputs: ['task.title', 'work.diff.excerpt']
+        })
+
+        const { classifier: nonDiffClf } = yield* makeLoopWithTagClassifier({
+          slug: nonDiffSlug,
+          mode: 'live',
+          inputs: ['task.title']
+        })
+
+        const repoId = createId()
+        const headSha = 'a'.repeat(40)
+        const baseSha = 'b'.repeat(40)
+
+        yield* run(
+          withDb(db =>
+            db.insert(repoBindings).values({
+              id: repoId,
+              workspaceId,
+              teamId,
+              provider: 'github',
+              host: 'github.com',
+              owner: 'kitman',
+              name: `excerpt-repo-${createId().slice(0, 6)}`,
+              defaultTargetBranch: 'main'
+            })
+          )
+        )
+
+        const { taskId, run: targetRun } = yield* createTaskWithRun({
+          title: `Excerpt task ${createId().slice(0, 6)}`,
+          headRevision: headSha
+        })
+
+        yield* run(
+          withDb(db =>
+            db
+              .update(runs)
+              .set({ repoBindingId: repoId, branch: 'feat/excerpt', baseBranch: 'main' })
+              .where(eq(runs.id, targetRun.id))
+          )
+        )
+
+        yield* run(
+          withDb(db =>
+            db.insert(runDiffStats).values({
+              runId: targetRun.id,
+              baseSha,
+              headSha,
+              filesJson: [{ path: 'src/excerpt.ts', added: 2, removed: 0 }],
+              complete: true,
+              at: now
+            })
+          )
+        )
+
+        // Add a runner reporting a model contextWindow so excerpt budgeting enables excerpt inclusion.
+        const excerptRunnerId = createId()
+        const excerptAgentIdentityId = `${excerptRunnerId}-agent`
+
+        yield* run(
+          withDb(db =>
+            Effect.gen(function* () {
+              yield* db.insert(agents).values({
+                id: excerptAgentIdentityId,
+                name: excerptRunnerId,
+                hostId,
+                mode: 'autonomous',
+                publicKey: '{}',
+                metadata: encodeJsonStringSync({ workspaceId, runnerId: excerptRunnerId }),
+                createdAt: now,
+                updatedAt: now
+              })
+
+              yield* db.insert(runners).values({
+                id: excerptRunnerId,
+                workspaceId,
+                agentIdentityId: excerptAgentIdentityId,
+                scopeKind: 'workspace',
+                teamAccessMode: 'all',
+                name: `excerpt-runner-${excerptRunnerId.slice(0, 6)}`,
+                status: 'active',
+                capabilitiesJson: {
+                  harnesses: ['claude'],
+                  configWriters: [],
+                  sandboxBackends: ['srt'],
+                  deliveryTools: [],
+                  bun: { available: true },
+                  secretProviderTypes: [],
+                  resourceLimits: {},
+                  toollessMode: true,
+                  toollessHarnesses: ['claude'],
+                  harnessModels: [
+                    {
+                      harness: 'claude',
+                      listedAt: now.toISOString(),
+                      models: [{ id: 'haiku', contextWindow: 100_000 }]
+                    }
+                  ]
+                },
+                lastHeartbeatAt: now,
+                createdAt: now,
+                updatedAt: now
+              })
+
+              yield* db.insert(runnerReplicas).values({
+                id: `${excerptRunnerId}-replica`,
+                runnerId: excerptRunnerId,
+                workspaceId,
+                name: excerptRunnerId,
+                status: 'active',
+                healthStatus: 'healthy',
+                drainState: 'accepting',
+                capacityJson: {},
+                lastHeartbeatAt: now,
+                createdAt: now,
+                updatedAt: now
+              })
+            })
+          )
+        )
+
+        // Ensure the Kit declares the `classifier` agent so runner `contextWindow` reporting applies.
+        const [runPin] = yield* run(
+          withDb(db =>
+            db.select({ kitVersionId: runs.kitVersionId }).from(runs).where(eq(runs.id, targetRun.id)).limit(1)
+          )
+        )
+
+        const kitVersionId = runPin?.kitVersionId
+
+        if (kitVersionId != null) {
+          yield* run(
+            withDb(db =>
+              db
+                .update(kitVersions)
+                .set({
+                  declarationsJson: sql`jsonb_set(${kitVersions.declarationsJson}, '{agents}', coalesce(${kitVersions.declarationsJson} -> 'agents', '{}'::jsonb) || ${encodeJsonStringSync({ classifier: { role: 'judge', harness: 'claude', model: 'haiku', effort: 'low', toolless: true } })}::jsonb)`
+                })
+                .where(eq(kitVersions.id, kitVersionId))
+            )
+          )
+        }
+
+        const [rawRun] = yield* run(withDb(db => db.select().from(runs).where(eq(runs.id, targetRun.id)).limit(1)))
+
+        const runRow = requireValue(rawRun, 'excerpt run')
+
+        // (d) Settlement with `skipDiffInputs: true` skips diff-declaring classifiers, while keeping non-diff ones.
+        const skippedResults = yield* run(
+          withDb(db => db.transaction(tx => triggerRunClassificationsIn(tx, runRow, { now, skipDiffInputs: true })))
+        )
+
+        expect(skippedResults.find(item => item.classifierId === excerptClf.id)).toBeUndefined()
+        expect(skippedResults.find(item => item.classifierId === nonDiffClf.id)).toBeDefined()
+
+        // Track whether `diffPatches` runs outside an open DB transaction.
+        let sawTxIdDuringDiffPatches: string | null | undefined
+
+        const triggers = yield* run(
+          withDb(db =>
+            triggerRunClassificationsForRun(db, targetRun.id, {
+              forges: {
+                changeRequests: () =>
+                  Effect.succeed({
+                    diffPatches: () =>
+                      db
+                        .execute<{ readonly txid: string | null }>(
+                          sql`SELECT pg_current_xact_id_if_assigned()::text AS txid`
+                        )
+                        .pipe(
+                          Effect.map(res => {
+                            sawTxIdDuringDiffPatches = res.rows[0]?.txid ?? null
+
+                            return {
+                              baseSha,
+                              headSha,
+                              files: [
+                                {
+                                  path: 'src/excerpt.ts',
+                                  added: 2,
+                                  removed: 0,
+                                  patch: '@@ -1 +1,2 @@\n+export const excerptValue = 42\n+export const more = true\n'
+                                }
+                              ]
+                            }
+                          })
+                        )
+                  })
+              },
+              now
+            })
+          )
+        )
+
+        expect(sawTxIdDuringDiffPatches).toBeNull()
+
+        const excerptTrigger = requireValue(
+          triggers.find(item => item.classifierId === excerptClf.id),
+          'excerpt trigger'
+        )
+
+        expect(excerptTrigger.action).toBe('enqueued')
+        expect(excerptTrigger.row?.excerpt).toBe('included')
+        expect(excerptTrigger.row?.baseInputHash).toBeTruthy()
+        expect(excerptTrigger.row?.inputHash).not.toBe(excerptTrigger.row?.baseInputHash)
+
+        // MINOR 10: stepKey includes revision and 16-char inputHash prefix.
+        const [attempt] = yield* run(
+          withDb(db =>
+            db
+              .select()
+              .from(stepAttempts)
+              .where(eq(stepAttempts.id, requireValue(excerptTrigger.stepAttemptId, 'excerpt stepAttemptId')))
+              .limit(1)
+          )
+        )
+
+        expect(attempt?.stepKey).toBe(
+          `classify:${excerptClf.name}:r${excerptClf.revision}:${excerptTrigger.inputHash?.slice(0, 16)}`
+        )
+
+        // (b) Step-start lookup WITHOUT `forges` matches the row for the same headSha and Task inputs.
+        const lookupInput = yield* run(withDb(db => classificationInput(db, runRow, excerptClf, { now })))
+
+        expect(lookupInput.inputHash).toBe(lookupInput.baseInputHash)
+        expect(lookupInput.baseInputHash).toBe(excerptTrigger.row?.baseInputHash)
+
+        const matched = yield* run(
+          withDb(db =>
+            readRunClassificationForStep(db, {
+              runId: runRow.id,
+              classifierId: excerptClf.id,
+              classifierRevision: excerptClf.revision,
+              inputHash: lookupInput.inputHash,
+              baseInputHash: lookupInput.baseInputHash,
+              headSha: lookupInput.headSha,
+              usesDiffExcerpt: true
+            })
+          )
+        )
+
+        expect(matched?.id).toBe(excerptTrigger.row?.id)
+
+        // (c) Changing headSha misses.
+        const wrongHead = yield* run(
+          withDb(db =>
+            readRunClassificationForStep(db, {
+              runId: runRow.id,
+              classifierId: excerptClf.id,
+              classifierRevision: excerptClf.revision,
+              inputHash: lookupInput.inputHash,
+              baseInputHash: lookupInput.baseInputHash,
+              headSha: 'c'.repeat(40),
+              usesDiffExcerpt: true
+            })
+          )
+        )
+
+        expect(wrongHead).toBeUndefined()
+
+        // (c) Changing Task title misses.
+        yield* run(withDb(db => db.update(tasks).set({ title: 'Renamed task title' }).where(eq(tasks.id, taskId))))
+        const renamedInput = yield* run(withDb(db => classificationInput(db, runRow, excerptClf, { now })))
+
+        expect(renamedInput.baseInputHash).not.toBe(lookupInput.baseInputHash)
+
+        const wrongTitle = yield* run(
+          withDb(db =>
+            readRunClassificationForStep(db, {
+              runId: runRow.id,
+              classifierId: excerptClf.id,
+              classifierRevision: excerptClf.revision,
+              inputHash: renamedInput.inputHash,
+              baseInputHash: renamedInput.baseInputHash,
+              headSha: renamedInput.headSha,
+              usesDiffExcerpt: true
+            })
+          )
+        )
+
+        expect(wrongTitle).toBeUndefined()
+      })
+  )
+
+  it.effect(
+    'handles revision bump with identical inputHash, guards stale/duplicate settlements, keeps settled.reason on failed rawOutput, scrubs secrets, and enforces composite FKs',
+    () =>
+      Effect.gen(function* () {
+        const slug = `revbump-${createId().slice(0, 6)}`
+        const { classifier: rev1Clf } = yield* makeLoopWithTagClassifier({ slug, mode: 'live' })
+        const secretValue = 'super-secret-token-value-12345'
+        const redact = (text: string) => text.replaceAll(secretValue, '[REDACTED]')
+
+        const { run: targetRun } = yield* createTaskWithRun({
+          title: `Rev bump task ${createId().slice(0, 6)}`,
+          description: `Contains secret ${secretValue}`
+        })
+
+        // Trigger with redactor so secret is scrubbed from launchJson.prompt.
+        const [rawRun] = yield* run(withDb(db => db.select().from(runs).where(eq(runs.id, targetRun.id)).limit(1)))
+
+        const runRow = requireValue(rawRun, 'revbump run')
+
+        const firstTrigger = yield* run(
+          withDb(db => db.transaction(tx => triggerRunClassificationsIn(tx, runRow, { now, redact })))
+        )
+
+        const rev1Result = requireValue(
+          firstTrigger.find(item => item.classifierId === rev1Clf.id),
+          'rev1 trigger'
+        )
+
+        expect(rev1Result.action).toBe('enqueued')
+
+        const rev1AttemptId = requireValue(rev1Result.stepAttemptId, 'rev1 attempt id')
+
+        const [rawRev1Attempt] = yield* run(
+          withDb(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, rev1AttemptId)).limit(1))
+        )
+
+        const rev1Attempt = requireValue(rawRev1Attempt, 'rev1 attempt')
+
+        expect(rev1Attempt.launchJson?.prompt).not.toContain(secretValue)
+        expect(rev1Attempt.launchJson?.prompt).toContain('[REDACTED]')
+
+        // Hash matches between trigger and lookup when both pass `redact`.
+        const redactedLookup = yield* run(withDb(db => classificationInput(db, runRow, rev1Clf, { now, redact })))
+
+        expect(redactedLookup.inputHash).toBe(rev1Result.inputHash)
+
+        // Bump Classifier revision (1 -> 2) with identical inputHash.
+        const rev2Clf = yield* run(
+          withDb(db =>
+            updateClassifier(db, { workspaceId }, rev1Clf.name, {
+              description: 'Updated description for rev 2',
+              tags: [
+                { name: 'low', description: 'Low impact rev 2' },
+                { name: 'high', description: 'High impact rev 2' }
+              ],
+              userId
+            })
+          )
+        )
+
+        expect(rev2Clf.revision).toBe(2)
+
+        const secondTrigger = yield* run(
+          withDb(db => triggerRunClassificationsForRun(db, targetRun.id, { now, redact }))
+        )
+
+        const rev2Result = requireValue(
+          secondTrigger.find(item => item.classifierId === rev1Clf.id),
+          'rev2 trigger'
+        )
+
+        expect(rev2Result.action).toBe('enqueued')
+        expect(rev2Result.row?.id).toBe(rev1Result.row?.id)
+        expect(rev2Result.row?.classifierRevision).toBe(2)
+        expect(rev2Result.row?.status).toBe('pending')
+
+        const rev2AttemptId = requireValue(rev2Result.stepAttemptId, 'rev2 attempt id')
+
+        expect(rev2AttemptId).not.toBe(rev1AttemptId)
+
+        // Stale rev1 attempt settles -> MUST NOT overwrite rev2 row or populate rev2 cache.
+        yield* settleAttempt(rev1Attempt, {
+          status: 'completed',
+          output: { tag: 'low', reason: 'Stale rev1 answer.' }
+        })
+
+        const [afterStale] = (yield* readClassificationsForRun(targetRun.id)).filter(
+          row => row.id === rev1Result.row?.id
+        )
+
+        expect(afterStale?.classifierRevision).toBe(2)
+        expect(afterStale?.status).toBe('pending')
+        expect(yield* readCacheEntriesForClassifier(rev1Clf.id)).toHaveLength(0)
+
+        // Settle rev2 attempt -> succeeds and populates cache.
+        const [rawRev2Attempt] = yield* run(
+          withDb(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, rev2AttemptId)).limit(1))
+        )
+
+        const rev2Attempt = requireValue(rawRev2Attempt, 'rev2 attempt')
+
+        yield* settleAttempt(rev2Attempt, {
+          status: 'completed',
+          output: { tag: 'high', reason: 'Rev2 high answer.' }
+        })
+
+        // Duplicate settlement call -> MUST NOT overwrite already-settled row.
+        yield* settleAttempt(rev2Attempt, {
+          status: 'completed',
+          output: { tag: 'low', reason: 'Duplicate overwrite attempt.' }
+        })
+
+        const [afterDup] = (yield* readClassificationsForRun(targetRun.id)).filter(row => row.id === rev1Result.row?.id)
+
+        expect(afterDup?.tagsJson).toEqual(['high'])
+        expect(afterDup?.reason).toBe('Rev2 high answer.')
+
+        // Failed settlement whose rawOutput unexpectedly parses as valid tags keeps `settled.reason` and `step_failed`.
+        const { run: failRun } = yield* createTaskWithRun({
+          title: `Failed rawOutput task ${createId().slice(0, 6)}`
+        })
+
+        const [failRowPending] = (yield* readClassificationsForRun(failRun.id)).filter(
+          row => row.classifierId === rev1Clf.id
+        )
+
+        const [rawFailAttempt] = (yield* readClassifierAttemptsForRun(failRun.id)).filter(
+          attempt => attempt.id === failRowPending?.stepAttemptId
+        )
+
+        const failAttempt = requireValue(rawFailAttempt, 'fail rawOutput attempt')
+
+        yield* settleAttempt(failAttempt, {
+          status: 'failed',
+          reason: 'Harness crashed mid-flight',
+          rawOutput: { tag: 'high', reason: 'Unexpectedly valid raw output.' }
+        })
+
+        const [afterFail] = (yield* readClassificationsForRun(failRun.id)).filter(
+          row => row.classifierId === rev1Clf.id
+        )
+
+        expect(afterFail).toMatchObject({
+          status: 'unknown',
+          unknownReason: 'step_failed',
+          reason: 'Harness crashed mid-flight'
+        })
+
+        // Completed Run whose background classification Step failed is NOT marked partial by `missingParts`.
+        yield* run(
+          withDb(db => db.update(runs).set({ status: 'completed', completedAt: now }).where(eq(runs.id, failRun.id)))
+        )
+
+        const [partialCheck] = yield* run(
+          withDb(db =>
+            db
+              .select({ partial: sql<boolean>`${missingParts(undefined)}` })
+              .from(runs)
+              .where(eq(runs.id, failRun.id))
+          )
+        )
+
+        expect(partialCheck?.partial).toBe(false)
+
+        // MINOR 7: composite FK rejects mismatched workspace_id even when the other workspace exists.
+        const wrongWorkspaceId = createId()
+
+        yield* run(
+          withDb(db =>
+            db.insert(organizations).values({
+              id: wrongWorkspaceId,
+              name: wrongWorkspaceId,
+              slug: `wrong-ws-${wrongWorkspaceId.slice(0, 8)}`,
+              createdAt: now
+            })
+          )
+        )
+
+        const fkError = yield* Effect.exit(
+          run(
+            withDb(db =>
+              db.insert(runClassifications).values({
+                id: createId(),
+                workspaceId: wrongWorkspaceId,
+                runId: targetRun.id,
+                classifierId: rev1Clf.id,
+                classifierName: rev1Clf.name,
+                classifierRevision: 1,
+                inputHash: 'd'.repeat(64),
+                excerpt: 'none',
+                mode: 'live',
+                status: 'pending',
+                at: now,
+                createdAt: now,
+                updatedAt: now
+              })
+            )
+          )
+        )
+
+        expect(fkError._tag).toBe('Failure')
+
+        const cacheFkError = yield* Effect.exit(
+          run(
+            withDb(db =>
+              db.insert(classifierModelCache).values({
+                id: createId(),
+                workspaceId: wrongWorkspaceId,
+                classifierId: rev1Clf.id,
+                classifierRevision: 1,
+                visibilityPartition: `workspace:${wrongWorkspaceId}`,
+                inputHash: 'e'.repeat(64),
+                status: 'tags',
+                tagsJson: ['low'],
+                createdAt: now
+              })
+            )
+          )
+        )
+
+        expect(cacheFkError._tag).toBe('Failure')
+
+        // Revision bump with existing cache hit updates row in-place with `action: 'cache_hit'`.
+        const { run: cacheHitRun } = yield* createTaskWithRun({
+          title: `Rev bump cache hit ${createId().slice(0, 6)}`
+        })
+
+        // Manually downgrade its row to rev1 so re-trigger exercises rev1->rev2 cache_hit path.
+        yield* run(
+          withDb(db =>
+            db
+              .update(runClassifications)
+              .set({ classifierRevision: 1, status: 'tags', tagsJson: ['low'], stepAttemptId: null })
+              .where(and(eq(runClassifications.runId, cacheHitRun.id), eq(runClassifications.classifierId, rev1Clf.id)))
+          )
+        )
+
+        const [cacheHitRow] = (yield* readClassificationsForRun(cacheHitRun.id)).filter(
+          row => row.classifierId === rev1Clf.id
+        )
+
+        yield* run(
+          withDb(db =>
+            db
+              .insert(classifierModelCache)
+              .values({
+                id: createId(),
+                workspaceId,
+                classifierId: rev1Clf.id,
+                classifierRevision: 2,
+                visibilityPartition: `workspace:${workspaceId}`,
+                inputHash: requireValue(cacheHitRow?.inputHash, 'cacheHit inputHash'),
+                status: 'tags',
+                tagsJson: ['high'],
+                reason: 'Cached rev2 hit.',
+                model: 'claude/haiku',
+                createdAt: now
+              })
+              .onConflictDoNothing()
+          )
+        )
+
+        const rev2CacheTrigger = yield* run(
+          withDb(db => triggerRunClassificationsForRun(db, cacheHitRun.id, { now, redact }))
+        )
+
+        const rev2CacheResult = rev2CacheTrigger.find(item => item.classifierId === rev1Clf.id)
+
+        expect(rev2CacheResult?.action).toBe('cache_hit')
+        expect(rev2CacheResult?.row?.classifierRevision).toBe(2)
+        expect(rev2CacheResult?.row?.tagsJson).toEqual(['high'])
       })
   )
 })

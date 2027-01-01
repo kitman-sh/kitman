@@ -47,6 +47,7 @@ import { readableRun, readableTeam, TeamReader, type TeamReaderValue } from '@ki
 import { buildLoopId } from '@kitman/tasks/domain'
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import { allowHostLoop, callableLoops, declaresReleaseScope, retiredInputFields } from '../callable-loops'
 import { linked } from '../change-request-tasks'
 import { actsForOf } from '../cited-proposals'
@@ -71,7 +72,7 @@ import { requireRunnableLoop } from '../kit-compatibility'
 import { resolveCarriedInstalls } from '../kit.store'
 import { triggerRunClassificationsIn } from '../run-classifications'
 import { runFromRow } from '../run.service'
-import { secretsWithoutValue } from '../secret.store'
+import { secretsWithoutValue, SecretStore } from '../secret.store'
 import { seedIntentIn } from '../oversight'
 import { sendSteer } from '../steering'
 import { defaultedInput, loopInputProblem } from '../input-defaults'
@@ -1493,8 +1494,13 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         }
       })
 
+    const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
+
     yield* insertOrchestration(tx, run, now)
-    yield* triggerRunClassificationsIn(tx, run, { now })
+    yield* triggerRunClassificationsIn(tx, run, {
+      now,
+      ...(secretStore === undefined ? undefined : { resolveRedact: () => secretStore.redactor(run.id) })
+    })
     yield* notifyIfNoRunner(tx, run, now)
 
     if (input.taskId !== undefined) yield* resolveTask(input.taskId, ['start_blocked'])

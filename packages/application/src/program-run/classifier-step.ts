@@ -17,7 +17,7 @@ import {
   type stepAttempts
 } from '@kitman/db'
 import { classifierStepPrefix } from '@kitman/db/runs-below'
-import { and, eq } from 'drizzle-orm'
+import { and, desc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 
@@ -59,7 +59,13 @@ export const resolveVisibilityPartition = (
     return classifierVisibilityPartition({ workspaceId: run.workspaceId })
   })
 
-/** Reads the `run_classifications` row matching `(runId, classifierId, classifierRevision, inputHash)`. */
+/**
+ * Reads the `run_classifications` row for a Step start.
+ * When the Classifier declares `work.diff.excerpt` and `headSha` is known, matches
+ * `(runId, classifierId, classifierRevision, headSha, baseInputHash)` (preferring non-`none` excerpt,
+ * latest `at DESC`, `updatedAt DESC`) so Step-start lookups never need to call forge HTTP APIs.
+ * Otherwise matches `(runId, classifierId, classifierRevision, inputHash)`.
+ */
 export const readRunClassificationForStep = (
   tx: Pick<QueryTx, 'select'>,
   input: {
@@ -67,9 +73,36 @@ export const readRunClassificationForStep = (
     readonly classifierId: string
     readonly classifierRevision: number
     readonly inputHash: string
+    readonly baseInputHash?: string | undefined
+    readonly headSha?: string | undefined
+    readonly usesDiffExcerpt?: boolean | undefined
   }
-) =>
-  Effect.map(
+) => {
+  if (input.usesDiffExcerpt === true && input.headSha !== undefined) {
+    return Effect.map(
+      tx
+        .select()
+        .from(runClassifications)
+        .where(
+          and(
+            eq(runClassifications.runId, input.runId),
+            eq(runClassifications.classifierId, input.classifierId),
+            eq(runClassifications.classifierRevision, input.classifierRevision),
+            eq(runClassifications.headSha, input.headSha),
+            eq(runClassifications.baseInputHash, input.baseInputHash ?? input.inputHash)
+          )
+        )
+        .orderBy(
+          sql`case when ${runClassifications.excerpt} <> 'none' then 0 else 1 end asc`,
+          desc(runClassifications.at),
+          desc(runClassifications.updatedAt)
+        )
+        .limit(1),
+      ([row]) => row
+    )
+  }
+
+  return Effect.map(
     tx
       .select()
       .from(runClassifications)
@@ -84,6 +117,7 @@ export const readRunClassificationForStep = (
       .limit(1),
     ([row]) => row
   )
+}
 
 const upsertCacheEntry = (
   tx: QueryTx,
@@ -203,6 +237,17 @@ export const classifierStepSettledIn = (
 
     if (row === undefined) return
 
+    // Ignore duplicate settlements or stale in-flight attempts superseded by a newer revision/attempt.
+    if (row.status !== 'pending') return
+
+    if (row.stepAttemptId !== null && row.stepAttemptId !== attempt.id) return
+
+    const pendingGuard = and(
+      eq(runClassifications.id, row.id),
+      eq(runClassifications.classifierRevision, row.classifierRevision),
+      eq(runClassifications.status, 'pending')
+    )
+
     const model = modelNameOfAttempt(attempt) ?? row.model
 
     if (settled.status !== 'completed') {
@@ -220,13 +265,14 @@ export const classifierStepSettledIn = (
             )
           : undefined
 
-      const unknownReason: ClassifierModelUnknownReason =
-        settled.rawOutput !== undefined ? 'invalid_output' : 'step_failed'
+      const isInvalidOutput =
+        parsedInvalid?.kind === 'invalid_output' || (settled.rawOutput !== undefined && definition === undefined)
 
-      const tentativeTags =
-        parsedInvalid !== undefined && 'tentativeTags' in parsedInvalid ? (parsedInvalid.tentativeTags ?? null) : null
+      const unknownReason: ClassifierModelUnknownReason = isInvalidOutput ? 'invalid_output' : 'step_failed'
 
-      const reason = parsedInvalid?.reason ?? settled.reason
+      const tentativeTags = parsedInvalid?.kind === 'invalid_output' ? (parsedInvalid.tentativeTags ?? null) : null
+
+      const reason = parsedInvalid?.kind === 'invalid_output' ? parsedInvalid.reason : settled.reason
 
       yield* tx
         .update(runClassifications)
@@ -240,7 +286,7 @@ export const classifierStepSettledIn = (
           at: now,
           updatedAt: now
         })
-        .where(eq(runClassifications.id, row.id))
+        .where(pendingGuard)
 
       return
     }
@@ -260,7 +306,7 @@ export const classifierStepSettledIn = (
           at: now,
           updatedAt: now
         })
-        .where(eq(runClassifications.id, row.id))
+        .where(pendingGuard)
 
       return
     }
@@ -283,7 +329,7 @@ export const classifierStepSettledIn = (
           at: now,
           updatedAt: now
         })
-        .where(eq(runClassifications.id, row.id))
+        .where(pendingGuard)
 
       return
     }
@@ -294,11 +340,10 @@ export const classifierStepSettledIn = (
       .where(eq(runs.id, row.runId))
       .limit(1)
 
-    const visibilityPartition =
-      run === undefined ? `workspace:${row.workspaceId}` : yield* resolveVisibilityPartition(tx, run)
+    const visibilityPartition = run === undefined ? undefined : yield* resolveVisibilityPartition(tx, run)
 
     if (parsed.kind === 'tags') {
-      yield* tx
+      const [updated] = yield* tx
         .update(runClassifications)
         .set({
           status: 'tags',
@@ -310,7 +355,10 @@ export const classifierStepSettledIn = (
           at: now,
           updatedAt: now
         })
-        .where(eq(runClassifications.id, row.id))
+        .where(pendingGuard)
+        .returning({ id: runClassifications.id })
+
+      if (updated === undefined || visibilityPartition === undefined) return
 
       yield* upsertCacheEntry(tx, {
         workspaceId: row.workspaceId,
@@ -330,7 +378,7 @@ export const classifierStepSettledIn = (
     }
 
     // Valid `unsure` outcome: record as `unknown` with `unknownReason: 'unsure'` and cache it.
-    yield* tx
+    const [updated] = yield* tx
       .update(runClassifications)
       .set({
         status: 'unknown',
@@ -342,7 +390,10 @@ export const classifierStepSettledIn = (
         at: now,
         updatedAt: now
       })
-      .where(eq(runClassifications.id, row.id))
+      .where(pendingGuard)
+      .returning({ id: runClassifications.id })
+
+    if (updated === undefined || visibilityPartition === undefined) return
 
     yield* upsertCacheEntry(tx, {
       workspaceId: row.workspaceId,

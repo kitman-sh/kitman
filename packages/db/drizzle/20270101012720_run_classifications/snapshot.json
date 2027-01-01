@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "07966f9d-194c-4775-b09b-854e3e74001e",
+  "id": "d1547395-fbd9-49fc-bae6-8bc6e56c1573",
   "prevIds": [
     "67a5dc14-f23b-4854-8358-8f570d74911a"
   ],
@@ -52,6 +52,27 @@
       "statementTarget": [
         "index",
         "public",
+        "runs",
+        "runs_id_workspace_uidx"
+      ],
+      "writes": [
+        "s|idx|public.runs_id_workspace_uidx",
+        "n|idx|public.runs_id_workspace_uidx",
+        "e|idx|public.runs_id_workspace_uidx",
+        "n|rel|public.runs_id_workspace_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.runs.id",
+        "n|col|public.runs.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
         "classifier_model_cache",
         "classifier_model_cache_workspace_idx"
       ],
@@ -65,6 +86,27 @@
         "n|tbl|public.classifier_model_cache",
         "n|sch|public",
         "n|col|public.classifier_model_cache.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "classifiers",
+        "classifiers_id_workspace_uidx"
+      ],
+      "writes": [
+        "s|idx|public.classifiers_id_workspace_uidx",
+        "n|idx|public.classifiers_id_workspace_uidx",
+        "e|idx|public.classifiers_id_workspace_uidx",
+        "n|rel|public.classifiers_id_workspace_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.classifiers",
+        "n|sch|public",
+        "n|col|public.classifiers.id",
+        "n|col|public.classifiers.workspace_id"
       ]
     },
     {
@@ -130,6 +172,30 @@
       ]
     },
     {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_classifications",
+        "run_classifications_run_classifier_rev_head_base_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_classifications_run_classifier_rev_head_base_idx",
+        "n|idx|public.run_classifications_run_classifier_rev_head_base_idx",
+        "e|idx|public.run_classifications_run_classifier_rev_head_base_idx",
+        "n|rel|public.run_classifications_run_classifier_rev_head_base_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_classifications",
+        "n|sch|public",
+        "n|col|public.run_classifications.run_id",
+        "n|col|public.run_classifications.classifier_id",
+        "n|col|public.run_classifications.classifier_revision",
+        "n|col|public.run_classifications.head_sha",
+        "n|col|public.run_classifications.base_input_hash"
+      ]
+    },
+    {
       "statementType": "create_fk",
       "statementTarget": [
         "table",
@@ -160,10 +226,10 @@
         "classifier_model_cache"
       ],
       "writes": [
-        "s|fk|public.classifier_model_cache.classifier_model_cache_classifier_id_classifiers_id_fkey",
-        "n|fk|public.classifier_model_cache.classifier_model_cache_classifier_id_classifiers_id_fkey",
-        "e|fk|public.classifier_model_cache.classifier_model_cache_classifier_id_classifiers_id_fkey",
-        "n|con|public.classifier_model_cache.classifier_model_cache_classifier_id_classifiers_id_fkey"
+        "s|fk|public.classifier_model_cache.classifier_model_cache_classifier_workspace_fkey",
+        "n|fk|public.classifier_model_cache.classifier_model_cache_classifier_workspace_fkey",
+        "e|fk|public.classifier_model_cache.classifier_model_cache_classifier_workspace_fkey",
+        "n|con|public.classifier_model_cache.classifier_model_cache_classifier_workspace_fkey"
       ],
       "reads": [
         "n|tbl|public.classifier_model_cache",
@@ -171,8 +237,10 @@
         "n|tbl|public.classifiers",
         "n|sch|public",
         "n|col|public.classifier_model_cache.classifier_id",
+        "n|col|public.classifier_model_cache.workspace_id",
         "n|col|public.classifiers.id",
-        "e|uniqueness|public.classifiers.id"
+        "n|col|public.classifiers.workspace_id",
+        "e|uniqueness|public.classifiers.id.workspace_id"
       ]
     },
     {
@@ -206,52 +274,6 @@
         "run_classifications"
       ],
       "writes": [
-        "s|fk|public.run_classifications.run_classifications_run_id_runs_id_fkey",
-        "n|fk|public.run_classifications.run_classifications_run_id_runs_id_fkey",
-        "e|fk|public.run_classifications.run_classifications_run_id_runs_id_fkey",
-        "n|con|public.run_classifications.run_classifications_run_id_runs_id_fkey"
-      ],
-      "reads": [
-        "n|tbl|public.run_classifications",
-        "n|sch|public",
-        "n|tbl|public.runs",
-        "n|sch|public",
-        "n|col|public.run_classifications.run_id",
-        "n|col|public.runs.id",
-        "e|uniqueness|public.runs.id"
-      ]
-    },
-    {
-      "statementType": "create_fk",
-      "statementTarget": [
-        "table",
-        "public",
-        "run_classifications"
-      ],
-      "writes": [
-        "s|fk|public.run_classifications.run_classifications_classifier_id_classifiers_id_fkey",
-        "n|fk|public.run_classifications.run_classifications_classifier_id_classifiers_id_fkey",
-        "e|fk|public.run_classifications.run_classifications_classifier_id_classifiers_id_fkey",
-        "n|con|public.run_classifications.run_classifications_classifier_id_classifiers_id_fkey"
-      ],
-      "reads": [
-        "n|tbl|public.run_classifications",
-        "n|sch|public",
-        "n|tbl|public.classifiers",
-        "n|sch|public",
-        "n|col|public.run_classifications.classifier_id",
-        "n|col|public.classifiers.id",
-        "e|uniqueness|public.classifiers.id"
-      ]
-    },
-    {
-      "statementType": "create_fk",
-      "statementTarget": [
-        "table",
-        "public",
-        "run_classifications"
-      ],
-      "writes": [
         "s|fk|public.run_classifications.run_classifications_step_attempt_id_step_attempts_id_fkey",
         "n|fk|public.run_classifications.run_classifications_step_attempt_id_step_attempts_id_fkey",
         "e|fk|public.run_classifications.run_classifications_step_attempt_id_step_attempts_id_fkey",
@@ -265,6 +287,56 @@
         "n|col|public.run_classifications.step_attempt_id",
         "n|col|public.step_attempts.id",
         "e|uniqueness|public.step_attempts.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_classifications"
+      ],
+      "writes": [
+        "s|fk|public.run_classifications.run_classifications_run_workspace_fkey",
+        "n|fk|public.run_classifications.run_classifications_run_workspace_fkey",
+        "e|fk|public.run_classifications.run_classifications_run_workspace_fkey",
+        "n|con|public.run_classifications.run_classifications_run_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_classifications",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.run_classifications.run_id",
+        "n|col|public.run_classifications.workspace_id",
+        "n|col|public.runs.id",
+        "n|col|public.runs.workspace_id",
+        "e|uniqueness|public.runs.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_classifications"
+      ],
+      "writes": [
+        "s|fk|public.run_classifications.run_classifications_classifier_workspace_fkey",
+        "n|fk|public.run_classifications.run_classifications_classifier_workspace_fkey",
+        "e|fk|public.run_classifications.run_classifications_classifier_workspace_fkey",
+        "n|con|public.run_classifications.run_classifications_classifier_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_classifications",
+        "n|sch|public",
+        "n|tbl|public.classifiers",
+        "n|sch|public",
+        "n|col|public.run_classifications.classifier_id",
+        "n|col|public.run_classifications.workspace_id",
+        "n|col|public.classifiers.id",
+        "n|col|public.classifiers.workspace_id",
+        "e|uniqueness|public.classifiers.id.workspace_id"
       ]
     }
   ],
@@ -596,6 +668,22 @@
       "row": {
         "schema": "public",
         "table": "run_classifications",
+        "name": "base_input_hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_classifications",
         "name": "head_sha",
         "type": "text",
         "typeSchema": null,
@@ -803,6 +891,37 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "runs",
+        "name": "runs_id_workspace_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "classifier_model_cache",
         "name": "classifier_model_cache_workspace_idx",
         "nameExplicit": true,
@@ -816,6 +935,37 @@
           }
         ],
         "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "classifiers_id_workspace_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
         "where": null,
         "with": "",
         "method": "btree",
@@ -913,6 +1063,58 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "run_classifications",
+        "name": "run_classifications_run_classifier_rev_head_base_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "classifier_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "classifier_revision",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "head_sha",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "base_input_hash",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "classifier_model_cache",
         "name": "classifier_model_cache_workspace_id_organizations_id_fkey",
         "nameExplicit": false,
@@ -934,15 +1136,17 @@
       "row": {
         "schema": "public",
         "table": "classifier_model_cache",
-        "name": "classifier_model_cache_classifier_id_classifiers_id_fkey",
-        "nameExplicit": false,
+        "name": "classifier_model_cache_classifier_workspace_fkey",
+        "nameExplicit": true,
         "columns": [
-          "classifier_id"
+          "classifier_id",
+          "workspace_id"
         ],
         "schemaTo": "public",
         "tableTo": "classifiers",
         "columnsTo": [
-          "id"
+          "id",
+          "workspace_id"
         ],
         "onUpdate": "NO ACTION",
         "onDelete": "CASCADE",
@@ -974,46 +1178,6 @@
       "row": {
         "schema": "public",
         "table": "run_classifications",
-        "name": "run_classifications_run_id_runs_id_fkey",
-        "nameExplicit": false,
-        "columns": [
-          "run_id"
-        ],
-        "schemaTo": "public",
-        "tableTo": "runs",
-        "columnsTo": [
-          "id"
-        ],
-        "onUpdate": "NO ACTION",
-        "onDelete": "CASCADE",
-        "entityType": "fks"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "run_classifications",
-        "name": "run_classifications_classifier_id_classifiers_id_fkey",
-        "nameExplicit": false,
-        "columns": [
-          "classifier_id"
-        ],
-        "schemaTo": "public",
-        "tableTo": "classifiers",
-        "columnsTo": [
-          "id"
-        ],
-        "onUpdate": "NO ACTION",
-        "onDelete": "CASCADE",
-        "entityType": "fks"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "run_classifications",
         "name": "run_classifications_step_attempt_id_step_attempts_id_fkey",
         "nameExplicit": false,
         "columns": [
@@ -1026,6 +1190,50 @@
         ],
         "onUpdate": "NO ACTION",
         "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_classifications",
+        "name": "run_classifications_run_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "run_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_classifications",
+        "name": "run_classifications_classifier_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "classifier_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "classifiers",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
         "entityType": "fks"
       }
     },

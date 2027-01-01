@@ -1800,7 +1800,8 @@ export const verificationsStore = ({
             yield* enqueueRunDiffStatIn(tx, { runId: verification.runId, headSha: pushed })
             const [updatedRun] = yield* tx.select().from(runs).where(eq(runs.id, verification.runId)).limit(1)
 
-            if (updatedRun !== undefined) yield* triggerRunClassificationsIn(tx, updatedRun, { now })
+            if (updatedRun !== undefined)
+              yield* triggerRunClassificationsIn(tx, updatedRun, { now, redact, skipDiffInputs: true })
             // Its change reaches Oversight's rules as an agent Step's does.
             yield* noticed(
               boundaryReachedIn(

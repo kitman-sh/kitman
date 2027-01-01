@@ -163,6 +163,21 @@ const subscriptionPolicyMigration = await Effect.runPromise(migrationNamed('subs
 /** Adds the Team embedding opt-out column every insert into teams names. */
 const teamEmbeddingOptOutMigration = await Effect.runPromise(migrationNamed('team_embedding_opt_out'))
 
+/** Adds the Model Profiles, Agent Rules, flags, Task planned paths, diff stats, Classifiers and run classifications that admission reads. */
+const modelProfilesMigration = await Effect.runPromise(migrationNamed('model_profiles'))
+
+const agentRulesMigration = await Effect.runPromise(migrationNamed('agent_rules'))
+
+const agentRuleFlagsMigration = await Effect.runPromise(migrationNamed('agent_rule_flags'))
+
+const taskPlannedPathsMigration = await Effect.runPromise(migrationNamed('task_planned_paths'))
+
+const runDiffStatsMigration = await Effect.runPromise(migrationNamed('run_diff_stats'))
+
+const classifiersMigration = await Effect.runPromise(migrationNamed('classifiers'))
+
+const runClassificationsMigration = await Effect.runPromise(migrationNamed('run_classifications'))
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -397,7 +412,14 @@ contract('the Mission rename runbook', () => {
     blockPoliciesMigration,
     subscriptionPolicyMigration,
     workUnitOutOfMemoryMigration,
-    teamEmbeddingOptOutMigration
+    modelProfilesMigration,
+    agentRulesMigration,
+    teamEmbeddingOptOutMigration,
+    agentRuleFlagsMigration,
+    taskPlannedPathsMigration,
+    runDiffStatsMigration,
+    classifiersMigration,
+    runClassificationsMigration
   ]
 
   const check = run(missionCutoverCheck([]))
