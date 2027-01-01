@@ -240,8 +240,37 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
 
       return run(
         Effect.gen(function* () {
+          const proposalService = yield* ProposalService
+          const detail = yield* proposalService.get(params.proposalId)
+
+          if (detail.proposal.target.type === 'model_profile' || detail.proposal.target.type === 'agent_rule') {
+            // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+            return (yield* proposalService.apply(actor, params.proposalId, body)) as never
+          }
+
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
-          return (yield* (yield* ProposalService).applyMission(actor, params.proposalId, body)) as never
+          return (yield* proposalService.applyMission(actor, params.proposalId, body)) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ proposalId: Schema.String })),
+      body: standard(ProposalApplicationInputSchema),
+      response: { 200: standardResponse(AppliedProposal) }
+    }
+  )
+  .post(
+    '/proposals/:proposalId/revert',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseProposalRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const proposalService = yield* ProposalService
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* proposalService.revert(actor, params.proposalId, body)) as never
         })
       )
     },

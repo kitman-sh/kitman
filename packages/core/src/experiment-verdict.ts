@@ -72,10 +72,25 @@ export const ExperimentVerdictSummary = Schema.Struct({
   isAA: Schema.Boolean,
   concludedReason: Schema.optionalKey(ExperimentConcludedReason),
   aaFloor: Schema.optionalKey(ExperimentAAFloor),
-  measures: Schema.Array(ExperimentMeasureVerdict)
+  measures: Schema.Array(ExperimentMeasureVerdict),
+  proposalOutcome: Schema.optionalKey(
+    Schema.Literals(['proposed', 'several_arms_qualify', 'none_qualifies', 'aa_experiment'])
+  ),
+  qualifyingArms: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
+  proposalMessage: Schema.optionalKey(Schema.String),
+  proposalId: Schema.optionalKey(Id)
 })
 
 export type ExperimentVerdictSummary = (typeof ExperimentVerdictSummary)['Type']
+
+export const ExperimentProposalOutcomes = [
+  'proposed',
+  'several_arms_qualify',
+  'none_qualifies',
+  'aa_experiment'
+] as const
+
+export type ExperimentProposalOutcome = (typeof ExperimentProposalOutcomes)[number]
 
 /** Truncation ceiling for predictable plug-in bets in the hedged capital process (Waudby-Smith & Ramdas). */
 export const BETTING_CS_LAMBDA_CAP = 0.5
@@ -460,6 +475,120 @@ export const decideMeasureVerdict = (input: {
 export const allExperimentMeasuresDecided = (verdicts: readonly ExperimentMeasureVerdict[]): boolean =>
   verdicts.length > 0 && verdicts.every(entry => entry.verdict !== 'no_difference_shown_yet')
 
+export interface ArmQualificationResult {
+  readonly qualifies: boolean
+  readonly reasons: readonly string[]
+}
+
+/**
+ * Evaluates whether a challenger arm qualifies to open a Proposal on conclusion (ADR-0145 / KIT-842):
+ * - at least one measure is `better`;
+ * - every quality measure is `better` or `not_worse`, never `no_difference_shown_yet`;
+ * - no measure is `worse`.
+ */
+export const evaluateArmQualification = (
+  verdicts: readonly ExperimentMeasureVerdict[],
+  challenger: string
+): ArmQualificationResult => {
+  const armMeasures = verdicts.filter(entry => entry.challenger === challenger)
+
+  if (armMeasures.length === 0) {
+    return {
+      qualifies: false,
+      reasons: [`no measure verdicts recorded for arm "${challenger}"`]
+    }
+  }
+
+  const reasons: string[] = []
+  const worseMeasures = armMeasures.filter(entry => entry.verdict === 'worse')
+
+  if (worseMeasures.length > 0) {
+    reasons.push(`worse on ${worseMeasures.map(entry => `${entry.measure} (worse)`).join(', ')}`)
+  }
+
+  const undecidedQuality = armMeasures.filter(
+    entry => entry.kind === 'quality' && entry.verdict !== 'better' && entry.verdict !== 'not_worse'
+  )
+
+  for (const entry of undecidedQuality) {
+    if (entry.verdict === 'no_difference_shown_yet') {
+      reasons.push(`quality measure ${entry.measure} is ${entry.verdict}`)
+    }
+  }
+
+  const betterMeasures = armMeasures.filter(entry => entry.verdict === 'better')
+
+  if (betterMeasures.length === 0) {
+    const summary = armMeasures.map(entry => `${entry.measure} (${entry.verdict})`).join(', ')
+
+    reasons.push(`no measure is better (${summary})`)
+  }
+
+  return {
+    qualifies: reasons.length === 0,
+    reasons
+  }
+}
+
+/** Returns the names of challenger arms that qualify under the conclusion Proposal rule. */
+export const qualifyingExperimentArms = (
+  summary: Pick<ExperimentVerdictSummary, 'isAA' | 'measures'>,
+  challengers: readonly string[]
+): readonly string[] => {
+  if (summary.isAA) return []
+
+  return challengers.filter(name => evaluateArmQualification(summary.measures, name).qualifies)
+}
+
+/**
+ * Builds the human-readable Proposal summary citing the Experiment, each measure's verdict,
+ * interval, and cluster count n (tokens, latency, holds/quota, quality), the A/A floor,
+ * and the Experiment's errorRate. Never calls tokens "cost".
+ */
+export const formatExperimentProposalBody = (input: {
+  readonly experimentId: string
+  readonly experimentName: string
+  readonly arm: string
+  readonly baseline: string
+  readonly qualifies: boolean
+  readonly qualificationReasons: readonly string[]
+  readonly verdicts: ExperimentVerdictSummary
+}): string => {
+  const lines: string[] = [
+    `Experiment "${input.experimentName}" (${input.experimentId}), arm "${input.arm}" vs baseline "${input.baseline}", errorRate=${input.verdicts.errorRate}.`
+  ]
+
+  if (input.verdicts.aaFloor !== undefined) {
+    const source =
+      input.verdicts.aaFloor.experimentId === undefined ? '' : ` from ${input.verdicts.aaFloor.experimentId}`
+
+    lines.push(
+      `A/A floor=${input.verdicts.aaFloor.floor.toFixed(4)} (aaErrorRate=${input.verdicts.aaFloor.errorRate}, n=${input.verdicts.aaFloor.nClusters}${source}).`
+    )
+  }
+
+  if (!input.qualifies) {
+    lines.push(`Arm "${input.arm}" does not qualify: ${input.qualificationReasons.join('; ')}.`)
+  }
+
+  const armMeasures = input.verdicts.measures.filter(entry => entry.challenger === input.arm)
+
+  for (const entry of armMeasures) {
+    const label = entry.measure === 'holds.hit' ? 'holds.hit (quota)' : entry.measure
+
+    const floorPart =
+      entry.floor === undefined ? '' : ` floor=${entry.floor.floor.toFixed(4)} (aaErrorRate=${entry.floor.errorRate})`
+
+    lines.push(
+      `${label}: verdict=${entry.verdict} interval=[${entry.interval.low.toFixed(4)}, ${entry.interval.high.toFixed(4)}] n=${entry.nClusters}${floorPart}`
+    )
+  }
+
+  const joined = lines.join(' ')
+
+  return joined.length <= 3900 ? joined : `${joined.slice(0, 3897)}...`
+}
+
 /**
  * Formats an Experiment's verdict summary for human-readable CLI output.
  * Never calls tokens "cost".
@@ -490,6 +619,17 @@ export const formatExperimentVerdictLines = (summary: ExperimentVerdictSummary):
     lines.push(
       `  ${entry.measure} (${entry.challenger} vs ${entry.baseline}): verdict=${entry.verdict} interval=[${entry.interval.low.toFixed(4)}, ${entry.interval.high.toFixed(4)}] n=${entry.nClusters} ${excludedPart}${floorPart}`
     )
+  }
+
+  if (summary.proposalMessage !== undefined) {
+    const armsSuffix =
+      summary.qualifyingArms !== undefined && summary.qualifyingArms.length > 0
+        ? ` (${summary.qualifyingArms.join(', ')})`
+        : ''
+
+    lines.push(`  proposal: ${summary.proposalMessage}${armsSuffix}`)
+  } else if (summary.proposalId !== undefined) {
+    lines.push(`  proposal: ${summary.proposalId}`)
   }
 
   return lines

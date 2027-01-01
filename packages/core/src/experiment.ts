@@ -997,6 +997,13 @@ export const ExperimentActionInput = Schema.Struct({
 
 export type ExperimentActionInput = (typeof ExperimentActionInput)['Type']
 
+export const ExperimentProposeInput = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  arm: ExperimentArmName
+})
+
+export type ExperimentProposeInput = (typeof ExperimentProposeInput)['Type']
+
 export const ExperimentDeleted = Schema.Struct({
   id: Id,
   owner: ExperimentOwner,

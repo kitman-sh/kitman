@@ -143,6 +143,7 @@ import type {
   AgentRuleUpdate,
   Experiment,
   ExperimentActionInput,
+  ExperimentProposeInput,
   ExperimentCreate,
   ExperimentDeleted,
   ExperimentHistory,
@@ -3614,6 +3615,18 @@ export class KitmanEffectClient {
     })
   }
 
+  /** Reverts an applied model_profile or agent_rule Proposal by restoring its base revision. */
+  revertProposal(
+    proposalId: string,
+    input: ProposalApplicationInput
+  ): Effect.Effect<ProposalApplicationResult, KitmanClientError> {
+    return this.request('revertProposal', `/proposals/${segment(proposalId)}/revert`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
   /** The Vision's open mission Proposals, by rank. */
   listMissionProposals(visionId: string): Effect.Effect<MissionProposalList, KitmanClientError> {
     return this.request('listMissionProposals', `/visions/${segment(visionId)}/mission-proposals`, {
@@ -4854,6 +4867,18 @@ export class KitmanEffectClient {
     return this.request('stopExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/stop`, {
       method: 'POST',
       headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  proposeExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentProposeInput
+  ): Effect.Effect<Proposal, KitmanClientError> {
+    return this.request('proposeExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/propose`, {
+      method: 'POST',
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }

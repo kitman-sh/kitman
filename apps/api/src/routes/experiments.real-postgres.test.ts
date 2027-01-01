@@ -15,6 +15,7 @@ import {
   ExperimentList,
   ExperimentShow,
   ModelProfileSaved,
+  Proposal,
   resolveWithArm
 } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -35,8 +36,11 @@ import { type ActorContext } from '../auth/actor-context'
 import { errorStatus, validationMessage, validationStatus } from '../error-status'
 import { ForbiddenError, NotFoundError } from '../http-error'
 import { Db, DbLive } from '../infra/db'
+import { ProposalService, ProposalServiceLive } from '../services/proposal.service'
 import { TeamService } from '../services/team-context.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
+import { NotificationsPgLive } from '@kitman/tasks/infrastructure'
+import { TaskCommands } from '@kitman/tasks/application'
 import { ExperimentRoutes } from './experiments'
 import { ModelProfileRoutes } from './model-profiles'
 
@@ -56,9 +60,9 @@ const memberUser = `${prefix}-member`
 
 const actorOf = (userId: string): ActorContext => ({ actorType: 'human', actorId: userId, userId })
 
-const dbLayer = DbLive.pipe(
-  Layer.provide(kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') }))
-)
+const pgClient = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+
+const dbLayer = DbLive.pipe(Layer.provide(pgClient))
 
 const kitmanDbLayer = Layer.effect(
   KitmanDb,
@@ -71,6 +75,11 @@ const accessLayer = Layer.succeed(
   {
     requireWorkspaceMember: (actor: ActorContext, workspaceId: string) => {
       if (workspaceId !== workspaceA) return Effect.fail(new ForbiddenError('Workspace access denied'))
+
+      if (actor.actorType === 'agent') {
+        return Effect.succeed({ workspaceRole: 'member' as const, hiddenTeamIds: new Set<string>() })
+      }
+
       const userId = actor.actorType === 'human' ? actor.userId : ''
 
       if (userId !== ownerUser && userId !== memberUser)
@@ -104,7 +113,19 @@ const teamLayer = Layer.succeed(
   } as never
 )
 
-const runtimeLayer = Layer.mergeAll(kitmanDbLayer, accessLayer, teamLayer)
+const proposalLayer = ProposalServiceLive.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      dbLayer,
+      accessLayer,
+      NotificationsPgLive.pipe(Layer.provide(pgClient)),
+      // SAFETY: test double; these Proposals target Model Profiles / Agent Rules, not Tasks.
+      Layer.succeed(TaskCommands, TaskCommands.of({} as never))
+    )
+  )
+)
+
+const runtimeLayer = Layer.mergeAll(kitmanDbLayer, accessLayer, teamLayer, proposalLayer)
 
 const runtime = ManagedRuntime.make(runtimeLayer)
 
@@ -150,7 +171,7 @@ const makeApp = (actor: ActorContext) =>
     })
     .derive(() => ({
       actor,
-      run: <A, E>(effect: Effect.Effect<A, E, KitmanDb | TeamService | WorkspaceAccessService>) =>
+      run: <A, E>(effect: Effect.Effect<A, E, KitmanDb | ProposalService | TeamService | WorkspaceAccessService>) =>
         runtime.runPromise(effect)
     }))
     .use(ModelProfileRoutes)
@@ -831,5 +852,154 @@ contract('ExperimentRoutes against Postgres (KIT-836)', () => {
 
       expect(startRes.status).toBe(400)
     })
+  )
+
+  it.live(
+    'AC3/AC4/AC5: POST /experiments/:id/propose opens a Proposal, agent actor cannot approve, human approve+apply+revert updates and restores revision, stale apply returns 409',
+    () =>
+      Effect.gen(function* () {
+        const owner = makeApp(actorOf(ownerUser))
+
+        const profileRes = yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/model-profiles`, {
+          name: `${prefix}-prof`,
+          harness: 'pi',
+          model: 'sol-base',
+          effort: 'high'
+        })
+
+        expect(profileRes.status).toBe(200)
+        const { profile } = yield* Schema.decodeUnknownEffect(ModelProfileSaved)(yield* readJson(profileRes))
+
+        const expRes = yield* jsonRequest(
+          owner,
+          'POST',
+          `/workspaces/${workspaceA}/experiments`,
+          baseDraftBody({
+            name: 'Propose Route Experiment',
+            arms: [
+              { name: 'sol', set: { candidates: [profile.name] } },
+              { name: 'astra', set: { candidates: [{ harness: 'pi', model: 'astra-next', effort: 'medium' }] } }
+            ],
+            baseline: 'sol'
+          })
+        )
+
+        expect(expRes.status).toBe(200)
+        const exp = yield* decodeExp(yield* readJson(expRes))
+
+        // Open proposal by hand for non-qualifying draft arm
+        const proposeRes = yield* jsonRequest(
+          owner,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${exp.id}/propose`,
+          { arm: 'astra' }
+        )
+
+        expect(proposeRes.status).toBe(200)
+        const proposal = yield* Schema.decodeUnknownEffect(Proposal)(yield* readJson(proposeRes))
+
+        expect(proposal.target).toEqual({ type: 'model_profile', id: profile.id })
+        expect(proposal.summary).toContain('does not qualify')
+        expect(proposal.summary).toContain(exp.id)
+
+        const detail = yield* Effect.promise(() =>
+          runtime.runPromise(Effect.flatMap(ProposalService, svc => svc.get(proposal.id)))
+        )
+
+        const revId = detail.revisions[0]?.id
+
+        expect(revId).toBeDefined()
+
+        if (revId === undefined) return
+
+        // AC4: autonomous agent actor cannot approve
+        const agentActor: ActorContext = {
+          actorType: 'agent',
+          actorId: `agent-${prefix}`,
+          agentId: `agent-${prefix}`
+        }
+
+        const agentErr = yield* Effect.promise(() =>
+          runtime.runPromise(Effect.flip(Effect.flatMap(ProposalService, svc => svc.approve(agentActor, proposal.id))))
+        )
+
+        expect(String(agentErr)).toContain('Autonomous agents cannot decide or apply durable Proposals.')
+
+        // Human owner approves
+        const approved = yield* Effect.tryPromise(() =>
+          runtime.runPromise(Effect.flatMap(ProposalService, svc => svc.approve(actorOf(ownerUser), proposal.id)))
+        )
+
+        expect(approved.status).toBe('approved')
+
+        // Human owner applies -> writes rev 2
+        const applied = yield* Effect.tryPromise(() =>
+          runtime.runPromise(
+            Effect.flatMap(ProposalService, svc => svc.apply(actorOf(ownerUser), proposal.id, { revisionId: revId }))
+          )
+        )
+
+        expect(applied.targetVersionBefore).toBe('1')
+        expect(applied.targetVersionAfter).toBe('2')
+
+        // Human owner reverts -> restores rev 1 as rev 3
+        const reverted = yield* Effect.tryPromise(() =>
+          runtime.runPromise(
+            Effect.flatMap(ProposalService, svc =>
+              svc.revert(actorOf(ownerUser), proposal.id, {
+                revisionId: revId,
+                revertOfApplicationId: applied.id
+              })
+            )
+          )
+        )
+
+        expect(reverted.targetVersionBefore).toBe('2')
+        expect(reverted.targetVersionAfter).toBe('3')
+
+        // Second proposal opened at rev 3, then profile edited to rev 4 -> apply refused with 409 proposal_target_stale
+        const propose2Res = yield* jsonRequest(
+          owner,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${exp.id}/propose`,
+          { arm: 'astra' }
+        )
+
+        expect(propose2Res.status).toBe(200)
+        const proposal2 = yield* Schema.decodeUnknownEffect(Proposal)(yield* readJson(propose2Res))
+
+        const detail2 = yield* Effect.promise(() =>
+          runtime.runPromise(Effect.flatMap(ProposalService, svc => svc.get(proposal2.id)))
+        )
+
+        const rev2Id = detail2.revisions[0]?.id
+
+        expect(rev2Id).toBeDefined()
+
+        if (rev2Id === undefined) return
+
+        yield* Effect.tryPromise(() =>
+          runtime.runPromise(Effect.flatMap(ProposalService, svc => svc.approve(actorOf(ownerUser), proposal2.id)))
+        )
+
+        const editRes = yield* jsonRequest(owner, 'PATCH', `/workspaces/${workspaceA}/model-profiles/${profile.name}`, {
+          model: 'sol-manually-edited'
+        })
+
+        expect(editRes.status).toBe(200)
+
+        const staleErr = yield* Effect.promise(() =>
+          runtime.runPromise(
+            Effect.flip(
+              Effect.flatMap(ProposalService, svc =>
+                svc.apply(actorOf(ownerUser), proposal2.id, { revisionId: rev2Id })
+              )
+            )
+          )
+        )
+
+        expect(errorStatus(staleErr)).toBe(409)
+        expect(String(staleErr)).toContain('stale')
+      })
   )
 })

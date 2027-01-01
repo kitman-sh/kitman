@@ -104,6 +104,8 @@ describe('Proposal spine contracts', () => {
       'memory',
       'kit',
       'agent_environment_policy',
+      'agent_rule',
+      'model_profile',
       'decision',
       'task',
       'team_context',

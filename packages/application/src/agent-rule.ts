@@ -124,7 +124,11 @@ const toClassifierRef = (row: typeof classifiers.$inferSelect): Classifier => ({
   createdAt: row.createdAt.toISOString()
 })
 
-const validateMatch = (db: Reader, owner: AgentRuleOwner, match: AgentRuleMatch): Effect.Effect<void, Error> =>
+export const validateAgentRuleMatchIn = (
+  db: Reader,
+  owner: AgentRuleOwner,
+  match: AgentRuleMatch
+): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
     if (match.facts === undefined) return
 
@@ -173,7 +177,7 @@ const validateMatch = (db: Reader, owner: AgentRuleOwner, match: AgentRuleMatch)
     if (predicateError !== undefined) return yield* new ApplicationError('agent_rule_invalid', predicateError)
   })
 
-const validateSet = (
+export const validateAgentRuleSetIn = (
   db: Reader,
   owner: AgentRuleOwner,
   input: AgentRuleSetInput | AgentRuleSet
@@ -555,8 +559,8 @@ export const createAgentRule = (
     return yield* db.transaction(tx =>
       Effect.gen(function* () {
         yield* lockModelChoiceConfig(tx, owner.workspaceId)
-        yield* validateMatch(tx, owner, match)
-        const set = yield* validateSet(tx, owner, input.set)
+        yield* validateAgentRuleMatchIn(tx, owner, match)
+        const set = yield* validateAgentRuleSetIn(tx, owner, input.set)
 
         const existing = yield* tx
           .select({ position: agentRules.position })
@@ -617,7 +621,7 @@ const providedAgentNames = (db: Reader, owner: AgentRuleOwner): Effect.Effect<Re
     return names
   })
 
-const evaluateFlagsForRule = (
+export const evaluateAgentRuleFlagsIn = (
   db: Reader,
   owner: AgentRuleOwner,
   match: AgentRuleMatch,
@@ -640,7 +644,7 @@ const evaluateFlagsForRule = (
     })
   })
 
-const resolveAgentRuleFlagNotifications = (tx: Transaction, ruleId: string, now: Date) =>
+export const resolveAgentRuleFlagNotificationsIn = (tx: Transaction, ruleId: string, now: Date) =>
   tx
     .update(notificationRecords)
     .set({ resolvedAt: now })
@@ -764,7 +768,7 @@ export const checkAgentRulesAfterKitChange = (
         yield* tx.update(agentRules).set({ flagsJson: result.flags }).where(eq(agentRules.id, rule.id))
 
         if (result.flags.length === 0) {
-          yield* resolveAgentRuleFlagNotifications(tx, rule.id, now)
+          yield* resolveAgentRuleFlagNotificationsIn(tx, rule.id, now)
           continue
         }
 
@@ -844,10 +848,10 @@ export const updateAgentRule = (
 
         const match = input.match === undefined ? current.matchJson : normalizeAgentRuleMatch(input.match)
 
-        if (input.match !== undefined) yield* validateMatch(tx, owner, match)
-        const set = yield* validateSet(tx, owner, mergeRuleSet(current.setJson, input.set))
+        if (input.match !== undefined) yield* validateAgentRuleMatchIn(tx, owner, match)
+        const set = yield* validateAgentRuleSetIn(tx, owner, mergeRuleSet(current.setJson, input.set))
         const revision = current.revision + 1
-        const flags = yield* evaluateFlagsForRule(tx, owner, match, set, current.flagsJson, now)
+        const flags = yield* evaluateAgentRuleFlagsIn(tx, owner, match, set, current.flagsJson, now)
 
         const [row] = yield* tx
           .update(agentRules)
@@ -865,7 +869,7 @@ export const updateAgentRule = (
         if (row === undefined) return yield* new ApplicationError('internal', 'Failed to update Agent Rule')
 
         if (flags.flags.length === 0 && current.flagsJson.length > 0)
-          yield* resolveAgentRuleFlagNotifications(tx, current.id, now)
+          yield* resolveAgentRuleFlagNotificationsIn(tx, current.id, now)
 
         yield* tx.insert(agentRuleRevisions).values({
           id: createId(),
@@ -1042,7 +1046,7 @@ export const deleteAgentRule = (
           createdAt: now
         })
 
-        yield* resolveAgentRuleFlagNotifications(tx, current.id, now)
+        yield* resolveAgentRuleFlagNotificationsIn(tx, current.id, now)
 
         return {
           id: current.id,
@@ -1123,11 +1127,11 @@ export const restoreAgentRule = (
             `Cannot restore deleted revision ${input.revision} of Agent Rule "${id}".`
           )
 
-        const set = yield* validateSet(tx, owner, target.setJson)
+        const set = yield* validateAgentRuleSetIn(tx, owner, target.setJson)
         const match = normalizeAgentRuleMatch(target.matchJson)
-        yield* validateMatch(tx, owner, match)
+        yield* validateAgentRuleMatchIn(tx, owner, match)
         const revision = current.revision + 1
-        const flags = yield* evaluateFlagsForRule(tx, owner, match, set, current.flagsJson, now)
+        const flags = yield* evaluateAgentRuleFlagsIn(tx, owner, match, set, current.flagsJson, now)
 
         const [row] = yield* tx
           .update(agentRules)
@@ -1147,7 +1151,7 @@ export const restoreAgentRule = (
         if (row === undefined) return yield* new ApplicationError('internal', 'Failed to restore Agent Rule')
 
         if (flags.flags.length === 0 && current.flagsJson.length > 0)
-          yield* resolveAgentRuleFlagNotifications(tx, current.id, now)
+          yield* resolveAgentRuleFlagNotificationsIn(tx, current.id, now)
 
         yield* tx.insert(agentRuleRevisions).values({
           id: createId(),

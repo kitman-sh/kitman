@@ -11,6 +11,7 @@ import {
   experimentMeasureSpecOf,
   experimentPerIntervalErrorRate,
   isAAExperiment,
+  qualifyingExperimentArms,
   type ChoiceRecord,
   type Experiment,
   type ExperimentAAFloor,
@@ -20,6 +21,7 @@ import {
   type ExperimentMatch,
   type ExperimentMeasureVerdict,
   type ExperimentOwner,
+  type ExperimentProposalOutcome,
   type ExperimentVerdictExcludedCounts,
   type ExperimentVerdictSummary,
   type SignalName
@@ -43,6 +45,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { cancelExperimentSideAttemptsIn, markIncompletePairElementsOnStopIn } from './experiment-pair-elements'
+import { findAutoExperimentProposalIdIn, openExperimentProposalIn } from './experiment-proposal-writer'
 import type { Transaction } from './program-run/agent-step-unit'
 
 type Reader = KitmanDbValue | Transaction
@@ -1157,6 +1160,30 @@ export const computeExperimentVerdictsIn = (
       }
     }
 
+    const qualifyingArms = qualifyingExperimentArms(
+      { isAA, measures: verdicts },
+      challengers.map(challenger => challenger.name)
+    )
+
+    let proposalId: string | undefined
+
+    if (experiment.status === 'concluded' && !isAA && qualifyingArms.length === 1) {
+      proposalId = yield* findAutoExperimentProposalIdIn(db, owner.workspaceId, experiment.id)
+    }
+
+    const proposalOutcome: ExperimentProposalOutcome | undefined =
+      experiment.status !== 'concluded'
+        ? undefined
+        : isAA
+          ? 'aa_experiment'
+          : qualifyingArms.length > 1
+            ? 'several_arms_qualify'
+            : qualifyingArms.length === 1
+              ? 'proposed'
+              : 'none_qualifies'
+
+    const proposalMessage = proposalOutcome === 'several_arms_qualify' ? 'several arms qualify' : undefined
+
     return {
       verdicts: {
         errorRate: experiment.errorRate,
@@ -1164,7 +1191,11 @@ export const computeExperimentVerdictsIn = (
         isAA,
         ...(experiment.concludedReason === null ? undefined : { concludedReason: experiment.concludedReason }),
         ...(effectiveAAFloor === undefined ? undefined : { aaFloor: effectiveAAFloor }),
-        measures: verdicts
+        measures: verdicts,
+        ...(proposalOutcome === undefined ? undefined : { proposalOutcome }),
+        ...(experiment.status === 'concluded' ? { qualifyingArms } : undefined),
+        ...(proposalMessage === undefined ? undefined : { proposalMessage }),
+        ...(proposalId === undefined ? undefined : { proposalId })
       },
       computedAAFloor,
       aaClusterCount
@@ -1176,6 +1207,7 @@ export interface EvaluateExperimentAutoStopResult {
   readonly concluded: boolean
   readonly reason?: ExperimentConcludedReason | undefined
   readonly verdicts: ExperimentVerdictSummary
+  readonly proposalId?: string | undefined
 }
 
 /**
@@ -1198,7 +1230,7 @@ export const evaluateExperimentAutoStop = (
   Effect.gen(function* () {
     const now = options?.now ?? (yield* currentDate)
 
-    return yield* db.transaction(tx =>
+    const outcome = yield* db.transaction(tx =>
       Effect.gen(function* () {
         const [current] = yield* tx
           .select()
@@ -1313,6 +1345,21 @@ export const evaluateExperimentAutoStop = (
         )
         yield* markIncompletePairElementsOnStopIn(tx, owner, updated.id, now)
 
+        const qualifyingArms = qualifyingExperimentArms(
+          { isAA, measures: computed.verdicts.measures },
+          updated.armsJson.filter(arm => arm.name !== updated.baseline).map(arm => arm.name)
+        )
+
+        const proposalOutcome: ExperimentProposalOutcome = isAA
+          ? 'aa_experiment'
+          : qualifyingArms.length > 1
+            ? 'several_arms_qualify'
+            : qualifyingArms.length === 1
+              ? 'proposed'
+              : 'none_qualifies'
+
+        const proposalMessage = proposalOutcome === 'several_arms_qualify' ? 'several arms qualify' : undefined
+
         return {
           experiment: toExperimentRow(updated),
           concluded: true,
@@ -1320,6 +1367,9 @@ export const evaluateExperimentAutoStop = (
           verdicts: {
             ...computed.verdicts,
             concludedReason,
+            proposalOutcome,
+            qualifyingArms,
+            ...(proposalMessage === undefined ? undefined : { proposalMessage }),
             ...(persistAAFloor && computed.computedAAFloor !== null
               ? {
                   aaFloor: {
@@ -1334,6 +1384,58 @@ export const evaluateExperimentAutoStop = (
         }
       })
     )
+
+    if (
+      outcome.concluded &&
+      !outcome.verdicts.isAA &&
+      outcome.verdicts.qualifyingArms !== undefined &&
+      outcome.verdicts.qualifyingArms.length === 1
+    ) {
+      const armName = outcome.verdicts.qualifyingArms[0]
+
+      if (armName !== undefined) {
+        const opened = yield* db
+          .transaction(tx =>
+            openExperimentProposalIn(tx, {
+              owner,
+              experiment: outcome.experiment,
+              armName,
+              verdicts: outcome.verdicts,
+              source: 'auto',
+              actor: {
+                actorType: 'agent',
+                actorId: `experiment:${outcome.experiment.id}`
+              },
+              now
+            })
+          )
+          .pipe(
+            Effect.catch(error =>
+              Effect.as(
+                Effect.logWarning(
+                  'experiment_auto_proposal_failed',
+                  { workspaceId: owner.workspaceId, experimentId: outcome.experiment.id, arm: armName },
+                  error.message
+                ),
+                undefined
+              )
+            )
+          )
+
+        if (opened !== undefined) {
+          return {
+            ...outcome,
+            proposalId: opened.proposalId,
+            verdicts: {
+              ...outcome.verdicts,
+              proposalId: opened.proposalId
+            }
+          }
+        }
+      }
+    }
+
+    return outcome
   })
 
 const emptyAutoStopResults: readonly EvaluateExperimentAutoStopResult[] = []
