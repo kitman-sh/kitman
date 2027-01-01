@@ -32,6 +32,7 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm
 import * as Effect from 'effect/Effect'
 import { listAgentRules } from '../agent-rule'
 import { listClassifiers } from '../classifier'
+import { matchLiveExperiment } from '../experiment'
 import { ApplicationError } from '../errors'
 import { ownerKitSkillNames, resolveProgramAgentWithProvenance } from '../loop-catalog'
 import { listModelProfiles } from '../model-profile'
@@ -795,6 +796,15 @@ export const resolveWaitingStepIn = (
       hasRunOverride: hasOverride
     })
 
+    const experimentArm =
+      launch.arm ??
+      (yield* matchLiveExperiment(tx, {
+        workspaceId: run.workspaceId,
+        teamId: run.teamId,
+        target,
+        facts: evalFacts
+      }))
+
     const choiceRecord = buildChoiceRecord({
       agentId: launch.agentId,
       resolved:
@@ -809,6 +819,7 @@ export const resolveWaitingStepIn = (
       profiles: hasOverride ? undefined : resolved.profiles,
       facts: hasOverride || !ruleResolution.hasConditionalRules ? undefined : ruleResolution.readFacts,
       classifiers: hasOverride || classifierRecords.length === 0 ? undefined : classifierRecords,
+      arm: experimentArm,
       ruleEffortApplied: hasOverride ? false : resolved.ruleEffortApplied
     })
 
@@ -832,6 +843,7 @@ export const resolveWaitingStepIn = (
       choices: resolved.choices,
       domain: resolved.domain,
       routing: resolved.routing,
+      ...(experimentArm === undefined ? undefined : { arm: experimentArm }),
       ...(effectiveAgent.skills === undefined ? undefined : { skills: effectiveAgent.skills }),
       ...(ruleResolution.instructions === undefined ? undefined : { instructions: ruleResolution.instructions }),
       prompt:

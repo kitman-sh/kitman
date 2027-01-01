@@ -40,8 +40,12 @@ export * from './model-profile'
 
 export * from './agent-rule'
 
+export * from './experiment'
+
 export * from './classifier'
 
 export * from './similar'
 
 export * from './doc'
+
+export * from './signal'

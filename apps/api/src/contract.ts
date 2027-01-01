@@ -26,11 +26,13 @@ import { TeamTaskRoutes } from './routes/team-tasks'
 import { RelationSuggestionRoutes } from './routes/relation-suggestions'
 import { FollowingRoutes } from './routes/following'
 import { AgentReportRoutes } from './routes/agent-report'
+import { SignalRoutes } from './routes/signals'
 import { FindingRoutes } from './routes/findings'
 import { LoopRoutes } from './routes/loops'
 import { InputDefaultRoutes } from './routes/input-defaults'
 import { ModelProfileRoutes } from './routes/model-profiles'
 import { AgentRuleRoutes } from './routes/agent-rules'
+import { ExperimentRoutes } from './routes/experiments'
 import { AgentResolveRoutes } from './routes/agent-resolve'
 import { ClassifierRoutes } from './routes/classifiers'
 import { ReleaseRoutes } from './routes/releases'
@@ -90,6 +92,7 @@ export const KitmanApiRoutes = new Elysia()
   .use(InputDefaultRoutes)
   .use(ModelProfileRoutes)
   .use(AgentRuleRoutes)
+  .use(ExperimentRoutes)
   .use(AgentResolveRoutes)
   .use(ClassifierRoutes)
   .use(ReleaseRoutes)
@@ -102,6 +105,7 @@ export const KitmanApiRoutes = new Elysia()
   .use(FollowingRoutes)
   .use(ChangeRequestRoutes)
   .use(AgentReportRoutes)
+  .use(SignalRoutes)
   .use(FindingRoutes)
   .use(DeliveryOperationRoutes)
   .use(ProposalRoutes)

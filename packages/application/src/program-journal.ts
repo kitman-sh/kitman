@@ -14,6 +14,7 @@ import { questions, runJournalDeferreds, runs, stepAttempts, workUnits } from '@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from './errors'
+import { isExperimentSideAttempt, settleExperimentSideAttemptIn } from './experiment-side-attempts'
 import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
 import { recordRunDisplays } from './run-display-record'
 import { insertAgentStepUnit, rootRunCreatedAt, type Transaction } from './program-run/agent-step-unit'
@@ -21,6 +22,7 @@ import { classifierStepSettledIn, isClassifierStep } from './program-run/classif
 import { wakeStepsWaitingOnClassificationIn } from './program-run/classification-wait'
 import { occupationEnded } from './run-idle'
 import { enqueueRunDiffStatIn } from './run-diff-stat-records'
+import { emitAttemptEndedSignalsIn, emitStepSettledSignalsIn } from './signal-producers'
 import { failPendingSteers } from './steering'
 
 export { insertAgentStepUnit, rootRunCreatedAt, type Transaction }
@@ -159,6 +161,8 @@ export type AgentStepResult =
       readonly time?: StepTime
       /** Raw invalid Output payload preserved for Classifier invalid-output recording. */
       readonly rawOutput?: JsonValue
+      /** True when an Experiment side attempt was cancelled to give its slot to waiting live work. */
+      readonly yielded?: true
     }
 
 /** The Questions of every attempt at the Step's work the attempt belongs to. */
@@ -201,7 +205,34 @@ export const settleAgentStep = (
     // The Run before its Judgements: a sibling Step settling at once waits here instead of deadlocking on them.
     yield* tx.select({ id: runs.id }).from(runs).where(eq(runs.id, attempt.runId)).for('no key update')
 
-    yield* tx
+    if (isExperimentSideAttempt(attempt)) {
+      const [endedSideAttempt] = yield* tx
+        .update(stepAttempts)
+        .set({
+          status: result.status,
+          ...(result.status === 'completed' ? undefined : { failureSummary: result.reason }),
+          completedAt: now,
+          updatedAt: now
+        })
+        .where(eq(stepAttempts.id, attempt.id))
+        .returning()
+
+      yield* settleWorkUnit(tx, attempt.id, result.status, now)
+      yield* failPendingSteers(tx, attempt.id)
+      yield* tx
+        .update(questions)
+        .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+        .where(and(ofStepOf(tx, attempt), eq(questions.status, 'open')))
+
+      return yield* settleExperimentSideAttemptIn(
+        tx,
+        endedSideAttempt ?? { ...attempt, status: result.status, completedAt: now },
+        result,
+        now
+      )
+    }
+
+    const [endedAttempt] = yield* tx
       .update(stepAttempts)
       .set({
         status: result.status,
@@ -212,6 +243,20 @@ export const settleAgentStep = (
         updatedAt: now
       })
       .where(eq(stepAttempts.id, attempt.id))
+      .returning()
+
+    yield* emitAttemptEndedSignalsIn(tx, endedAttempt ?? { ...attempt, status: result.status, completedAt: now }, now)
+    yield* emitStepSettledSignalsIn(
+      tx,
+      {
+        workspaceId: attempt.workspaceId,
+        teamId: attempt.teamId,
+        runId: attempt.runId,
+        stepKey: attempt.stepKey,
+        status: result.status
+      },
+      now
+    )
     yield* settleWorkUnit(tx, attempt.id, result.status, now)
     yield* occupationEnded(tx, attempt.runId, now)
     yield* failPendingSteers(tx, attempt.id)

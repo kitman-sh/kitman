@@ -19,6 +19,7 @@ import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import type { Transaction } from './program-journal'
+import { emitFindingFateSignalsIn, emitFindingRaisedSignalIn } from './signal-producers'
 
 type ReviewFindingRow = typeof reviewFindings.$inferSelect
 
@@ -181,7 +182,10 @@ const resolveDeliveringAttempt = (attempts: readonly AttemptCandidate[], seat: s
   return byRole.toSorted(compareAttempts)[0]?.id
 }
 
-const rootContinuationRunId = (tx: Transaction, run: Pick<typeof runs.$inferSelect, 'id' | 'continuesRunId'>) =>
+export const rootContinuationRunId = (
+  tx: Pick<Transaction, 'select'>,
+  run: Pick<typeof runs.$inferSelect, 'id' | 'continuesRunId'>
+) =>
   Effect.gen(function* () {
     const visited = new Set<string>([run.id])
     let currentId = run.id
@@ -239,26 +243,6 @@ export const indexReviewRunFindingsIn = (
       ])
     ]
 
-    if (allIds.length === 0) return
-
-    const requestedCrId =
-      input !== undefined && RuntimeType.isString(input.changeRequestId) && input.changeRequestId.length > 0
-        ? input.changeRequestId
-        : undefined
-
-    const [changeRequest] =
-      requestedCrId === undefined
-        ? []
-        : yield* tx
-            .select({ id: changeRequests.id })
-            .from(changeRequests)
-            .where(and(eq(changeRequests.id, requestedCrId), eq(changeRequests.workspaceId, run.workspaceId)))
-            .limit(1)
-
-    const changeRequestId = changeRequest?.id ?? null
-    const reviewLineage = changeRequestId ?? (yield* rootContinuationRunId(tx, run))
-    const nowIso = now.toISOString()
-
     const completedAttempts = yield* tx
       .select({
         id: stepAttempts.id,
@@ -287,6 +271,40 @@ export const indexReviewRunFindingsIn = (
     const acceptedAttempts = completedAttempts.filter(
       attempt => attempt.deferredName === null || !refusedRounds.has(attempt.deferredName)
     )
+
+    if (allIds.length === 0) {
+      for (const attempt of acceptedAttempts) {
+        if (seatFromStepKey(attempt.stepKey) === undefined) continue
+        yield* emitFindingRaisedSignalIn(tx, {
+          workspaceId: run.workspaceId,
+          teamId: run.teamId,
+          attemptId: attempt.id,
+          count: 0,
+          at: now,
+          source: run.id
+        })
+      }
+
+      return
+    }
+
+    const requestedCrId =
+      input !== undefined && RuntimeType.isString(input.changeRequestId) && input.changeRequestId.length > 0
+        ? input.changeRequestId
+        : undefined
+
+    const [changeRequest] =
+      requestedCrId === undefined
+        ? []
+        : yield* tx
+            .select({ id: changeRequests.id })
+            .from(changeRequests)
+            .where(and(eq(changeRequests.id, requestedCrId), eq(changeRequests.workspaceId, run.workspaceId)))
+            .limit(1)
+
+    const changeRequestId = changeRequest?.id ?? null
+    const reviewLineage = changeRequestId ?? (yield* rootContinuationRunId(tx, run))
+    const nowIso = now.toISOString()
 
     const raisedByFor = (seats: readonly string[]): readonly string[] => [
       ...new Set(
@@ -371,7 +389,34 @@ export const indexReviewRunFindingsIn = (
       })
     }
 
-    if (toInsert.length > 0) yield* tx.insert(reviewFindings).values(toInsert).onConflictDoNothing()
+    const insertedRows =
+      toInsert.length > 0 ? yield* tx.insert(reviewFindings).values(toInsert).onConflictDoNothing().returning() : []
+
+    const raisedCounts = new Map<string, number>()
+
+    for (const inserted of insertedRows) {
+      yield* emitFindingFateSignalsIn(tx, inserted, inserted.fate, now, run.id, run.teamId)
+
+      for (const attemptId of new Set(inserted.raisedBy))
+        raisedCounts.set(attemptId, (raisedCounts.get(attemptId) ?? 0) + 1)
+    }
+
+    const raisedAttemptIds = new Set<string>(raisedCounts.keys())
+
+    for (const attempt of acceptedAttempts) {
+      if (seatFromStepKey(attempt.stepKey) !== undefined) raisedAttemptIds.add(attempt.id)
+    }
+
+    for (const attemptId of raisedAttemptIds) {
+      yield* emitFindingRaisedSignalIn(tx, {
+        workspaceId: run.workspaceId,
+        teamId: run.teamId,
+        attemptId,
+        count: raisedCounts.get(attemptId) ?? 0,
+        at: now,
+        source: run.id
+      })
+    }
 
     const updates = new Map<
       string,
@@ -410,8 +455,8 @@ export const indexReviewRunFindingsIn = (
 
     for (const finding of outOfScopeFindings) setFate(finding.id, 'out_of_scope')
 
-    for (const [findingId, change] of updates)
-      yield* tx
+    for (const [findingId, change] of updates) {
+      const updatedRows = yield* tx
         .update(reviewFindings)
         .set({
           fate: change.fate,
@@ -425,6 +470,11 @@ export const indexReviewRunFindingsIn = (
             inArray(reviewFindings.fate, [...ReviewFindingOpenFates])
           )
         )
+        .returning()
+
+      for (const updated of updatedRows)
+        yield* emitFindingFateSignalsIn(tx, updated, updated.fate, now, run.id, run.teamId)
+    }
   })
 
 /**
@@ -439,24 +489,30 @@ export const settleChangeRequestFindingsIn = (
     readonly source: string
     readonly now: Date
   }
-) => {
-  const nextFate: ReviewFindingFate = input.outcome === 'merged' ? 'merged_unfixed' : 'abandoned'
-  const entry: ReviewFindingFateEntry = { fate: nextFate, at: input.now.toISOString(), source: input.source }
+) =>
+  Effect.gen(function* () {
+    const nextFate: ReviewFindingFate = input.outcome === 'merged' ? 'merged_unfixed' : 'abandoned'
+    const entry: ReviewFindingFateEntry = { fate: nextFate, at: input.now.toISOString(), source: input.source }
 
-  return tx
-    .update(reviewFindings)
-    .set({
-      fate: nextFate,
-      fateHistoryJson: sql`${reviewFindings.fateHistoryJson} || ${JSON.stringify([entry])}::jsonb`,
-      updatedAt: input.now
-    })
-    .where(
-      and(
-        eq(reviewFindings.reviewLineage, input.changeRequestId),
-        inArray(reviewFindings.fate, [...ReviewFindingOpenFates])
+    const updatedRows = yield* tx
+      .update(reviewFindings)
+      .set({
+        fate: nextFate,
+        fateHistoryJson: sql`${reviewFindings.fateHistoryJson} || ${encodeJsonStringSync([entry])}::jsonb`,
+        updatedAt: input.now
+      })
+      .where(
+        and(
+          eq(reviewFindings.reviewLineage, input.changeRequestId),
+          inArray(reviewFindings.fate, [...ReviewFindingOpenFates])
+        )
       )
-    )
-}
+      .returning()
+
+    for (const updated of updatedRows) yield* emitFindingFateSignalsIn(tx, updated, nextFate, input.now, input.source)
+
+    return updatedRows
+  })
 
 const FindingsCursorSchema = Schema.Struct({
   reviewLineage: Schema.String,

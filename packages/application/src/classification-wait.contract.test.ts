@@ -25,6 +25,7 @@ import { createAgentRule } from './agent-rule'
 import { createClassifier } from './classifier'
 import { deployedLoop } from './deployed-loop.test-support'
 import { KitmanDb } from './db'
+import { createExperiment, startExperiment, stopExperiment } from './experiment'
 import { createModelProfile } from './model-profile'
 import { settleAgentStep, type AgentStepResult } from './program-journal'
 import { holdHarness } from './program-run/agent-steps'
@@ -1038,6 +1039,127 @@ contract('KIT-829 classification wait: auto and provenance', () => {
                 yield* db.delete(agentRules).where(eq(agentRules.id, ruleComplexity.id))
                 yield* db.delete(agentRules).where(eq(agentRules.id, ruleRisk.id))
                 yield* db.delete(classifiers).where(eq(classifiers.id, riskClassifier.id))
+              })
+            )
+          )
+        )
+      )
+    })
+  )
+
+  it.live('defers Experiment matching until classification completes, then matches using completed evalFacts', () =>
+    Effect.gen(function* () {
+      const runnerId = `${id}-runner-exp-wait`
+      yield* seedRunner({ runnerId, toollessMode: true, harnesses: ['claude', 'pi'] })
+
+      // Ungated Workspace shadow Experiment would match prematurely if matching ran while waitingFor !== null.
+      const wsShadow = yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            const created = yield* createExperiment(
+              db,
+              { workspaceId },
+              {
+                name: 'Ungated Workspace shadow',
+                match: { agent: 'code-reviewer' },
+                arms: [
+                  { name: 'control', set: {} },
+                  { name: 'challenger', set: { effort: 'xhigh' } }
+                ],
+                baseline: 'control',
+                design: 'shadow',
+                unit: 'step',
+                measure: { signals: ['latency.ms'] },
+                userId,
+                now
+              }
+            )
+
+            return yield* startExperiment(db, { workspaceId }, created.id, { userId, now })
+          })
+        )
+      )
+
+      // Fact-gated Team paired Experiment only matches once `tag.complexity` is classified as `deep`.
+      const teamPaired = yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            const created = yield* createExperiment(
+              db,
+              { workspaceId, teamId },
+              {
+                name: 'Deep Team paired',
+                match: {
+                  agent: 'code-reviewer',
+                  facts: { fact: 'tag.complexity', is: 'deep' }
+                },
+                arms: [
+                  { name: 'control', set: {} },
+                  { name: 'challenger', set: { effort: 'xhigh' } }
+                ],
+                baseline: 'control',
+                design: 'paired',
+                unit: 'step',
+                measure: { signals: ['latency.ms'] },
+                userId,
+                now
+              }
+            )
+
+            return yield* startExperiment(db, { workspaceId, teamId }, created.id, { userId, now })
+          })
+        )
+      )
+
+      return yield* Effect.gen(function* () {
+        const { run: admitted } = yield* seedTaskAndRun('Deep refactor awaiting classification for Experiment match')
+        const classifierAttempt = yield* readClassifierAttempt(admitted.id)
+
+        const claimedClassifier = yield* claimStep(runnerId)
+        expect(claimedClassifier?.attempt.id).toBe(classifierAttempt.id)
+
+        const reviewAttemptId = yield* startStep(runnerId, admitted.id, {
+          step: 'review',
+          agentId: 'code-reviewer',
+          role: 'reviewer',
+          deferredName: 'step/review'
+        })
+
+        // While waiting on classification, Experiment matching must NOT have run yet.
+        const waitingReview = yield* readAttempt(reviewAttemptId)
+        expect(waitingReview.waitingFor).toBe(classifierAttempt.id)
+        expect(waitingReview.launchJson?.arm).toBeUndefined()
+        expect(waitingReview.choiceRecordJson?.arm).toBeUndefined()
+
+        // Complete classification as `deep`.
+        const latestClassifier = yield* readAttempt(classifierAttempt.id)
+        yield* settleAttempt(latestClassifier, {
+          status: 'completed',
+          output: { tag: 'deep', reason: 'Complex change requiring deep review.' }
+        })
+
+        // After classification completes, resolveWaitingStepIn matches with completed evalFacts so Team paired wins.
+        const wokenReview = yield* readAttempt(reviewAttemptId)
+        expect(wokenReview.waitingFor).toBeNull()
+        expect(wokenReview.launchJson?.arm).toEqual({
+          experimentId: teamPaired.id,
+          arm: null,
+          design: 'paired',
+          role: 'live_not_arm'
+        })
+        expect(wokenReview.choiceRecordJson?.arm).toEqual({
+          experimentId: teamPaired.id,
+          arm: null,
+          design: 'paired',
+          role: 'live_not_arm'
+        })
+      }).pipe(
+        Effect.ensuring(
+          run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* stopExperiment(db, { workspaceId, teamId }, teamPaired.id, { userId, now })
+                yield* stopExperiment(db, { workspaceId }, wsShadow.id, { userId, now })
               })
             )
           )

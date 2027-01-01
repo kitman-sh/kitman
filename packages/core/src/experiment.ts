@@ -1,0 +1,753 @@
+import * as Schema from 'effect/Schema'
+import * as RuntimeType from './runtime-type'
+import {
+  AgentRuleAgentMatch,
+  AgentRuleFactPredicate,
+  AgentRuleIdentifier,
+  AgentRuleSet,
+  AgentRuleSetInput,
+  applyAgentRuleInstructionPatches,
+  applyAgentRuleSkillsPatch,
+  type ExpandedModelProfileRef,
+  type ResolvedRuleCandidate
+} from './agent-rule'
+import { Id, Timestamp } from './common'
+import { AgentEfforts, matchesAgentFamily, type AgentEffort } from './loop-layers'
+import {
+  antigravityRejectsEffort,
+  ModelProfileHarness,
+  ModelProfileName,
+  ModelProfileOwner,
+  type ModelProfile
+} from './model-profile'
+
+/** The Owner of an Experiment: the Workspace, or one of its Teams. */
+export const ExperimentOwner = ModelProfileOwner
+
+export type ExperimentOwner = ModelProfileOwner
+
+export const ExperimentDesigns = ['replay', 'paired', 'shadow', 'split', 'canary', 'bandit'] as const
+
+export const ExperimentDesign = Schema.Literals(ExperimentDesigns)
+
+export type ExperimentDesign = (typeof ExperimentDesign)['Type']
+
+export const ExperimentUnits = ['step', 'run', 'task'] as const
+
+export const ExperimentUnit = Schema.Literals(ExperimentUnits)
+
+export type ExperimentUnit = (typeof ExperimentUnit)['Type']
+
+export const ExperimentStatuses = ['draft', 'running', 'stopped', 'concluded'] as const
+
+export const ExperimentStatus = Schema.Literals(ExperimentStatuses)
+
+export type ExperimentStatus = (typeof ExperimentStatus)['Type']
+
+export const ExperimentStops = ['auto'] as const
+
+export const ExperimentStop = Schema.Literal('auto')
+
+export type ExperimentStop = (typeof ExperimentStop)['Type']
+
+export const ExperimentQualityMeasures = ['finding_fates'] as const
+
+export const ExperimentQualityMeasure = Schema.Literals(ExperimentQualityMeasures)
+
+export type ExperimentQualityMeasure = (typeof ExperimentQualityMeasure)['Type']
+
+export const ExperimentRevisionActions = ['created', 'updated', 'started', 'stopped', 'concluded', 'deleted'] as const
+
+export const ExperimentRevisionAction = Schema.Literals(ExperimentRevisionActions)
+
+export type ExperimentRevisionAction = (typeof ExperimentRevisionAction)['Type']
+
+export const ExperimentArmRoles = ['live_not_arm', 'baseline_live', 'side', 'live_arm'] as const
+
+export const ExperimentArmRole = Schema.Literals(ExperimentArmRoles)
+
+export type ExperimentArmRole = (typeof ExperimentArmRole)['Type']
+
+/** Default Experiment verdict error rate stored explicitly when create omits `errorRate`. */
+export const DefaultExperimentErrorRate = 0.05
+
+/** Trade-off explanation shown wherever `errorRate` / `--error-rate` is chosen. */
+export const ExperimentErrorRateHelp =
+  'Verdict error rate strictly between 0 and 1 (default 0.05). A lower rate needs more clusters before any verdict, and a higher rate makes it more likely that a verdict, and the Proposal it opens, is noise.'
+
+/** Returns true when `value` is a finite number strictly between 0 and 1. */
+export const isValidExperimentErrorRate = (value: number): boolean => Number.isFinite(value) && value > 0 && value < 1
+
+/** Experiment verdict error rate strictly between 0 and 1. */
+export const ExperimentErrorRate = Schema.Finite.check(
+  Schema.makeFilter(value => value > 0 && value < 1, {
+    expected: 'a number strictly between 0 and 1'
+  })
+).annotate({
+  description: ExperimentErrorRateHelp
+})
+
+export type ExperimentErrorRate = (typeof ExperimentErrorRate)['Type']
+
+/** Non-empty name for an Experiment. */
+export const ExperimentName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160))
+
+export type ExperimentName = (typeof ExperimentName)['Type']
+
+/** Non-empty name for an Experiment arm. */
+export const ExperimentArmName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))
+
+export type ExperimentArmName = (typeof ExperimentArmName)['Type']
+
+/** Signal name in an Experiment's `measure.signals`. */
+export const ExperimentSignalName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))
+
+export type ExperimentSignalName = (typeof ExperimentSignalName)['Type']
+
+/**
+ * Experiment match (ADR-0145).
+ * When `exact` is true, `agent` matches only that exact Agent id rather than its extends chain.
+ */
+export const ExperimentMatch = Schema.Struct({
+  agent: Schema.optionalKey(AgentRuleAgentMatch),
+  exact: Schema.optionalKey(Schema.Boolean),
+  role: Schema.optionalKey(AgentRuleIdentifier),
+  loop: Schema.optionalKey(AgentRuleIdentifier),
+  facts: Schema.optionalKey(AgentRuleFactPredicate)
+})
+
+export type ExperimentMatch = (typeof ExperimentMatch)['Type']
+
+/** Arm patch selecting a Classifier revision instead of Agent Rule fields. */
+export const ExperimentClassifierArmSet = Schema.Struct({
+  classifierRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+export type ExperimentClassifierArmSet = (typeof ExperimentClassifierArmSet)['Type']
+
+/** Input `set` for an Experiment arm: either `{ classifierRevision }` or an Agent Rule `set`. */
+export const ExperimentArmSetInput = Schema.Union([ExperimentClassifierArmSet, AgentRuleSetInput])
+
+export type ExperimentArmSetInput = (typeof ExperimentArmSetInput)['Type']
+
+/** Stored `set` for an Experiment arm: either `{ classifierRevision }` or a validated Agent Rule `set`. */
+export const ExperimentArmSet = Schema.Union([ExperimentClassifierArmSet, AgentRuleSet])
+
+export type ExperimentArmSet = (typeof ExperimentArmSet)['Type']
+
+/** Returns true when an arm's `set` selects a Classifier revision. */
+export const isClassifierArmSet = (set: ExperimentArmSet | ExperimentArmSetInput): set is ExperimentClassifierArmSet =>
+  'classifierRevision' in set
+
+/** Snapshot of a Model Profile revision pinned onto an Experiment arm when the Experiment starts. */
+export const ExperimentPinnedProfile = Schema.Struct({
+  name: ModelProfileName,
+  profileId: Id,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  owner: ModelProfileOwner,
+  harness: ModelProfileHarness,
+  model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  effort: Schema.optionalKey(Schema.Literals(AgentEfforts)),
+  contextWindow: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
+})
+
+export type ExperimentPinnedProfile = (typeof ExperimentPinnedProfile)['Type']
+
+/** Input arm when creating or updating a draft Experiment. */
+export const ExperimentArmInput = Schema.Struct({
+  name: ExperimentArmName,
+  set: ExperimentArmSetInput
+})
+
+export type ExperimentArmInput = (typeof ExperimentArmInput)['Type']
+
+/** Stored arm on an Experiment (with `pinnedProfiles` populated when `start` runs). */
+export const ExperimentArm = Schema.Struct({
+  name: ExperimentArmName,
+  set: ExperimentArmSet,
+  pinnedProfiles: Schema.optionalKey(Schema.Array(ExperimentPinnedProfile))
+})
+
+export type ExperimentArm = (typeof ExperimentArm)['Type']
+
+/** Measures tracked by an Experiment. */
+export const ExperimentMeasure = Schema.Struct({
+  signals: Schema.Array(ExperimentSignalName),
+  quality: Schema.optionalKey(ExperimentQualityMeasure)
+})
+
+export type ExperimentMeasure = (typeof ExperimentMeasure)['Type']
+
+/** Computes the Bonferroni split `perInterval = errorRate / (m * k)` used by verdicts. */
+export const experimentPerIntervalErrorRate = (experiment: {
+  readonly errorRate: number
+  readonly measure: ExperimentMeasure
+  readonly arms: readonly unknown[]
+}): number | null => {
+  const m = experiment.measure.signals.length + (experiment.measure.quality === undefined ? 0 : 1)
+  const k = Math.max(0, experiment.arms.length - 1)
+  const denom = m * k
+
+  return denom === 0 ? null : experiment.errorRate / denom
+}
+
+/** An Experiment owned by a Workspace or Team, with immutable revisions (ADR-0145). */
+export const Experiment = Schema.Struct({
+  id: Id,
+  owner: ExperimentOwner,
+  name: ExperimentName,
+  match: ExperimentMatch,
+  arms: Schema.Array(ExperimentArm).check(Schema.isMinLength(2)),
+  baseline: ExperimentArmName,
+  design: ExperimentDesign,
+  unit: ExperimentUnit,
+  measure: ExperimentMeasure,
+  errorRate: ExperimentErrorRate,
+  stop: ExperimentStop,
+  status: ExperimentStatus,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  startedAt: Schema.optionalKey(Timestamp),
+  stoppedAt: Schema.optionalKey(Timestamp),
+  createdBy: Id,
+  createdAt: Timestamp,
+  updatedAt: Timestamp
+})
+
+export type Experiment = (typeof Experiment)['Type']
+
+/** Returned by `experiments.show`: the Experiment together with its Bonferroni `perInterval` error rate. */
+export const ExperimentShow = Schema.Struct({
+  ...Experiment.fields,
+  perInterval: Schema.NullOr(Schema.Finite)
+})
+
+export type ExperimentShow = (typeof ExperimentShow)['Type']
+
+/** Immutable revision written for every lifecycle change of an Experiment. */
+export const ExperimentRevision = Schema.Struct({
+  id: Id,
+  experimentId: Id,
+  owner: ExperimentOwner,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  action: ExperimentRevisionAction,
+  name: ExperimentName,
+  match: ExperimentMatch,
+  arms: Schema.Array(ExperimentArm).check(Schema.isMinLength(2)),
+  baseline: ExperimentArmName,
+  design: ExperimentDesign,
+  unit: ExperimentUnit,
+  measure: ExperimentMeasure,
+  errorRate: ExperimentErrorRate,
+  stop: ExperimentStop,
+  status: ExperimentStatus,
+  createdBy: Id,
+  createdAt: Timestamp
+})
+
+export type ExperimentRevision = (typeof ExperimentRevision)['Type']
+
+/** Sticky per-unit assignment recorded on first assignment with the arm's pinned Profile revisions. */
+export const ExperimentAssignment = Schema.Struct({
+  id: Id,
+  experimentId: Id,
+  owner: ExperimentOwner,
+  unit: ExperimentUnit,
+  unitKey: Schema.String.check(Schema.isMinLength(1)),
+  arm: ExperimentArmName,
+  pinnedProfiles: Schema.Array(ExperimentPinnedProfile),
+  assignedAt: Timestamp
+})
+
+export type ExperimentAssignment = (typeof ExperimentAssignment)['Type']
+
+/** Normalizes `match.agent`: deduplicates and sorts arrays; collapses a 1-element array to a string. */
+export const normalizeExperimentMatch = (match: ExperimentMatch): ExperimentMatch => {
+  const agents =
+    match.agent === undefined
+      ? undefined
+      : Array.isArray(match.agent)
+        ? [...new Set(match.agent)].sort((a, b) => a.localeCompare(b))
+        : RuntimeType.isString(match.agent)
+          ? [match.agent]
+          : undefined
+
+  return {
+    ...(agents === undefined ? undefined : { agent: agents.length === 1 ? agents[0] : agents }),
+    ...(match.exact === undefined ? undefined : { exact: match.exact }),
+    ...(match.role === undefined ? undefined : { role: match.role }),
+    ...(match.loop === undefined ? undefined : { loop: match.loop }),
+    ...(match.facts === undefined ? undefined : { facts: match.facts })
+  }
+}
+
+const agentKeyList = (agent: ExperimentMatch['agent']): readonly string[] | undefined =>
+  agent === undefined ? undefined : Array.isArray(agent) ? agent : RuntimeType.isString(agent) ? [agent] : undefined
+
+/**
+ * Returns true when two Experiment matches can select the same Steps.
+ * Matches overlap unless their `agent`, `role`, or `loop` keys are disjoint.
+ * Fact predicates always count as overlapping.
+ */
+export const experimentsOverlap = (left: ExperimentMatch, right: ExperimentMatch): boolean => {
+  if (left.loop !== undefined && right.loop !== undefined && left.loop !== right.loop) return false
+
+  if (left.role !== undefined && right.role !== undefined && left.role !== right.role) return false
+
+  const leftAgents = agentKeyList(left.agent)
+  const rightAgents = agentKeyList(right.agent)
+
+  if (leftAgents !== undefined && rightAgents !== undefined) {
+    const rightSet = new Set(rightAgents)
+
+    if (!leftAgents.some(agent => rightSet.has(agent))) return false
+  }
+
+  return true
+}
+
+/** Returns true when `match` selects the given resolved Agent, optional role, and optional loop. */
+export const experimentMatches = (
+  match: ExperimentMatch,
+  target: {
+    readonly agent: { readonly id: string; readonly extendsChain: readonly string[] }
+    readonly role?: string | undefined
+    readonly loop?: string | undefined
+  }
+): boolean => {
+  if (match.loop !== undefined && match.loop !== target.loop) return false
+
+  if (match.role !== undefined && match.role !== target.role) return false
+
+  if (match.agent === undefined) return true
+  const targets = Array.isArray(match.agent) ? match.agent : [match.agent]
+
+  return match.exact === true
+    ? targets.includes(target.agent.id)
+    : targets.some(id => matchesAgentFamily(target.agent, id))
+}
+
+/** Returns the unique Model Profile names referenced by an Experiment arm's `set.candidates`. */
+export const experimentArmProfileNames = (set: ExperimentArmSet | ExperimentArmSetInput): string[] => {
+  if (isClassifierArmSet(set)) return []
+
+  const names = new Set<string>()
+
+  for (const candidate of set.candidates ?? []) {
+    if (RuntimeType.isString(candidate)) names.add(candidate)
+  }
+
+  return [...names]
+}
+
+/** Returns the unique Model Profile names referenced across all arms of an Experiment. */
+export const experimentProfileNames = (arms: readonly (ExperimentArm | ExperimentArmInput)[]): string[] => {
+  const names = new Set<string>()
+
+  for (const arm of arms) {
+    for (const name of experimentArmProfileNames(arm.set)) names.add(name)
+  }
+
+  return [...names]
+}
+
+/** Validates structural invariants on Experiment `arms` and `baseline`. */
+export const validateExperimentArms = (
+  arms: readonly (ExperimentArm | ExperimentArmInput)[],
+  baseline: string
+): string | undefined => {
+  if (arms.length < 2) return 'An Experiment requires at least 2 arms.'
+
+  const seen = new Set<string>()
+
+  for (const arm of arms) {
+    if (seen.has(arm.name)) return `Duplicate arm name "${arm.name}".`
+    seen.add(arm.name)
+  }
+
+  if (!seen.has(baseline)) return `Baseline "${baseline}" does not match any arm name.`
+
+  return undefined
+}
+
+export interface ResolveWithArmStep {
+  readonly agent: { readonly id: string; readonly extendsChain: readonly string[] }
+  readonly role?: string | undefined
+  readonly loop?: string | undefined
+  readonly candidates?: readonly ResolvedRuleCandidate[] | undefined
+  readonly effort?: AgentEffort | undefined
+  readonly skills?: readonly string[] | undefined
+  readonly instructions?: string | undefined
+  readonly profiles?: readonly ExpandedModelProfileRef[] | undefined
+  /** Skills currently provided by the Owner's Kits. When supplied, missing skills in `add`/`remove` are skipped. */
+  readonly providedSkills?: ReadonlySet<string> | undefined
+  /** Fallback Profiles lookup for unpinned draft previews; pinned arm profiles always take precedence. */
+  readonly fallbackProfiles?: readonly ModelProfile[] | undefined
+}
+
+export interface ResolveWithArmResult {
+  readonly experimentId: string
+  readonly armName: string
+  readonly arm: ExperimentArm
+  readonly candidates?: readonly ResolvedRuleCandidate[]
+  readonly effort?: AgentEffort
+  readonly skills?: readonly string[]
+  readonly instructions?: string
+  readonly profiles: readonly ExpandedModelProfileRef[]
+  readonly missingProfiles: readonly string[]
+  readonly skippedSkills: readonly string[]
+  readonly classifierRevision?: number
+}
+
+const pinnedProfileToCandidateProfile = (pinned: ExperimentPinnedProfile) => ({
+  id: pinned.profileId,
+  name: pinned.name,
+  revision: pinned.revision,
+  owner: pinned.owner,
+  harness: pinned.harness,
+  model: pinned.model,
+  ...(pinned.effort === undefined ? undefined : { effort: pinned.effort })
+})
+
+/**
+ * Applies an Experiment arm as layer 4 (after Kit, Workspace rules, and Team rules).
+ * Profile names referenced by `arm.set.candidates` resolve first against `arm.pinnedProfiles`
+ * (frozen at `start`), so later Profile edits never affect a running Experiment.
+ */
+export const resolveWithArm = (
+  step: ResolveWithArmStep,
+  experiment: Pick<Experiment, 'id'>,
+  arm: ExperimentArm
+): ResolveWithArmResult => {
+  if (isClassifierArmSet(arm.set)) {
+    return {
+      experimentId: experiment.id,
+      armName: arm.name,
+      arm,
+      ...(step.candidates === undefined ? undefined : { candidates: step.candidates }),
+      ...(step.effort === undefined ? undefined : { effort: step.effort }),
+      ...(step.skills === undefined ? undefined : { skills: step.skills }),
+      ...(step.instructions === undefined ? undefined : { instructions: step.instructions }),
+      profiles: step.profiles ?? [],
+      missingProfiles: [],
+      skippedSkills: [],
+      classifierRevision: arm.set.classifierRevision
+    }
+  }
+
+  const armSet = arm.set
+  const effectiveEffort = armSet.effort ?? step.effort
+  const skippedSkills: string[] = []
+  let currentSkills = step.skills
+
+  if (armSet.skills !== undefined) {
+    let effectivePatch = armSet.skills
+
+    if (step.providedSkills !== undefined) {
+      const provided = step.providedSkills
+      const add: string[] = []
+      const remove: string[] = []
+
+      for (const name of armSet.skills.add ?? []) {
+        if (provided.has(name)) add.push(name)
+        else if (!skippedSkills.includes(name)) skippedSkills.push(name)
+      }
+
+      for (const name of armSet.skills.remove ?? []) {
+        if (provided.has(name)) remove.push(name)
+        else if (!skippedSkills.includes(name)) skippedSkills.push(name)
+      }
+
+      effectivePatch = {
+        ...(armSet.skills.add === undefined ? undefined : { add }),
+        ...(armSet.skills.remove === undefined ? undefined : { remove })
+      }
+    }
+
+    currentSkills = applyAgentRuleSkillsPatch(currentSkills, effectivePatch).skills
+  }
+
+  const currentInstructions =
+    armSet.instructions === undefined
+      ? step.instructions
+      : applyAgentRuleInstructionPatches(step.instructions, armSet.instructions).instructions
+
+  if (armSet.candidates === undefined) {
+    const armEffort = armSet.effort
+
+    const candidates =
+      step.candidates === undefined
+        ? undefined
+        : armEffort === undefined
+          ? step.candidates
+          : step.candidates.map(candidate => {
+              if (candidate.effortSource === 'candidate') return candidate
+
+              if (antigravityRejectsEffort(candidate.choice.harness, candidate.choice.model)) return candidate
+
+              return {
+                ...candidate,
+                choice: {
+                  ...candidate.choice,
+                  effort: armEffort
+                },
+                effortSource: 'effort_rule' as const
+              }
+            })
+
+    return {
+      experimentId: experiment.id,
+      armName: arm.name,
+      arm,
+      ...(candidates === undefined ? undefined : { candidates }),
+      ...(effectiveEffort === undefined ? undefined : { effort: effectiveEffort }),
+      ...(currentSkills === undefined ? undefined : { skills: currentSkills }),
+      ...(currentInstructions === undefined ? undefined : { instructions: currentInstructions }),
+      profiles: step.profiles ?? [],
+      missingProfiles: [],
+      skippedSkills
+    }
+  }
+
+  const profileByName = new Map<
+    string,
+    {
+      readonly id: string
+      readonly name: string
+      readonly revision: number
+      readonly owner: ModelProfileOwner
+      readonly harness: string
+      readonly model: string
+      readonly effort?: AgentEffort | undefined
+    }
+  >()
+
+  for (const profile of step.fallbackProfiles ?? []) profileByName.set(profile.name, profile)
+
+  for (const pinned of arm.pinnedProfiles ?? []) {
+    profileByName.set(pinned.name, pinnedProfileToCandidateProfile(pinned))
+  }
+
+  const candidates: ResolvedRuleCandidate[] = []
+  const usedProfiles: ExpandedModelProfileRef[] = []
+  const seenProfileIds = new Set<string>()
+  const missingProfiles: string[] = []
+
+  for (const entry of armSet.candidates) {
+    if (RuntimeType.isString(entry)) {
+      const profile = profileByName.get(entry)
+
+      if (profile === undefined) {
+        if (!missingProfiles.includes(entry)) missingProfiles.push(entry)
+        continue
+      }
+
+      if (!seenProfileIds.has(profile.id)) {
+        seenProfileIds.add(profile.id)
+        usedProfiles.push({
+          name: profile.name,
+          profileId: profile.id,
+          revision: profile.revision,
+          owner: profile.owner
+        })
+      }
+
+      const effort =
+        profile.effort ?? (antigravityRejectsEffort(profile.harness, profile.model) ? undefined : effectiveEffort)
+
+      const effortSource =
+        profile.effort !== undefined
+          ? ('candidate' as const)
+          : effort === undefined
+            ? undefined
+            : armSet.effort !== undefined
+              ? ('effort_rule' as const)
+              : ('base' as const)
+
+      candidates.push({
+        choice: {
+          harness: profile.harness,
+          model: profile.model,
+          ...(effort === undefined ? undefined : { effort })
+        },
+        source: {
+          kind: 'profile',
+          profileId: profile.id,
+          revision: profile.revision
+        },
+        ...(effortSource === undefined ? undefined : { effortSource })
+      })
+    } else {
+      const effort =
+        entry.effort ?? (antigravityRejectsEffort(entry.harness, entry.model) ? undefined : effectiveEffort)
+
+      const effortSource =
+        entry.effort !== undefined
+          ? ('candidate' as const)
+          : effort === undefined
+            ? undefined
+            : armSet.effort !== undefined
+              ? ('effort_rule' as const)
+              : ('base' as const)
+
+      candidates.push({
+        choice: {
+          harness: entry.harness,
+          ...(entry.model === undefined ? undefined : { model: entry.model }),
+          ...(effort === undefined ? undefined : { effort })
+        },
+        source: {
+          kind: 'experiment_arm',
+          experimentId: experiment.id,
+          arm: arm.name
+        },
+        ...(effortSource === undefined ? undefined : { effortSource })
+      })
+    }
+  }
+
+  return {
+    experimentId: experiment.id,
+    armName: arm.name,
+    arm,
+    candidates,
+    ...(effectiveEffort === undefined ? undefined : { effort: effectiveEffort }),
+    ...(currentSkills === undefined ? undefined : { skills: currentSkills }),
+    ...(currentInstructions === undefined ? undefined : { instructions: currentInstructions }),
+    profiles: usedProfiles,
+    missingProfiles,
+    skippedSkills
+  }
+}
+
+export const ExperimentQuery = Schema.Struct({
+  teamId: Schema.optionalKey(Id)
+})
+
+export type ExperimentQuery = (typeof ExperimentQuery)['Type']
+
+export const ExperimentList = Schema.Struct({
+  workspaceId: Id,
+  teamId: Schema.optionalKey(Id),
+  items: Schema.Array(Experiment)
+})
+
+export type ExperimentList = (typeof ExperimentList)['Type']
+
+export const ExperimentCreate = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  name: ExperimentName,
+  match: ExperimentMatch,
+  arms: Schema.Array(ExperimentArmInput).check(Schema.isMinLength(2)),
+  baseline: ExperimentArmName,
+  design: ExperimentDesign,
+  unit: ExperimentUnit,
+  measure: ExperimentMeasure,
+  errorRate: Schema.optionalKey(ExperimentErrorRate),
+  stop: Schema.optionalKey(ExperimentStop)
+})
+
+export type ExperimentCreate = (typeof ExperimentCreate)['Type']
+
+export const ExperimentUpdate = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  name: Schema.optionalKey(ExperimentName),
+  match: Schema.optionalKey(ExperimentMatch),
+  arms: Schema.optionalKey(Schema.Array(ExperimentArmInput).check(Schema.isMinLength(2))),
+  baseline: Schema.optionalKey(ExperimentArmName),
+  design: Schema.optionalKey(ExperimentDesign),
+  unit: Schema.optionalKey(ExperimentUnit),
+  measure: Schema.optionalKey(ExperimentMeasure),
+  errorRate: Schema.optionalKey(ExperimentErrorRate),
+  stop: Schema.optionalKey(ExperimentStop)
+})
+
+export type ExperimentUpdate = (typeof ExperimentUpdate)['Type']
+
+export const ExperimentActionInput = Schema.Struct({
+  teamId: Schema.optionalKey(Id)
+})
+
+export type ExperimentActionInput = (typeof ExperimentActionInput)['Type']
+
+export const ExperimentDeleted = Schema.Struct({
+  id: Id,
+  owner: ExperimentOwner,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  deleted: Schema.Literal(true),
+  createdBy: Id,
+  createdAt: Timestamp
+})
+
+export type ExperimentDeleted = (typeof ExperimentDeleted)['Type']
+
+export const ExperimentHistory = Schema.Struct({
+  experimentId: Id,
+  owner: ExperimentOwner,
+  deleted: Schema.Boolean,
+  items: Schema.Array(ExperimentRevision)
+})
+
+export type ExperimentHistory = (typeof ExperimentHistory)['Type']
+
+export const ExperimentSideAttemptStatuses = [
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'canceled',
+  'yielded'
+] as const
+
+export const ExperimentSideAttemptStatus = Schema.Literals(ExperimentSideAttemptStatuses)
+
+export type ExperimentSideAttemptStatus = (typeof ExperimentSideAttemptStatus)['Type']
+
+export const ExperimentSideAttemptCheckouts = ['read', 'write'] as const
+
+export const ExperimentSideAttemptCheckout = Schema.Literals(ExperimentSideAttemptCheckouts)
+
+export type ExperimentSideAttemptCheckout = (typeof ExperimentSideAttemptCheckout)['Type']
+
+/** Grant descriptor delivered with an isolated Experiment side attempt. */
+export const ExperimentSideAttemptGrant = Schema.Struct({
+  experimentId: Id,
+  arm: ExperimentArmName,
+  pairElementId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  pinnedCommitSha: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  checkout: ExperimentSideAttemptCheckout,
+  attemptNumber: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  kitmanGrant: Schema.Literal('read_only_output'),
+  allowPush: Schema.Literal(false),
+  allowChangeRequest: Schema.Literal(false),
+  discardWriteCheckout: Schema.Boolean
+})
+
+export type ExperimentSideAttemptGrant = (typeof ExperimentSideAttemptGrant)['Type']
+
+/** Isolated side attempt belonging to an Experiment, arm, and pair element (KIT-837). */
+export const ExperimentSideAttempt = Schema.Struct({
+  id: Id,
+  experimentId: Id,
+  owner: ExperimentOwner,
+  runId: Id,
+  stepAttemptId: Id,
+  arm: ExperimentArmName,
+  pairElementId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  pinnedCommitSha: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  checkout: ExperimentSideAttemptCheckout,
+  status: ExperimentSideAttemptStatus,
+  attemptNumber: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  yieldedFromAttemptId: Schema.optionalKey(Id),
+  failureSummary: Schema.optionalKey(Schema.String),
+  output: Schema.optionalKey(Schema.Unknown),
+  tokensReported: Schema.optionalKey(Schema.Boolean),
+  inputTokens: Schema.optionalKey(Schema.Int),
+  outputTokens: Schema.optionalKey(Schema.Int),
+  cachedTokens: Schema.optionalKey(Schema.Int),
+  overhead: Schema.Boolean,
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+  completedAt: Schema.optionalKey(Timestamp)
+})
+
+export type ExperimentSideAttempt = (typeof ExperimentSideAttempt)['Type']

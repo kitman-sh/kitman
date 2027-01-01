@@ -8,6 +8,7 @@ import {
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { repoBindings, runVerifications, runs, stepAttempts, teams, workUnits } from '@kitman/db'
+import { experimentStepPrefix } from '@kitman/db/runs-below'
 import { and, eq, notExists, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
@@ -129,6 +130,7 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
             stepCheckout: stepAttempts.checkout,
             usesSurface: sql<boolean>`${stepAttempts.captureJson} IS NOT NULL
               OR coalesce(jsonb_array_length(${stepAttempts.launchJson} -> 'surfaces'), 0) > 0`,
+            stepDeferredName: stepAttempts.deferredName,
             commandBranch: sql<string | null>`${runVerifications.commandJson} ->> 'branch'`,
             train: runVerifications.trainJson,
             repositories: runVerifications.repositoriesJson,
@@ -171,6 +173,14 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
 
         if (held.repoBinding === null || (checkout !== 'read' && checkout !== 'write'))
           return yield* refused('This Work Unit has no repository checkout')
+
+        const isSideAttempt = held.stepDeferredName?.startsWith(experimentStepPrefix) === true
+
+        if (isSideAttempt && purpose === 'push')
+          return yield* refused('An Experiment side attempt cannot push to a repository')
+
+        if (isSideAttempt && purpose === 'agent')
+          return yield* refused('An Experiment side attempt cannot receive a forge token with write scope')
 
         if (purpose === 'agent' && held.kind !== 'agent_step') return yield* refused('This Work Unit runs no agent')
 

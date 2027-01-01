@@ -233,18 +233,27 @@ export const MissionRepositoryLive = Layer.effect(
             and(eq(milestones.missionId, project.id), ids.length === 0 ? undefined : notInArray(milestones.id, ids))
           )
 
-        for (const milestone of project.milestones) {
-          const fields = {
-            name: milestone.name,
-            position: milestone.position,
-            targetDate: milestone.targetDate ?? null
-          }
-
+        if (project.milestones.length > 0)
           yield* db
             .insert(milestones)
-            .values({ id: milestone.id, missionId: project.id, ...fields })
-            .onConflictDoUpdate({ target: milestones.id, set: { ...fields, updatedAt: sql`now()` } })
-        }
+            .values(
+              project.milestones.map(milestone => ({
+                id: milestone.id,
+                missionId: project.id,
+                name: milestone.name,
+                position: milestone.position,
+                targetDate: milestone.targetDate ?? null
+              }))
+            )
+            .onConflictDoUpdate({
+              target: milestones.id,
+              set: {
+                name: sql`excluded.name`,
+                position: sql`excluded.position`,
+                targetDate: sql`excluded.target_date`,
+                updatedAt: sql`now()`
+              }
+            })
       })
 
     return MissionRepository.of({

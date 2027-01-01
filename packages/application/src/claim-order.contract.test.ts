@@ -621,6 +621,12 @@ const runner = (
               finishedJudgement: true
             }),
             capture: store.claimCapture({ ...claimant, idempotencyKey, turn: pass.turn }),
+            experiment_side_attempt: store.claimAgentStep({
+              ...claimant,
+              ...capabilities,
+              idempotencyKey,
+              experimentSideAttempt: true
+            }),
             verification: store.claimVerification({
               ...claimant,
               ...environments,

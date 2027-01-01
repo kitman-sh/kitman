@@ -144,6 +144,15 @@ import type {
   AgentRuleReorder,
   AgentRuleRestore,
   AgentRuleUpdate,
+  Experiment,
+  ExperimentActionInput,
+  ExperimentCreate,
+  ExperimentDeleted,
+  ExperimentHistory,
+  ExperimentList,
+  ExperimentQuery,
+  ExperimentShow,
+  ExperimentUpdate,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -266,6 +275,9 @@ import type {
   ReviewFindingList,
   AgentReport,
   AgentReportDimension,
+  SignalGroupDimension,
+  SignalName,
+  SignalQueryResult,
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
@@ -4169,6 +4181,13 @@ export class KitmanEffectClient {
     )
   }
 
+  /** Queries active (unsuperseded) platform Signals grouped by attribution dimensions. */
+  signalsQuery(workspaceId: string, options: SignalsQueryOptions): Effect.Effect<SignalQueryResult, KitmanClientError> {
+    return this.request('signalsQuery', `/workspaces/${segment(workspaceId)}/signals${signalsQueryString(options)}`, {
+      headers: this.headers()
+    })
+  }
+
   showRun(runId: string): Effect.Effect<RunShow, KitmanClientError> {
     return this.request('showRun', `/runs/${segment(runId)}/overview`, { headers: this.headers() })
   }
@@ -4823,6 +4842,100 @@ export class KitmanEffectClient {
 
   reorderAgentRules(workspaceId: string, input: AgentRuleReorder): Effect.Effect<AgentRuleList, KitmanClientError> {
     return this.request('reorderAgentRules', `/workspaces/${segment(workspaceId)}/agent-rules/reorder`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listExperiments(
+    workspaceId: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listExperiments', `/workspaces/${segment(workspaceId)}/experiments${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showExperiment(
+    workspaceId: string,
+    id: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentShow, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('showExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  createExperiment(workspaceId: string, input: ExperimentCreate): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('createExperiment', `/workspaces/${segment(workspaceId)}/experiments`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentUpdate
+  ): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('updateExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}`, {
+      method: 'PATCH',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteExperiment(
+    workspaceId: string,
+    id: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentDeleted, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('deleteExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}${query}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  experimentHistory(
+    workspaceId: string,
+    id: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentHistory, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'experimentHistory',
+      `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/history${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  startExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentActionInput = {}
+  ): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('startExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/start`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  stopExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentActionInput = {}
+  ): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('stopExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/stop`, {
       method: 'POST',
       headers: this.headers(),
       body: JSON.stringify(input)
@@ -6021,6 +6134,38 @@ function resolvedAgentQuery(options: ResolvedAgentOptions): string {
   if (options.teamId !== undefined) params.set('teamId', options.teamId)
 
   if (options.loop !== undefined) params.set('loop', options.loop)
+
+  return `?${params.toString()}`
+}
+
+export type SignalsQueryOptions = {
+  readonly signal: readonly SignalName[]
+  readonly teamId?: string
+  readonly agent?: string
+  readonly exact?: boolean
+  readonly loop?: string
+  readonly since: string
+  readonly until?: string
+  readonly by?: readonly SignalGroupDimension[]
+}
+
+function signalsQueryString(options: SignalsQueryOptions): string {
+  const params = new URLSearchParams({
+    signal: options.signal.join(','),
+    since: options.since
+  })
+
+  if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+  if (options.agent !== undefined) params.set('agent', options.agent)
+
+  if (options.exact !== undefined) params.set('exact', options.exact ? 'true' : 'false')
+
+  if (options.loop !== undefined) params.set('loop', options.loop)
+
+  if (options.until !== undefined) params.set('until', options.until)
+
+  if (options.by !== undefined) params.set('by', options.by.join(','))
 
   return `?${params.toString()}`
 }

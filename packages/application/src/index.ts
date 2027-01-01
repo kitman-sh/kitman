@@ -95,6 +95,14 @@ export * from './review-recipient'
 
 export * from './agent-report'
 
+export * from './signals'
+
+export * from './signal-producers'
+
+export * from './signals-catch-up'
+
+export * from './neighbour-context'
+
 export * from './review-findings'
 
 export * from './transcript.store'
@@ -332,6 +340,10 @@ export * from './runner-models'
 export * from './model-profile'
 
 export * from './agent-rule'
+
+export * from './experiment'
+
+export * from './experiment-side-attempts'
 
 export * from './agent-resolve'
 

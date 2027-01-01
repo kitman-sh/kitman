@@ -116,6 +116,9 @@ const ApplicationConflictCodes = new Set([
   'model_profile_in_use',
   'classifier_name_taken',
   'classifier_in_use',
+  'experiment_not_draft',
+  'experiment_invalid_transition',
+  'experiment_overlap',
   'relation_suggestion_already_decided'
 ])
 
@@ -134,6 +137,8 @@ const ApplicationBadRequestCodes = new Set([
   'invalid_similar_input',
   'invalid_relation_suggestion',
   'invalid_period',
+  'invalid_grouping',
+  'invalid_signal',
   'run_file_not_text',
   'run_file_page_too_large',
   'run_file_page_too_complex',
@@ -232,6 +237,7 @@ const ApplicationBadRequestCodes = new Set([
   'agent_rule_invalid',
   'agent_rule_revision_deleted',
   'agent_rule_reorder_invalid',
+  'experiment_invalid',
   'fact_invalid'
 ])
 

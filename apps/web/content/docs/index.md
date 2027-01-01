@@ -38,6 +38,7 @@ description: Short guides first, then every detail.
 
 - [Override](/docs/choose-and-measure-models/override): Define reusable Model Profiles, validate them against Runner model lists, and apply unconditional Agent Rules.
 - [Route](/docs/choose-and-measure-models/route): Route Agents by typed Facts, planned file paths, diff stats, static Classifiers, and conditional Agent Rules.
+- [Dynamic tags](/docs/choose-and-measure-models/dynamic-tags): Add model stages to Classifiers with budgeted inputs, visibility caching, privacy fences, `wait auto`, and human corrections.
 - [See](/docs/choose-and-measure-models/see): Inspect Choice Records, Review finding fates, Agent performance reports, and the Agents pages.
 
 ## Run it

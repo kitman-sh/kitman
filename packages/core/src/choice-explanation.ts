@@ -10,6 +10,7 @@ export const ChoiceExplanationSectionKinds = [
   'rules_and_profiles',
   'conditional_rules',
   'classifiers',
+  'experiment',
   'skipped',
   'facts',
   'no_record'
@@ -98,6 +99,8 @@ export const choiceSourceWords = (source: ChoiceSource): string => {
       return `Agent Rule ${source.ruleId} (rev ${source.revision})`
     case 'profile':
       return `Model Profile ${source.profileId} (rev ${source.revision})`
+    case 'experiment_arm':
+      return `Experiment ${source.experimentId}, arm ${source.arm}`
     case 'unknown':
       return 'Unknown source'
   }
@@ -348,6 +351,24 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
           detail: `${tagText}${stageText}${provenanceText}${reasonText}`
         }
       })
+    })
+
+  if (record.arm !== undefined)
+    sections.push({
+      kind: 'experiment',
+      title: 'Experiment',
+      items: [
+        { label: 'Experiment', detail: record.arm.experimentId },
+        { label: 'Arm', detail: record.arm.arm ?? 'none (live attempt)' },
+        { label: 'Design', detail: record.arm.design },
+        { label: 'Role', detail: record.arm.role },
+        ...(record.arm.pinnedProfiles === undefined || record.arm.pinnedProfiles.length === 0
+          ? []
+          : record.arm.pinnedProfiles.map(profile => ({
+              label: `Pinned Profile ${profile.name}`,
+              detail: `${profile.profileId}, rev ${profile.revision} (${profile.owner.teamId === undefined ? 'Workspace' : `Team ${profile.owner.teamId}`})`
+            })))
+      ]
     })
 
   if (record.claim !== undefined && record.claim.skipped.length > 0)

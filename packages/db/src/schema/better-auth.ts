@@ -85,6 +85,8 @@ export const organizations = pgTable('organizations', {
   slug: text('slug').notNull().unique(),
   logo: text('logo'),
   createdAt: timestamp('created_at').notNull(),
+  /** Immutable start timestamp for Signal emission/catch-up; set on creation (or migration backfill) and never changed. */
+  signalsStartedAt: timestamp('signals_started_at', { withTimezone: true }).defaultNow().notNull(),
   metadata: text('metadata'),
   /** When a Runner may last have lost reach to the Workspace's work; `runnerReachChanged` writes it. */
   runnerReachChangedAt: timestamp('runner_reach_changed_at')

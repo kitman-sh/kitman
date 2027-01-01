@@ -15,6 +15,7 @@ import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate, toIso } from '@kitman/core/time'
 import { runFiles, runs, runVerifications, tasks, teams, verificationEvidence } from '@kitman/db'
+import { cursorInstantOf, isCursorInstant } from '@kitman/db/cursor-instant'
 import { and, desc, eq, gte, ilike, inArray, isNull, lt, lte, or, sql, type AnyColumn, type SQL } from 'drizzle-orm'
 import * as Clock from 'effect/Clock'
 import * as Duration from 'effect/Duration'
@@ -125,7 +126,7 @@ const decodeCursor = (raw: string): SearchCursor | undefined => {
 
     if (!RuntimeType.isString(createdAt) || !RuntimeType.isString(id)) return undefined
 
-    if (Number.isNaN(Date.parse(createdAt))) return undefined
+    if (!isCursorInstant(createdAt)) return undefined
 
     if (line === undefined && offset === undefined) return { createdAt, id }
 
@@ -549,7 +550,7 @@ export const searchRunFilesInStore = (
     /** Files after the cursor, newest first; the cursor's own file too when the page before stopped inside it. */
     const afterCursor = (at: SearchCursor | undefined) => {
       if (at === undefined) return undefined
-      const createdAt = toDate(Date.parse(at.createdAt))
+      const createdAt = sql`${at.createdAt}::timestamp`
 
       return or(
         lt(runFiles.createdAt, createdAt),
@@ -568,6 +569,7 @@ export const searchRunFilesInStore = (
       const batch = yield* db
         .select({
           file: runFiles,
+          cursorAt: cursorInstantOf(runFiles.createdAt),
           loopId: runs.loopId,
           runStatus: runs.status,
           runTaskId: runs.taskId,
@@ -594,7 +596,7 @@ export const searchRunFilesInStore = (
         if (stoppedBy !== undefined) break scanning
         filesVisited += 1
         const { file } = entry
-        const fileCursor: SearchCursor = { createdAt: toIso(file.createdAt), id: file.id }
+        const fileCursor: SearchCursor = { createdAt: entry.cursorAt, id: file.id }
         const from = cursor?.id === file.id ? cursor.resumeAt : undefined
 
         const scanned = yield* scanStreamLines(

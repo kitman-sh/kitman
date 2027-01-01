@@ -15,6 +15,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
+import { emitClassifierAgreementSignalsIn } from './signal-producers'
 
 type Reader = KitmanDbValue | Transaction
 
@@ -338,6 +339,17 @@ export const correctTaskClassifierTags = (
 
         if (inserted === undefined)
           return yield* new ApplicationError('internal', 'Failed to persist Classifier correction')
+
+        yield* emitClassifierAgreementSignalsIn(tx, {
+          workspaceId: lockedTask.workspaceId,
+          teamId: lockedTask.teamId,
+          taskId: lockedTask.id,
+          classifierId: classifier.id,
+          classifierName: classifier.name,
+          correctionId: inserted.id,
+          tags: storedTags,
+          at: now
+        })
 
         return {
           taskId: inserted.taskId,
