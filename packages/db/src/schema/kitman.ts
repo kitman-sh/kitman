@@ -579,6 +579,8 @@ export const feedbackBlockers = pgTable(
   table => [
     uniqueIndex('feedback_blockers_feedback_task_unique').on(table.feedbackId, table.blockerTaskId),
     uniqueIndex('feedback_blockers_draft_task_unique').on(table.draftId, table.blockerTaskId),
+    index('feedback_blockers_workspace_idx').on(table.workspaceId),
+    index('feedback_blockers_mission_idx').on(table.missionId),
     index('feedback_blockers_task_idx').on(table.blockerTaskId),
     check('feedback_blockers_one_target_check', sql`(${table.feedbackId} IS NULL) <> (${table.draftId} IS NULL)`)
   ]
@@ -920,7 +922,7 @@ export const missionUpdates = pgTable(
       .references(() => missions.id, { onDelete: 'cascade' }),
     authorId: text('author_id')
       .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
+      .references(() => users.id, { onDelete: 'restrict' }),
     health: text('health').$type<'on_track' | 'at_risk' | 'off_track'>().notNull(),
     note: text('note').notNull(),
     /** Unset while it is a draft, which only its author sees. */
@@ -1037,7 +1039,7 @@ export const missionPmPostGrants = pgTable(
       .references((): AnyPgColumn => missions.id, { onDelete: 'cascade' }),
     grantedByUserId: text('granted_by_user_id')
       .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
+      .references(() => users.id, { onDelete: 'restrict' }),
     grantedAt: timestamp('granted_at', { withTimezone: true }).notNull(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     /** Null on a revoked grant when Kitman revoked it, as when the Mission's lead changed. */
@@ -1045,6 +1047,7 @@ export const missionPmPostGrants = pgTable(
     revokedReason: text('revoked_reason')
   },
   table => [
+    index('mission_pm_post_grants_mission_idx').on(table.missionId),
     uniqueIndex('mission_pm_post_grants_active_uidx')
       .on(table.missionId)
       .where(sql`${table.revokedAt} IS NULL`)
@@ -1067,7 +1070,7 @@ export const missionDeliveryGrants = pgTable(
     deployTargetsJson: jsonb('deploy_targets_json').$type<readonly string[]>().default([]).notNull(),
     grantedByUserId: text('granted_by_user_id')
       .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
+      .references(() => users.id, { onDelete: 'restrict' }),
     grantedAt: timestamp('granted_at', { withTimezone: true }).notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
@@ -1076,6 +1079,7 @@ export const missionDeliveryGrants = pgTable(
     revokedReason: text('revoked_reason')
   },
   table => [
+    index('mission_delivery_grants_mission_idx').on(table.missionId),
     uniqueIndex('mission_delivery_grants_active_uidx')
       .on(table.missionId)
       .where(sql`${table.revokedAt} IS NULL`),
@@ -1308,7 +1312,8 @@ export const taskKeys = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull()
   },
   table => [
-    uniqueIndex('task_keys_workspace_key_uidx').on(table.workspaceId, table.key),
+    primaryKey({ columns: [table.workspaceId, table.key] }),
+    index('task_keys_task_idx').on(table.taskId),
     uniqueIndex('task_keys_task_current_uidx')
       .on(table.taskId)
       .where(sql`${table.current}`),
@@ -2556,7 +2561,12 @@ export const proposals = pgTable(
       name: 'proposals_team_workspace_fkey',
       columns: [table.teamId, table.workspaceId],
       foreignColumns: [teams.id, teams.organizationId]
-    }).onDelete('cascade')
+    }).onDelete('cascade'),
+    check(
+      'proposals_status_check',
+      sql`${table.status} IN ('proposed', 'in_review', 'approved', 'rejected', 'applied', 'reverted', 'superseded', 'canceled')`
+    ),
+    check('proposals_risk_level_check', sql`${table.riskLevel} IN ('low', 'medium', 'high')`)
   ]
 )
 
@@ -2693,7 +2703,8 @@ export const decisions = pgTable(
       name: 'decisions_supersedes_decision_id_fkey',
       columns: [table.supersedesDecisionId],
       foreignColumns: [table.id]
-    }).onDelete('set null')
+    }).onDelete('set null'),
+    check('decisions_status_check', sql`${table.status} IN ('active', 'superseded', 'deprecated')`)
   ]
 )
 
@@ -3097,6 +3108,15 @@ export const stepAttempts = pgTable(
     index('step_attempts_waiting_for_idx')
       .on(table.waitingFor)
       .where(sql`${table.status} = 'waiting' AND ${table.waitingFor} IS NOT NULL`),
+    index('step_attempts_waiting_for_fk_idx')
+      .on(table.waitingFor)
+      .where(sql`${table.waitingFor} IS NOT NULL`),
+    index('step_attempts_retry_of_idx')
+      .on(table.retryOfAttemptId)
+      .where(sql`${table.retryOfAttemptId} IS NOT NULL`),
+    index('step_attempts_session_idx')
+      .on(table.sessionId)
+      .where(sql`${table.sessionId} IS NOT NULL`),
     index('step_attempts_run_step_status_idx').on(table.runId, table.stepKey, table.status, table.attempt),
     uniqueIndex('step_attempts_run_step_attempt_uidx').on(table.runId, table.stepKey, table.attempt),
     uniqueIndex('step_attempts_id_team_id_uidx').on(table.id, table.teamId),
@@ -3126,6 +3146,14 @@ export const stepAttempts = pgTable(
     check(
       'step_attempts_tokens_check',
       sql`(${table.tokensReported} IS TRUE) = (${table.inputTokens} IS NOT NULL AND ${table.outputTokens} IS NOT NULL AND ${table.cachedTokens} IS NOT NULL)`
+    ),
+    check(
+      'step_attempts_checkout_check',
+      sql`${table.checkout} IS NULL OR ${table.checkout} IN ('none', 'read', 'write')`
+    ),
+    check(
+      'step_attempts_token_counts_non_negative_check',
+      sql`(${table.inputTokens} IS NULL OR ${table.inputTokens} >= 0) AND (${table.outputTokens} IS NULL OR ${table.outputTokens} >= 0) AND (${table.cachedTokens} IS NULL OR ${table.cachedTokens} >= 0)`
     )
   ]
 )
@@ -3169,6 +3197,8 @@ export const stepAttemptHistory = pgTable(
   },
   table => [
     uniqueIndex('step_attempt_history_kind_source_uidx').on(table.kind, table.sourceId),
+    index('step_attempt_history_task_idx').on(table.taskId),
+    index('step_attempt_history_run_idx').on(table.runId),
     index('step_attempt_history_attempt_occurred_idx').on(table.stepAttemptId, table.occurredAt),
     check('step_attempt_history_payload_object_check', sql`jsonb_typeof(${table.payloadJson}) = 'object'`),
     check('step_attempt_history_kind_check', sql`${table.kind} IN (${preCutoverExecutionHistoryKindSql}, 'command')`)
@@ -3275,6 +3305,9 @@ export const questions = pgTable(
       .where(sql`${table.status} = 'open'`),
     index('questions_task_status_created_idx').on(table.taskId, table.status, table.createdAt, table.id),
     index('questions_run_status_created_idx').on(table.runId, table.status, table.createdAt),
+    index('questions_step_attempt_idx')
+      .on(table.stepAttemptId)
+      .where(sql`${table.stepAttemptId} IS NOT NULL`),
     index('questions_team_status_updated_idx').on(table.teamId, table.status, table.updatedAt, table.id),
     // My Teams' open Questions in no Team; the index above would read every Workspace's to find them.
     index('questions_teamless_status_idx')
@@ -3430,11 +3463,11 @@ export const changeRequests = pgTable(
       columns: [table.stepAttemptId, table.teamId],
       foreignColumns: [stepAttempts.id, stepAttempts.teamId]
     }),
-    foreignKey({
-      name: 'change_requests_repo_binding_fkey',
-      columns: [table.repoBindingId],
-      foreignColumns: [repoBindings.id]
-    })
+    check('change_requests_status_check', sql`${table.status} IN ('draft', 'open', 'closed', 'merged')`),
+    check(
+      'change_requests_merge_revision_counters_check',
+      sql`${table.mergeRevisionLookups} >= 0 AND ${table.mergeRevisionFailures} >= 0`
+    )
   ]
 )
 
@@ -3543,6 +3576,19 @@ export const taskReleases = pgTable(
     createdAt: timestamp('created_at').notNull()
   },
   table => [
+    index('task_releases_task_idx').on(table.taskId),
+    index('task_releases_mission_idx')
+      .on(table.missionId)
+      .where(sql`${table.missionId} IS NOT NULL`),
+    index('task_releases_vision_idx')
+      .on(table.visionId)
+      .where(sql`${table.visionId} IS NOT NULL`),
+    index('task_releases_release_idx')
+      .on(table.releaseId)
+      .where(sql`${table.releaseId} IS NOT NULL`),
+    index('task_releases_release_run_idx')
+      .on(table.releaseRunId)
+      .where(sql`${table.releaseRunId} IS NOT NULL`),
     uniqueIndex('task_releases_task_released_uidx')
       .on(table.taskId)
       .where(sql`${table.revertedAt} IS NULL`),

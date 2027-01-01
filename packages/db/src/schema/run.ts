@@ -157,7 +157,11 @@ export const controlCommands = pgTable(
       table.createdAt,
       table.id
     ),
-    uniqueIndex('control_commands_target_idempotency_uidx').on(table.workspaceId, table.idempotencyKey)
+    uniqueIndex('control_commands_target_idempotency_uidx').on(table.workspaceId, table.idempotencyKey),
+    check(
+      'control_commands_status_check',
+      sql`${table.status} IN ('accepted', 'queued', 'applied', 'rejected', 'expired', 'superseded')`
+    )
   ]
 )
 
@@ -254,6 +258,9 @@ export const workUnits = pgTable(
     index('work_units_active_lease_replica_idx')
       .on(table.leaseRunnerReplicaId)
       .where(sql`${table.status} = 'active' AND ${table.leaseId} IS NOT NULL`),
+    index('work_units_lease_replica_fk_idx')
+      .on(table.leaseRunnerReplicaId)
+      .where(sql`${table.leaseRunnerReplicaId} IS NOT NULL`),
     index('work_units_wake_idx')
       .on(table.wakeAt)
       .where(sql`${table.status} = 'active' AND ${table.wakeAt} IS NOT NULL`),
@@ -722,6 +729,13 @@ export const runFiles = pgTable(
         table.name
       )
       .where(sql`${table.status} NOT IN ('refused', 'rejected')`),
+    index('run_files_run_idx').on(table.runId),
+    index('run_files_step_attempt_idx')
+      .on(table.stepAttemptId)
+      .where(sql`${table.stepAttemptId} IS NOT NULL`),
+    index('run_files_verification_idx')
+      .on(table.verificationId)
+      .where(sql`${table.verificationId} IS NOT NULL`),
     index('run_files_workspace_run_idx').on(table.workspaceId, table.runId, table.createdAt),
     index('run_files_workspace_team_idx').on(table.workspaceId, table.teamId),
     index('run_files_workspace_task_idx').on(table.workspaceId, table.taskId),
@@ -970,6 +984,7 @@ export const runVerifications = pgTable(
     index('run_verifications_workspace_claim_idx')
       .on(table.workspaceId, table.createdAt, table.id)
       .where(sql`${table.status} = 'waiting'`),
+    index('run_verifications_repo_binding_idx').on(table.repoBindingId),
     index('run_verifications_repo_profile_idx')
       .on(table.repoBindingId, table.createdAt)
       .where(sql`${table.profileChecksJson} IS NOT NULL`),
@@ -1026,7 +1041,15 @@ export const stepAttemptCheckpoints = pgTable(
     ...immutableTimestamps,
     updatedAt: timestamp('updated_at').defaultNow().notNull()
   },
-  table => [index('step_attempt_checkpoints_run_idx').on(table.runId, table.stepKey, table.attempt)]
+  table => [
+    index('step_attempt_checkpoints_run_idx').on(table.runId, table.stepKey, table.attempt),
+    index('step_attempt_checkpoints_repo_binding_idx')
+      .on(table.repoBindingId)
+      .where(sql`${table.repoBindingId} IS NOT NULL`),
+    index('step_attempt_checkpoints_session_file_idx')
+      .on(table.sessionFileId)
+      .where(sql`${table.sessionFileId} IS NOT NULL`)
+  ]
 )
 
 /** One check's result at a tree: evidence for every revision of the repository with that tree. */
@@ -1229,6 +1252,7 @@ export const runDiffStatJobs = pgTable(
     status: text('status').$type<RunDiffStatJobStatus>().notNull().default('pending'),
     attempts: integer('attempts').notNull().default(0),
     lastError: text('last_error'),
+    lockedUntil: timestamp('locked_until', { withTimezone: true }),
     enqueuedAt: timestamp('enqueued_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
   },
@@ -1237,7 +1261,10 @@ export const runDiffStatJobs = pgTable(
     index('run_diff_stat_jobs_pending_idx')
       .on(table.status, table.enqueuedAt)
       .where(sql`${table.status} = 'pending'`),
-    check('run_diff_stat_jobs_status_check', sql`${table.status} IN ('pending', 'done', 'failed')`)
+    index('run_diff_stat_jobs_running_lease_idx')
+      .on(table.lockedUntil)
+      .where(sql`${table.status} = 'running'`),
+    check('run_diff_stat_jobs_status_check', sql`${table.status} IN ('pending', 'running', 'done', 'failed')`)
   ]
 )
 

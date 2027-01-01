@@ -211,7 +211,7 @@ export const kitRecords = pgTable(
     deployedJson: jsonb('deployed_json').$type<JsonValue>().notNull()
   },
   table => [
-    uniqueIndex('kit_records_key_uidx').on(table.kitId, table.kind, table.key),
+    primaryKey({ columns: [table.kitId, table.kind, table.key] }),
     uniqueIndex('kit_records_record_uidx').on(table.kind, table.recordId),
     check('kit_records_kind_check', sql`${table.kind} = 'schedule'`)
   ]
@@ -279,6 +279,9 @@ export const marketplaceAdditions = pgTable(
       .on(table.teamId, table.itemId)
       .where(sql`${table.status} = 'open' AND ${table.teamId} IS NOT NULL`),
     index('marketplace_additions_workspace_idx').on(table.workspaceId),
+    index('marketplace_additions_team_idx')
+      .on(table.teamId)
+      .where(sql`${table.teamId} IS NOT NULL`),
     check('marketplace_additions_status_check', sql`${table.status} IN ('open', 'added', 'closed')`)
   ]
 )

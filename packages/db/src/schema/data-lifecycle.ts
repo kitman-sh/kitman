@@ -126,6 +126,14 @@ export const lifecycleTransitions = pgTable(
       'lifecycle_transitions_resource_version_check',
       sql`${table.resourceVersionAfter} > ${table.resourceVersionBefore}`
     ),
+    check(
+      'lifecycle_transitions_from_state_check',
+      sql`${table.fromState} IS NULL OR ${table.fromState} IN ('active', 'requested', 'draining', 'export_evaluated', 'erased', 'tombstoned', 'blocked_by_hold', 'residue_unknown', 'rejected', 'canceled')`
+    ),
+    check(
+      'lifecycle_transitions_to_state_check',
+      sql`${table.toState} IN ('active', 'requested', 'draining', 'export_evaluated', 'erased', 'tombstoned', 'blocked_by_hold', 'residue_unknown', 'rejected', 'canceled')`
+    ),
     digestCheck(table.requestDigest, 'lifecycle_transitions_request_digest_check')
   ]
 )
@@ -171,6 +179,7 @@ export const lifecycleOutbox = pgTable(
   table => [
     index('lifecycle_outbox_pending_idx').on(table.status, table.availableAt, table.createdAt, table.id),
     index('lifecycle_outbox_case_idx').on(table.caseId, table.createdAt, table.id),
+    index('lifecycle_outbox_event_idx').on(table.eventId),
     uniqueIndex('lifecycle_outbox_effect_uidx').on(table.effectKey),
     check('lifecycle_outbox_status_check', sql`${table.status} IN ('pending', 'delivered', 'failed')`)
   ]
@@ -280,6 +289,9 @@ export const lifecycleErasures = pgTable(
   },
   table => [
     index('lifecycle_erasures_case_idx').on(table.caseId, table.createdAt, table.id),
+    index('lifecycle_erasures_event_idx')
+      .on(table.eventId)
+      .where(sql`${table.eventId} IS NOT NULL`),
     uniqueIndex('lifecycle_erasures_case_uidx').on(table.caseId),
     uniqueIndex('lifecycle_erasures_idempotency_uidx').on(table.caseId, table.idempotencyKey),
     uniqueIndex('lifecycle_erasures_request_uidx').on(table.caseId, table.requestDigest),
@@ -320,6 +332,7 @@ export const lifecycleTombstones = pgTable(
   },
   table => [
     index('lifecycle_tombstones_subject_idx').on(table.subjectKind, table.subjectId, table.createdAt, table.id),
+    index('lifecycle_tombstones_event_ref_idx').on(table.eventRef),
     uniqueIndex('lifecycle_tombstones_case_uidx').on(table.caseId),
     uniqueIndex('lifecycle_tombstones_subject_workspace_uidx').on(
       table.subjectKind,

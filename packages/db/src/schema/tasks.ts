@@ -56,7 +56,10 @@ export const teamKeys = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull()
   },
   table => [
-    uniqueIndex('team_keys_workspace_key_uidx').on(table.workspaceId, table.key),
+    primaryKey({ columns: [table.workspaceId, table.key] }),
+    index('team_keys_team_idx')
+      .on(table.teamId)
+      .where(sql`${table.teamId} IS NOT NULL`),
     uniqueIndex('team_keys_team_current_uidx')
       .on(table.teamId)
       .where(sql`${table.status} = 'current'`),
