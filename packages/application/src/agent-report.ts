@@ -1,6 +1,7 @@
 import {
   AgentReportDimensions,
   ChoiceRecord,
+  classifyAttemptFailureReason,
   matchesAgentFamily,
   type AgentReport,
   type AgentReportAttemptGroup,
@@ -9,38 +10,19 @@ import {
   type AgentReportStepGroup
 } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
-import { reviewFindings, runs, stepAttempts } from '@kitman/db'
-import { readableRun, type TeamReaderValue } from '@kitman/db/team-reader'
-import { and, asc, eq, isNotNull, sql, type SQL } from 'drizzle-orm'
+import { reviewFindings, runs, signals, stepAttempts } from '@kitman/db'
+import { signalsStartedAtIn, type SignalDb } from '@kitman/db/signals'
+import { readableRun, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
+import { and, asc, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import type { Transaction } from './program-journal'
+import { stepSubjectId } from './signal-producers'
 
 const decodeChoiceRecord = Schema.decodeUnknownOption(ChoiceRecord)
-
-const failureReasonRules: readonly { readonly reason: string; readonly phrases: readonly string[] }[] = [
-  { reason: 'out_of_quota', phrases: ['is out of quota', 'out_of_quota'] },
-  { reason: 'rate_limited', phrases: ['is rate limited', 'rate_limited'] },
-  { reason: 'login_refused', phrases: ['had its login refused', 'login_refused'] },
-  { reason: 'failed_to_start', phrases: ['failed to start', 'failed_to_start'] },
-  { reason: 'harness_error', phrases: ['stopped in its error state', 'harness_error'] },
-  { reason: 'timed_out', phrases: ['timed out', 'time budget', 'timed_out'] }
-]
-
-const classifyAttemptFailureReason = (failureSummary: string | null): string => {
-  if (failureSummary === null) return 'unknown'
-  const normalized = failureSummary.trim().toLowerCase()
-
-  if (normalized.length === 0) return 'unknown'
-
-  for (const rule of failureReasonRules)
-    if (rule.phrases.some(phrase => normalized.includes(phrase))) return rule.reason
-
-  return 'other'
-}
 
 const percentile = (sorted: readonly number[], p: number): number | undefined => {
   if (sorted.length === 0) return undefined
@@ -155,6 +137,20 @@ export interface AgentReportFindingRow {
   readonly fate: string
 }
 
+export interface AgentReportAttemptSignals {
+  readonly served?: boolean | undefined
+  readonly failedReason?: string | undefined
+  readonly inputTokens?: number | undefined
+  readonly outputTokens?: number | undefined
+  readonly cachedTokens?: number | undefined
+  readonly latencyMs?: number | undefined
+}
+
+export interface AgentReportStepSignals {
+  readonly served?: boolean | undefined
+  readonly attemptsToServe?: number | undefined
+}
+
 export interface BuildAgentReportInput {
   readonly since: Date
   readonly until?: Date | undefined
@@ -163,8 +159,11 @@ export interface BuildAgentReportInput {
   readonly loop?: string | undefined
   readonly teamId?: string | undefined
   readonly by?: readonly AgentReportDimension[] | undefined
+  readonly signalsStartedAt?: Date | undefined
   readonly attempts: readonly AgentReportAttemptRow[]
   readonly findings: readonly AgentReportFindingRow[]
+  readonly attemptSignals?: ReadonlyMap<string, AgentReportAttemptSignals> | undefined
+  readonly stepSignals?: ReadonlyMap<string, AgentReportStepSignals> | undefined
 }
 
 type AttemptAccumulator = {
@@ -200,6 +199,7 @@ export const buildAgentReport = (input: BuildAgentReportInput): AgentReport => {
   const exact = input.exact === true
   const sinceMs = input.since.getTime()
   const untilMs = input.until?.getTime()
+  const signalsStartedMs = input.signalsStartedAt?.getTime()
 
   const decodedRows: { readonly row: AgentReportAttemptRow; readonly record: ChoiceRecord }[] = []
 
@@ -256,29 +256,51 @@ export const buildAgentReport = (input: BuildAgentReportInput): AgentReport => {
     attemptIdToGroupId.set(row.id, groupId)
     group.attempts += 1
 
-    if (row.status === 'completed') group.served += 1
-    else if (row.status === 'failed') {
-      group.failed += 1
-      increment(group.failedByReason, classifyAttemptFailureReason(row.failureSummary))
+    const useSignals = signalsStartedMs !== undefined && effectiveMs >= signalsStartedMs
+
+    if (useSignals) {
+      const sig = input.attemptSignals?.get(row.id)
+
+      if (sig?.served === true) group.served += 1
+      else if (sig?.failedReason !== undefined) {
+        group.failed += 1
+        increment(group.failedByReason, sig.failedReason)
+      }
+
+      if (sig?.inputTokens !== undefined && sig.outputTokens !== undefined && sig.cachedTokens !== undefined) {
+        group.tokensReported += 1
+        group.inputSum += sig.inputTokens
+        group.outputSum += sig.outputTokens
+        group.cachedSum += sig.cachedTokens
+      } else group.tokensUnknown += 1
+
+      if (sig?.latencyMs !== undefined) group.latenciesMs.push(sig.latencyMs)
+      else group.latencyUnknown += 1
+    } else {
+      if (row.status === 'completed') group.served += 1
+      else if (row.status === 'failed') {
+        group.failed += 1
+        increment(group.failedByReason, classifyAttemptFailureReason(row.failureSummary))
+      }
+
+      if (
+        row.tokensReported === true &&
+        row.inputTokens !== null &&
+        row.outputTokens !== null &&
+        row.cachedTokens !== null
+      ) {
+        group.tokensReported += 1
+        group.inputSum += row.inputTokens
+        group.outputSum += row.outputTokens
+        group.cachedSum += row.cachedTokens
+      } else group.tokensUnknown += 1
+
+      const outputMs = row.status === 'completed' && row.completedAt !== null ? row.completedAt.getTime() : undefined
+
+      if (claimedMs !== undefined && outputMs !== undefined && outputMs >= claimedMs)
+        group.latenciesMs.push(outputMs - claimedMs)
+      else group.latencyUnknown += 1
     }
-
-    if (
-      row.tokensReported === true &&
-      row.inputTokens !== null &&
-      row.outputTokens !== null &&
-      row.cachedTokens !== null
-    ) {
-      group.tokensReported += 1
-      group.inputSum += row.inputTokens
-      group.outputSum += row.outputTokens
-      group.cachedSum += row.cachedTokens
-    } else group.tokensUnknown += 1
-
-    const outputMs = row.status === 'completed' && row.completedAt !== null ? row.completedAt.getTime() : undefined
-
-    if (claimedMs !== undefined && outputMs !== undefined && outputMs >= claimedMs)
-      group.latenciesMs.push(outputMs - claimedMs)
-    else group.latencyUnknown += 1
 
     if (chosen !== undefined && row.ranModel !== null && row.ranModel.length > 0 && row.ranModel !== chosen.model)
       group.reportedModels.add(row.ranModel)
@@ -360,16 +382,34 @@ export const buildAgentReport = (input: BuildAgentReportInput): AgentReport => {
     for (const entry of sorted)
       for (const skip of entry.record.claim?.skipped ?? []) increment(group.skipsByReason, skip.reason)
 
-    const servingIndex = sorted.findIndex(entry => entry.row.status === 'completed')
+    const firstCreatedMs = first.row.createdAt.getTime()
+    const useSignals = signalsStartedMs !== undefined && firstCreatedMs >= signalsStartedMs
 
-    if (servingIndex >= 0) {
-      const serving = sorted[servingIndex]
+    if (useSignals) {
+      const sig = input.stepSignals?.get(stepSubjectId(first.row.runId, first.row.stepKey))
 
-      group.servedSteps += 1
-      group.attemptsToServe.push(servingIndex + 1)
+      if (sig?.served === true) {
+        const serving = sorted.find(entry => entry.row.status === 'completed')
 
-      if (serving?.record.claim === undefined) group.fallbackUnknownSteps += 1
-      else if (serving.record.claim.chosenIndex > 0) group.fallenBackSteps += 1
+        group.servedSteps += 1
+
+        if (sig.attemptsToServe !== undefined) group.attemptsToServe.push(sig.attemptsToServe)
+
+        if (serving?.record.claim === undefined) group.fallbackUnknownSteps += 1
+        else if (serving.record.claim.chosenIndex > 0) group.fallenBackSteps += 1
+      }
+    } else {
+      const servingIndex = sorted.findIndex(entry => entry.row.status === 'completed')
+
+      if (servingIndex >= 0) {
+        const serving = sorted[servingIndex]
+
+        group.servedSteps += 1
+        group.attemptsToServe.push(servingIndex + 1)
+
+        if (serving?.record.claim === undefined) group.fallbackUnknownSteps += 1
+        else if (serving.record.claim.chosenIndex > 0) group.fallenBackSteps += 1
+      }
     }
   }
 
@@ -462,6 +502,180 @@ export interface ReportAgentsInput {
 
 const findingOverlapChunkSize = 5000
 
+const attemptSignalNames = [
+  'tokens.input',
+  'tokens.output',
+  'tokens.cache',
+  'latency.ms',
+  'served',
+  'failed.reason'
+] as const
+
+const stepSignalNames = ['served', 'attempts.to_serve'] as const
+
+const collectSignalSubjects = (
+  attempts: readonly AgentReportAttemptRow[],
+  since: Date,
+  until: Date | undefined,
+  signalsStartedAt: Date | undefined,
+  agent: string | undefined,
+  exact: boolean
+) => {
+  const attemptIds: string[] = []
+  const stepSubjectIds: string[] = []
+
+  if (signalsStartedAt === undefined) return { attemptIds, stepSubjectIds }
+
+  const sinceMs = since.getTime()
+  const untilMs = until?.getTime()
+  const startedMs = signalsStartedAt.getTime()
+  const byStep = new Map<string, { readonly row: AgentReportAttemptRow; readonly record: ChoiceRecord }[]>()
+
+  for (const row of attempts) {
+    const decoded = decodeChoiceRecord(row.choiceRecordJson)
+
+    if (Option.isNone(decoded)) continue
+    const record = decoded.value
+    const stepId = `${row.runId}\0${row.stepKey}`
+    const existing = byStep.get(stepId)
+
+    if (existing === undefined) byStep.set(stepId, [{ row, record }])
+    else existing.push({ row, record })
+
+    if (!matchesAgent(record, agent, exact)) continue
+    const effectiveMs = claimedAtMillisOf(record) ?? row.createdAt.getTime()
+
+    if (inPeriod(effectiveMs, sinceMs, untilMs) && effectiveMs >= startedMs) attemptIds.push(row.id)
+  }
+
+  for (const entries of byStep.values()) {
+    const sorted = entries.toSorted((left, right) => {
+      if (left.row.attempt !== right.row.attempt) return left.row.attempt - right.row.attempt
+      const createdDiff = left.row.createdAt.getTime() - right.row.createdAt.getTime()
+
+      if (createdDiff !== 0) return createdDiff
+
+      return left.row.id.localeCompare(right.row.id)
+    })
+
+    const first = sorted[0]
+
+    if (first === undefined) continue
+
+    if (!matchesAgent(first.record, agent, exact)) continue
+    const firstCreatedMs = first.row.createdAt.getTime()
+
+    if (inPeriod(firstCreatedMs, sinceMs, untilMs) && firstCreatedMs >= startedMs)
+      stepSubjectIds.push(stepSubjectId(first.row.runId, first.row.stepKey))
+  }
+
+  return { attemptIds, stepSubjectIds }
+}
+
+const loadAttemptSignals = (
+  db: SignalDb,
+  workspaceId: string,
+  reader: TeamReaderValue | undefined,
+  attemptIds: readonly string[]
+) =>
+  Effect.gen(function* () {
+    const result = new Map<string, AgentReportAttemptSignals>()
+
+    for (let offset = 0; offset < attemptIds.length; offset += findingOverlapChunkSize) {
+      const chunk = attemptIds.slice(offset, offset + findingOverlapChunkSize)
+
+      const rows = yield* db
+        .select({
+          subjectId: signals.subjectId,
+          name: signals.name,
+          valueKind: signals.valueKind,
+          valueNumber: signals.valueNumber,
+          valueBoolean: signals.valueBoolean,
+          valueEnum: signals.valueEnum
+        })
+        .from(signals)
+        .where(
+          and(
+            eq(signals.workspaceId, workspaceId),
+            eq(signals.subjectKind, 'attempt'),
+            inArray(signals.subjectId, chunk),
+            inArray(signals.name, [...attemptSignalNames]),
+            eq(signals.key, signals.subjectId),
+            readableTeam(signals.teamId, reader),
+            sql`NOT EXISTS (SELECT 1 FROM ${signals} AS newer WHERE newer.supersedes = ${signals.id})`
+          )
+        )
+
+      for (const row of rows) {
+        const current = result.get(row.subjectId) ?? {}
+
+        if (row.name === 'tokens.input' && row.valueKind === 'number' && row.valueNumber !== null)
+          result.set(row.subjectId, { ...current, inputTokens: row.valueNumber })
+        else if (row.name === 'tokens.output' && row.valueKind === 'number' && row.valueNumber !== null)
+          result.set(row.subjectId, { ...current, outputTokens: row.valueNumber })
+        else if (row.name === 'tokens.cache' && row.valueKind === 'number' && row.valueNumber !== null)
+          result.set(row.subjectId, { ...current, cachedTokens: row.valueNumber })
+        else if (row.name === 'latency.ms' && row.valueKind === 'number' && row.valueNumber !== null)
+          result.set(row.subjectId, { ...current, latencyMs: row.valueNumber })
+        else if (row.name === 'served' && row.valueKind === 'boolean' && row.valueBoolean !== null)
+          result.set(row.subjectId, { ...current, served: row.valueBoolean })
+        else if (row.name === 'failed.reason')
+          result.set(row.subjectId, {
+            ...current,
+            failedReason: row.valueKind === 'enum' && row.valueEnum !== null ? row.valueEnum : unknownLabel
+          })
+      }
+    }
+
+    return result
+  })
+
+const loadStepSignals = (
+  db: SignalDb,
+  workspaceId: string,
+  reader: TeamReaderValue | undefined,
+  stepSubjectIds: readonly string[]
+) =>
+  Effect.gen(function* () {
+    const result = new Map<string, AgentReportStepSignals>()
+
+    for (let offset = 0; offset < stepSubjectIds.length; offset += findingOverlapChunkSize) {
+      const chunk = stepSubjectIds.slice(offset, offset + findingOverlapChunkSize)
+
+      const rows = yield* db
+        .select({
+          subjectId: signals.subjectId,
+          name: signals.name,
+          valueKind: signals.valueKind,
+          valueNumber: signals.valueNumber,
+          valueBoolean: signals.valueBoolean
+        })
+        .from(signals)
+        .where(
+          and(
+            eq(signals.workspaceId, workspaceId),
+            eq(signals.subjectKind, 'step'),
+            inArray(signals.subjectId, chunk),
+            inArray(signals.name, [...stepSignalNames]),
+            eq(signals.key, signals.subjectId),
+            readableTeam(signals.teamId, reader),
+            sql`NOT EXISTS (SELECT 1 FROM ${signals} AS newer WHERE newer.supersedes = ${signals.id})`
+          )
+        )
+
+      for (const row of rows) {
+        const current = result.get(row.subjectId) ?? {}
+
+        if (row.name === 'served' && row.valueKind === 'boolean' && row.valueBoolean !== null)
+          result.set(row.subjectId, { ...current, served: row.valueBoolean })
+        else if (row.name === 'attempts.to_serve' && row.valueKind === 'number' && row.valueNumber !== null)
+          result.set(row.subjectId, { ...current, attemptsToServe: row.valueNumber })
+      }
+    }
+
+    return result
+  })
+
 const timestampArraySql = (ids: readonly string[]): SQL =>
   sql`ARRAY[${sql.join(
     ids.map(id => sql`${id}`),
@@ -486,6 +700,8 @@ export const reportAgents = (db: KitmanDbValue | Transaction, input: ReportAgent
 
     if (until !== undefined && until.getTime() < since.getTime())
       return yield* new ApplicationError('invalid_period', 'until must be at or after since')
+
+    const startedAt = yield* signalsStartedAtIn(db, input.workspaceId)
 
     const attempts = yield* db
       .select({
@@ -550,6 +766,18 @@ export const reportAgents = (db: KitmanDbValue | Transaction, input: ReportAgent
         })
     }
 
+    const { attemptIds: signalAttemptIds, stepSubjectIds: signalStepSubjectIds } = collectSignalSubjects(
+      attempts,
+      since,
+      until,
+      startedAt,
+      input.agent,
+      input.exact === true
+    )
+
+    const attemptSignals = yield* loadAttemptSignals(db, input.workspaceId, input.reader, signalAttemptIds)
+    const stepSignals = yield* loadStepSignals(db, input.workspaceId, input.reader, signalStepSubjectIds)
+
     return buildAgentReport({
       since,
       ...(until === undefined ? undefined : { until }),
@@ -558,7 +786,10 @@ export const reportAgents = (db: KitmanDbValue | Transaction, input: ReportAgent
       ...(input.loop === undefined ? undefined : { loop: input.loop }),
       ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
       ...(input.by === undefined ? undefined : { by: input.by }),
+      ...(startedAt === undefined ? undefined : { signalsStartedAt: startedAt }),
       attempts,
-      findings: [...findingsByKey.values()]
+      findings: [...findingsByKey.values()],
+      attemptSignals,
+      stepSignals
     })
   })

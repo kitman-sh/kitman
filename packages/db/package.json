@@ -12,6 +12,7 @@
     "./task-blockers": "./src/task-blockers.ts",
     "./team-reader": "./src/team-reader.ts",
     "./migration-test-global-setup": "./src/migration-test-global-setup.ts",
+    "./signals": "./src/signals.ts",
     "./migration-test-support": "./src/migration-test-support.ts",
     "./memory-reviewer": "./src/memory-reviewer.ts",
     "./mission-cutover": "./src/mission-cutover.ts",

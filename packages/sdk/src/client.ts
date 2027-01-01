@@ -59,6 +59,7 @@ import {
   type ProgramAgentListOptions,
   type ResolvedAgentOptions,
   type AgentReportOptions,
+  type SignalsQueryOptions,
   type ReleaseListOptions,
   type DeployListOptions,
   type InputDefaultScopeOptions,
@@ -328,6 +329,7 @@ import type {
   RunFileList,
   ReviewFindingList,
   AgentReport,
+  SignalQueryResult,
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
@@ -550,6 +552,7 @@ export type {
   ProgramAgentListOptions,
   ResolvedAgentOptions,
   AgentReportOptions,
+  SignalsQueryOptions,
   ReleaseListOptions,
   DeployListOptions,
   InputDefaultScopeOptions,
@@ -2326,6 +2329,10 @@ export class KitmanClient {
 
   reportAgents(workspaceId: string, options: AgentReportOptions): Promise<AgentReport> {
     return this.run(this.effectClient.reportAgents(workspaceId, options))
+  }
+
+  signalsQuery(workspaceId: string, options: SignalsQueryOptions): Promise<SignalQueryResult> {
+    return this.run(this.effectClient.signalsQuery(workspaceId, options))
   }
 
   showRun(runId: string): Promise<RunShow> {

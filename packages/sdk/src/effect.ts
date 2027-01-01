@@ -263,6 +263,9 @@ import type {
   ReviewFindingList,
   AgentReport,
   AgentReportDimension,
+  SignalGroupDimension,
+  SignalName,
+  SignalQueryResult,
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
@@ -4106,6 +4109,13 @@ export class KitmanEffectClient {
     )
   }
 
+  /** Queries active (unsuperseded) platform Signals grouped by attribution dimensions. */
+  signalsQuery(workspaceId: string, options: SignalsQueryOptions): Effect.Effect<SignalQueryResult, KitmanClientError> {
+    return this.request('signalsQuery', `/workspaces/${segment(workspaceId)}/signals${signalsQueryString(options)}`, {
+      headers: this.headers()
+    })
+  }
+
   showRun(runId: string): Effect.Effect<RunShow, KitmanClientError> {
     return this.request('showRun', `/runs/${segment(runId)}/overview`, { headers: this.headers() })
   }
@@ -5917,6 +5927,38 @@ function resolvedAgentQuery(options: ResolvedAgentOptions): string {
   if (options.teamId !== undefined) params.set('teamId', options.teamId)
 
   if (options.loop !== undefined) params.set('loop', options.loop)
+
+  return `?${params.toString()}`
+}
+
+export type SignalsQueryOptions = {
+  readonly signal: readonly SignalName[]
+  readonly teamId?: string
+  readonly agent?: string
+  readonly exact?: boolean
+  readonly loop?: string
+  readonly since: string
+  readonly until?: string
+  readonly by?: readonly SignalGroupDimension[]
+}
+
+function signalsQueryString(options: SignalsQueryOptions): string {
+  const params = new URLSearchParams({
+    signal: options.signal.join(','),
+    since: options.since
+  })
+
+  if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+  if (options.agent !== undefined) params.set('agent', options.agent)
+
+  if (options.exact !== undefined) params.set('exact', options.exact ? 'true' : 'false')
+
+  if (options.loop !== undefined) params.set('loop', options.loop)
+
+  if (options.until !== undefined) params.set('until', options.until)
+
+  if (options.by !== undefined) params.set('by', options.by.join(','))
 
   return `?${params.toString()}`
 }

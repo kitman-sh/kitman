@@ -45,3 +45,5 @@ export * from './classifier'
 export * from './similar'
 
 export * from './doc'
+
+export * from './signal'

@@ -1,0 +1,101 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "c1f4dd3a-569c-49e3-a586-7170160cb87b",
+  "prevIds": [
+    "7960b1dc-b3e2-4245-ad15-1e6d1e8ec81f"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "signals",
+        "attribution_json"
+      ],
+      "writes": [
+        "s|col|public.signals.attribution_json",
+        "n|col|public.signals.attribution_json",
+        "e|col|public.signals.attribution_json"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "signals"
+      ],
+      "writes": [
+        "s|ck|public.signals.signals_attribution_object_check",
+        "n|ck|public.signals.signals_attribution_object_check",
+        "e|ck|public.signals.signals_attribution_object_check",
+        "n|con|public.signals.signals_attribution_object_check"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|col|public.signals.attribution_json"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "signals"
+      ],
+      "writes": [
+        "s|ck|public.signals.signals_name_check"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|col|public.signals.name",
+        "e|col|public.signals.name"
+      ],
+      "sqlHash": "ff2c8844cef46229"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "attribution_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_attribution_object_check",
+        "value": "\"attribution_json\" IS NULL OR jsonb_typeof(\"attribution_json\") = 'object'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"signals\",\"signals_name_check\"]",
+      "set": {
+        "value": "\"name\" IN ('tokens.input', 'tokens.output', 'tokens.cache', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'finding.fate', 'finding.raised', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework', 'classifier.agreement')"
+      }
+    }
+  ]
+}

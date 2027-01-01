@@ -1,7 +1,7 @@
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toOpenAPISchema } from '@elysia/openapi'
-import { AgentReportDimensions } from '@kitman/core'
+import { AgentReportDimensions, SignalGroupDimensions, SignalNames } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { hoistDefinitions, withNullableEnums } from '@kitman/core/schema'
 import { parseSync, Visitor, type Argument } from 'oxc-parser'
@@ -32,7 +32,9 @@ const requests = sdkRequests(source)
 const parameterTypes = sdkParameterTypes(source)
 
 const wireArrayItemSchemas: ReadonlyMap<string, OpenApiObject> = new Map([
-  ['readonly AgentReportDimension[]', { type: 'string', enum: [...AgentReportDimensions] }]
+  ['readonly AgentReportDimension[]', { type: 'string', enum: [...AgentReportDimensions] }],
+  ['readonly SignalName[]', { type: 'string', enum: [...SignalNames] }],
+  ['readonly SignalGroupDimension[]', { type: 'string', enum: [...SignalGroupDimensions] }]
 ])
 
 const booleanFields = sdkBooleanFields(source)

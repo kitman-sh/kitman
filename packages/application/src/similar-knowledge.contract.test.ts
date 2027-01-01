@@ -40,7 +40,7 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TaskCommands, TaskRepository, TeamCommands } from '@kitman/tasks/application'
 import { TeamId, TeamKey, UserId, type Actor } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
-import { asc, eq } from 'drizzle-orm'
+import { asc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
@@ -1393,7 +1393,9 @@ contract('similar_knowledge_search migration backfill (KIT-880)', () => {
       const rfArtifactId = `${prefix}-mig-rf`
       const summaryArtifactId = `${prefix}-mig-sum`
 
-      yield* db.insert(organizations).values({ id: workspaceId, name: 'Mig WS', slug: workspaceId, createdAt: now })
+      yield* db.execute(
+        sql`INSERT INTO organizations (id, name, slug, created_at) VALUES (${workspaceId}, 'Mig WS', ${workspaceId}, ${now})`
+      )
       yield* db.insert(runs).values({
         id: runId,
         workspaceId,

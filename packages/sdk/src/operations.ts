@@ -2548,6 +2548,15 @@ const operationSpecs: readonly OperationSpec[] = [
       'Per-Agent report of how each Harness, model, and effort performed in `[since, until]`, with Step fallback measures and Review finding fates.'
   },
   {
+    name: 'signalsQuery',
+    parameters: ['workspaceId', 'options'],
+    namespacePath: ['signals', 'query'],
+    tags: ['signals'],
+    readOnly: true,
+    summary:
+      'Queries active (unsuperseded) platform Signals grouped by attribution dimensions with count, sum, mean, median, p90, and unknown counts.'
+  },
+  {
     name: 'showRun',
     parameters: ['runId'],
     namespacePath: ['runs', 'show'],

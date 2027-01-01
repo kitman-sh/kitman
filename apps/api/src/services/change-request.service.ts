@@ -1,6 +1,7 @@
 import { guard } from '@kitman/core/schema'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, earlierDate, toDate } from '@kitman/core/time'
+import { emitChangeRequestMergedSignalsIn } from '@kitman/application'
 import {
   ChangeRequestProviderMetadata as ChangeRequestProviderMetadataSchema,
   ChangeRequestReviewProviderActionRef as ChangeRequestReviewProviderActionRefSchema,
@@ -535,6 +536,7 @@ export const ChangeRequestServiceLive = Layer.effect(
     const observe = (tx: DbOrTx, after: ChangeRequestRow, before: ChangeRequestRow | undefined, actor?: ActorContext) =>
       Effect.gen(function* () {
         const observationId = createId()
+        const taskIds = yield* ChangeRequestTasks.tasksOf(tx, after.id)
 
         yield* tx.insert(changeRequestObservations).values(observationValues(after, observationId)).returning()
         yield* noticed(
@@ -542,12 +544,15 @@ export const ChangeRequestServiceLive = Layer.effect(
             tx,
             ...(before === undefined ? undefined : { before }),
             after,
-            taskIds: yield* ChangeRequestTasks.tasksOf(tx, after.id),
+            taskIds,
             observationId,
             ...(actor?.actorType === 'human' ? { byUserId: actor.actorId } : undefined)
           })
         )
         yield* noticed(announceDelivery(tx, before, after))
+
+        if (after.status === 'merged' && before?.status !== 'merged')
+          yield* emitChangeRequestMergedSignalsIn(tx, after, after.mergedAt ?? after.updatedAt, taskIds)
       })
 
     const loadTeam = (actor: ActorContext, teamId: string) =>

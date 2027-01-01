@@ -405,7 +405,7 @@ function createDb(input: {
             return { returning: () => Effect.succeed(known ? [] : [row]) }
           }
 
-          if (table !== changeRequests) return Effect.void
+          if (table !== changeRequests) return Object.assign(Effect.void, { returning: () => Effect.succeed([]) })
           const inserted = changeRequestRow()
           Object.assign(inserted, values)
           changeRows.push(inserted)
