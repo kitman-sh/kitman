@@ -328,12 +328,24 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
 
         const stageText = classifier.stage === undefined ? '' : ` via ${classifier.stage}`
 
+        const provenanceParts = [
+          ...(classifier.waitOutcome === undefined ? [] : [`wait: ${classifier.waitOutcome}`]),
+          ...(classifier.model === undefined ? [] : [`model: ${classifier.model}`]),
+          ...(classifier.headSha === undefined ? [] : [`head: ${classifier.headSha}`]),
+          ...(classifier.inputHash === undefined ? [] : [`input: ${classifier.inputHash}`]),
+          ...(classifier.tentativeTags === undefined || classifier.tentativeTags.length === 0
+            ? []
+            : [`tentative: ${classifier.tentativeTags.join(', ')}`])
+        ]
+
+        const provenanceText = provenanceParts.length === 0 ? '' : ` · ${provenanceParts.join(' · ')}`
+
         const reasonText =
           classifier.reasons.length === 0 ? '' : ` (${classifier.reasons.map(classifierReasonWords).join('; ')})`
 
         return {
           label,
-          detail: `${tagText}${stageText}${reasonText}`
+          detail: `${tagText}${stageText}${provenanceText}${reasonText}`
         }
       })
     })

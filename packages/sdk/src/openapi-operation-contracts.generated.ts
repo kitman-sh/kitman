@@ -37110,6 +37110,33 @@ true
 "additionalProperties": false
 }
 },
+"inputHash": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"tentativeTags": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"headSha": {
+"type": "string"
+},
+"waitOutcome": {
+"type": "string",
+"enum": [
+"cached",
+"waited",
+"not_needed",
+"held",
+"no_runner",
+"failed",
+"time_budget"
+]
+},
 "exampleIds": {
 "type": "array",
 "items": {

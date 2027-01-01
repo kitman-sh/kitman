@@ -690,6 +690,7 @@ export const queuedForSlot = (unit: string, run: string, now: Date) => {
         WHERE ${attempt}.id = ${queued}.id
           AND ${attempt}.status = 'waiting'
           AND ${attempt}.deferred_name IS NOT NULL
+          AND ${attempt}.waiting_for IS NULL
           AND NOT EXISTS (
             SELECT 1 FROM ${questions} AS ${question}
             WHERE ${question}.run_id = ${attempt}.run_id

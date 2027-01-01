@@ -40,6 +40,7 @@ import { runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
 import { indexReviewRunFindingsIn } from '../review-findings'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
+import { wakeStepsWaitingOnClassificationSweepIn } from './classification-wait'
 import { claimsSettledIn } from './claims'
 import { cancelOpenQuestionsIn } from './questions'
 import { nextReset } from './quota-wait'
@@ -399,6 +400,12 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
                   .from(workUnits)
                   .where(and(wakeWhere(now), isNotNull(workUnits.runId)))
               )
+              .unionAll(
+                db
+                  .select({ runId: stepAttempts.runId })
+                  .from(stepAttempts)
+                  .where(and(eq(stepAttempts.status, 'waiting'), isNotNull(stepAttempts.waitingFor)))
+              )
               .limit(1)
           ))
         )
@@ -441,6 +448,12 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
               Effect.map(
                 db.transaction(tx => endExpiredHolds(tx, now)),
                 ended => fired + ended
+              )
+            ),
+            Effect.flatMap(fired =>
+              Effect.map(
+                db.transaction(tx => wakeStepsWaitingOnClassificationSweepIn(tx, now)),
+                woken => fired + woken
               )
             ),
             Effect.flatMap(fired =>

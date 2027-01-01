@@ -27,6 +27,7 @@ import {
   withStepAttemptFact,
   type AgentChoice,
   type ChoiceRecordClassifier,
+  type ClassifierWaitOutcome,
   type FactSnapshot,
   type FactValue,
   type PolicyLevel,
@@ -109,6 +110,15 @@ import { triggerRunClassificationsIn } from '../run-classifications'
 import { taskSimilarIn } from '../similar-task'
 import { readLatestTaskCorrections, toClassifyTaskInput } from '../task-classifier-corrections'
 import { isClassifierStep, readRunClassificationForStep } from './classifier-step'
+import {
+  buildClassifierProvenance,
+  inspectClassificationStepState,
+  modelResultFromRow,
+  wakeStepsWaitingOnClassificationSweepIn,
+  type ClassificationWaitClassifierEntry,
+  type ClassificationWaitState
+} from './classification-wait'
+import { rootRunCreatedAt } from './agent-step-unit'
 import { stepFacts } from '../facts'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { heldLeaseWhere, holdsLease } from '../lease'
@@ -916,6 +926,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     sql`${workUnits.status} = 'active'`,
     eq(stepAttempts.status, 'waiting'),
     isNotNull(stepAttempts.deferredName),
+    isNull(stepAttempts.waitingFor),
     inPool(input.pool),
     reachedWorkUnit(q, input, true),
     inScope(sql`${stepAttempts.workspaceId}`, input),
@@ -1096,6 +1107,8 @@ export const agentStepsStore = ({
 
                 const classifiedFacts: Record<string, FactValue> = {}
                 const classifierRecords: ChoiceRecordClassifier[] = []
+                const waitEntries: ClassificationWaitClassifierEntry[] = []
+                let pendingWaitingFor: string | null = null
 
                 if (referencedClassifiers.size > 0) {
                   const available = (yield* listClassifiers(tx, {
@@ -1112,6 +1125,23 @@ export const agentStepsStore = ({
 
                   const taskCorrections =
                     run.taskId === null ? undefined : yield* readLatestTaskCorrections(tx, run.taskId)
+
+                  let cachedRootRunCreatedAt: Date | undefined
+
+                  const getRootRunCreatedAt = () =>
+                    Effect.gen(function* () {
+                      if (cachedRootRunCreatedAt !== undefined) return cachedRootRunCreatedAt
+
+                      const [root] = yield* tx
+                        .select({ createdAt: sql<Date>`(${rootRunCreatedAt(run.id)})` })
+                        .from(runs)
+                        .where(eq(runs.id, run.id))
+                        .limit(1)
+
+                      cachedRootRunCreatedAt = root?.createdAt ?? run.createdAt
+
+                      return cachedRootRunCreatedAt
+                    })
 
                   for (const classifier of available) {
                     if (!referencedClassifiers.has(classifier.name)) continue
@@ -1131,21 +1161,19 @@ export const agentStepsStore = ({
                         ? undefined
                         : classify({ ...classifier, stages: nonModelStages }, baseFacts, taskInput)
 
-                    let modelResult:
-                      | {
-                          readonly mode: 'live' | 'shadow'
-                          readonly status: 'pending' | 'tags' | 'unknown'
-                          readonly tags?: readonly string[]
-                          readonly unknownReason?: 'unsure' | 'invalid_output' | 'step_failed'
-                          readonly reason?: string
-                          readonly tentativeTags?: readonly string[]
-                          readonly model?: string
-                        }
-                      | undefined
+                    let stored: Effect.Success<ReturnType<typeof readRunClassificationForStep>> | undefined
 
                     let exampleIds: readonly string[] = []
+                    let inputHash: string | undefined
+                    let baseInputHash: string | undefined
+                    let headSha: string | undefined
+                    let usesDiffExcerpt: boolean | undefined
+                    let classificationStepAttemptId: string | undefined
+                    let waitOutcome: ClassifierWaitOutcome | undefined
 
-                    if (modelStage !== undefined && precheck?.value.status !== 'known') {
+                    if (modelStage === undefined || precheck?.value.status === 'known') {
+                      waitOutcome = 'not_needed'
+                    } else {
                       const redact = yield* redactorFor(run.id)
 
                       const snapshot = yield* classificationInput(tx, run, classifier, {
@@ -1155,47 +1183,86 @@ export const agentStepsStore = ({
 
                       exampleIds = snapshot.exampleIds
 
-                      const stored = yield* readRunClassificationForStep(tx, {
+                      inputHash = snapshot.inputHash
+                      baseInputHash = snapshot.baseInputHash
+                      headSha = snapshot.headSha
+                      usesDiffExcerpt = modelStage.inputs.includes('work.diff.excerpt')
+
+                      stored = yield* readRunClassificationForStep(tx, {
                         runId: run.id,
                         classifierId: classifier.id,
                         classifierRevision: classifier.revision,
                         inputHash: snapshot.inputHash,
                         baseInputHash: snapshot.baseInputHash,
                         headSha: snapshot.headSha,
-                        usesDiffExcerpt: modelStage.inputs.includes('work.diff.excerpt')
+                        usesDiffExcerpt
                       })
 
-                      if (stored !== undefined) {
-                        modelResult = {
-                          mode: modelStage.mode,
-                          status: stored.status,
-                          ...(stored.tagsJson === null ? undefined : { tags: stored.tagsJson }),
-                          ...(stored.unknownReason === null ? undefined : { unknownReason: stored.unknownReason }),
-                          ...(stored.reason === null ? undefined : { reason: stored.reason }),
-                          ...(stored.tentativeTagsJson === null
-                            ? undefined
-                            : { tentativeTags: stored.tentativeTagsJson }),
-                          ...(stored.model === null ? undefined : { model: stored.model })
+                      if (stored === undefined) {
+                        waitOutcome = 'no_runner'
+                      } else if (stored.status === 'tags') {
+                        waitOutcome = 'cached'
+                      } else if (stored.status === 'unknown') {
+                        waitOutcome = stored.unknownReason === 'unsure' ? 'cached' : 'failed'
+                      } else if (stored.stepAttemptId === null) {
+                        waitOutcome = 'no_runner'
+                      } else {
+                        classificationStepAttemptId = stored.stepAttemptId
+
+                        const availability = yield* inspectClassificationStepState(tx, {
+                          classificationStepAttemptId: stored.stepAttemptId,
+                          now,
+                          waitingStep: {
+                            id: stepAttemptId,
+                            createdAt: now,
+                            rootRunCreatedAt: yield* getRootRunCreatedAt()
+                          }
+                        })
+
+                        if (availability === 'running' || availability === 'claimable') {
+                          if (pendingWaitingFor === null) pendingWaitingFor = stored.stepAttemptId
+                        } else if (availability === 'completed') {
+                          stored = yield* readRunClassificationForStep(tx, {
+                            runId: run.id,
+                            classifierId: classifier.id,
+                            classifierRevision: classifier.revision,
+                            inputHash: snapshot.inputHash,
+                            baseInputHash: snapshot.baseInputHash,
+                            headSha: snapshot.headSha,
+                            usesDiffExcerpt
+                          })
+                          waitOutcome = stored?.status === 'tags' ? 'waited' : 'failed'
+                        } else {
+                          waitOutcome = availability
                         }
                       }
                     }
 
+                    waitEntries.push({
+                      classifierId: classifier.id,
+                      classifierName: classifier.name,
+                      classifierRevision: classifier.revision,
+                      ...(inputHash === undefined ? undefined : { inputHash }),
+                      ...(baseInputHash === undefined ? undefined : { baseInputHash }),
+                      ...(headSha === undefined ? undefined : { headSha }),
+                      ...(usesDiffExcerpt === undefined ? undefined : { usesDiffExcerpt }),
+                      ...(exampleIds.length === 0 ? undefined : { exampleIds: [...exampleIds] }),
+                      ...(classificationStepAttemptId === undefined ? undefined : { classificationStepAttemptId }),
+                      ...(waitOutcome === undefined ? undefined : { waitOutcome })
+                    })
+
+                    const modelResult = modelResultFromRow(classifier, stored)
                     const result = classify(classifier, baseFacts, taskInput, modelResult)
 
                     classifiedFacts[`tag.${classifier.name}`] = classifierResultToFactValue(result)
-                    classifierRecords.push({
-                      classifierId: classifier.id,
-                      revision: classifier.revision,
-                      ...(result.stage === undefined ? undefined : { stage: result.stage }),
-                      tags:
-                        result.value.status === 'unknown'
-                          ? ('unknown' as const)
-                          : Array.isArray(result.value.value)
-                            ? [...result.value.value]
-                            : [result.value.value],
-                      reasons: result.reasons.map(reason => ({ ...reason })),
-                      ...(exampleIds.length === 0 ? undefined : { exampleIds: [...exampleIds] })
-                    })
+                    classifierRecords.push(
+                      buildClassifierProvenance(
+                        classifier,
+                        result,
+                        { inputHash, headSha, waitOutcome, exampleIds },
+                        stored
+                      )
+                    )
                   }
                 }
 
@@ -1236,13 +1303,16 @@ export const agentStepsStore = ({
                 return {
                   applied,
                   facts: evalFacts,
-                  classifiers: classifierRecords
+                  classifiers: classifierRecords,
+                  waitEntries,
+                  waitingFor: pendingWaitingFor
                 }
               })
 
         const ruleResolution = ruleEvaluation?.applied
         const facts = ruleEvaluation?.facts ?? baseFacts
         const classifierRecords = ruleEvaluation?.classifiers ?? []
+        const waitingFor = ruleEvaluation?.waitingFor ?? null
 
         if (ruleResolution !== undefined && ruleResolution.missingProfiles.length > 0)
           return yield* new ApplicationError(
@@ -1510,6 +1580,7 @@ export const agentStepsStore = ({
             outputRejections: 0,
             reviewEvidenceJson: [],
             attempt: attemptNumber,
+            ...(waitingFor === null ? undefined : { waitingFor }),
             status: 'waiting',
             inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
             executionJson: { agent: { id: launch.agentId }, metadata: { role: launch.role } },
@@ -1553,21 +1624,37 @@ export const agentStepsStore = ({
                 : { timeoutMillis: launch.timeoutMillis, ...carriedBudget(earlier?.launchJson ?? null) }),
               ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
               ...(launch.leavesConflicts === undefined ? undefined : { leavesConflicts: launch.leavesConflicts }),
-              ...(applyChange === undefined ? undefined : { applyChange })
+              ...(applyChange === undefined ? undefined : { applyChange }),
+              ...(waitingFor === null
+                ? undefined
+                : {
+                    classificationWait: {
+                      startedAt: now.toISOString(),
+                      rawPrompt: launch.prompt,
+                      ...(hasOverride ? { hasRunOverride: true } : undefined),
+                      classifiers: ruleEvaluation?.waitEntries ?? []
+                    } satisfies ClassificationWaitState
+                  })
             },
             createdAt: now,
             updatedAt: now
           },
           choiceRecord
         )
-        yield* insertAgentStepUnit(tx, {
-          id: stepAttemptId,
-          workspaceId: run.workspaceId,
-          teamId: run.teamId,
-          runId: run.id,
-          launchJson: launch,
-          createdAt: now
-        })
+        yield* insertAgentStepUnit(
+          tx,
+          {
+            id: stepAttemptId,
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            runId: run.id,
+            launchJson: launch,
+            createdAt: now
+          },
+          waitingFor !== null && launch.timeoutMillis !== undefined
+            ? { wakeAt: toDate(now.getTime() + launch.timeoutMillis) }
+            : undefined
+        )
 
         return { stepAttemptId }
       })
@@ -3071,6 +3158,10 @@ export const holdHarness = (
         }
       })
       .returning()
+
+    if (held !== undefined) {
+      yield* wakeStepsWaitingOnClassificationSweepIn(tx, now)
+    }
 
     return held satisfies HeldHarness | undefined
   })

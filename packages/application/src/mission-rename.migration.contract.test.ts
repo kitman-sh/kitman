@@ -180,6 +180,8 @@ const runClassificationsMigration = await Effect.runPromise(migrationNamed('run_
 
 const taskClassifierCorrectionsMigration = await Effect.runPromise(migrationNamed('task_classifier_corrections'))
 
+const stepAttemptWaitingForMigration = await Effect.runPromise(migrationNamed('step_attempt_waiting_for'))
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -422,7 +424,8 @@ contract('the Mission rename runbook', () => {
     runDiffStatsMigration,
     classifiersMigration,
     runClassificationsMigration,
-    taskClassifierCorrectionsMigration
+    taskClassifierCorrectionsMigration,
+    stepAttemptWaitingForMigration
   ]
 
   const check = run(missionCutoverCheck([]))

@@ -17,6 +17,7 @@ import { ApplicationError } from './errors'
 import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
 import { insertAgentStepUnit, rootRunCreatedAt, type Transaction } from './program-run/agent-step-unit'
 import { classifierStepSettledIn, isClassifierStep } from './program-run/classifier-step'
+import { wakeStepsWaitingOnClassificationIn } from './program-run/classification-wait'
 import { occupationEnded } from './run-idle'
 import { enqueueRunDiffStatIn } from './run-diff-stat-records'
 import { failPendingSteers } from './steering'
@@ -226,8 +227,8 @@ export const settleAgentStep = (
         result.status === 'completed' ? { status: 'completed', output: result.output } : result
       )
 
-    if (isClassifierStep(attempt))
-      return yield* classifierStepSettledIn(
+    if (isClassifierStep(attempt)) {
+      yield* classifierStepSettledIn(
         tx,
         attempt,
         result.status === 'completed'
@@ -239,6 +240,10 @@ export const settleAgentStep = (
             },
         now
       )
+      yield* wakeStepsWaitingOnClassificationIn(tx, attempt.id, now)
+
+      return
+    }
 
     if (result.status === 'completed' && result.revision !== undefined) {
       yield* tx.update(runs).set({ headRevision: result.revision, updatedAt: now }).where(eq(runs.id, attempt.runId))

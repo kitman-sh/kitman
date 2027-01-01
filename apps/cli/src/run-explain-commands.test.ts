@@ -217,6 +217,47 @@ describe('kitman run explain', () => {
       )
   )
 
+  it.live('prints Classifier provenance and wait outcome from choices.explain', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const answer = explainResponse('attempt-1', 'review', [
+          {
+            kind: 'classifiers',
+            title: 'Classifiers',
+            items: [
+              {
+                label: 'complexity (clf-complexity, rev 2)',
+                detail:
+                  'deep via model · wait: waited · model: claude/haiku · head: deadbeef1234 · input: abc123def456 (model: model_matched)'
+              }
+            ]
+          }
+        ])
+
+        const fetch = fakeFetch(url => {
+          const parsed = new URL(url)
+
+          if (parsed.pathname === '/v1/runs/run-1/step-attempts')
+            return Response.json({ items: [attempt('attempt-1', 'review', 1, 1)] })
+
+          if (parsed.pathname === '/v1/choices/attempt-1/explain') return Response.json(answer)
+
+          return new Response('not found', { status: 404 })
+        })
+
+        yield* kitman(['run', 'explain', 'run-1', '--step', 'review'], fetch)
+
+        expect(yield* loggedLines).toEqual([
+          'Step review attempt 1 (attempt-1)',
+          '  Classifiers',
+          '    - complexity (clf-complexity, rev 2) — deep via model · wait: waited · model: claude/haiku · head: deadbeef1234 · input: abc123def456 (model: model_matched)'
+        ])
+      })
+    )
+  )
+
   it.live('fails clearly when no attempts match --step', () =>
     cliTest(() =>
       Effect.gen(function* () {
