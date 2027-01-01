@@ -325,6 +325,10 @@ export * from './experiment'
 
 export * from './experiment-verdicts'
 
+export * from './experiment-proposal-writer'
+
+export * from './experiment-proposals'
+
 export * from './experiment-side-attempts'
 
 export * from './experiment-pair-elements'

@@ -204,6 +204,7 @@ import type {
   AgentRuleUpdate,
   Experiment,
   ExperimentActionInput,
+  ExperimentProposeInput,
   ExperimentCreate,
   ExperimentDeleted,
   ExperimentHistory,
@@ -1859,6 +1860,10 @@ export class KitmanClient {
     return this.run(this.effectClient.applyProposal(proposalId, input))
   }
 
+  revertProposal(proposalId: string, input: ProposalApplicationInput): Promise<ProposalApplicationResult> {
+    return this.run(this.effectClient.revertProposal(proposalId, input))
+  }
+
   listMissionProposals(visionId: string): Promise<MissionProposalList> {
     return this.run(this.effectClient.listMissionProposals(visionId))
   }
@@ -2102,6 +2107,10 @@ export class KitmanClient {
 
   stopExperiment(workspaceId: string, id: string, input: ExperimentActionInput = {}): Promise<Experiment> {
     return this.run(this.effectClient.stopExperiment(workspaceId, id, input))
+  }
+
+  proposeExperiment(workspaceId: string, id: string, input: ExperimentProposeInput): Promise<Proposal> {
+    return this.run(this.effectClient.proposeExperiment(workspaceId, id, input))
   }
 
   listClassifiers(workspaceId: string, options: ClassifierQuery = {}): Promise<ClassifierList> {

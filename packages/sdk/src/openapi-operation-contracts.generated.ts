@@ -6052,6 +6052,8 @@ null
 "memory",
 "kit",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
 "decision",
 "task",
 "team_context",
@@ -6324,6 +6326,8 @@ null
 "memory",
 "kit",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
 "decision",
 "task",
 "team_context",
@@ -45279,6 +45283,8 @@ null
 "memory",
 "kit",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
 "decision",
 "task",
 "team_context",
@@ -45857,6 +45863,319 @@ false
 ]
 }
 },
+"agent_rule": {
+"type": "object",
+"properties": {
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string",
+"minLength": 1
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"facts": {}
+},
+"additionalProperties": false
+},
+"baseRevision": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+},
+"skills": {
+"type": "object",
+"properties": {
+"add": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+}
+},
+"remove": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+}
+}
+},
+"additionalProperties": false
+},
+"instructions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"section": {
+"type": "string",
+"pattern": "^## \\\\S[^\\\\r\\\\n]*$",
+"maxLength": 200
+},
+"mode": {
+"type": "string",
+"enum": [
+"append",
+"replace"
+]
+},
+"text": {
+"type": "string",
+"maxLength": 20000
+}
+},
+"required": [
+"section",
+"mode",
+"text"
+],
+"additionalProperties": false
+},
+"minItems": 1
+}
+},
+"additionalProperties": false
+},
+"experimentId": {
+"type": "string",
+"minLength": 1
+},
+"arm": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"qualifies": {
+"type": "boolean"
+},
+"source": {
+"type": "string",
+"enum": [
+"auto",
+"manual"
+]
+}
+},
+"required": [
+"owner",
+"match",
+"baseRevision",
+"set"
+],
+"additionalProperties": false
+},
+"model_profile": {
+"type": "object",
+"properties": {
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"baseRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"fields": {
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": [
+"string",
+"null"
+],
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh",
+null
+]
+},
+"contextWindow": {
+"type": [
+"integer",
+"null"
+],
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"additionalProperties": false
+},
+"experimentId": {
+"type": "string",
+"minLength": 1
+},
+"arm": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"qualifies": {
+"type": "boolean"
+},
+"source": {
+"type": "string",
+"enum": [
+"auto",
+"manual"
+]
+}
+},
+"required": [
+"owner",
+"profileId",
+"name",
+"baseRevision",
+"fields"
+],
+"additionalProperties": false
+},
 "decision": {
 "type": "object",
 "propertyNames": {
@@ -46208,6 +46527,9 @@ false
 "loop",
 "agent",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
+"experiment",
 "decision",
 "task",
 "team_context",
@@ -72334,6 +72656,8 @@ null
 "memory",
 "kit",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
 "decision",
 "task",
 "team_context",
@@ -72910,6 +73234,319 @@ false
 ]
 }
 },
+"agent_rule": {
+"type": "object",
+"properties": {
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string",
+"minLength": 1
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"facts": {}
+},
+"additionalProperties": false
+},
+"baseRevision": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+},
+"skills": {
+"type": "object",
+"properties": {
+"add": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+}
+},
+"remove": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+}
+}
+},
+"additionalProperties": false
+},
+"instructions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"section": {
+"type": "string",
+"pattern": "^## \\\\S[^\\\\r\\\\n]*$",
+"maxLength": 200
+},
+"mode": {
+"type": "string",
+"enum": [
+"append",
+"replace"
+]
+},
+"text": {
+"type": "string",
+"maxLength": 20000
+}
+},
+"required": [
+"section",
+"mode",
+"text"
+],
+"additionalProperties": false
+},
+"minItems": 1
+}
+},
+"additionalProperties": false
+},
+"experimentId": {
+"type": "string",
+"minLength": 1
+},
+"arm": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"qualifies": {
+"type": "boolean"
+},
+"source": {
+"type": "string",
+"enum": [
+"auto",
+"manual"
+]
+}
+},
+"required": [
+"owner",
+"match",
+"baseRevision",
+"set"
+],
+"additionalProperties": false
+},
+"model_profile": {
+"type": "object",
+"properties": {
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"baseRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"fields": {
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": [
+"string",
+"null"
+],
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh",
+null
+]
+},
+"contextWindow": {
+"type": [
+"integer",
+"null"
+],
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"additionalProperties": false
+},
+"experimentId": {
+"type": "string",
+"minLength": 1
+},
+"arm": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"qualifies": {
+"type": "boolean"
+},
+"source": {
+"type": "string",
+"enum": [
+"auto",
+"manual"
+]
+}
+},
+"required": [
+"owner",
+"profileId",
+"name",
+"baseRevision",
+"fields"
+],
+"additionalProperties": false
+},
 "decision": {
 "type": "object",
 "propertyNames": {
@@ -73261,6 +73898,9 @@ false
 "loop",
 "agent",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
+"experiment",
 "decision",
 "task",
 "team_context",
@@ -77633,6 +78273,8 @@ false
 "memory",
 "kit",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
 "decision",
 "task",
 "team_context",
@@ -77706,6 +78348,8 @@ false
 "memory",
 "kit",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
 "decision",
 "task",
 "team_context",
@@ -95545,6 +96189,8 @@ true
 "memory",
 "kit",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
 "decision",
 "task",
 "team_context",
@@ -95618,6 +96264,8 @@ true
 "memory",
 "kit",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
 "decision",
 "task",
 "team_context",
@@ -102957,6 +103605,244 @@ false
 ],
 "additionalProperties": true
 },
+"proposeExperiment.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"id",
+"input"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"id": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"arm": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+}
+},
+"required": [
+"arm"
+],
+"additionalProperties": false
+}
+}
+},
+"proposeExperiment.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"taskId": {
+"type": "string",
+"minLength": 1
+},
+"target": {
+"type": "object",
+"properties": {
+"type": {
+"type": "string",
+"enum": [
+"memory",
+"kit",
+"agent_environment_policy",
+"agent_rule",
+"model_profile",
+"decision",
+"task",
+"team_context",
+"context_relevance",
+"mission",
+"kit_source",
+"kit_version",
+"kit_installation",
+"kit_activation",
+"kit_trust_policy"
+]
+},
+"id": {
+"type": "string",
+"minLength": 1
+},
+"scopeType": {
+"type": "string",
+"enum": [
+"workspace",
+"team",
+"task",
+"kit"
+]
+},
+"scopeId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"type"
+],
+"additionalProperties": false
+},
+"title": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240,
+"pattern": "^(?!.*(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\bBearer\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[dD][iI][fF][fF]\\\\s+--git|[rR][aA][wW]\\\\s+(?:[tT][eE][rR][mM][iI][nN][aA][lL]\\\\s+)?[lL][oO][gG]s?|[tT][eE][rR][mM][iI][nN][aA][lL]\\\\s+[oO][uU][tT][pP][uU][tT]|[rR][aA][wW]\\\\s+[tT][rR][aA][nN][sS][cC][rR][iI][pP][tT]s?|[sS][oO][uU][rR][cC][eE]\\\\s+[cC][oO][dD][eE]|[fF][iI][lL][eE]\\\\s+[cC][oO][nN][tT][eE][nN][tT])).*$"
+},
+"summary": {
+"type": "string",
+"maxLength": 4000,
+"pattern": "^(?!.*(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\bBearer\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[dD][iI][fF][fF]\\\\s+--git|[rR][aA][wW]\\\\s+(?:[tT][eE][rR][mM][iI][nN][aA][lL]\\\\s+)?[lL][oO][gG]s?|[tT][eE][rR][mM][iI][nN][aA][lL]\\\\s+[oO][uU][tT][pP][uU][tT]|[rR][aA][wW]\\\\s+[tT][rR][aA][nN][sS][cC][rR][iI][pP][tT]s?|[sS][oO][uU][rR][cC][eE]\\\\s+[cC][oO][dD][eE]|[fF][iI][lL][eE]\\\\s+[cC][oO][nN][tT][eE][nN][tT])).*$"
+},
+"status": {
+"type": "string",
+"enum": [
+"proposed",
+"in_review",
+"approved",
+"rejected",
+"applied",
+"reverted",
+"superseded",
+"canceled"
+]
+},
+"riskLevel": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high"
+]
+},
+"approvalPolicy": {
+"type": "object",
+"properties": {
+"mode": {
+"type": "string",
+"enum": [
+"auto_approve_low_risk",
+"require_other_team_member",
+"require_workspace_owner_or_admin"
+]
+},
+"requireDifferentApprover": {
+"type": "boolean"
+},
+"autonomousAgentApprovalAllowed": {
+"type": "boolean",
+"enum": [
+false
+]
+},
+"deniedViolationCodes": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"autonomous_self_approval",
+"self_capability_escalation",
+"missing_required_approval",
+"unsafe_payload",
+"target_conflict"
+]
+}
+}
+},
+"required": [
+"mode",
+"autonomousAgentApprovalAllowed",
+"deniedViolationCodes"
+],
+"additionalProperties": false
+},
+"proposedByActorType": {
+"type": "string",
+"enum": [
+"human",
+"delegated_agent",
+"agent"
+]
+},
+"proposedByActorId": {
+"type": "string",
+"minLength": 1
+},
+"delegatedByUserId": {
+"type": "string",
+"minLength": 1
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"author": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"pm"
+]
+},
+"visionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"visionId"
+],
+"additionalProperties": false
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"updatedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"workspaceId",
+"target",
+"title",
+"summary",
+"status",
+"riskLevel",
+"approvalPolicy",
+"proposedByActorType",
+"proposedByActorId",
+"createdAt",
+"updatedAt"
+],
+"additionalProperties": false
+},
 "proposeMemory.input": {
 "type": "object",
 "additionalProperties": false,
@@ -103279,6 +104165,8 @@ false
 "memory",
 "kit",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
 "decision",
 "task",
 "team_context",
@@ -113304,6 +114192,8 @@ true
 "memory",
 "kit",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
 "decision",
 "task",
 "team_context",
@@ -128072,6 +128962,173 @@ false
 ],
 "additionalProperties": false
 },
+"revertProposal.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"proposalId",
+"input"
+],
+"properties": {
+"proposalId": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"personsWords": {
+"type": "string",
+"maxLength": 1000,
+"description": "Required from an agent acting for the person who signed it in: what that person said in this conversation that decided this, in their own words, such as \\"accept it for me\\". Never write it for them: ask when they have not said it. A person signed in as themselves leaves it out."
+},
+"revisionId": {
+"type": "string",
+"minLength": 1
+},
+"targetVersionBefore": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"targetVersionAfter": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"revertOfApplicationId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"revisionId"
+],
+"additionalProperties": false
+}
+}
+},
+"revertProposal.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"proposalId": {
+"type": "string",
+"minLength": 1
+},
+"revisionId": {
+"type": "string",
+"minLength": 1
+},
+"action": {
+"type": "string",
+"enum": [
+"applied",
+"rejected",
+"reverted"
+]
+},
+"target": {
+"type": "object",
+"properties": {
+"type": {
+"type": "string",
+"enum": [
+"memory",
+"kit",
+"agent_environment_policy",
+"agent_rule",
+"model_profile",
+"decision",
+"task",
+"team_context",
+"context_relevance",
+"mission",
+"kit_source",
+"kit_version",
+"kit_installation",
+"kit_activation",
+"kit_trust_policy"
+]
+},
+"id": {
+"type": "string",
+"minLength": 1
+},
+"scopeType": {
+"type": "string",
+"enum": [
+"workspace",
+"team",
+"task",
+"kit"
+]
+},
+"scopeId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"type"
+],
+"additionalProperties": false
+},
+"appliedByActorType": {
+"type": "string",
+"enum": [
+"human",
+"delegated_agent",
+"agent"
+]
+},
+"appliedByActorId": {
+"type": "string",
+"minLength": 1
+},
+"targetVersionBefore": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240,
+"pattern": "^(?!.*(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\bBearer\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[dD][iI][fF][fF]\\\\s+--git|[rR][aA][wW]\\\\s+(?:[tT][eE][rR][mM][iI][nN][aA][lL]\\\\s+)?[lL][oO][gG]s?|[tT][eE][rR][mM][iI][nN][aA][lL]\\\\s+[oO][uU][tT][pP][uU][tT]|[rR][aA][wW]\\\\s+[tT][rR][aA][nN][sS][cC][rR][iI][pP][tT]s?|[sS][oO][uU][rR][cC][eE]\\\\s+[cC][oO][dD][eE]|[fF][iI][lL][eE]\\\\s+[cC][oO][nN][tT][eE][nN][tT])).*$"
+},
+"targetVersionAfter": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240,
+"pattern": "^(?!.*(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\bBearer\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[dD][iI][fF][fF]\\\\s+--git|[rR][aA][wW]\\\\s+(?:[tT][eE][rR][mM][iI][nN][aA][lL]\\\\s+)?[lL][oO][gG]s?|[tT][eE][rR][mM][iI][nN][aA][lL]\\\\s+[oO][uU][tT][pP][uU][tT]|[rR][aA][wW]\\\\s+[tT][rR][aA][nN][sS][cC][rR][iI][pP][tT]s?|[sS][oO][uU][rR][cC][eE]\\\\s+[cC][oO][dD][eE]|[fF][iI][lL][eE]\\\\s+[cC][oO][nN][tT][eE][nN][tT])).*$"
+},
+"rollbackRef": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240,
+"pattern": "^(?!.*(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\bBearer\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[dD][iI][fF][fF]\\\\s+--git|[rR][aA][wW]\\\\s+(?:[tT][eE][rR][mM][iI][nN][aA][lL]\\\\s+)?[lL][oO][gG]s?|[tT][eE][rR][mM][iI][nN][aA][lL]\\\\s+[oO][uU][tT][pP][uU][tT]|[rR][aA][wW]\\\\s+[tT][rR][aA][nN][sS][cC][rR][iI][pP][tT]s?|[sS][oO][uU][rR][cC][eE]\\\\s+[cC][oO][dD][eE]|[fF][iI][lL][eE]\\\\s+[cC][oO][nN][tT][eE][nN][tT])).*$"
+},
+"appliedAt": {
+"type": "string",
+"format": "date-time"
+},
+"revertOfApplicationId": {
+"type": "string"
+},
+"missionId": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"proposalId",
+"revisionId",
+"action",
+"target",
+"appliedByActorType",
+"appliedByActorId",
+"appliedAt"
+],
+"additionalProperties": false
+},
 "reviseMissionProposal.input": {
 "type": "object",
 "additionalProperties": false,
@@ -128576,6 +129633,319 @@ false
 ]
 }
 },
+"agent_rule": {
+"type": "object",
+"properties": {
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"ruleId": {
+"type": "string",
+"minLength": 1
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+{
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"minItems": 1
+}
+]
+},
+"role": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"facts": {}
+},
+"additionalProperties": false
+},
+"baseRevision": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"set": {
+"type": "object",
+"properties": {
+"candidates": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+{
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+}
+},
+"required": [
+"harness"
+],
+"additionalProperties": false
+}
+]
+},
+"minItems": 1
+},
+"effort": {
+"type": "string",
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh"
+]
+},
+"skills": {
+"type": "object",
+"properties": {
+"add": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+}
+},
+"remove": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 128
+}
+}
+},
+"additionalProperties": false
+},
+"instructions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"section": {
+"type": "string",
+"pattern": "^## \\\\S[^\\\\r\\\\n]*$",
+"maxLength": 200
+},
+"mode": {
+"type": "string",
+"enum": [
+"append",
+"replace"
+]
+},
+"text": {
+"type": "string",
+"maxLength": 20000
+}
+},
+"required": [
+"section",
+"mode",
+"text"
+],
+"additionalProperties": false
+},
+"minItems": 1
+}
+},
+"additionalProperties": false
+},
+"experimentId": {
+"type": "string",
+"minLength": 1
+},
+"arm": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"qualifies": {
+"type": "boolean"
+},
+"source": {
+"type": "string",
+"enum": [
+"auto",
+"manual"
+]
+}
+},
+"required": [
+"owner",
+"match",
+"baseRevision",
+"set"
+],
+"additionalProperties": false
+},
+"model_profile": {
+"type": "object",
+"properties": {
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"baseRevision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"fields": {
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude",
+"codex",
+"pi",
+"opencode",
+"antigravity"
+]
+},
+"model": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"effort": {
+"type": [
+"string",
+"null"
+],
+"enum": [
+"low",
+"medium",
+"high",
+"xhigh",
+null
+]
+},
+"contextWindow": {
+"type": [
+"integer",
+"null"
+],
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"additionalProperties": false
+},
+"experimentId": {
+"type": "string",
+"minLength": 1
+},
+"arm": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"qualifies": {
+"type": "boolean"
+},
+"source": {
+"type": "string",
+"enum": [
+"auto",
+"manual"
+]
+}
+},
+"required": [
+"owner",
+"profileId",
+"name",
+"baseRevision",
+"fields"
+],
+"additionalProperties": false
+},
 "decision": {
 "type": "object",
 "propertyNames": {
@@ -128927,6 +130297,9 @@ false
 "loop",
 "agent",
 "agent_environment_policy",
+"agent_rule",
+"model_profile",
+"experiment",
 "decision",
 "task",
 "team_context",
@@ -144750,6 +146123,29 @@ null
 ],
 "additionalProperties": false
 }
+},
+"proposalOutcome": {
+"type": "string",
+"enum": [
+"proposed",
+"several_arms_qualify",
+"none_qualifies",
+"aa_experiment"
+]
+},
+"qualifyingArms": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+},
+"proposalMessage": {
+"type": "string"
+},
+"proposalId": {
+"type": "string",
+"minLength": 1
 }
 },
 "required": [

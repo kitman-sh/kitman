@@ -260,6 +260,7 @@ function approvalPolicyForOperation(name: string): KitmanOperationApprovalPolicy
 
   if (
     /^(approve|reject|apply|activate|install)$/.test(verb) ||
+    name === 'revertProposal' ||
     name === 'updateKitMarketplace' ||
     (verb === 'update' && resource === 'TeamDeliverySettings')
   )
@@ -2353,7 +2354,15 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['proposals', 'apply'],
     tags: ['proposals'],
     summary:
-      "Apply an approved Proposal's latest revision; a mission Proposal creates its planned Mission once, and applying it again returns that Mission. A mission Proposal is decided by its Vision's owner or a Workspace admin, in person or through their own agent, which sends personsWords."
+      "Apply an approved Proposal's latest revision; a mission Proposal creates its planned Mission once, and applying it again returns that Mission; a model_profile or agent_rule Proposal writes a new revision when its base revision still matches. A mission Proposal is decided by its Vision's owner or a Workspace admin, in person or through their own agent, which sends personsWords."
+  },
+  {
+    name: 'revertProposal',
+    parameters: ['proposalId', 'input'],
+    namespacePath: ['proposals', 'revert'],
+    tags: ['proposals'],
+    summary:
+      'Revert an applied model_profile or agent_rule Proposal by restoring its base revision (or deleting the rule it created).'
   },
   {
     name: 'listMissionProposals',
@@ -3156,6 +3165,14 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['experiments', 'stop'],
     tags: ['experiments'],
     summary: 'Stop a running Experiment and write a stopped revision.'
+  },
+  {
+    name: 'proposeExperiment',
+    parameters: ['workspaceId', 'id', 'input'],
+    namespacePath: ['experiments', 'propose'],
+    tags: ['experiments'],
+    summary:
+      'Open a model_profile or agent_rule Proposal by hand for the named arm of an Experiment. When the arm does not qualify, the Proposal body says so and names the disqualifying measures.'
   },
   {
     name: 'listClassifiers',

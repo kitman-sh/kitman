@@ -122,4 +122,62 @@ describe('proposalActionAuthority', () => {
       proposalActionAuthority({ ...fromRun, actor: author, targetType: 'memory', nobodyElseCanApprove: true }).available
     ).toBe(false)
   })
+
+  test('blocks delegated and autonomous agents from deciding, applying, or reverting model_profile and agent_rule Proposals', () => {
+    const stepAgent = {
+      actorType: 'delegated_agent',
+      actorId: 'step-agent-1',
+      delegatedByUserId: 'user-1',
+      toolName: 'loop',
+      credentialType: 'agent_auth',
+      inStep: true
+    } as const
+
+    const runAgent = {
+      actorType: 'delegated_agent',
+      actorId: 'run:run-1',
+      delegatedByUserId: 'user-1',
+      toolName: 'loop'
+    } as const
+
+    const ownAgent = {
+      actorType: 'delegated_agent',
+      actorId: 'agent-1',
+      delegatedByUserId: 'user-1',
+      toolName: 'cli',
+      credentialType: 'agent_auth'
+    } as const
+
+    const autonomousAgent = {
+      actorType: 'agent',
+      actorId: 'auto-agent-1',
+      agentId: 'auto-agent-1'
+    } as const
+
+    for (const targetType of ['model_profile', 'agent_rule'] as const) {
+      for (const [action, status] of [
+        ['approve', 'proposed'],
+        ['reject', 'proposed'],
+        ['apply', 'approved'],
+        ['revert', 'applied']
+      ] as const) {
+        const base = {
+          targetType,
+          action,
+          status,
+          workspaceRole: 'owner',
+          policyMode: 'require_workspace_owner_or_admin',
+          proposedByActorType: 'human',
+          proposedByActorId: 'user-2',
+          delegatedByUserId: null
+        } as const
+
+        expect(proposalActionAuthority({ ...base, actor: stepAgent }).available).toBe(false)
+        expect(proposalActionAuthority({ ...base, actor: runAgent }).available).toBe(false)
+        expect(proposalActionAuthority({ ...base, actor: ownAgent }).available).toBe(false)
+        expect(proposalActionAuthority({ ...base, actor: autonomousAgent }).available).toBe(false)
+        expect(proposalActionAuthority({ ...base, actor: author }).available).toBe(true)
+      }
+    }
+  })
 })

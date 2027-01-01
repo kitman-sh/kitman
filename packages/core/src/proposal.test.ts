@@ -3,6 +3,7 @@ import { guard, jsonSchema } from './schema'
 import type { JsonValue } from './runtime-type'
 import { describe, expect, test } from 'vitest'
 import {
+  AgentRuleProposalDiff,
   Proposal,
   ProposalApplication,
   ProposalApprovalPolicy,
@@ -104,6 +105,8 @@ describe('Proposal spine contracts', () => {
       'memory',
       'kit',
       'agent_environment_policy',
+      'agent_rule',
+      'model_profile',
       'decision',
       'task',
       'team_context',
@@ -270,5 +273,17 @@ describe('Proposal spine contracts', () => {
         target: { type: 'agent_environment_policy', scopeType: 'workspace', scopeId: 'workspace-1' }
       })
     ).toBe(true)
+  })
+
+  test('requires baseRevision 0 when AgentRuleProposalDiff omits ruleId', () => {
+    const validator = guard(AgentRuleProposalDiff)
+    const owner = { workspaceId: 'ws-1' }
+    const match = { role: 'review' }
+    const set = { effort: 'medium' as const }
+
+    expect(validator({ owner, match, baseRevision: 0, set })).toBe(true)
+    expect(validator({ owner, ruleId: 'rule-1', match, baseRevision: 1, set })).toBe(true)
+    expect(validator({ owner, match, baseRevision: 1, set })).toBe(false)
+    expect(validator({ owner, match, baseRevision: 2, set })).toBe(false)
   })
 })

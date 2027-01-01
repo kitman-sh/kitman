@@ -1,10 +1,12 @@
 import { currentDate } from '@kitman/core/time'
 import {
+  AgentRuleProposalDiff,
   auditedThroughAgent,
   createId,
   findForbiddenProposalPayloadPath,
   isKitMarketplaceProposalTargetType,
   MissionProposalDiff,
+  ModelProfileProposalDiff,
   type ActorType,
   type DecisionThroughAgent,
   type PersonsDecision,
@@ -40,7 +42,14 @@ import {
   visionMembers,
   visions
 } from '@kitman/db'
-import { catalogMeasuresIn, recordMissionAcceptedIn } from '@kitman/application'
+import {
+  applyAgentRuleProposalIn,
+  applyModelProfileProposalIn,
+  catalogMeasuresIn,
+  recordMissionAcceptedIn,
+  revertAgentRuleProposalIn,
+  revertModelProfileProposalIn
+} from '@kitman/application'
 import { readableMission, readableTeam, readableVision } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
@@ -56,7 +65,11 @@ import { personDeciding } from '../auth/person-deciding'
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import { recordAuditEvent, type AuditAction } from './audit.service'
-import { missionDecidedByPerson, proposalActionAuthority } from './proposal-action-authority'
+import {
+  missionDecidedByPerson,
+  modelChoiceDecidedByPerson,
+  proposalActionAuthority
+} from './proposal-action-authority'
 import { nobodyElseCanApprove } from './proposal-sole-approver'
 import { readableMissionProposal } from './mission-proposal-visibility'
 import { requireTeamContentAccessForActor, WorkspaceAccessService, teamContent } from './workspace-access.service'
@@ -708,7 +721,17 @@ export const ProposalServiceLive = Layer.effect(
         const deciding =
           row.targetType === 'mission' && action !== 'revert'
             ? yield* personDeciding(actor, decision.personsWords, new BadRequestError(missionDecidedByPerson))
-            : undefined
+            : row.targetType === 'model_profile' || row.targetType === 'agent_rule'
+              ? yield* personDeciding(
+                  actor,
+                  decision.personsWords,
+                  new BadRequestError(
+                    actor.actorType === 'agent'
+                      ? 'Autonomous agents cannot decide or apply durable Proposals.'
+                      : modelChoiceDecidedByPerson
+                  )
+                )
+              : undefined
 
         const authority = proposalActionAuthority({
           actor:
@@ -807,14 +830,24 @@ export const ProposalServiceLive = Layer.effect(
       action: ProposalApplicationAction,
       input: ProposalApplicationInput,
       now: Date,
-      through: DecisionThroughAgent | undefined
+      through: DecisionThroughAgent | undefined,
+      overrides?: {
+        readonly targetId?: string | null
+        readonly proposalTargetId?: string
+        readonly targetVersionBefore?: string | null
+        readonly targetVersionAfter?: string | null
+      }
     ) =>
       Effect.gen(function* () {
         const expectedStatus = expectedStatusForApplication(action)
 
         const [updated] = yield* database
           .update(proposals)
-          .set({ status: action, updatedAt: now })
+          .set({
+            status: action,
+            updatedAt: now,
+            ...(overrides?.proposalTargetId === undefined ? undefined : { targetId: overrides.proposalTargetId })
+          })
           .where(
             and(
               eq(proposals.id, proposal.id),
@@ -838,9 +871,15 @@ export const ProposalServiceLive = Layer.effect(
             revisionId: input.revisionId,
             action,
             targetType: proposal.targetType,
-            targetId: proposal.targetId,
-            targetVersionBefore: input.targetVersionBefore ?? null,
-            targetVersionAfter: input.targetVersionAfter ?? null,
+            targetId: overrides?.targetId === undefined ? proposal.targetId : overrides.targetId,
+            targetVersionBefore:
+              overrides?.targetVersionBefore === undefined
+                ? (input.targetVersionBefore ?? null)
+                : overrides.targetVersionBefore,
+            targetVersionAfter:
+              overrides?.targetVersionAfter === undefined
+                ? (input.targetVersionAfter ?? null)
+                : overrides.targetVersionAfter,
             revertOfApplicationId: input.revertOfApplicationId ?? null,
             actorType: actor.actorType,
             actorId: actor.actorId,
@@ -1038,6 +1077,224 @@ export const ProposalServiceLive = Layer.effect(
           )
       })
 
+    const decodeModelProfileDiff = (value: ProposalPayload['model_profile']) =>
+      Schema.decodeUnknownEffect(ModelProfileProposalDiff)(value).pipe(
+        Effect.mapError(() => new BadRequestError('A model_profile Proposal needs a valid model_profile diff'))
+      )
+
+    const decodeAgentRuleDiff = (value: ProposalPayload['agent_rule']) =>
+      Schema.decodeUnknownEffect(AgentRuleProposalDiff)(value).pipe(
+        Effect.mapError(() => new BadRequestError('An agent_rule Proposal needs a valid agent_rule diff'))
+      )
+
+    const assertModelChoiceProposalOwnerAndTarget = (
+      proposal: {
+        readonly workspaceId: string
+        readonly teamId: string | null
+        readonly targetId: string | null
+      },
+      entry:
+        | { readonly kind: 'model_profile'; readonly diff: ModelProfileProposalDiff }
+        | { readonly kind: 'agent_rule'; readonly diff: AgentRuleProposalDiff },
+      phase: 'propose' | 'amend' | 'apply' | 'revert',
+      options?: {
+        readonly explicitTargetId?: string
+        readonly revertedCreatedRuleId?: string
+      }
+    ) =>
+      Effect.gen(function* () {
+        const owner = entry.diff.owner
+
+        if (owner.workspaceId !== proposal.workspaceId) {
+          return yield* new BadRequestError('Proposal diff owner Workspace must match the Proposal Workspace')
+        }
+
+        if ((owner.teamId ?? null) !== proposal.teamId) {
+          return yield* new BadRequestError('Proposal diff owner Team must match the Proposal Team')
+        }
+
+        if (entry.kind === 'model_profile') {
+          if (proposal.targetId === null || entry.diff.profileId !== proposal.targetId) {
+            return yield* new BadRequestError('Proposal diff profileId must match the Proposal targetId')
+          }
+
+          return
+        }
+
+        if (entry.diff.ruleId !== undefined) {
+          if (proposal.targetId === null || entry.diff.ruleId !== proposal.targetId) {
+            return yield* new BadRequestError('Proposal diff ruleId must match the Proposal targetId')
+          }
+
+          return
+        }
+
+        if (entry.diff.baseRevision !== 0) {
+          return yield* new BadRequestError('A new agent_rule Proposal diff without ruleId must pin baseRevision 0')
+        }
+
+        if (phase === 'propose' && options?.explicitTargetId !== undefined) {
+          return yield* new BadRequestError('A new agent_rule Proposal without ruleId must not specify target.id')
+        }
+
+        if (phase === 'revert') {
+          if (
+            options?.revertedCreatedRuleId !== undefined &&
+            proposal.targetId !== null &&
+            proposal.targetId !== options.revertedCreatedRuleId
+          ) {
+            return yield* new BadRequestError('Proposal targetId does not match the created Agent Rule being reverted')
+          }
+
+          return
+        }
+
+        const createScopeId = owner.teamId ?? owner.workspaceId
+
+        if (proposal.targetId !== null && proposal.targetId !== createScopeId) {
+          return yield* new BadRequestError(
+            'A new agent_rule Proposal targetId must be unset or match the Proposal owner scope'
+          )
+        }
+      })
+
+    const actingUserId = (actor: ActorContext): string => {
+      switch (actor.actorType) {
+        case 'human':
+          return actor.userId
+        case 'delegated_agent':
+          return actor.delegatedByUserId
+        case 'agent':
+          return actor.actorId
+      }
+    }
+
+    const findAppliedApplication = (proposalId: string, revertOfApplicationId: string | undefined) =>
+      Effect.gen(function* () {
+        if (revertOfApplicationId === undefined)
+          return yield* new BadRequestError('Proposal revert requires revertOfApplicationId')
+
+        const [applied] = yield* db
+          .select()
+          .from(proposalApplications)
+          .where(
+            and(
+              eq(proposalApplications.id, revertOfApplicationId),
+              eq(proposalApplications.proposalId, proposalId),
+              eq(proposalApplications.action, 'applied')
+            )
+          )
+          .limit(1)
+
+        if (!applied) return yield* new NotFoundError('Applied ProposalApplication not found')
+
+        return applied
+      })
+
+    const applyModelChoiceProposal = (actor: ActorContext, proposal: ProposalRow, input: ProposalApplicationInput) =>
+      Effect.gen(function* () {
+        const through = yield* assertActorMayAct(actor, proposal, 'apply', input)
+        yield* requireCurrentRevision(proposal.id, input.revisionId)
+        const revision = yield* findRevision(proposal.id, input.revisionId)
+        const now = yield* currentDate
+        const userId = actingUserId(actor)
+
+        if (proposal.targetType === 'model_profile') {
+          const diff = yield* decodeModelProfileDiff(revision.payloadJson.model_profile)
+
+          yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'model_profile', diff }, 'apply')
+
+          const application = yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              const applied = yield* applyModelProfileProposalIn(tx, diff, userId, now)
+
+              return yield* recordApplication(tx, actor, proposal, 'applied', input, now, through, {
+                targetId: applied.targetId,
+                targetVersionBefore: applied.versionBefore,
+                targetVersionAfter: applied.versionAfter
+              })
+            })
+          )
+
+          return toApplication(application)
+        }
+
+        const diff = yield* decodeAgentRuleDiff(revision.payloadJson.agent_rule)
+
+        yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'agent_rule', diff }, 'apply')
+
+        const application = yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            const applied = yield* applyAgentRuleProposalIn(tx, diff, userId, now)
+
+            return yield* recordApplication(tx, actor, proposal, 'applied', input, now, through, {
+              targetId: applied.targetId,
+              ...(diff.ruleId === undefined ? { proposalTargetId: applied.targetId } : undefined),
+              targetVersionBefore: applied.versionBefore,
+              targetVersionAfter: applied.versionAfter
+            })
+          })
+        )
+
+        return toApplication(application)
+      })
+
+    const revertModelChoiceProposal = (actor: ActorContext, proposal: ProposalRow, input: ProposalApplicationInput) =>
+      Effect.gen(function* () {
+        const through = yield* assertActorMayAct(actor, proposal, 'revert', input)
+        const appliedRow = yield* findAppliedApplication(proposal.id, input.revertOfApplicationId)
+        const revision = yield* findRevision(proposal.id, appliedRow.revisionId)
+        const now = yield* currentDate
+        const userId = actingUserId(actor)
+
+        if (proposal.targetType === 'model_profile') {
+          const diff = yield* decodeModelProfileDiff(revision.payloadJson.model_profile)
+
+          yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'model_profile', diff }, 'revert')
+
+          const application = yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              const reverted = yield* revertModelProfileProposalIn(tx, diff, appliedRow.targetVersionAfter, userId, now)
+
+              return yield* recordApplication(tx, actor, proposal, 'reverted', input, now, through, {
+                targetId: reverted.targetId,
+                targetVersionBefore: reverted.versionBefore,
+                targetVersionAfter: reverted.versionAfter
+              })
+            })
+          )
+
+          return toApplication(application)
+        }
+
+        const diff = yield* decodeAgentRuleDiff(revision.payloadJson.agent_rule)
+
+        yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'agent_rule', diff }, 'revert', {
+          ...(appliedRow.targetId === null ? undefined : { revertedCreatedRuleId: appliedRow.targetId })
+        })
+
+        const application = yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            const reverted = yield* revertAgentRuleProposalIn(
+              tx,
+              diff,
+              appliedRow.targetId,
+              appliedRow.targetVersionAfter,
+              userId,
+              now
+            )
+
+            return yield* recordApplication(tx, actor, proposal, 'reverted', input, now, through, {
+              targetId: reverted.targetId,
+              targetVersionBefore: reverted.versionBefore,
+              targetVersionAfter: reverted.versionAfter
+            })
+          })
+        )
+
+        return toApplication(application)
+      })
+
     const requireCurrentRevision = (proposalId: string, revisionId: string) =>
       Effect.gen(function* () {
         const revision = yield* findRevision(proposalId, revisionId)
@@ -1121,6 +1378,29 @@ export const ProposalServiceLive = Layer.effect(
             yield* requireProposedTaskInWorkspace(actor, input.workspaceId, input.payload)
           }
 
+          const targetId = input.target.id ?? input.target.scopeId ?? null
+
+          if (input.target.type === 'model_profile') {
+            const diff = yield* decodeModelProfileDiff(input.payload.model_profile)
+
+            yield* assertModelChoiceProposalOwnerAndTarget(
+              { workspaceId: input.workspaceId, teamId: input.teamId ?? null, targetId },
+              { kind: 'model_profile', diff },
+              'propose'
+            )
+          }
+
+          if (input.target.type === 'agent_rule') {
+            const diff = yield* decodeAgentRuleDiff(input.payload.agent_rule)
+
+            yield* assertModelChoiceProposalOwnerAndTarget(
+              { workspaceId: input.workspaceId, teamId: input.teamId ?? null, targetId },
+              { kind: 'agent_rule', diff },
+              'propose',
+              { ...(input.target.id === undefined ? undefined : { explicitTargetId: input.target.id }) }
+            )
+          }
+
           if (input.target.type === 'kit' || isKitMarketplaceProposalTargetType(input.target.type))
             return yield* new BadRequestError("Kits are no longer edited in Kitman; change the Kit's source")
 
@@ -1186,6 +1466,18 @@ export const ProposalServiceLive = Layer.effect(
                   input.payload
                 )).teamId
               : undefined
+
+          if (proposal.targetType === 'model_profile') {
+            const diff = yield* decodeModelProfileDiff(input.payload.model_profile)
+
+            yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'model_profile', diff }, 'amend')
+          }
+
+          if (proposal.targetType === 'agent_rule') {
+            const diff = yield* decodeAgentRuleDiff(input.payload.agent_rule)
+
+            yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'agent_rule', diff }, 'amend')
+          }
 
           const now = yield* currentDate
 
@@ -1376,7 +1668,9 @@ export const ProposalServiceLive = Layer.effect(
         Effect.flatMap(findProposal(proposalId), proposal =>
           proposal.targetType === 'mission'
             ? applyMission(actor, proposal, input)
-            : applyApplicationAction(actor, proposalId, 'applied', input)
+            : proposal.targetType === 'model_profile' || proposal.targetType === 'agent_rule'
+              ? applyModelChoiceProposal(actor, proposal, input)
+              : applyApplicationAction(actor, proposalId, 'applied', input)
         ),
       applyMission: (actor, proposalId, input) =>
         Effect.gen(function* () {
@@ -1462,7 +1756,12 @@ export const ProposalServiceLive = Layer.effect(
 
           return yield* service.amend(actor, proposal.id, missionProposalRevision(vision.id, diff))
         }),
-      revert: (actor, proposalId, input) => applyApplicationAction(actor, proposalId, 'reverted', input)
+      revert: (actor, proposalId, input) =>
+        Effect.flatMap(findProposal(proposalId), proposal =>
+          proposal.targetType === 'model_profile' || proposal.targetType === 'agent_rule'
+            ? revertModelChoiceProposal(actor, proposal, input)
+            : applyApplicationAction(actor, proposalId, 'reverted', input)
+        )
     })
 
     return service

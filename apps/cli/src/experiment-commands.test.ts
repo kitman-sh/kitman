@@ -6,7 +6,8 @@ import {
   type ExperimentDeleted,
   type ExperimentHistory,
   type ExperimentList,
-  type ExperimentShow
+  type ExperimentShow,
+  type Proposal
 } from '@kitman/core'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -397,6 +398,128 @@ describe('kitman experiment CLI (KIT-836)', () => {
         )
         expect(output).toContain('floor=0.1400 (aaErrorRate=0.05)')
         expect(output.toLowerCase()).not.toContain('cost')
+      })
+    )
+  )
+
+  it.live('runs kitman experiment propose for qualifying and non-qualifying arms (AC5)', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const calls: Array<{ readonly method: string; readonly path: string; readonly body?: unknown }> = []
+
+        const fetch = fakeFetch((rawUrl, init) => {
+          const url = new URL(rawUrl)
+          const method = init?.method ?? 'GET'
+          const parsedBody = RuntimeType.isString(init?.body) ? decodeJsonStringSync(init.body) : undefined
+
+          calls.push({ method, path: url.pathname, ...(parsedBody === undefined ? undefined : { body: parsedBody }) })
+
+          if (method === 'POST' && url.pathname === '/v1/workspaces/workspace-1/experiments/exp-1/propose') {
+            const obj = RuntimeType.isJsonObject(parsedBody) ? parsedBody : {}
+            const armName = RuntimeType.isString(obj.arm) ? obj.arm : 'unknown'
+            const qualifies = armName === 'astra'
+
+            const proposal: Proposal = {
+              id: `prop-${armName}`,
+              workspaceId: 'workspace-1',
+              target: { type: 'model_profile', id: 'prof-1' },
+              title: qualifies
+                ? 'Update Model Profile "reviewer" from "astra"'
+                : '[Does not qualify] Update Model Profile "reviewer" from "sol-slow"',
+              summary: qualifies
+                ? 'Experiment "Reviewer trial" (exp-1), arm "astra" vs baseline "sol", errorRate=0.05.\ntokens.input: verdict=better interval=[0.6000, 0.9500] n=20\nfinding_fates: verdict=not_worse interval=[-0.0500, 0.1000] n=20'
+                : 'Experiment "Reviewer trial" (exp-1), arm "sol-slow" vs baseline "sol", errorRate=0.05.\nArm "sol-slow" does not qualify: quality measure finding_fates is no_difference_shown_yet; worse on tokens.input (worse).\ntokens.input: verdict=worse interval=[0.0500, 0.4000] n=10\nfinding_fates: verdict=no_difference_shown_yet interval=[-0.3000, 0.2000] n=10',
+              status: 'proposed',
+              riskLevel: 'medium',
+              approvalPolicy: {
+                mode: 'require_workspace_owner_or_admin',
+                autonomousAgentApprovalAllowed: false,
+                deniedViolationCodes: ['autonomous_self_approval']
+              },
+              proposedByActorType: 'human',
+              proposedByActorId: 'user-1',
+              createdAt: '2027-01-01T00:00:00.000Z',
+              updatedAt: '2027-01-01T00:00:00.000Z'
+            }
+
+            return Response.json(proposal)
+          }
+
+          return Response.json({ error: { code: 'not_found', message: url.pathname } }, { status: 404 })
+        })
+
+        yield* kitman(['experiment', 'propose', 'exp-1', '--arm', 'astra'], fetch)
+        const astraOut = yield* logged
+
+        expect(calls[0]).toEqual({
+          method: 'POST',
+          path: '/v1/workspaces/workspace-1/experiments/exp-1/propose',
+          body: { arm: 'astra' }
+        })
+        expect(astraOut).toContain('prop-astra (model_profile:prof-1)')
+        expect(astraOut).toContain('tokens.input: verdict=better')
+
+        yield* kitman(['experiment', 'propose', 'exp-1', '--arm', 'sol-slow'], fetch)
+        const slowOut = yield* logged
+
+        expect(calls[1]).toEqual({
+          method: 'POST',
+          path: '/v1/workspaces/workspace-1/experiments/exp-1/propose',
+          body: { arm: 'sol-slow' }
+        })
+        expect(slowOut).toContain('[Does not qualify]')
+        expect(slowOut).toContain('does not qualify')
+        expect(slowOut).toContain('finding_fates is no_difference_shown_yet')
+        expect(slowOut).toContain('tokens.input (worse)')
+      })
+    )
+  )
+
+  it.live('prints "several arms qualify" when experiment show includes that proposalMessage', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const showPayload: ExperimentShow = {
+          id: 'exp-multi-1',
+          owner: { workspaceId: 'workspace-1' },
+          name: 'Multi arm trial',
+          match: { agent: 'reviewer' },
+          arms: [
+            { name: 'sol', set: {} },
+            { name: 'astra', set: { effort: 'medium' } },
+            { name: 'nova', set: { effort: 'low' } }
+          ],
+          baseline: 'sol',
+          design: 'paired',
+          unit: 'run',
+          measure: { signals: ['tokens.input'] },
+          errorRate: 0.05,
+          perInterval: 0.025,
+          stop: 'auto',
+          status: 'concluded',
+          concludedReason: 'all_decided',
+          revision: 3,
+          createdBy: 'user-1',
+          createdAt: '2027-01-01T00:00:00.000Z',
+          updatedAt: '2027-01-01T01:00:00.000Z',
+          verdicts: {
+            errorRate: 0.05,
+            perInterval: 0.025,
+            isAA: false,
+            concludedReason: 'all_decided',
+            proposalOutcome: 'several_arms_qualify',
+            qualifyingArms: ['astra', 'nova'],
+            proposalMessage: 'several arms qualify',
+            measures: []
+          }
+        }
+
+        const fetch = fakeFetch(() => Response.json(showPayload))
+
+        yield* kitman(['experiment', 'show', 'exp-multi-1'], fetch)
+        expect(yield* logged).toContain('several arms qualify (astra, nova)')
       })
     )
   )

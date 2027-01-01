@@ -8,8 +8,11 @@ import {
   computeAAFloor,
   decideMeasureVerdict,
   experimentMeasureSpecOf,
+  formatExperimentProposalBody,
   formatExperimentVerdictLines
 } from './experiment-verdict'
+import { ProposalSafeString } from './proposal'
+import { guard } from './schema'
 import { canonicalExperimentArmSetKey, canonicalExperimentMatchKey, isAAExperiment } from './experiment'
 
 // Deterministic Mulberry32 PRNG so Monte Carlo tests are 100% reproducible.
@@ -371,6 +374,41 @@ describe('experiment-verdict pure sequential math (KIT-841)', () => {
           }
         ])
       ).toBe(true)
+    })
+
+    it('collapses newlines and control whitespace in formatExperimentProposalBody', () => {
+      const body = formatExperimentProposalBody({
+        experimentId: 'exp-1',
+        experimentName: 'Line one\nLine two\r\n  Line\tthree',
+        arm: 'astra\nnext',
+        baseline: 'sol\rbase',
+        qualifies: false,
+        qualificationReasons: ['quality\ncheck failed'],
+        verdicts: {
+          errorRate: 0.05,
+          perInterval: 0.025,
+          isAA: false,
+          measures: [
+            {
+              challenger: 'astra\nnext',
+              baseline: 'sol\rbase',
+              measure: 'tokens.input',
+              kind: 'sign',
+              direction: 'lower_is_better',
+              verdict: 'better',
+              interval: { low: 0.55, high: 0.9 },
+              nClusters: 12,
+              excluded: { incomplete: 0, armUnavailable: 0, skipped: 0, missingData: 0, total: 0 }
+            }
+          ]
+        }
+      })
+
+      expect(body).not.toMatch(/[\r\n]/u)
+      expect(body).toContain('Experiment "Line one Line two Line three" (exp-1)')
+      expect(body).toContain('arm "astra next" vs baseline "sol base"')
+      expect(body).toContain('quality check failed')
+      expect(guard(ProposalSafeString)(body)).toBe(true)
     })
   })
 })
