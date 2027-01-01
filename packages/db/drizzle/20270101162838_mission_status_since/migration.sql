@@ -16,7 +16,6 @@ ALTER TABLE "runner_replicas" ADD COLUMN "live_before_until" timestamp;--> state
 ALTER TABLE "runners" ADD COLUMN "online_since" timestamp;--> statement-breakpoint
 ALTER TABLE "runners" ADD COLUMN "problem_resolved_at" timestamp;--> statement-breakpoint
 ALTER TABLE "runners" ADD COLUMN "person_fixable_problem_resolved_at" timestamp;--> statement-breakpoint
-CREATE INDEX "events_mission_idx" ON "events" ("workspace_id",("correlation_json"->>'missionId'),"sequence") WHERE ("correlation_json"->>'missionId') IS NOT NULL;--> statement-breakpoint
 UPDATE "notifications" SET "resolved_at" = now() AT TIME ZONE 'UTC'
 WHERE "kind" = 'runner_problem' AND "resolved_at" IS NULL
 	AND split_part("cause", ':', 1) IN ('host_overloaded', 'memory_pressure');--> statement-breakpoint
@@ -66,10 +65,23 @@ ALTER TABLE "run_verifications" ADD COLUMN "surfaces_json" jsonb;--> statement-b
 ALTER TABLE "run_verifications" ADD COLUMN "surfaces_read_json" jsonb;--> statement-breakpoint
 ALTER TABLE "accounts" ADD COLUMN "avatar_url" text;--> statement-breakpoint
 ALTER TABLE "organizations" ADD COLUMN "runner_reach_changed_at" timestamp;--> statement-breakpoint
+-- `20261229214352_schedule_version_repo_binding` already adds this column and FK on fresh DBs, while existing master DBs skip that earlier timestamp.
+ALTER TABLE "schedule_versions" ADD COLUMN IF NOT EXISTS "repo_binding_id" text;--> statement-breakpoint
 CREATE INDEX "runs_workspace_loop_created_idx" ON "runs" ("workspace_id","loop_id","created_at","id") WHERE "parent_run_id" IS NULL;--> statement-breakpoint
 CREATE INDEX "task_evidence_run_file_idx" ON "task_evidence" ("run_file_id");--> statement-breakpoint
+CREATE INDEX "events_mission_idx" ON "events" ("workspace_id",("correlation_json"->>'missionId'),"sequence") WHERE ("correlation_json"->>'missionId') is not null;--> statement-breakpoint
 ALTER TABLE "task_evidence" ADD CONSTRAINT "task_evidence_task_id_tasks_id_fkey" FOREIGN KEY ("task_id") REFERENCES "tasks"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "task_evidence" ADD CONSTRAINT "task_evidence_run_file_id_run_files_id_fkey" FOREIGN KEY ("run_file_id") REFERENCES "run_files"("id") ON DELETE CASCADE;--> statement-breakpoint
+DO $$ BEGIN
+	IF NOT EXISTS (
+		SELECT 1 FROM pg_constraint WHERE conname IN (
+			'schedule_versions_repo_binding_id_repo_bindings_id_fk',
+			'schedule_versions_repo_binding_id_repo_bindings_id_fkey'
+		)
+	) THEN
+		ALTER TABLE "schedule_versions" ADD CONSTRAINT "schedule_versions_repo_binding_id_repo_bindings_id_fkey" FOREIGN KEY ("repo_binding_id") REFERENCES "repo_bindings"("id") ON DELETE RESTRICT;
+	END IF;
+END $$;--> statement-breakpoint
 CREATE TRIGGER "task_evidence_workspace_fence" BEFORE INSERT ON "task_evidence" FOR EACH ROW EXECUTE FUNCTION kitman_fence_erased_workspace();--> statement-breakpoint
 ALTER TABLE "missions" ADD CONSTRAINT "missions_work_kind_check" CHECK ("work_kind" IN ('empty', 'open', 'done'));--> statement-breakpoint
 -- The defaults above are for new Missions. An older one entered its status at its latest recorded change to it, or at its
