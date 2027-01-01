@@ -38,12 +38,21 @@ import type {
   DescribedSurfacesReading,
   ProfileChangeSpec,
   SurfacesSpec,
+  ReleaseBuildSpec,
   TrainSpec,
   CommandLaunched,
   CommandRepository,
   ControlCommand,
   RunnerExecutionBackend,
+  ReviewFindingFate,
+  ReviewFindingFateEntry,
+  ReviewFindingSeverity,
+  RelationSuggestionSource,
+  RelationSuggestionState,
+  RelationSuggestionVerdict,
   RunClosureKind,
+  RunDiffStatFile,
+  RunDiffStatJobStatus,
   RunEvent,
   RunMessage,
   RunMessagePayload
@@ -51,7 +60,8 @@ import type {
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import type { RanOutOfMemory } from '@kitman/core/runner-size'
 import { organizations, teams } from './better-auth'
-import { missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
+import { changeRequests, missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
+import { similarImpressions } from './similar'
 import { events } from './trigger-dispatch'
 
 const immutableTimestamps = { createdAt: timestamp('created_at').defaultNow().notNull() }
@@ -154,7 +164,7 @@ export const controlCommands = pgTable(
   ]
 )
 
-export type WorkUnitKind = 'orchestration' | 'agent_step' | 'verification'
+export type WorkUnitKind = 'orchestration' | 'agent_step' | 'verification' | 'embedding'
 
 export type WorkUnitStatus = 'active' | 'suspended' | 'completed' | 'failed' | 'canceled'
 
@@ -165,9 +175,7 @@ export const workUnits = pgTable(
     id: text('id').primaryKey(),
     workspaceId: text('workspace_id').notNull(),
     teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
-    runId: text('run_id')
-      .notNull()
-      .references(() => runs.id, { onDelete: 'cascade' }),
+    runId: text('run_id').references(() => runs.id, { onDelete: 'cascade' }),
     kind: text('kind').$type<WorkUnitKind>().notNull(),
     /** The pool of a Runner's slots it takes, and whether other compute may run beside it. */
     resourceClass: text('resource_class').$type<ResourceClass>().default('io').notNull(),
@@ -205,6 +213,11 @@ export const workUnits = pgTable(
     wakeAt: timestamp('wake_at'),
     /** The index in `StoredClaimRanks`. */
     claimRank: integer('claim_rank').default(0).notNull(),
+    /**
+     * How often an agent Step or a program ran out of memory, and with how much last; null while it never did. A Run's
+     * resumed program keeps the raised memory with `times` reset to 0, so it still requires a Runner that gives more.
+     */
+    outOfMemoryJson: jsonb('out_of_memory_json').$type<RanOutOfMemory & { readonly times: number }>(),
     /** When it was recorded past its overdue bound while queued: it keeps its place among overdue work from then. */
     overdueSince: timestamp('overdue_since'),
     /** When the Run at the top of this Run's tree was created: a claim serves the oldest first. */
@@ -247,13 +260,21 @@ export const workUnits = pgTable(
     index('work_units_wake_idx')
       .on(table.wakeAt)
       .where(sql`${table.status} = 'active' AND ${table.wakeAt} IS NOT NULL`),
+    index('work_units_embedding_idx')
+      .on(table.createdAt)
+      .where(sql`${table.status} = 'active' AND ${table.kind} = 'embedding'`),
     // Not the Work Unit's Workspace: a personal Runner its owner attached elsewhere leases there too.
     foreignKey({
       name: 'work_units_lease_replica_fkey',
       columns: [table.leaseRunnerReplicaId],
       foreignColumns: [runnerReplicas.id]
     }),
-    check('work_units_kind_check', sql`${table.kind} IN ('orchestration', 'agent_step', 'verification')`),
+    check('work_units_kind_check', sql`${table.kind} IN ('orchestration', 'agent_step', 'verification', 'embedding')`),
+    check('work_units_embedding_run_id_check', sql`(${table.kind} = 'embedding') = (${table.runId} IS NULL)`),
+    check(
+      'work_units_embedding_capacity_slot_check',
+      sql`${table.kind} <> 'embedding' OR ${table.capacitySlot} IS NULL`
+    ),
     check('work_units_resource_class_check', sql`${table.resourceClass} IN ('io', 'compute', 'exclusive')`),
     check('work_units_status_check', sql`${table.status} IN ('active', 'suspended', 'completed', 'failed', 'canceled')`)
   ]
@@ -623,6 +644,28 @@ export const runArtifacts = pgTable(
   ]
 )
 
+/** Searchable text rows extracted from `review-findings` artifacts, ordered by `ordinal` within each artifact. */
+export const reviewFindingTexts = pgTable(
+  'review_finding_texts',
+  {
+    artifactId: text('artifact_id')
+      .notNull()
+      .references(() => runArtifacts.id, { onDelete: 'cascade' }),
+    findingId: text('finding_id').notNull(),
+    ordinal: integer('ordinal').notNull(),
+    detail: text('detail').notNull(),
+    search: tsvector('search')
+      .notNull()
+      .generatedAlwaysAs((): ReturnType<typeof sql> => sql`to_tsvector('english', ${reviewFindingTexts.detail})`)
+  },
+  table => [
+    primaryKey({ columns: [table.artifactId, table.findingId] }),
+    index('review_finding_texts_artifact_ordinal_idx').on(table.artifactId, table.ordinal),
+    index('review_finding_texts_search_idx').using('gin', table.search),
+    check('review_finding_texts_ordinal_check', sql`${table.ordinal} >= 0`)
+  ]
+)
+
 export type RunFileMaker = 'program' | 'agent' | 'check'
 
 export type RunFilePurpose = 'evidence' | 'checkpoint'
@@ -920,6 +963,8 @@ export const runVerifications = pgTable(
     surfacesReadJson: jsonb('surfaces_read_json').$type<DescribedSurfacesReading>(),
     /** A `profileChange` Step's revisions, between which it reads the Repository Profile's difference in place of checks. */
     profileChangeJson: jsonb('profile_change_json').$type<ProfileChangeSpec>(),
+    /** A `releaseBuild` Step's tag, whose commit and platforms it reads in place of checks. */
+    releaseBuildJson: jsonb('release_build_json').$type<ReleaseBuildSpec>(),
     /** A `buildTrain` Step's heads, which it merges and pushes as one branch in place of checks. */
     trainJson: jsonb('train_json').$type<TrainSpec>(),
     /** A `command` Step's request, which runs one Repository Command in place of checks. */
@@ -1073,6 +1118,8 @@ export const transcriptEntries = pgTable(
       .notNull()
       .references(() => stepAttempts.id, { onDelete: 'cascade' }),
     sequence: integer('sequence').notNull(),
+    /** Sequence assigned by the Runner; null for server-recorded entries such as `terminal_opened`. */
+    runnerSequence: integer('runner_sequence'),
     runId: text('run_id')
       .notNull()
       .references(() => runs.id, { onDelete: 'cascade' }),
@@ -1084,6 +1131,9 @@ export const transcriptEntries = pgTable(
   },
   table => [
     primaryKey({ columns: [table.stepAttemptId, table.sequence] }),
+    uniqueIndex('transcript_entries_runner_sequence_idx')
+      .on(table.stepAttemptId, table.runnerSequence)
+      .where(sql`${table.runnerSequence} IS NOT NULL`),
     index('transcript_entries_run_idx').on(table.runId),
     index('transcript_entries_workspace_created_idx').on(table.workspaceId, table.createdAt),
     index('transcript_entries_author_idx')
@@ -1102,6 +1152,126 @@ export const workspaceTranscriptSettings = pgTable(
     updatedAt: timestamp('updated_at').defaultNow().notNull()
   },
   table => [check('workspace_transcript_settings_retention_check', sql`${table.retentionDays} >= 1`)]
+)
+
+/** Each Review finding, keyed by its lineage and finding id, linked to its raising attempts and fate history. */
+export const reviewFindings = pgTable(
+  'review_findings',
+  {
+    reviewLineage: text('review_lineage').notNull(),
+    findingId: text('finding_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    reviewRunId: text('review_run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    taskId: text('task_id').references(() => tasks.id, { onDelete: 'set null' }),
+    changeRequestId: text('change_request_id').references(() => changeRequests.id, { onDelete: 'set null' }),
+    raisedBy: text('raised_by').array().notNull(),
+    seats: text('seats').array().notNull(),
+    severity: text('severity').$type<ReviewFindingSeverity>().notNull(),
+    blocking: boolean('blocking').notNull(),
+    fate: text('fate').$type<ReviewFindingFate>().notNull(),
+    fateHistoryJson: jsonb('fate_history_json').$type<readonly ReviewFindingFateEntry[]>().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.reviewLineage, table.findingId] }),
+    index('review_findings_review_run_idx').on(table.reviewRunId, table.findingId),
+    index('review_findings_change_request_idx').on(table.changeRequestId, table.reviewLineage, table.findingId),
+    index('review_findings_workspace_lineage_idx').on(table.workspaceId, table.reviewLineage),
+    check('review_findings_severity_check', sql`${table.severity} IN ('blocker', 'major', 'minor')`),
+    check(
+      'review_findings_fate_check',
+      sql`${table.fate} IN ('open', 'fixed', 'changed', 'still_there', 'dismissed', 'out_of_scope', 'merged_unfixed', 'abandoned')`
+    ),
+    check('review_findings_fate_history_array_check', sql`jsonb_typeof(${table.fateHistoryJson}) = 'array'`)
+  ]
+)
+
+/** A Run's diff stat against its base at one head SHA it reached (ADR-0145 / KIT-818). */
+export const runDiffStats = pgTable(
+  'run_diff_stats',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    baseSha: text('base_sha').notNull(),
+    headSha: text('head_sha').notNull(),
+    filesJson: jsonb('files_json').$type<readonly RunDiffStatFile[]>().notNull(),
+    complete: boolean('complete').notNull(),
+    at: timestamp('at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runId, table.headSha] }),
+    check('run_diff_stats_files_array_check', sql`jsonb_typeof(${table.filesJson}) = 'array'`)
+  ]
+)
+
+/** Suggested duplicate/related Task candidates surfaced for a person to judge (KIT-885). */
+export const relationSuggestions = pgTable(
+  'relation_suggestions',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    candidateTaskId: text('candidate_task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    source: text('source').$type<RelationSuggestionSource>().notNull(),
+    runId: text('run_id').references(() => runs.id, { onDelete: 'set null' }),
+    step: text('step'),
+    verdict: text('verdict').$type<RelationSuggestionVerdict>(),
+    reason: text('reason'),
+    state: text('state').$type<RelationSuggestionState>().notNull().default('open'),
+    decidedBy: text('decided_by'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    impressionId: text('impression_id').references(() => similarImpressions.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('relation_suggestions_task_candidate_uidx').on(table.taskId, table.candidateTaskId),
+    index('relation_suggestions_task_state_idx').on(table.taskId, table.state),
+    index('relation_suggestions_candidate_idx').on(table.candidateTaskId),
+    index('relation_suggestions_workspace_idx').on(table.workspaceId),
+    index('relation_suggestions_impression_idx').on(table.impressionId),
+    check('relation_suggestions_not_self_check', sql`${table.taskId} <> ${table.candidateTaskId}`),
+    check('relation_suggestions_source_check', sql`${table.source} IN ('similar', 'run')`),
+    check(
+      'relation_suggestions_verdict_check',
+      sql`${table.verdict} IS NULL OR ${table.verdict} IN ('duplicate_of', 'related', 'distinct')`
+    ),
+    check('relation_suggestions_state_check', sql`${table.state} IN ('open', 'accepted', 'dismissed')`)
+  ]
+)
+
+/** Durable queue of diff stat reads keyed by `(run_id, head_sha)`. */
+export const runDiffStatJobs = pgTable(
+  'run_diff_stat_jobs',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    headSha: text('head_sha').notNull(),
+    changeRequestId: text('change_request_id').references(() => changeRequests.id, { onDelete: 'set null' }),
+    status: text('status').$type<RunDiffStatJobStatus>().notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    enqueuedAt: timestamp('enqueued_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runId, table.headSha] }),
+    index('run_diff_stat_jobs_pending_idx')
+      .on(table.status, table.enqueuedAt)
+      .where(sql`${table.status} = 'pending'`),
+    check('run_diff_stat_jobs_status_check', sql`${table.status} IN ('pending', 'done', 'failed')`)
+  ]
 )
 
 export const runTables = {

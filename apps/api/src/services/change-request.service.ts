@@ -50,6 +50,7 @@ import * as Option from 'effect/Option'
 import {
   announceDelivery,
   ChangeRequestTasks,
+  enqueueChangeRequestDiffStatsIn,
   EventService,
   ForgeProviderError,
   forgetWalked,
@@ -985,6 +986,23 @@ export const ChangeRequestServiceLive = Layer.effect(
 
             if (!updated) return yield* new ConflictError('ChangeRequest changed during provider refresh')
             yield* observe(tx, updated, changeRequest)
+
+            const previousHead = changeRequest.providerMetadataJson.headCommitSha
+            const nextHead = updated.providerMetadataJson.headCommitSha
+
+            if (
+              changeRequest.providerMetadataJson.forked !== true &&
+              updated.providerMetadataJson.forked !== true &&
+              nextHead !== undefined &&
+              nextHead.toLowerCase() !== previousHead?.toLowerCase()
+            )
+              yield* enqueueChangeRequestDiffStatsIn(tx, {
+                workspaceId: updated.workspaceId,
+                repoBindingId: updated.repoBindingId,
+                sourceBranch: updated.sourceBranch,
+                changeRequestId: updated.id,
+                headSha: nextHead
+              })
 
             return updated
           })

@@ -3,6 +3,8 @@ import {
   allowHost,
   backport,
   build,
+  compareSetups,
+  dedupe,
   deploy,
   errand,
   fileTasks,
@@ -202,6 +204,8 @@ export default defineKit({
     allowHost,
     backport,
     build,
+    compareSetups,
+    dedupe,
     deploy,
     errand,
     fileTasks,
@@ -294,6 +298,21 @@ export default defineKit({
       effort: 'high',
       skills: ['pm', 'grilling'],
       instructions: { file: 'agents/pm.md' }
+    },
+    'dedupe-judge': {
+      role: 'judge',
+      effort: 'medium',
+      toolless: true,
+      instructions: { file: 'agents/dedupe-judge.md' }
+    },
+    classifier: {
+      role: 'judge',
+      harness: 'claude',
+      model: 'haiku',
+      effort: 'low',
+      fallbacks: [{ harness: 'pi', effort: 'low' }],
+      toolless: true,
+      instructions: { file: 'agents/classifier.md' }
     }
   },
   setup: {

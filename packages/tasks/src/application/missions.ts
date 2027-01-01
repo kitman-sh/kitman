@@ -56,7 +56,6 @@ import {
   MissionDeliveryCeiling,
   MissionDeliveryGrant,
   MissionDeliveryGrantAct,
-  missionEnded,
   missionEndedReason,
   namedDeployTargets,
   Progress,
@@ -1117,7 +1116,12 @@ export const MissionCommandsLive = Layer.effect(
           if (current.status !== next.status)
             yield* missionEvents.statusChanged({ ...revised, from: current.status, to: next.status })
 
-          if (missionEnded(next.status))
+          if (next.status === 'canceled')
+            yield* missions.revokeDeliveryGrant(next.id, { reason: missionEndedReason, at: revised.at })
+          else if (next.status === 'completed') {
+            if (!(yield* missions.hasPendingCompletingRelease(next.id)))
+              yield* missions.revokeDeliveryGrant(next.id, { reason: missionEndedReason, at: revised.at })
+          } else if (current.status === 'completed')
             yield* missions.revokeDeliveryGrant(next.id, { reason: missionEndedReason, at: revised.at })
 
           if (current.leadId !== next.leadId) {

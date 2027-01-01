@@ -30,6 +30,7 @@ import {
 import {
   announceDelivery,
   ChangeRequestTasks,
+  enqueueChangeRequestDiffStatsIn,
   type EventAdmission,
   EventService,
   type ForgeDelivery,
@@ -2510,6 +2511,27 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
 
                         if (!updated)
                           return yield* Effect.die(new Error('ChangeRequest provider refresh did not return a row'))
+
+                        const previousHead =
+                          attached?.id === changeRequest.id
+                            ? undefined
+                            : changeRequest.providerMetadataJson.headCommitSha
+
+                        const nextHead = updated.providerMetadataJson.headCommitSha
+
+                        if (
+                          changeRequest.providerMetadataJson.forked !== true &&
+                          updated.providerMetadataJson.forked !== true &&
+                          nextHead !== undefined &&
+                          nextHead.toLowerCase() !== previousHead?.toLowerCase()
+                        )
+                          yield* enqueueChangeRequestDiffStatsIn(tx, {
+                            workspaceId: updated.workspaceId,
+                            repoBindingId: updated.repoBindingId,
+                            sourceBranch: updated.sourceBranch,
+                            changeRequestId: updated.id,
+                            headSha: nextHead
+                          })
 
                         yield* tx
                           .insert(changeRequestObservations)

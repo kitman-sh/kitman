@@ -1,0 +1,99 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "be392d50-1f1a-41a1-b851-1e112e249ab7",
+  "prevIds": [
+    "00801a64-c91d-45f7-8165-d516e24171c7"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "transcript_entries",
+        "runner_sequence"
+      ],
+      "writes": [
+        "s|col|public.transcript_entries.runner_sequence",
+        "n|col|public.transcript_entries.runner_sequence",
+        "e|col|public.transcript_entries.runner_sequence"
+      ],
+      "reads": [
+        "n|tbl|public.transcript_entries",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "transcript_entries",
+        "transcript_entries_runner_sequence_idx"
+      ],
+      "writes": [
+        "s|idx|public.transcript_entries_runner_sequence_idx",
+        "n|idx|public.transcript_entries_runner_sequence_idx",
+        "e|idx|public.transcript_entries_runner_sequence_idx",
+        "n|rel|public.transcript_entries_runner_sequence_idx"
+      ],
+      "reads": [
+        "n|tbl|public.transcript_entries",
+        "n|sch|public",
+        "n|col|public.transcript_entries.step_attempt_id",
+        "n|col|public.transcript_entries.runner_sequence"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "runner_sequence",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "transcript_entries_runner_sequence_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "step_attempt_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "runner_sequence",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"runner_sequence\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

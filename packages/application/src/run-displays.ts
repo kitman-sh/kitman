@@ -42,6 +42,7 @@ import { questionFromRow, runFromRow } from './run.service'
 import { firstPassedOver, placedStepChoices } from './program-run/quota-wait'
 import {
   attemptRanAgent,
+  classifierAttempt,
   currentRunsBelow,
   failedCheck,
   inRunsBelow,
@@ -212,12 +213,23 @@ const attemptTokens = (attempt: ShownAttempt): AttemptTokens | undefined =>
 /** Read beside `shownAttemptColumns` for `unstartedJudgesOf`. */
 export const unstartedJudgeColumns = { unstartedJudge }
 
+/** Read beside `shownAttemptColumns` for `classifierStepsOf`. */
+export const classifierAttemptColumns = { classifierAttempt }
+
 /** The judge Steps whose latest of these attempts never ran its agent, as `runDisplay` reads `unstartedJudges`. */
 export const unstartedJudgesOf = (
   attempts: readonly { readonly stepKey: string; readonly unstartedJudge: boolean }[]
 ) =>
   [...new Map(attempts.map(attempt => [attempt.stepKey, attempt.unstartedJudge])).entries()].flatMap(
     ([stepKey, unstarted]) => (unstarted ? [stepKey] : [])
+  )
+
+/** The background Classifier Steps among these attempts, as `runDisplay` reads `classifierSteps`. */
+export const classifierStepsOf = (
+  attempts: readonly { readonly stepKey: string; readonly classifierAttempt: boolean }[]
+) =>
+  [...new Map(attempts.map(attempt => [attempt.stepKey, attempt.classifierAttempt])).entries()].flatMap(
+    ([stepKey, isClassifier]) => (isClassifier ? [stepKey] : [])
   )
 
 export const stepsOf = <Attempt extends ShownAttempt>(
@@ -601,7 +613,12 @@ export const runDisplaysWithSlots = (
     } = yield* Effect.all(
       {
         attempts: db
-          .select({ runId: stepAttempts.runId, ...shownAttemptColumns, ...unstartedJudgeColumns })
+          .select({
+            runId: stepAttempts.runId,
+            ...shownAttemptColumns,
+            ...unstartedJudgeColumns,
+            ...classifierAttemptColumns
+          })
           .from(stepAttempts)
           .where(and(inArray(stepAttempts.runId, runIds), isNotNull(stepAttempts.deferredName)))
           .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
@@ -680,6 +697,7 @@ export const runDisplaysWithSlots = (
         run,
         steps: stepsOf(ofRun),
         unstartedJudges: unstartedJudgesOf(ofRun),
+        classifierSteps: classifierStepsOf(ofRun),
         questions: asked.filter(question => question.runId === run.id),
         children: children.flatMap(child =>
           child.parentRunId === run.id

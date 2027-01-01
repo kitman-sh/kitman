@@ -11,6 +11,7 @@ import {
   Conflict,
   comment,
   defineLoop,
+  deployTarget,
   dequeueChangeRequest,
   enqueueChangeRequest,
   EpicDelivery,
@@ -72,7 +73,9 @@ import { approved } from './approved'
 import { landingTier } from './change-request-body'
 import { ConductorInput } from './conductor-input'
 import { epicOf, ownDeliveryTarget } from './delivery'
-import { isGrantRefusal } from './delivery-grant-refusal'
+import { isGrantRefusal, mergeGrantFallback } from './delivery-grant-refusal'
+import { defaultTarget } from './deploy'
+import { deployedByLine } from './deployed-by'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
 import { OutOfScopeFinding } from './out-of-scope'
 import release, { approvalRef } from './release'
@@ -2419,14 +2422,16 @@ const mergeUngranted = (charge: Charge, before: Conducting, pipeline: PipelineSt
         reason: `A person said to merge ${head}, but Kitman refused it again: ${refused.reason}`
       })
 
+    const fallback = mergeGrantFallback(charge.target, head, refused)
+
     const answer = yield* ask('merge-grant-fallback', {
-      prompt: `The ChangeRequest is ready to merge into ${charge.target} at ${head}, but the Mission's delivery grant no longer covers the merge: ${refused.reason}\n\nMerge now?`,
+      prompt: fallback.prompt,
       options: [
         { value: 'Merge', description: 'Merges this head, once it still passes against its target.' },
         { value: 'Wait', description: 'Leaves the merge to a person.' }
       ],
-      recommended: 'Merge',
-      recommendationReason: 'It passed everything a merge waits for; only the delivery grant is missing.',
+      recommended: fallback.recommended,
+      recommendationReason: fallback.recommendationReason,
       default: 'Wait',
       humanOnly: true,
       evidence: { head }
@@ -2438,8 +2443,7 @@ const mergeUngranted = (charge: Charge, before: Conducting, pipeline: PipelineSt
           charge,
           at,
           pipeline,
-          ready:
-            "Ready to merge, but the Mission's delivery grant no longer covers the merge; left for a person to merge"
+          ready: fallback.ready
         })
   })
 
@@ -2585,15 +2589,28 @@ export const released = step('released', {
         releasing.status !== 'gate_failed' &&
         releasing.status !== 'not_due' &&
         releasing.status !== 'nothing_to_release'
-      )
+      ) {
+        const deployed = yield* deployTarget('release-failed-target', { target: defaultTarget, revision }).pipe(
+          Effect.catchTag('StepFailed', () => Effect.undefined)
+        )
+
+        const later = deployed?.deployedBy
+
         yield* ask('release-failed', {
-          prompt: `Merged at ${revision}, but its Release ended ${releasing.status}: ${releasing.reason}`,
+          prompt: [
+            `Merged at ${revision}, but its Release ended ${releasing.status}: ${releasing.reason}`,
+            ...(later === undefined ? [] : [deployedByLine(later)])
+          ].join('\n\n'),
           options: [{ value: 'Taken over', description: 'A person looks at the release and production from here.' }],
           recommended: 'Taken over',
-          recommendationReason: 'The merge is in, but production may not run it, or may be broken.',
+          recommendationReason:
+            later === undefined
+              ? 'The merge is in, but production may not run it, or may be broken.'
+              : `${deployedByLine(later)} No retry is needed unless you want to inspect it.`,
           // No default: full auto runs unattended, and would take it at once and finish as merged.
           default: null
         })
+      }
 
       return {
         ...done(charge, at, fixRounds, 'merged', `Merged at ${revision}; Release: ${releasing.reason}`, revision),

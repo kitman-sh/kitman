@@ -307,6 +307,102 @@ const operationSpecs: readonly OperationSpec[] = [
       'Turn `agentFeedbackBugs` `on` or `off`; only an owner or admin acting as a person, never an agent. Agents never send ideas.'
   },
   {
+    name: 'getWorkspaceEmbedder',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'embedder', 'get'],
+    tags: ['workspaces'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      "The Workspace's selected Runner-reported Embedder space (null for none), reported spaces with Runner routes, disclosure of source kinds and query sending, and opted-out Private Teams visible to the caller."
+  },
+  {
+    name: 'getWorkspaceEmbedderStatus',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'embedder', 'status'],
+    tags: ['workspaces'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      "Authorized embedding source counts per status and kind, per-kind enumeration progress, and online Runner status for the Workspace's active and backfilling Embedders."
+  },
+  {
+    name: 'findSimilar',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['similar', 'find'],
+    tags: ['search'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Find related work using fixed-depth RRF (k = 60) over full-text and vector rankings under caller authorization. Never returns similarity scores or distances.'
+  },
+  {
+    name: 'recordSimilarClick',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['similar', 'recordClick'],
+    tags: ['search'],
+    idempotent: true,
+    summary:
+      "Record a click on a result returned by a `similar()` impression. Only the impression's own actor may record a click; repeated clicks on the same ref of one impression are stored once."
+  },
+  {
+    name: 'getWorkspaceEmbedderUsage',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['workspaces', 'embedder', 'usage'],
+    tags: ['workspaces'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Daily embedding token, request, and unreported request counts per purpose for the Workspace (optionally filtered by `options.since` as YYYY-MM-DD). Cost is always `unknown`.'
+  },
+  {
+    name: 'getWorkspaceEmbedderFailed',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'embedder', 'failed'],
+    tags: ['workspaces'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      "Failed embedding sources readable by the caller, grouped by source kind with each source's error. Each source is re-read through its kind's `similar()` reader."
+  },
+  {
+    name: 'retryWorkspaceEmbedder',
+    parameters: ['workspaceId', ['input', false]],
+    namespacePath: ['workspaces', 'embedder', 'retry'],
+    tags: ['workspaces'],
+    idempotent: true,
+    summary:
+      'Retry failed embedding sources: omit `input.source` to retry every failed source in the Workspace (owner/admin only), or pass `input.source` to retry one readable source. Ineligible sources are removed; eligible ones become pending with a new generation.'
+  },
+  {
+    name: 'setWorkspaceEmbedder',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['workspaces', 'embedder', 'set'],
+    tags: ['workspaces'],
+    idempotent: true,
+    summary:
+      'Select a Runner-reported Embedder space key from the Workspace catalogue, or null for none. Only Workspace owners and admins may change it; members read it.'
+  },
+  {
+    name: 'getTeamEmbedder',
+    parameters: ['workspaceId', 'teamId'],
+    namespacePath: ['teams', 'embedder', 'get'],
+    tags: ['teams'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      "The Team's embedder opt-out state, the Workspace's selected Embedder space, and disclosure of source kinds, query sending, and routes of Runners that may serve this Team."
+  },
+  {
+    name: 'setTeamEmbedder',
+    parameters: ['workspaceId', 'teamId', 'input'],
+    namespacePath: ['teams', 'embedder', 'set'],
+    tags: ['teams'],
+    idempotent: true,
+    summary:
+      'Turn embedding opt-out on or off for a Private Team. Opting out stops new sends, deletes stored vectors and statuses, and cancels queued and leased embedding units; opting back in enqueues the Team sources.'
+  },
+  {
     name: 'previewFeedback',
     parameters: ['workspaceId', 'input'],
     namespacePath: ['feedback', 'preview'],
@@ -1510,6 +1606,31 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: "Remove one of a Task's Relations, recording it on both Tasks."
   },
   {
+    name: 'listTaskRelationSuggestions',
+    parameters: ['workspaceId', 'taskId', ['options', false]],
+    namespacePath: ['teamTasks', 'suggestions', 'list'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      'List "Possibly the same work" candidates for a Task, combining similar Tasks and open judge suggestions (excluding accepted/dismissed rows), re-reading both Tasks under the caller.'
+  },
+  {
+    name: 'acceptTaskRelationSuggestion',
+    parameters: ['workspaceId', 'taskId', 'candidateTaskId', 'input'],
+    namespacePath: ['teamTasks', 'suggestions', 'accept'],
+    tags: ['tasks'],
+    summary:
+      'Accept a relation suggestion by adding a `duplicate` or `related` Relation without changing either Task state, and mark the suggestion accepted. Autonomous Steps are refused.'
+  },
+  {
+    name: 'dismissTaskRelationSuggestion',
+    parameters: ['workspaceId', 'taskId', 'candidateTaskId', ['input', false]],
+    namespacePath: ['teamTasks', 'suggestions', 'dismiss'],
+    tags: ['tasks'],
+    summary:
+      'Dismiss a relation suggestion so it is not shown again and judge reruns leave it dismissed. Autonomous Steps are refused.'
+  },
+  {
     name: 'listSavedViews',
     parameters: ['workspaceId'],
     namespacePath: ['savedViews', 'list'],
@@ -2042,6 +2163,16 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['change-requests']
   },
   {
+    name: 'listFindings',
+    parameters: ['options'],
+    namespacePath: ['findings', 'list'],
+    tags: ['findings'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'List Review findings with their raising StepAttempts and fate history, filtered by `runId` or `changeRequestId`. ChangeRequest reads include only findings whose originating Review Run the caller may read.'
+  },
+  {
     name: 'createChangeRequest',
     parameters: ['teamId', 'input'],
     namespacePath: ['changeRequests', 'create'],
@@ -2110,6 +2241,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['deploys'],
     summary:
       "A repository's Deploy Targets in its order, then any other a Deploy named, each with `running` and `runningRelease`, the Release it runs and since when; `waiting`, the Releases published after that one, or all while it runs none, newest first and at most 20 (`waitingTruncated` when more wait), each with its `changeRequests` and their Tasks and its `latestDeploy` to the target; and `history`, its Deploys newest first, at most 20 (`historyTruncated`), each with its `status` and `runId`. `runners`, `consent` and `approval` are as `deployTargets.get` gives them. Start the `deploy` Loop with `{ tag, target, repoBindingId }` to deploy a waiting Release. Not found for a repository you may not see."
+  },
+  {
+    name: 'getRepoReleaseCommand',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['releases', 'command'],
+    tags: ['releases'],
+    summary:
+      "Reads a repository's configured `commands.release` from `kitman.config.ts` (including relative `extends`) on its default branch via the forge, returning `status: 'none'`, `'configured'` (with `command`, optional `directory`, and `configFile`), or `'unread'` (with `reason`). Not found for a repository you may not see."
   },
   {
     name: 'setDeployTargets',
@@ -2292,6 +2431,17 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runs']
   },
   {
+    name: 'explainChoice',
+    parameters: ['attemptId'],
+    namespacePath: ['choices', 'explain'],
+    tags: ['choices', 'runs'],
+    summary: 'Explain why a StepAttempt ran on its Harness, model and effort.',
+    examples: ["await kitman.choices.explain('attempt-123')"],
+    readOnly: true,
+    idempotent: true,
+    destructive: false
+  },
+  {
     name: 'startRun',
     parameters: ['input'],
     namespacePath: ['runs', 'start'],
@@ -2398,7 +2548,39 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', ['options', false]],
     namespacePath: ['agents', 'listPrograms'],
     tags: ['agents'],
-    summary: 'Each Agent as it resolves in the Workspace or `teamId`, merged with the Agent it extends.'
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Each Agent as it resolves in the Workspace or `teamId` (or each role of `loop`), merged with the Agent it extends and patched by matching Agent Rules.'
+  },
+  {
+    name: 'resolvedAgent',
+    parameters: ['workspaceId', 'options'],
+    namespacePath: ['agents', 'resolved'],
+    tags: ['agents'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'One Agent as it resolves in the Workspace or `options.teamId` (optionally within `options.loop`), with explicit sources naming the layer, Agent Rule, or Model Profile that set each field.'
+  },
+  {
+    name: 'resolveAgent',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['agents', 'resolve'],
+    tags: ['agents'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Dry-run resolve an Agent for the Workspace or `input.teamId`, optional `input.loop`/`input.role`, optional `input.taskId`, and optional `input.facts` without writing anything. Returns resolved Agent fields, ordered candidates with sources, rules considered and matched, Classifier results and stages, and every Fact read with its value and origin (`given`, `task`, or `unknown`).'
+  },
+  {
+    name: 'reportAgents',
+    parameters: ['workspaceId', 'options'],
+    namespacePath: ['agents', 'report'],
+    tags: ['agents'],
+    readOnly: true,
+    summary:
+      'Per-Agent report of how each Harness, model, and effort performed in `[since, until]`, with Step fallback measures and Review finding fates.'
   },
   {
     name: 'showRun',
@@ -2651,6 +2833,22 @@ const operationSpecs: readonly OperationSpec[] = [
       "Read the Run's open converse Step, as the person who started the Run: its prompt, Agent with its skills, Output schema, and whether a session holds a live lease. Anyone else is refused; a Run waiting on none is `no_open_conversation`."
   },
   {
+    name: 'authorizeRunPorts',
+    parameters: ['runId', 'input'],
+    namespacePath: ['runs', 'ports'],
+    tags: ['runs'],
+    summary:
+      "Authorize and audit listing, opening, or closing a loopback-forwarded TCP port in a Run's Environment on its Runner's machine. Only the personal Runner's owner, or a Workspace owner or admin for a shared Runner, is allowed."
+  },
+  {
+    name: 'openRunTerminal',
+    parameters: ['runId', 'input'],
+    namespacePath: ['runs', 'openTerminal'],
+    tags: ['runs'],
+    summary:
+      "Authorize, audit, and record in the Transcript opening a shell or attaching to the agent's terminal in a Run's Environment on its Runner's machine. Only the personal Runner's owner, or a Workspace owner or admin for a shared Runner, is allowed."
+  },
+  {
     name: 'claimRunConversation',
     parameters: ['runId', 'input'],
     namespacePath: ['runs', 'converse', 'claim'],
@@ -2800,6 +2998,211 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'The work each Runner you can see is doing now, and how many slots it has.'
   },
   {
+    name: 'listRunnerModels',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['runners', 'models'],
+    tags: ['runners'],
+    summary:
+      'For each Harness, the union of models offered by online Runners eligible for the Workspace or `options.teamId`, with which Runners offer each model and where the list is unknown.'
+  },
+  {
+    name: 'listModelProfiles',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['profiles', 'list'],
+    tags: ['profiles'],
+    summary:
+      'List active Model Profiles for the Workspace, or with `options.teamId` the effective Profiles for that Team (Team shadows Workspace).'
+  },
+  {
+    name: 'showModelProfile',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['profiles', 'show'],
+    tags: ['profiles'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'Show an active Model Profile by name. With `options.teamId`, a Team Profile shadows a Workspace Profile.'
+  },
+  {
+    name: 'createModelProfile',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['profiles', 'create'],
+    tags: ['profiles'],
+    summary:
+      'Create a Model Profile for the Workspace or `input.teamId`, write an immutable revision, and validate the launch model against online Runners.'
+  },
+  {
+    name: 'updateModelProfile',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['profiles', 'update'],
+    tags: ['profiles'],
+    summary:
+      'Update an active Model Profile, write a new immutable revision, and validate the launch model against online Runners.'
+  },
+  {
+    name: 'deleteModelProfile',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['profiles', 'delete'],
+    tags: ['profiles'],
+    summary: 'Delete an active Model Profile by writing a deleted revision; prior revisions remain readable.'
+  },
+  {
+    name: 'modelProfileHistory',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['profiles', 'history'],
+    tags: ['profiles'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List all immutable revisions of an Owner Model Profile, including deleted Profiles.'
+  },
+  {
+    name: 'restoreModelProfile',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['profiles', 'restore'],
+    tags: ['profiles'],
+    summary: 'Restore a prior non-deleted revision of a Model Profile by writing a new restored revision.'
+  },
+  {
+    name: 'listAgentRules',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['agentRules', 'list'],
+    tags: ['agentRules'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List active unconditional Agent Rules for the Workspace or `options.teamId` in position order.'
+  },
+  {
+    name: 'showAgentRule',
+    parameters: ['workspaceId', 'id', ['options', false]],
+    namespacePath: ['agentRules', 'show'],
+    tags: ['agentRules'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'Show an active Agent Rule by id for the Workspace or `options.teamId`.'
+  },
+  {
+    name: 'createAgentRule',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['agentRules', 'create'],
+    tags: ['agentRules'],
+    summary:
+      'Create an unconditional Agent Rule for the Workspace or `input.teamId`, checking referenced Model Profiles and writing revision 1.'
+  },
+  {
+    name: 'updateAgentRule',
+    parameters: ['workspaceId', 'id', 'input'],
+    namespacePath: ['agentRules', 'update'],
+    tags: ['agentRules'],
+    summary:
+      'Update an active Agent Rule and write a new immutable revision. Omitted `set` fields stay unchanged; pass null to clear a field.'
+  },
+  {
+    name: 'deleteAgentRule',
+    parameters: ['workspaceId', 'id', ['options', false]],
+    namespacePath: ['agentRules', 'delete'],
+    tags: ['agentRules'],
+    summary: 'Delete an active Agent Rule by writing a deleted revision; prior revisions remain readable.'
+  },
+  {
+    name: 'agentRuleHistory',
+    parameters: ['workspaceId', 'id', ['options', false]],
+    namespacePath: ['agentRules', 'history'],
+    tags: ['agentRules'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List all immutable revisions of an Owner Agent Rule, including deleted rules.'
+  },
+  {
+    name: 'restoreAgentRule',
+    parameters: ['workspaceId', 'id', 'input'],
+    namespacePath: ['agentRules', 'restore'],
+    tags: ['agentRules'],
+    summary: 'Restore a prior non-deleted revision of an Agent Rule by writing a new restored revision.'
+  },
+  {
+    name: 'reorderAgentRules',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['agentRules', 'reorder'],
+    tags: ['agentRules'],
+    summary: 'Reorder active Agent Rules for an Owner and write one reordered revision per moved rule.'
+  },
+  {
+    name: 'listClassifiers',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['classifiers', 'list'],
+    tags: ['classifiers'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'List active Classifiers for the Workspace, or with `options.teamId` the effective Classifiers for that Team (Team shadows Workspace).'
+  },
+  {
+    name: 'showClassifier',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['classifiers', 'show'],
+    tags: ['classifiers'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Show an active Classifier by name. With `options.teamId`, a Team Classifier shadows a Workspace Classifier.'
+  },
+  {
+    name: 'createClassifier',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['classifiers', 'create'],
+    tags: ['classifiers'],
+    summary:
+      'Create a Classifier for the Workspace or `input.teamId` and write an immutable revision. Refuses tags outside the closed set, one-cardinality entries with != 1 tag, or predicates reading tag.* Facts.'
+  },
+  {
+    name: 'updateClassifier',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['classifiers', 'update'],
+    tags: ['classifiers'],
+    summary:
+      'Update an active Classifier and write a new immutable revision. Validates the merged definition against the closed tag set, cardinality, and no-tag.* Fact rules.'
+  },
+  {
+    name: 'deleteClassifier',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['classifiers', 'delete'],
+    tags: ['classifiers'],
+    summary: 'Delete an active Classifier by writing a deleted revision; prior revisions remain readable.'
+  },
+  {
+    name: 'classifierHistory',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['classifiers', 'history'],
+    tags: ['classifiers'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List all immutable revisions of an Owner Classifier, including deleted Classifiers.'
+  },
+  {
+    name: 'restoreClassifier',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['classifiers', 'restore'],
+    tags: ['classifiers'],
+    summary: 'Restore a prior non-deleted revision of a Classifier by writing a new restored revision.'
+  },
+  {
+    name: 'taskClassifierTags',
+    parameters: ['workspaceId', 'taskId'],
+    namespacePath: ['classifiers', 'tags'],
+    tags: ['classifiers'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Read each effective Classifier for a Task Team with its human-stage result (correction or labels, marking invalid corrections outdated), latest readable stored model result (stale if head or revision moved), tentative tags, and deciding stage.'
+  },
+  {
+    name: 'correctTaskClassifierTags',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['classifiers', 'correct'],
+    tags: ['classifiers'],
+    summary:
+      'Set, replace, or clear (tags: null) a human Classifier tag correction on a Task while keeping correction history. Refuses tags outside the closed tag set or multiple tags for a one-cardinality Classifier.'
+  },
+  {
     name: 'listForegroundRunners',
     parameters: ['teamId'],
     namespacePath: ['runners', 'listForeground'],
@@ -2839,6 +3242,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runners'],
     summary:
       "Tell a Runner to update to the version this control plane serves: a personal Runner's owner, or a Workspace admin. One without automatic updates stops taking work and drains first; one with them, or already draining, switches at once, and its running work goes back to the queue."
+  },
+  {
+    name: 'drainRunner',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'drain'],
+    tags: ['runners'],
+    summary:
+      "Tell a container Runner to drain and exit so its pod can be replaced from a new image: a personal Runner's owner, or a Workspace admin. It stops taking new work, finishes its work in flight, ends its Environments, and exits."
   },
   {
     name: 'removeRunner',
@@ -2891,6 +3302,14 @@ const operationSpecs: readonly OperationSpec[] = [
       "How many of a Runner's Environments were lost, by reason, over its last 200 Runs that used `vm`; with `options.since`, an ISO timestamp, over every such Run that began after it."
   },
   {
+    name: 'getRunnerRoom',
+    parameters: ['runnerId', ['options', false]],
+    namespacePath: ['runners', 'room'],
+    tags: ['runners'],
+    summary:
+      'Compares what `auto` would have started against what the set numbers started on a Runner over the last 7 days (or up to 30 with `options.days`). Does not play on what would have followed from starting earlier. Work you may not see is counted, not named.'
+  },
+  {
     name: 'setRunnerDefaultHarness',
     parameters: ['runnerId', 'input'],
     namespacePath: ['runners', 'setDefaultHarness'],
@@ -2925,6 +3344,14 @@ const operationSpecs: readonly OperationSpec[] = [
       category: 'authority',
       reason: 'This operation removes an Runner selected-Team grant.'
     }
+  },
+  {
+    name: 'listRunnerEmbedders',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'listEmbedders'],
+    tags: ['runners'],
+    summary:
+      "Each replica's reported embedders, with status, reason, route, and whether the replica is online by the heartbeat staleness rule."
   },
   {
     name: 'listRunnerHarnessHolds',

@@ -33,7 +33,7 @@ import { KitmanDb, type KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { declaredSecrets, runManifest } from './loop-catalog'
 import { approvedDeploy, deployTargetRead, isNamedDeploy } from './named-deploys'
-import type { Transaction } from './program-journal'
+import type { Transaction } from './program-run/agent-step-unit'
 import { SecretKeyring } from './secret-keyring'
 
 /** Who changes a Secret, with their Workspace role. */
@@ -161,6 +161,8 @@ export interface SecretStoreValue {
   }) => Effect.Effect<readonly string[], Error>
   /** Replaces the Secret values a Run's Loop declares, and any delivered to it before, in JSON about to be stored. */
   readonly redactor: (runId: string) => Effect.Effect<Redact, Error>
+  /** As `redactor`, reading the Run and its Secrets through `tx` (including uncommitted Run rows). */
+  readonly redactorIn: (tx: Transaction, runId: string) => Effect.Effect<Redact, Error>
   /** As `redactor`, for text cut from the end of a longer one, such as what a program wrote last. */
   readonly cutRedactor: (runId: string) => Effect.Effect<(text: string) => string, Error>
   /** Re-wraps every data key that the keyring's first key does not wrap, Registry Connections' too; returns how many. */
@@ -304,17 +306,17 @@ export const SecretStoreLive = Layer.effect(
      * Opens the `named` Secrets, else those the Run's Loop declares, from where its Loop reads them, and those of `ifSet`
      * that have a value anywhere in the Run's Owner chain, as Kit MCP servers read them.
      */
-    const rowsForRun = (runId: string, named?: readonly string[], ifSet: readonly string[] = []) =>
+    const rowsForRun = (reader: Reader, runId: string, named?: readonly string[], ifSet: readonly string[] = []) =>
       Effect.gen(function* () {
-        const [run] = yield* db.select().from(runs).where(eq(runs.id, runId))
+        const [run] = yield* reader.select().from(runs).where(eq(runs.id, runId))
 
         if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
-        const names = named ?? declaredSecrets(yield* runManifest(db, run))
+        const names = named ?? declaredSecrets(yield* runManifest(reader, run))
         const source = { ...run, teamId: run.teamId ?? undefined }
-        const own = yield* resolveSecrets(db, { ...source, layer: run.loopLayer }, names)
+        const own = yield* resolveSecrets(reader, { ...source, layer: run.loopLayer }, names)
 
         const kits = yield* resolveSecrets(
-          db,
+          reader,
           { ...source, layer: null },
           ifSet.filter(name => !names.includes(name))
         )
@@ -332,18 +334,18 @@ export const SecretStoreLive = Layer.effect(
         opened => new Map(opened)
       )
 
-    const openForRun = (runId: string, named?: readonly string[], ifSet: readonly string[] = []) =>
+    const openForRun = (reader: Reader, runId: string, named?: readonly string[], ifSet: readonly string[] = []) =>
       Effect.gen(function* () {
-        const { run, names, found } = yield* rowsForRun(runId, named, ifSet)
+        const { run, names, found } = yield* rowsForRun(reader, runId, named, ifSet)
 
         return { run, names, found: [...found.values()], opened: yield* openRows([...found.values()]) }
       })
 
     /** The values of the Secrets a Run's Loop declares, and of any delivered to it before. */
-    const redactedValues = (runId: string) =>
+    const redactedValues = (reader: Reader, runId: string) =>
       Effect.gen(function* () {
-        const { opened } = yield* openForRun(runId)
-        const delivered = yield* db.select().from(runSecretDeliveries).where(eq(runSecretDeliveries.runId, runId))
+        const { opened } = yield* openForRun(reader, runId)
+        const delivered = yield* reader.select().from(runSecretDeliveries).where(eq(runSecretDeliveries.runId, runId))
 
         const earlier = yield* Effect.forEach(delivered, row =>
           Effect.map(keyring.open(row, secretContext(row)), value => [row.name, Redacted.value(value)] as const)
@@ -470,7 +472,7 @@ export const SecretStoreLive = Layer.effect(
 
     const deliverRows = (input: SecretDelivery) =>
       Effect.gen(function* () {
-        const { run, names: required, found, opened } = yield* openForRun(input.runId, input.names, input.ifSet)
+        const { run, names: required, found, opened } = yield* openForRun(db, input.runId, input.names, input.ifSet)
         const missing = required.filter(name => !opened.has(name))
 
         if (missing.length > 0) {
@@ -585,7 +587,7 @@ export const SecretStoreLive = Layer.effect(
         })),
       deliverEach: input =>
         Effect.gen(function* () {
-          const { run, names, found } = yield* rowsForRun(input.runId, [...new Set(input.names)])
+          const { run, names, found } = yield* rowsForRun(db, input.runId, [...new Set(input.names)])
           const bound = [...found.values()].filter(row => row.hosts.length > 0)
           const values = yield* openRows(bound)
 
@@ -598,7 +600,7 @@ export const SecretStoreLive = Layer.effect(
           }
         }),
       versions: ({ runId, names }) =>
-        Effect.map(rowsForRun(runId, names), ({ found }) =>
+        Effect.map(rowsForRun(db, runId, names), ({ found }) =>
           Object.fromEntries([...found].map(([name, row]) => [name, secretVersion(row)]))
         ),
       deliverToDeploy,
@@ -625,8 +627,9 @@ export const SecretStoreLive = Layer.effect(
 
           return input.held.filter(secret => !set.has(`${secret.name}/${secret.version}`)).map(secret => secret.name)
         }),
-      redactor: runId => Effect.map(redactedValues(runId), redactSecretValues),
-      cutRedactor: runId => Effect.map(redactedValues(runId), redactCutSecretValues),
+      redactor: runId => Effect.map(redactedValues(db, runId), redactSecretValues),
+      redactorIn: (tx, runId) => Effect.map(redactedValues(tx, runId), redactSecretValues),
+      cutRedactor: runId => Effect.map(redactedValues(db, runId), redactCutSecretValues),
       rewrapAll: Effect.gen(function* () {
         let rewrapped = 0
         const wrapping = yield* keyring.wrappingKeyId

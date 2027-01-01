@@ -43,6 +43,10 @@ import { startedRunsStore, type StartedRunsStore } from './program-run/started-r
 import { conversationsStore, type ConversationsStore } from './program-run/conversations'
 import { capturesStore, type CapturesStore } from './program-run/captures'
 import { surfacesStore, type SurfacesStore } from './program-run/surfaces'
+import { embeddingWorkUnitsStore, type EmbeddingWorkUnitsStoreValue } from './embedding-work-units'
+import { similarStore, type SimilarStore } from './program-run/similar'
+import { findingFatesStore, type FindingFatesStore } from './program-run/finding-fates'
+import { suggestRelationsStore, type SuggestRelationsStore } from './program-run/suggest-relations'
 import { storeContext } from './program-run/shared'
 
 export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
@@ -118,6 +122,26 @@ export type { CaptureClaim } from './program-run/captures'
 
 export type { RunArtifact } from './program-run/artifacts'
 
+export {
+  journaledSimilarRefs,
+  readJournaledSimilarRefs,
+  readJournaledSimilarStepNames,
+  similarJournalName
+} from './program-run/similar'
+
+export {
+  findingFatesJournalName,
+  findingFatesStore,
+  readFindingFates,
+  readJournaledFindingFatesResult
+} from './program-run/finding-fates'
+
+export {
+  readJournaledSuggestRelationsResult,
+  suggestRelationsJournalName,
+  suggestRelationsStore
+} from './program-run/suggest-relations'
+
 export type {
   ChangeRequestRepository,
   HostEffectTarget,
@@ -168,7 +192,11 @@ export type ProgramRunStoreValue = AdmissionStore &
   StartedRunsStore &
   ConversationsStore &
   SurfacesStore &
-  CapturesStore
+  CapturesStore &
+  EmbeddingWorkUnitsStoreValue &
+  SimilarStore &
+  FindingFatesStore &
+  SuggestRelationsStore
 
 export class ProgramRunStore extends Context.Service<ProgramRunStore, ProgramRunStoreValue>()('ProgramRunStore') {}
 
@@ -217,7 +245,11 @@ export const ProgramRunStoreLive = Layer.effect(
       ...startedRunsStore(context),
       ...conversationsStore(context),
       ...surfacesStore(context),
-      ...capturesStore(context)
+      ...capturesStore(context),
+      ...embeddingWorkUnitsStore(context.db, context.embeddingSourceRegistry, context.queryEmbeddingWaiters),
+      ...similarStore(context),
+      ...findingFatesStore(context),
+      ...suggestRelationsStore(context)
     })
   )
 )

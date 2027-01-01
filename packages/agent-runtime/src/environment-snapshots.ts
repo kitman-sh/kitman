@@ -40,7 +40,14 @@ const SnapshotContent = Schema.Struct({
   /** The names of the Git LFS objects its repository has. */
   lfsObjects: Schema.Array(Schema.String),
   /** Healthy when it was saved, and not yet used. */
-  postgres: Schema.optionalKey(RunningPostgres)
+  postgres: Schema.optionalKey(RunningPostgres),
+  /** Runtime identity and size fields recorded when saved, so agent Steps can match across sizes. */
+  imageDigest: Schema.optionalKey(Schema.String),
+  engineVersion: Schema.optionalKey(Schema.String),
+  cpuModel: Schema.optionalKey(Schema.String),
+  layout: Schema.optionalKey(Schema.Int),
+  cpus: Schema.optionalKey(Schema.Int),
+  memoryGiB: Schema.optionalKey(Schema.Int)
 })
 
 /** What an Environment that starts from a snapshot finds in it. */
@@ -188,6 +195,23 @@ const imageDigest = (image: EnvironmentImage) =>
     return digest
   })
 
+/** The runtime identity and size fields shared by a snapshot key and its `about.json` content. */
+export const snapshotIdentity = (made: {
+  readonly engine: Pick<EngineValue, 'version'>
+  readonly image: EnvironmentImage
+  readonly size: { readonly cpus: number; readonly memory: number }
+}) =>
+  Effect.gen(function* () {
+    return {
+      imageDigest: yield* imageDigest(made.image),
+      engineVersion: yield* made.engine.version,
+      cpuModel: cpus()[0]?.model ?? '',
+      layout,
+      cpus: made.size.cpus,
+      memoryGiB: made.size.memory
+    }
+  })
+
 export const snapshotKey = (made: {
   readonly engine: EngineValue
   readonly owner: SnapshotOwner
@@ -196,21 +220,22 @@ export const snapshotKey = (made: {
   readonly base: SnapshotBase
 }) =>
   Effect.gen(function* () {
-    const { engine, owner, image, size, base } = made
+    const { owner, size, base } = made
+    const identity = yield* snapshotIdentity(made)
 
     return {
       madeOf: digestOf([
-        layout,
+        identity.layout,
         owner.workspaceId,
         owner.repoBindingId,
-        yield* imageDigest(image),
+        identity.imageDigest,
         base.setup,
         base.lockfiles,
         base.versions,
         base.services,
         base.secrets,
-        yield* engine.version,
-        cpus()[0]?.model ?? ''
+        identity.engineVersion,
+        identity.cpuModel
       ]),
       size: `${size.cpus} CPUs, ${size.memory} GiB`
     } satisfies SnapshotKey
@@ -228,13 +253,16 @@ export type EnvironmentSnapshots = Effect.Success<ReturnType<typeof makeEnvironm
 export const makeEnvironmentSnapshots = ({
   directory,
   isAlone = () => true,
-  hasRoom = () => true
+  hasRoom = () => true,
+  engine
 }: {
   readonly directory: string
   /** Whether no other process of the Runner uses `directory`: a build deletes what another may still be saving there. */
   readonly isAlone?: () => boolean
   /** Whether the disk takes another: with none, an Environment starts from its image. */
   readonly hasRoom?: () => boolean
+  /** Supplies the running Engine version when matching kept snapshots across sizes for agent Steps. */
+  readonly engine?: Pick<EngineValue, 'version'>
 }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -312,6 +340,98 @@ export const makeEnvironmentSnapshots = ({
 
           return undefined
         }),
+      /**
+       * Finds the best kept snapshot under `owner` for an agent Step without scanning across Workspaces or triggering
+       * builds. Matches all four runtime identity fields, prefers an exact `{ cpus, memory }` match, and otherwise
+       * picks the most recently modified snapshot within `1 <= cpus <= like.cpus` and `2 <= memoryGiB <= like.memory`.
+       */
+      findExistingForStep: (
+        owner: SnapshotOwner,
+        like: { readonly image: EnvironmentImage; readonly cpus: number; readonly memory: number }
+      ) =>
+        Effect.gen(function* () {
+          if (engine === undefined) return undefined
+
+          const wantedDigest = yield* imageDigest(like.image)
+          const wantedEngineVersion = yield* engine.version
+          const wantedCpuModel = cpus()[0]?.model ?? ''
+          const at = directoryOf(owner)
+
+          let best:
+            | {
+                readonly found: string
+                readonly content: SnapshotContent
+                readonly isExact: boolean
+                readonly mtimeMs: number
+              }
+            | undefined
+
+          for (const name of yield* entriesOf(at)) {
+            const found = path.join(at, name)
+            const about = yield* aboutOf(found)
+
+            if (Option.isNone(about)) continue
+
+            const { content } = about.value
+
+            if (
+              content.imageDigest === undefined ||
+              content.engineVersion === undefined ||
+              content.cpuModel === undefined ||
+              content.layout === undefined ||
+              content.cpus === undefined ||
+              content.memoryGiB === undefined
+            )
+              continue
+
+            if (
+              content.imageDigest !== wantedDigest ||
+              content.engineVersion !== wantedEngineVersion ||
+              content.cpuModel !== wantedCpuModel ||
+              content.layout !== layout
+            )
+              continue
+
+            if (
+              content.cpus < 1 ||
+              content.cpus > like.cpus ||
+              content.memoryGiB < 2 ||
+              content.memoryGiB > like.memory
+            )
+              continue
+
+            const isExact = content.cpus === like.cpus && content.memoryGiB === like.memory
+
+            const mtimeMs = yield* fs.stat(found).pipe(
+              Effect.map(info => Option.getOrUndefined(info.mtime)?.getTime() ?? 0),
+              Effect.orElseSucceed(() => 0)
+            )
+
+            const isBetter =
+              best === undefined || (isExact && !best.isExact) || (isExact === best.isExact && mtimeMs > best.mtimeMs)
+
+            if (isBetter) best = { found, content, isExact, mtimeMs }
+          }
+
+          if (best === undefined) return undefined
+
+          const nowSeconds = (yield* Clock.currentTimeMillis) / 1000
+          // Those used last are the last to be deleted for room.
+          yield* Effect.ignore(fs.utimes(best.found, nowSeconds, nowSeconds))
+
+          return {
+            ...best.content,
+            file: path.join(best.found, 'snapshot'),
+            directory: best.found
+          } satisfies Snapshot
+        }).pipe(
+          Effect.catch(({ message }) =>
+            Effect.as(
+              Effect.logWarning('environment_snapshot_not_looked_for', { ...owner, reason: message }),
+              undefined
+            )
+          )
+        ),
       refuse,
       /** Notes that the checks could start from one. */
       used: (snapshot: Snapshot) => Effect.sync(() => void inVain.delete(snapshot.directory)),

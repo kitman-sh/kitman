@@ -229,13 +229,29 @@ const readWritten = (name: string) => {
 const writtenParts = (name: string) => readWritten(name).parts
 
 /** What each `${…}` stands for in `text`, each the least it can, as long as `shortest`; undefined when it is no match. */
-const filledIn = (parts: readonly string[], text: string, shortest: 0 | 1): readonly string[] | undefined => {
+const filledIn = (
+  parts: readonly string[],
+  text: string,
+  shortest: 0 | 1,
+  boundsChecked = false
+): readonly string[] | undefined => {
+  if (parts.length === 2) {
+    const head = parts[0] ?? ''
+    const tail = parts[1] ?? ''
+
+    if (!boundsChecked && (!text.startsWith(head) || !text.endsWith(tail))) return undefined
+
+    return head.length + shortest + tail.length > text.length
+      ? undefined
+      : [text.slice(head.length, text.length - tail.length)]
+  }
+
   const [head = '', ...rest] = parts
   const tail = rest.pop()
 
   if (tail === undefined) return text === head ? [] : undefined
 
-  if (!text.startsWith(head) || !text.endsWith(tail)) return undefined
+  if (!boundsChecked && (!text.startsWith(head) || !text.endsWith(tail))) return undefined
   const filled: string[] = []
   const end = text.length - tail.length
   let from = head.length
@@ -437,11 +453,11 @@ const assign = function* (
   ending: Ending | undefined
 ) {
   const candidates = nodesOf(outline)
-  const phaseAround = phasesAround(outline)
+  const phaseAround = phasesEntered.size === 0 ? undefined : phasesAround(outline)
 
   /** Of `options`, those in no phase the Run had yet to enter at `start`; all when that leaves none. */
   const enteredBy = (start: number, options: readonly HappeningOption[]) => {
-    if (phasesEntered.size === 0) return options
+    if (phaseAround === undefined) return options
 
     const entered = options.filter(({ node }) => {
       const title = phaseAround.get(node)
@@ -525,48 +541,98 @@ const assign = function* (
     visits.set(inner.name, { ...visit, start: Math.min(visit.start, entry.start) })
   }
 
-  const written = candidates.flatMap(node =>
-    (node.kind === 'step' && !isDefined(node)) || node.kind === 'call' || node.kind === 'first'
-      ? [
-          {
-            node,
-            names: [
-              ...node.names.map(name => ({ name, again: false })),
-              ...namedLater(node).map(name => ({ name, again: true }))
-            ].map(({ name, again }) => {
-              const { parts, holes } = readWritten(name)
+  type WrittenName = {
+    readonly node: OutlineNode
+    readonly parts: readonly string[]
+    readonly holes: readonly string[]
+    readonly literal: number
+    readonly again: boolean
+    readonly head: string
+    readonly tail: string
+  }
 
-              return { parts, holes, literal: parts.join('').length, again }
-            })
-          }
-        ]
-      : []
-  )
+  const exactByName = new Map<string, WrittenName[]>()
+  const patternsByHead = new Map<string, WrittenName[]>()
+
+  const addTo = (map: Map<string, WrittenName[]>, key: string, item: WrittenName) => {
+    const bucket = map.get(key)
+
+    if (bucket === undefined) map.set(key, [item])
+    else bucket.push(item)
+  }
+
+  for (const node of candidates) {
+    if (!((node.kind === 'step' && !isDefined(node)) || node.kind === 'call' || node.kind === 'first')) continue
+
+    for (const { name, again } of [
+      ...node.names.map(name => ({ name, again: false })),
+      ...namedLater(node).map(name => ({ name, again: true }))
+    ]) {
+      const { parts, holes } = readWritten(name)
+      const head = parts[0] ?? ''
+      const tail = parts.length > 1 ? (parts.at(-1) ?? '') : ''
+      const entry: WrittenName = { node, parts, holes, literal: parts.join('').length, again, head, tail }
+
+      if (parts.length === 1) addTo(exactByName, head, entry)
+      else addTo(patternsByHead, head[0] ?? '', entry)
+    }
+  }
+
+  for (const bucket of patternsByHead.values()) bucket.sort((a, b) => b.literal - a.literal)
+
+  const emptyFilled: ReadonlyMap<string, string> = new Map()
 
   /** The nodes whose name as written fits `key` with the most of it written out. */
   const fitting = (key: string, fits: (node: OutlineNode) => boolean) => {
-    let best: { literal: number; options: HappeningOption[] } | undefined
+    type Best = { literal: number; options: HappeningOption[]; seen: Set<OutlineNode> }
 
-    for (const { node, names } of written) {
-      if (!fits(node)) continue
+    const consider = (
+      bucket: readonly WrittenName[] | undefined,
+      sorted: boolean,
+      initial?: Best
+    ): Best | undefined => {
+      if (bucket === undefined) return initial
+      let best = initial
 
-      for (const { parts, holes, literal, again } of names) {
-        const texts = filledIn(parts, key, 1)
+      for (const { node, parts, holes, literal, again, head, tail } of bucket) {
+        if (sorted && best !== undefined && literal < best.literal) break
 
-        if (texts === undefined) continue
+        if (!fits(node)) continue
+
+        if (sorted && (!key.startsWith(head) || !key.endsWith(tail))) continue
+        const texts = sorted ? filledIn(parts, key, 1, true) : undefined
+
+        if (sorted && texts === undefined) continue
+
+        if (best !== undefined && literal === best.literal && best.seen.has(node)) continue
 
         const option: HappeningOption = {
           node,
-          filled: new Map(texts.map((text, index) => [holes[index] ?? '', text])),
+          filled:
+            texts === undefined || texts.length === 0
+              ? emptyFilled
+              : new Map(texts.map((text, index) => [holes[index] ?? '', text])),
           ...(again ? { again } : undefined)
         }
 
-        if (best === undefined || literal > best.literal) best = { literal, options: [option] }
-        else if (literal === best.literal && best.options.every(other => other.node !== node)) best.options.push(option)
+        if (best === undefined || literal > best.literal) best = { literal, options: [option], seen: new Set([node]) }
+        else {
+          best.seen.add(node)
+          best.options.push(option)
+        }
       }
+
+      return best
     }
 
-    return best?.options
+    const exact = consider(exactByName.get(key), false)
+
+    if (exact !== undefined) return exact.options
+
+    const headMatches = key.length > 0 ? consider(patternsByHead.get(key[0] ?? ''), true, exact) : undefined
+    const finalBest = consider(patternsByHead.get(''), true, headMatches)
+
+    return finalBest?.options
   }
 
   const here = firsts.flatMap(first => (first.name.startsWith(prefix) ? [first] : []))
@@ -628,23 +694,34 @@ const assign = function* (
   for (const { entry, options } of found)
     happenings.push({ ...ofEntry(entry), options, ...keptAtOf(entry.key), ...captured(options[0]) })
 
-  const atRunTime = candidates.flatMap(node =>
-    node.kind === 'runtime' ? [{ node, filled: new Map<string, string>() }] : []
-  )
+  const emptyFilledMap: ReadonlyMap<string, string> = new Map()
+
+  const atRunTime = candidates.flatMap(node => (node.kind === 'runtime' ? [{ node, filled: emptyFilledMap }] : []))
 
   for (const entry of unmatched) happenings.push({ ...ofEntry(entry), options: atRunTime, unnamed: true })
+
+  const definedByStep = new Map<string, HappeningOption[]>()
+
+  if (visits.size > 0) {
+    for (const node of candidates) {
+      if (!isDefined(node)) continue
+      let list = definedByStep.get(node.step)
+
+      if (list === undefined) {
+        list = []
+        definedByStep.set(node.step, list)
+      }
+
+      list.push({ node, filled: emptyFilledMap })
+    }
+  }
 
   for (const visit of visits.values())
     happenings.push({
       name: visit.name,
       start: visit.start,
       visit,
-      options: enteredBy(
-        visit.start,
-        candidates.flatMap(node =>
-          isDefined(node) && node.step === visit.step ? [{ node, filled: new Map<string, string>() }] : []
-        )
-      ),
+      options: enteredBy(visit.start, definedByStep.get(visit.step) ?? []),
       ...(visit.record === undefined && stoppedAt.has(visit.name)
         ? { ended: stoppedAt.get(visit.name) ?? visit.start }
         : endOf(visit.record?.node)),
@@ -904,12 +981,14 @@ const overlayScope = function* (
     return drafts
   }
 
+  const emptyLabels: ReadonlySet<string> = new Set()
+
   const pathDrafts = function* (
     paths: readonly OutlinePath[],
     held: Held,
     whole: boolean,
     /** The paths that can run on once what holds them is over. */
-    running: ReadonlySet<string> = new Set()
+    running: ReadonlySet<string> = emptyLabels
   ): Turns<DraftPath[]> {
     const drafts: DraftPath[] = []
 
@@ -1661,6 +1740,19 @@ const settle = (nodes: readonly Draft[], done: boolean): void => {
 
 /** `nodes` with each run of them the source has in one phase held by it again. */
 const stripped = (nodes: readonly Draft[]): RunOutlineNode[] => {
+  let hasPhase = false
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const source = nodes[i]?.source
+
+    if (source !== undefined && phaseOf.has(source)) {
+      hasPhase = true
+      break
+    }
+  }
+
+  if (!hasPhase) return nodes.map(strip)
+
   const groups: { readonly phase: OutlinePhase | undefined; readonly nodes: Draft[] }[] = []
 
   for (const node of nodes) {
@@ -1748,10 +1840,15 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     approve_change_request: ['approveChangeRequest'],
     close_change_request: ['closeChangeRequest'],
     discard_branch: ['discardBranch'],
+    delete_branch: ['deleteBranch'],
+    run_telemetry: ['runTelemetry'],
+    comparison_tasks: ['comparisonTasks'],
     rerun_pipeline: ['rerunPipeline'],
     report_pipeline: ['reportPipeline'],
     release: ['release'],
     record_release: ['recordRelease'],
+    prepare_command_release: ['prepareCommandRelease'],
+    verify_command_release: ['verifyCommandRelease'],
     record_deploy: ['recordDeploy'],
     deploy_target: ['deployTarget'],
     live_branches: ['liveBranches'],
@@ -1761,6 +1858,9 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     task_split: ['taskSplit'],
     pm_standing: ['pmStanding'],
     blockers_in_base: ['blockersInBase'],
+    similar: ['similar'],
+    finding_fates: ['findingFates'],
+    suggest_relations: ['suggestRelations'],
     list_missions: ['listMissions'],
     get_mission: ['getMission'],
     mission_standing: ['missionStanding'],
@@ -1827,6 +1927,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     claim_end: [],
     deploy: ['runDeploy'],
     profile: ['pipelineStatus'],
+    release_build: ['releaseBuild'],
     resolve: ['resolveRevisions'],
     compare: ['compare'],
     surfaces: ['surfaces'],

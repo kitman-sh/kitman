@@ -1,6 +1,7 @@
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toOpenAPISchema } from '@elysia/openapi'
+import { AgentReportDimensions } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { hoistDefinitions, withNullableEnums } from '@kitman/core/schema'
 import { parseSync, Visitor, type Argument } from 'oxc-parser'
@@ -30,7 +31,13 @@ const requests = sdkRequests(source)
 
 const parameterTypes = sdkParameterTypes(source)
 
+const wireArrayItemSchemas: ReadonlyMap<string, OpenApiObject> = new Map([
+  ['readonly AgentReportDimension[]', { type: 'string', enum: [...AgentReportDimensions] }]
+])
+
 const booleanFields = sdkBooleanFields(source)
+
+const arrayFields = sdkArrayFields(source)
 
 const operations = openApiOperations(openApi.paths)
 
@@ -288,6 +295,30 @@ function booleanFieldsOf(type: string): ReadonlySet<string> | undefined {
   return parts.includes(undefined) ? undefined : new Set(parts.flatMap(part => [...(part ?? [])]))
 }
 
+/** Per type alias of the SDK, its comma-separated array query fields and their AST type text. */
+function sdkArrayFields(file: typeof source) {
+  const found = new Map<string, ReadonlyMap<string, string>>()
+  new Visitor({
+    TSTypeAliasDeclaration: node => {
+      if (node.typeAnnotation.type !== 'TSTypeLiteral') return
+      const fields = new Map<string, string>()
+
+      for (const member of node.typeAnnotation.members) {
+        if (member.type !== 'TSPropertySignature' || member.key.type !== 'Identifier' || !member.typeAnnotation)
+          continue
+        const { start, end } = member.typeAnnotation.typeAnnotation
+        const typeText = sourceText.slice(start, end)
+
+        if (wireArrayItemSchemas.has(typeText)) fields.set(member.key.name, typeText)
+      }
+
+      if (fields.size > 0) found.set(node.id.name, fields)
+    }
+  }).visit(file)
+
+  return found
+}
+
 function stringLiteral(node: Argument | undefined) {
   return node?.type === 'Literal' && RuntimeType.isString(node.value) ? node.value : undefined
 }
@@ -437,22 +468,33 @@ function decodedQueryField(field: OpenApiObject, method: string, name: string) {
   throw new Error(`${method} parameter ${name} has a type the generator cannot map from a query field: ${type}`)
 }
 
-/** `query` as the SDK method takes it: a flag, text on the wire, is the boolean the method's options declare. */
+/** `query` as the SDK method takes it: a flag, text on the wire, is the boolean the method's options declare; a comma-separated list is its array. */
 function decodedQuery(query: OpenApiObject, method: string, name: string) {
   const type = parameterTypes.get(method)?.get(name)
   const booleans = type === undefined ? undefined : booleanFieldsOf(type)
+  const arrays = type === undefined ? undefined : arrayFields.get(type)
   const fields = isRecord(query.properties) ? query.properties : {}
 
   return {
     ...query,
     properties: Object.fromEntries(
       Object.entries(fields).map(([field, schema]) => {
-        if (!isWireFlag(schema)) return [field, schema]
+        if (isWireFlag(schema)) {
+          if (booleans?.has(field) !== true)
+            throw new Error(`${method} parameter ${name} does not declare its flag ${field} as a boolean: ${type}`)
 
-        if (booleans?.has(field) !== true)
-          throw new Error(`${method} parameter ${name} does not declare its flag ${field} as a boolean: ${type}`)
+          return [field, { type: 'boolean' }]
+        }
 
-        return [field, { type: 'boolean' }]
+        const arrayType = arrays?.get(field)
+
+        if (arrayType !== undefined && isRecord(schema) && schema.type === 'string') {
+          const items = wireArrayItemSchemas.get(arrayType)
+
+          if (items !== undefined) return [field, { type: 'array', items }]
+        }
+
+        return [field, schema]
       })
     )
   }

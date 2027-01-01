@@ -19,7 +19,7 @@ const processIdentity = `identity() {
  * the kernel ended because the whole VM had no memory left, and `memory_mark` marks what ended a command of directory $1
  * that failed when that is another than as it began. The kernel words a kill at a container's own limit differently.
  */
-const outOfMemory = `kernel_log() { dmesg || dd if=/dev/kmsg iflag=nonblock bs=8192; }
+export const outOfMemory = `kernel_log() { dmesg || dd if=/dev/kmsg iflag=nonblock bs=8192; }
 ran_out_of_memory() { { kernel_log | grep 'Out of memory: Killed process' | tail -n 1; } 2>/dev/null; }
 memory_mark() {
   [ -e "$1/memory" ] || return 0
@@ -96,7 +96,7 @@ progress() {
 }`
 
 /** Prints a command's output from an offset, and its progress on stderr. */
-const read = `${progress}
+export const readCommandScript = `${progress}
 d=$1 o=$2
 progress "$d" >&2
 [ -e "$d/output" ] || exit 0
@@ -115,13 +115,15 @@ export const startCommand = (id: string, spec: CommandSpec) => ({
     spec.cwd ?? '.',
     ...spec.command
   ],
-  env: spec.env ?? {}
+  env: spec.env ?? {},
+  ...(spec.user === undefined ? undefined : { user: spec.user })
 })
 
 /** What to execute in an Environment to read command `id`'s output from byte `from`. */
-export const readCommand = (id: string, from: number) => ({
-  command: ['sh', '-c', read, 'kitman', commandDirectory(id), String(from)],
-  env: {}
+export const readCommand = (id: string, from: number, user?: string) => ({
+  command: ['sh', '-c', readCommandScript, 'kitman', commandDirectory(id), String(from)],
+  env: {},
+  ...(user === undefined ? undefined : { user })
 })
 
 /** Prints, for each command with a note, its id, note, progress, and when it began and ended, or else the time now. */

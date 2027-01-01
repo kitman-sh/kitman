@@ -1,0 +1,950 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "2c91a319-58e5-4d89-90f2-ae25ce7f0e20",
+  "prevIds": [
+    "7e8e36c3-34eb-4158-afd0-5731d5350c01"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_rule_revisions"
+      ],
+      "writes": [
+        "s|tbl|public.agent_rule_revisions",
+        "n|tbl|public.agent_rule_revisions",
+        "e|tbl|public.agent_rule_revisions",
+        "n|rel|public.agent_rule_revisions",
+        "n|type|public.agent_rule_revisions",
+        "n|rel|public.agent_rule_revisions_pkey",
+        "n|rel|public.agent_rule_revisions_rule_revision_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_rules"
+      ],
+      "writes": [
+        "s|tbl|public.agent_rules",
+        "n|tbl|public.agent_rules",
+        "e|tbl|public.agent_rules",
+        "n|rel|public.agent_rules",
+        "n|type|public.agent_rules",
+        "n|rel|public.agent_rules_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_rule_revisions",
+        "agent_rule_revisions_owner_rule_idx"
+      ],
+      "writes": [
+        "s|idx|public.agent_rule_revisions_owner_rule_idx",
+        "n|idx|public.agent_rule_revisions_owner_rule_idx",
+        "e|idx|public.agent_rule_revisions_owner_rule_idx",
+        "n|rel|public.agent_rule_revisions_owner_rule_idx"
+      ],
+      "reads": [
+        "n|tbl|public.agent_rule_revisions",
+        "n|sch|public",
+        "n|col|public.agent_rule_revisions.workspace_id",
+        "n|col|public.agent_rule_revisions.team_id",
+        "n|col|public.agent_rule_revisions.rule_id",
+        "n|col|public.agent_rule_revisions.revision"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_rules",
+        "agent_rules_workspace_team_position_idx"
+      ],
+      "writes": [
+        "s|idx|public.agent_rules_workspace_team_position_idx",
+        "n|idx|public.agent_rules_workspace_team_position_idx",
+        "e|idx|public.agent_rules_workspace_team_position_idx",
+        "n|rel|public.agent_rules_workspace_team_position_idx"
+      ],
+      "reads": [
+        "n|tbl|public.agent_rules",
+        "n|sch|public",
+        "n|col|public.agent_rules.workspace_id",
+        "n|col|public.agent_rules.team_id",
+        "n|col|public.agent_rules.position"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_rule_revisions"
+      ],
+      "writes": [
+        "s|fk|public.agent_rule_revisions.agent_rule_revisions_rule_id_agent_rules_id_fkey",
+        "n|fk|public.agent_rule_revisions.agent_rule_revisions_rule_id_agent_rules_id_fkey",
+        "e|fk|public.agent_rule_revisions.agent_rule_revisions_rule_id_agent_rules_id_fkey",
+        "n|con|public.agent_rule_revisions.agent_rule_revisions_rule_id_agent_rules_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_rule_revisions",
+        "n|sch|public",
+        "n|tbl|public.agent_rules",
+        "n|sch|public",
+        "n|col|public.agent_rule_revisions.rule_id",
+        "n|col|public.agent_rules.id",
+        "e|uniqueness|public.agent_rules.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_rule_revisions"
+      ],
+      "writes": [
+        "s|fk|public.agent_rule_revisions.agent_rule_revisions_workspace_id_organizations_id_fkey",
+        "n|fk|public.agent_rule_revisions.agent_rule_revisions_workspace_id_organizations_id_fkey",
+        "e|fk|public.agent_rule_revisions.agent_rule_revisions_workspace_id_organizations_id_fkey",
+        "n|con|public.agent_rule_revisions.agent_rule_revisions_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_rule_revisions",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.agent_rule_revisions.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_rule_revisions"
+      ],
+      "writes": [
+        "s|fk|public.agent_rule_revisions.agent_rule_revisions_team_id_teams_id_fkey",
+        "n|fk|public.agent_rule_revisions.agent_rule_revisions_team_id_teams_id_fkey",
+        "e|fk|public.agent_rule_revisions.agent_rule_revisions_team_id_teams_id_fkey",
+        "n|con|public.agent_rule_revisions.agent_rule_revisions_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_rule_revisions",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.agent_rule_revisions.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_rule_revisions"
+      ],
+      "writes": [
+        "s|fk|public.agent_rule_revisions.agent_rule_revisions_team_workspace_fkey",
+        "n|fk|public.agent_rule_revisions.agent_rule_revisions_team_workspace_fkey",
+        "e|fk|public.agent_rule_revisions.agent_rule_revisions_team_workspace_fkey",
+        "n|con|public.agent_rule_revisions.agent_rule_revisions_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_rule_revisions",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.agent_rule_revisions.team_id",
+        "n|col|public.agent_rule_revisions.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_rules"
+      ],
+      "writes": [
+        "s|fk|public.agent_rules.agent_rules_workspace_id_organizations_id_fkey",
+        "n|fk|public.agent_rules.agent_rules_workspace_id_organizations_id_fkey",
+        "e|fk|public.agent_rules.agent_rules_workspace_id_organizations_id_fkey",
+        "n|con|public.agent_rules.agent_rules_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_rules",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.agent_rules.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_rules"
+      ],
+      "writes": [
+        "s|fk|public.agent_rules.agent_rules_team_id_teams_id_fkey",
+        "n|fk|public.agent_rules.agent_rules_team_id_teams_id_fkey",
+        "e|fk|public.agent_rules.agent_rules_team_id_teams_id_fkey",
+        "n|con|public.agent_rules.agent_rules_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_rules",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.agent_rules.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_rules"
+      ],
+      "writes": [
+        "s|fk|public.agent_rules.agent_rules_team_workspace_fkey",
+        "n|fk|public.agent_rules.agent_rules_team_workspace_fkey",
+        "e|fk|public.agent_rules.agent_rules_team_workspace_fkey",
+        "n|con|public.agent_rules.agent_rules_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_rules",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.agent_rules.team_id",
+        "n|col|public.agent_rules.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "agent_rule_revisions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "agent_rules",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "rule_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "action",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "match_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "set_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "position",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "restored_from_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "match_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "set_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "position",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "deleted_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "agent_rule_revisions_owner_rule_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "rule_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "revision",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "agent_rules_workspace_team_position_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "position",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "agent_rule_revisions_rule_id_agent_rules_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "rule_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "agent_rules",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "agent_rule_revisions_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "agent_rule_revisions_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "agent_rule_revisions_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "agent_rules_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "agent_rules_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "agent_rules_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "agent_rule_revisions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "agent_rules_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "agent_rule_revisions_rule_revision_unique",
+        "nameExplicit": true,
+        "columns": [
+          "rule_id",
+          "revision"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "agent_rule_revisions_revision_check",
+        "value": "\"revision\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "agent_rule_revisions_position_check",
+        "value": "\"position\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rule_revisions",
+        "name": "agent_rule_revisions_action_check",
+        "value": "\"action\" IN ('created', 'updated', 'reordered', 'deleted', 'restored')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "agent_rules_position_check",
+        "value": "\"position\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_rules",
+        "name": "agent_rules_revision_check",
+        "value": "\"revision\" >= 1",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

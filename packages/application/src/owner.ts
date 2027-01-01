@@ -1,6 +1,13 @@
 import { createId, type ActorType, type OwnerMoved, type SecretDeployTarget } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { auditEvents, decisions, memories, repoBindings, secrets, teamMembers, teams } from '@kitman/db'
+import {
+  enqueueEmbeddingSourceIn,
+  enqueueParentMovedOutEmbeddingSourcesIn,
+  lockTeamsForShareIn,
+  retargetEmbeddingSourceIn,
+  retargetParentEmbeddingSourcesIn
+} from '@kitman/db/embeddings'
 import { and, eq, notExists, notInArray } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -122,6 +129,7 @@ export const OwnersLive = Layer.effect(
               .select({ teamId: repoBindings.teamId })
               .from(repoBindings)
               .where(and(eq(repoBindings.id, ref.id), eq(repoBindings.workspaceId, workspaceId)))
+              .for('update')
 
             if (row === undefined) return yield* new ApplicationError('repo_binding_not_found', 'Repository not found')
 
@@ -130,17 +138,39 @@ export const OwnersLive = Layer.effect(
             if (actor.workspaceRole !== 'owner' && actor.workspaceRole !== 'admin')
               return yield* forbidden("Only a Workspace owner or admin may change a repository's Owner")
 
-            yield* tx
-              .update(repoBindings)
-              .set({ teamId: team, updatedAt: yield* currentDate })
-              .where(eq(repoBindings.id, ref.id))
+            const movedAt = yield* currentDate
+
+            yield* tx.update(repoBindings).set({ teamId: team, updatedAt: movedAt }).where(eq(repoBindings.id, ref.id))
+
+            if (row.teamId !== team) {
+              const optedOutTeams = yield* lockTeamsForShareIn(tx, workspaceId, [row.teamId, team])
+              const wasOptedOut = row.teamId !== null && optedOutTeams.has(row.teamId)
+
+              yield* retargetParentEmbeddingSourcesIn(tx, {
+                workspaceId,
+                parentType: 'repository',
+                parentId: ref.id,
+                ownerTeamId: team,
+                now: movedAt
+              })
+
+              if (wasOptedOut) {
+                yield* enqueueParentMovedOutEmbeddingSourcesIn(tx, {
+                  workspaceId,
+                  parentType: 'repository',
+                  parentId: ref.id,
+                  ownerTeamId: team,
+                  now: movedAt
+                })
+              }
+            }
 
             return { id: ref.id, from: row.teamId }
           }
 
           case 'memory': {
             const [row] = yield* tx
-              .select({ scopeType: memories.scopeType, scopeId: memories.scopeId })
+              .select({ scopeType: memories.scopeType, scopeId: memories.scopeId, status: memories.status })
               .from(memories)
               .where(
                 and(
@@ -150,15 +180,44 @@ export const OwnersLive = Layer.effect(
                   notInArray(memories.scopeType, ['vision', 'mission'])
                 )
               )
+              .for('update')
 
             const from = yield* scopedOwner(row, 'Memory')
 
             yield* requireSource(tx, from, actor, 'Memory')
 
+            const movedAt = yield* currentDate
+
             yield* tx
               .update(memories)
-              .set({ ...scopeOf(workspaceId, team), updatedAt: yield* currentDate })
+              .set({ ...scopeOf(workspaceId, team), updatedAt: movedAt })
               .where(eq(memories.id, ref.id))
+
+            if (from !== team) {
+              const optedOutTeams = yield* lockTeamsForShareIn(tx, workspaceId, [from, team])
+              const wasOptedOut = from !== null && optedOutTeams.has(from)
+
+              yield* retargetEmbeddingSourceIn(
+                tx,
+                { workspaceId, sourceType: 'memory', sourceId: ref.id },
+                team,
+                undefined,
+                movedAt,
+                { targetTeamOptedOut: team !== null && optedOutTeams.has(team) }
+              )
+
+              if (wasOptedOut && row?.status === 'accepted') {
+                yield* enqueueEmbeddingSourceIn(tx, {
+                  workspaceId,
+                  sourceType: 'memory',
+                  sourceId: ref.id,
+                  parentType: 'memory',
+                  parentId: ref.id,
+                  ownerTeamId: team,
+                  now: movedAt
+                })
+              }
+            }
 
             return { id: ref.id, from }
           }
@@ -168,15 +227,44 @@ export const OwnersLive = Layer.effect(
               .select({ scopeType: decisions.scopeType, scopeId: decisions.scopeId })
               .from(decisions)
               .where(and(eq(decisions.id, ref.id), eq(decisions.workspaceId, workspaceId)))
+              .for('update')
 
             const from = yield* scopedOwner(row, 'Decision')
 
             yield* requireSource(tx, from, actor, 'Decision')
 
+            const movedAt = yield* currentDate
+
             yield* tx
               .update(decisions)
-              .set({ ...scopeOf(workspaceId, team), updatedAt: yield* currentDate })
+              .set({ ...scopeOf(workspaceId, team), updatedAt: movedAt })
               .where(eq(decisions.id, ref.id))
+
+            if (from !== team) {
+              const optedOutTeams = yield* lockTeamsForShareIn(tx, workspaceId, [from, team])
+              const wasOptedOut = from !== null && optedOutTeams.has(from)
+
+              yield* retargetEmbeddingSourceIn(
+                tx,
+                { workspaceId, sourceType: 'decision', sourceId: ref.id },
+                team,
+                undefined,
+                movedAt,
+                { targetTeamOptedOut: team !== null && optedOutTeams.has(team) }
+              )
+
+              if (wasOptedOut) {
+                yield* enqueueEmbeddingSourceIn(tx, {
+                  workspaceId,
+                  sourceType: 'decision',
+                  sourceId: ref.id,
+                  parentType: 'decision',
+                  parentId: ref.id,
+                  ownerTeamId: team,
+                  now: movedAt
+                })
+              }
+            }
 
             return { id: ref.id, from }
           }

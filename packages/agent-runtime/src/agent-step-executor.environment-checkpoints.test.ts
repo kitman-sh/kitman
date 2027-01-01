@@ -97,6 +97,32 @@ describe.concurrent('checkpoints of a Step in an Environment', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live(
+    'hold what the agent did up to the end of a Harness that ran out of memory, and not of a lost Environment',
+    () =>
+      Effect.gen(function* () {
+        const origin = yield* forge
+        const { checkpoints, saved } = yield* kitman
+
+        const lostWith = (ranOut: { readonly outOfMemoryMib?: number }) =>
+          inVm(origin, checkpoints, (_work, worktree, session) =>
+            Effect.gen(function* () {
+              yield* writeSession(session, 'half done\n')
+              yield* session.checkpointsRead?.(treeWith(worktree, { 'inside.txt': 'work\n' })) ?? Effect.void
+
+              return yield* new CheckEnvironmentLost({ reason: 'gone', opened: true, ...ranOut })
+            }).pipe(Effect.provide(services))
+          ).pipe(Effect.flip)
+
+        expect(yield* lostWith({})).toMatchObject({ opened: true })
+        expect(saved).toEqual([])
+
+        expect(yield* lostWith({ outOfMemoryMib: 2048 })).toMatchObject({ outOfMemoryMib: 2048 })
+        expect(yield* files(origin, saved[0]?.revision)).toEqual(['README.md', 'inside.txt'])
+        expect(saved[0]?.session).toMatchObject({ harness: 'claude' })
+      }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   it.live('save no session without the files it speaks of', () =>
     Effect.gen(function* () {
       const origin = yield* forge
@@ -255,6 +281,7 @@ describe.concurrent('checkpoints of a Step in an Environment', () => {
         2,
         {
           environment: 'environment-1',
+          isWorking: false,
           sessionId: 'session-1',
           ...(begun === undefined ? undefined : { checkout: begun }),
           home: '/root',

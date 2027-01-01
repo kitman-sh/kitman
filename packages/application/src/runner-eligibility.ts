@@ -58,19 +58,27 @@ import { readSubscriptionsBlockedBy } from './subscription-policy'
  */
 export const existsPerRow = (query: SQLWrapper) => sql<boolean>`EXISTS (${query} OFFSET 0)`
 
-/** The Work Unit `workUnitId` names is a `resolveRevisions` Step. */
+/** The Work Unit `workUnitId` names is a `resolveRevisions` Step, which holds none of a Runner's slots. */
 export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) =>
   existsPerRow(sql`
     SELECT 1 FROM ${runVerifications}
-    WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
+    WHERE ${runVerifications.id} = ${workUnitId}
+      AND ${runVerifications.resolveJson} IS NOT NULL
   `)
 
-/** The Work Unit `workUnitId` names is a `resolveRevisions` or `profileChange` Step, which takes none of a Runner's slots. */
+/**
+ * The Work Unit `workUnitId` names is a `resolveRevisions`, `profileChange` or `releaseBuild` Step, which takes none of
+ * a Runner's slots.
+ */
 export const takenBesideSlots = (workUnitId: AnyPgColumn | SQL) =>
   existsPerRow(sql`
     SELECT 1 FROM ${runVerifications}
     WHERE ${runVerifications.id} = ${workUnitId}
-      AND (${runVerifications.resolveJson} IS NOT NULL OR ${runVerifications.profileChangeJson} IS NOT NULL)
+      AND (
+        ${runVerifications.resolveJson} IS NOT NULL
+        OR ${runVerifications.profileChangeJson} IS NOT NULL
+        OR ${runVerifications.releaseBuildJson} IS NOT NULL
+      )
   `)
 
 /** Runner `runnerId` takes any work, rather than only what its role names. */
@@ -155,6 +163,36 @@ export const leaseHolderServes = (work: {
       OR (
         lease_holder.scope_kind = 'personal'
         AND ${attachedWork(sql`lease_holder.id`, sql`lease_holder.owner_user_id`, work)}
+      )
+    )
+)`
+
+/**
+ * Whether the Runner holding an embedding Work Unit's lease still serves it: the Work Unit is in the Runner's own
+ * Workspace, or in a Workspace its owner attached that personal Runner to while still a member and able to read the
+ * Team. Embedding Work Units have `run_id IS NULL`, so this does not join `runs`.
+ */
+export const embeddingHolderServes = (work: {
+  readonly leaseOwnerId: AnyPgColumn
+  readonly workspaceId: AnyPgColumn
+  readonly teamId: AnyPgColumn
+}) => sql`EXISTS (
+  SELECT 1 FROM ${runners} AS lease_holder
+  WHERE lease_holder.id = ${work.leaseOwnerId}
+    AND (
+      (lease_holder.workspace_id = ${work.workspaceId} AND ${ownerMayRead('lease_holder', work.teamId)})
+      OR (
+        lease_holder.scope_kind = 'personal'
+        AND EXISTS (
+          SELECT 1
+          FROM ${runnerWorkspaceAttachments} AS attachment
+          JOIN ${members} AS attached_member
+            ON attached_member.organization_id = attachment.workspace_id
+            AND attached_member.user_id = lease_holder.owner_user_id
+          WHERE attachment.runner_id = lease_holder.id
+            AND attachment.workspace_id = ${work.workspaceId}
+            AND ${teamReadableBy(work.teamId, sql`lease_holder.owner_user_id`)}
+        )
       )
     )
 )`

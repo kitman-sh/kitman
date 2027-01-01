@@ -10,28 +10,20 @@ import {
 import { agentRoundName, agentRoundOf } from '@kitman/core/agent-round'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import type { StepTime } from '@kitman/core/step-time'
-import { questions, runJournalDeferreds, runs, stepAttempts, workUnits, type ProgramStepLaunch } from '@kitman/db'
+import { questions, runJournalDeferreds, runs, stepAttempts, workUnits } from '@kitman/db'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
 import { recordRunDisplays } from './run-display-record'
+import { insertAgentStepUnit, rootRunCreatedAt, type Transaction } from './program-run/agent-step-unit'
+import { classifierStepSettledIn, isClassifierStep } from './program-run/classifier-step'
+import { wakeStepsWaitingOnClassificationIn } from './program-run/classification-wait'
 import { occupationEnded } from './run-idle'
+import { enqueueRunDiffStatIn } from './run-diff-stat-records'
 import { failPendingSteers } from './steering'
 
-/** A transaction, or the database inside the caller's ambient one. */
-export type Transaction = KitmanDbValue | Parameters<Parameters<KitmanDbValue['transaction']>[0]>[0]
-
-/** When the Run at the top of `runId`'s tree was created, as a value for a new Work Unit. */
-export const rootRunCreatedAt = (runId: string) => sql`(
-  WITH RECURSIVE tree AS (
-    SELECT ${runs.parentRunId} AS parent_id, ${runs.createdAt} AS created_at FROM ${runs} WHERE ${runs.id} = ${runId}
-    UNION ALL
-    SELECT ${runs.parentRunId}, ${runs.createdAt} FROM ${runs} JOIN tree ON ${runs.id} = tree.parent_id
-  )
-  SELECT created_at FROM tree WHERE parent_id IS NULL
-)`
+export { insertAgentStepUnit, rootRunCreatedAt, type Transaction }
 
 /** The index in `StoredClaimRanks` of a Run's orchestration Work Unit. */
 const orchestrationRank = (runId: string) => sql`(
@@ -44,10 +36,23 @@ const orchestrationRank = (runId: string) => sql`(
   FROM ${runs} WHERE ${runs.id} = ${runId}
 )`
 
+/**
+ * What the Run's last program ran out of memory with, for the next one to start with more. Its `times` carry on, as the
+ * Run's program may run out three times in all, until the Run is `retried`.
+ */
+const earlierOutOfMemory = (runId: string, retried: boolean) => sql`(
+  SELECT ${retried ? sql`jsonb_set(earlier.out_of_memory_json, '{times}', '0')` : sql`earlier.out_of_memory_json`}
+  FROM work_units earlier
+  WHERE earlier.run_id = ${runId} AND earlier.kind = 'orchestration' AND earlier.out_of_memory_json IS NOT NULL
+  ORDER BY earlier.created_at DESC, earlier.id DESC
+  LIMIT 1
+)`
+
 export const insertOrchestration = (
   tx: Transaction,
   run: { readonly id: string; readonly workspaceId: string; readonly teamId: string | null },
-  now: Date
+  now: Date,
+  { retried = false }: { readonly retried?: boolean } = {}
 ) =>
   tx
     .insert(workUnits)
@@ -58,41 +63,12 @@ export const insertOrchestration = (
       runId: run.id,
       kind: 'orchestration',
       claimRank: orchestrationRank(run.id),
+      outOfMemoryJson: earlierOutOfMemory(run.id, retried),
       rootRunCreatedAt: rootRunCreatedAt(run.id),
       createdAt: now,
       updatedAt: now
     })
     .onConflictDoNothing()
-
-/** The Work Unit that leases a program's StepAttempt; a retry's `fencingToken` continues from the attempt it retries. */
-export const insertAgentStepUnit = (
-  tx: Transaction,
-  attempt: {
-    readonly id: string
-    readonly workspaceId: string
-    readonly teamId: string | null
-    readonly runId: string
-    readonly launchJson: Pick<ProgramStepLaunch, 'resourceClass'> | null
-    readonly createdAt: Date
-  },
-  { fencingToken = null, wakeAt }: { readonly fencingToken?: string | null; readonly wakeAt?: Date | undefined } = {}
-) =>
-  tx
-    .insert(workUnits)
-    .values({
-      id: attempt.id,
-      workspaceId: attempt.workspaceId,
-      teamId: attempt.teamId,
-      runId: attempt.runId,
-      kind: 'agent_step',
-      resourceClass: attempt.launchJson?.resourceClass ?? 'io',
-      fencingToken,
-      ...(wakeAt === undefined ? undefined : { wakeAt }),
-      rootRunCreatedAt: rootRunCreatedAt(attempt.runId),
-      createdAt: attempt.createdAt,
-      updatedAt: attempt.createdAt
-    })
-    .returning()
 
 export const settleWorkUnit = (
   tx: Transaction,
@@ -181,6 +157,8 @@ export type AgentStepResult =
       readonly code?: string
       /** How a Step that ran past its time budget spent its time, when it waited on a person. */
       readonly time?: StepTime
+      /** Raw invalid Output payload preserved for Classifier invalid-output recording. */
+      readonly rawOutput?: JsonValue
     }
 
 /** The Questions of every attempt at the Step's work the attempt belongs to. */
@@ -251,8 +229,28 @@ export const settleAgentStep = (
         result.status === 'completed' ? { status: 'completed', output: result.output } : result
       )
 
-    if (result.status === 'completed' && result.revision !== undefined)
+    if (isClassifierStep(attempt)) {
+      yield* classifierStepSettledIn(
+        tx,
+        attempt,
+        result.status === 'completed'
+          ? { status: 'completed', output: result.output }
+          : {
+              status: result.status,
+              reason: result.reason,
+              ...(result.rawOutput === undefined ? undefined : { rawOutput: result.rawOutput })
+            },
+        now
+      )
+      yield* wakeStepsWaitingOnClassificationIn(tx, attempt.id, now)
+
+      return
+    }
+
+    if (result.status === 'completed' && result.revision !== undefined) {
       yield* tx.update(runs).set({ headRevision: result.revision, updatedAt: now }).where(eq(runs.id, attempt.runId))
+      yield* enqueueRunDiffStatIn(tx, { runId: attempt.runId, headSha: result.revision })
+    }
 
     if (
       result.status === 'completed' &&

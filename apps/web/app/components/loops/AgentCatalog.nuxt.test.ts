@@ -64,4 +64,61 @@ describe('the Agent catalog', () => {
     expect(open?.html()).toContain('arrow-right')
     expect(open?.html()).not.toContain('arrow-up-right')
   })
+
+  test('shows effort, fallbacks, and fieldLayers on each Agent row', async () => {
+    const wrapper = await catalog([
+      {
+        id: 'reviewer',
+        layer: 'team',
+        kit: '@acme/kit',
+        harness: 'claude',
+        model: 'claude-sonnet-4',
+        effort: 'high',
+        fallbacks: [{ harness: 'codex', model: 'gpt-5', effort: 'medium' }, { harness: 'pi' }],
+        fieldLayers: {
+          harness: 'workspace',
+          model: 'team',
+          effort: 'team',
+          fallbacks: 'workspace'
+        }
+      }
+    ])
+
+    await flushPromises()
+
+    const facts = wrapper.get('.kitman-resource-facts').text()
+
+    expect(facts).toContain('claude')
+    expect(facts).toContain('claude-sonnet-4')
+    expect(facts).toContain('high')
+    expect(facts).toContain('codex · gpt-5 · medium, pi')
+    expect(facts).toContain('workspace')
+    expect(facts).toContain('team')
+  })
+
+  test('shows a Retry action when loading fails', async () => {
+    let calls = 0
+
+    vi.stubGlobal('fetch', async () => {
+      calls += 1
+
+      if (calls === 1) return Response.json({ error: { message: 'boom' } }, { status: 500 })
+
+      return Response.json({
+        items: [{ id: 'reviewer', layer: 'workspace', kit: '@acme/kit' }]
+      } satisfies ProgramAgentList)
+    })
+
+    const wrapper = await mountSuspended(AgentCatalog, { props: { workspaceId: `ws-${++workspace}`, teamId: '' } })
+
+    await flushPromises()
+
+    const retry = wrapper.findAll('button').find(button => button.text().includes('Retry'))
+
+    expect(retry).toBeDefined()
+    await retry?.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('reviewer')
+  })
 })

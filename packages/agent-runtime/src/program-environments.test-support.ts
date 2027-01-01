@@ -23,6 +23,8 @@ export const programEngine = (
     readonly directory?: string
     readonly before?: (command: InMemoryCommand) => Effect.Effect<void>
     readonly on?: (engine: EngineValue) => EngineValue
+    /** Whether the VM's kernel ends a program for memory where it would have exited. */
+    readonly runsOutOfMemory?: (command: InMemoryCommand) => boolean
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -52,7 +54,11 @@ export const programEngine = (
 
           yield* Stream.runForEach(Stream.decodeText(handle.all), command.print)
 
-          return { exitCode: Number(yield* handle.exitCode) }
+          const exitCode = Number(yield* handle.exitCode)
+
+          return options.runsOutOfMemory?.(command) === true
+            ? { exitCode: 137, outOfMemory: true as const }
+            : { exitCode }
         }).pipe(Effect.scoped, Effect.orDie)
     })
 

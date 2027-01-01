@@ -10,3 +10,5 @@ export const investigator = agent('investigator')
 export const reviewer = agent('reviewer')
 
 export const pm = agent('pm')
+
+export const dedupeJudge = agent('dedupe-judge')

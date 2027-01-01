@@ -100,6 +100,7 @@ const stepAttemptRow = (
   required: true,
   attempt: 1,
   retryOfAttemptId: null,
+  waitingFor: null,
   deferredName: null,
   checkout: null,
   repoBindingId: null,
@@ -107,6 +108,7 @@ const stepAttemptRow = (
   baseRevision: null,
   revision: null,
   launchJson: null,
+  choiceRecordJson: null,
   submittedOutputJson: null,
   status: 'running',
   // SAFETY: test double; only the members this test exercises are provided.
@@ -145,6 +147,7 @@ const memoryRow = (overrides: Partial<typeof memories.$inferSelect> = {}): typeo
   createdByActorType: 'agent',
   createdByActorId: 'agent-identity-1',
   approvedByUserId: null,
+  search: '',
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides

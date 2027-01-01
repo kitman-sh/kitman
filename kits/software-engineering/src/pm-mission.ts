@@ -958,11 +958,11 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
     const subject = { type: 'question' as const, id: questionId }
 
-    const journal = (fact: PmFact, reason?: string) =>
-      action(`${fact.kind}:${key}`, {
+    const journal = (kind: string, fact: PmFact, reason?: string) =>
+      action(`${kind}:${key}`, {
         v: 1,
         at: asked.at,
-        kind: fact.kind,
+        kind,
         subject,
         fact,
         ...(reason === undefined ? undefined : { reason })
@@ -971,12 +971,12 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const skipped = (refused: StepFailed) => {
       once.set(questionId, 'skipped')
 
-      return journal({ kind: 'skipped', questionId, cause: refusedCause(refused) })
+      return journal('skipped', { kind: 'skipped', questionId, cause: refusedCause(refused) })
     }
 
     const pass = (why: string, cause: PmCause) =>
       passTurn(`pass:${key}`, questionId, clipped(`Passed: ${why}`)).pipe(
-        Effect.andThen(journal({ kind: 'passed', questionId, cause })),
+        Effect.andThen(journal('passed', { kind: 'passed', questionId, cause })),
         Effect.catchTag('StepFailed', skipped)
       )
 
@@ -1011,7 +1011,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
     const handOnAs = (handOff: ReturnType<typeof releaseHandOff>) =>
       handOn(`hand_on:${key}`, questionId, handOff).pipe(
-        Effect.andThen(journal(handedToPerson(questionId, runId, handOff, handOff.reason))),
+        Effect.andThen(journal('handed_on', handedToPerson(questionId, runId, handOff, handOff.reason))),
         Effect.catchTag('StepFailed', refusedWith('its hand-on'))
       )
 
@@ -1022,7 +1022,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
     const answerWith = (value: string, reason: string) =>
       pmAnswer(`decide:${key}`, questionId, value, reason).pipe(
-        Effect.andThen(journal({ kind: 'answered', questionId, runId }, reason)),
+        Effect.andThen(journal('answered', { kind: 'answered', questionId, runId }, reason)),
         Effect.catchTag('StepFailed', refusedWith('its answer'))
       )
 
@@ -1082,7 +1082,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const { kind, recommendation, reason } = decision
 
     yield* handOn(`decide:${key}`, questionId, { kind, recommendation, reason }).pipe(
-      Effect.andThen(journal(handedToPerson(questionId, runId, decision), reason)),
+      Effect.andThen(journal('handed_on', handedToPerson(questionId, runId, decision), reason)),
       Effect.catchTag('StepFailed', refusedWith('its hand-on'))
     )
   })
@@ -1499,11 +1499,15 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
 
     const subject = { type: 'mission' as const, id: mission.id }
 
-    const record = (key: string, fact: Extract<PmFact, { kind: 'land_started' | 'land_not_started' }>) =>
-      action(`${fact.kind}:${key}`, {
+    const record = (
+      kind: 'land_started' | 'land_not_started',
+      key: string,
+      fact: Extract<PmFact, { kind: 'land_started' | 'land_not_started' }>
+    ) =>
+      action(`${kind}:${key}`, {
         v: 1,
         ...(at === undefined ? undefined : { at }),
-        kind: fact.kind,
+        kind,
         subject,
         fact
       })
@@ -1513,12 +1517,14 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
     const repositories = mission.branchRepositories ?? []
 
     if (repositories.length === 0)
-      yield* record(name, { kind: 'land_not_started', ...about, cause: { kind: 'no-repository' } })
+      yield* record('land_not_started', name, { kind: 'land_not_started', ...about, cause: { kind: 'no-repository' } })
 
     for (const { openDelivery, ...repository } of repositories) {
       const { repoBindingId, releaseTrigger = mission.releaseTrigger } = repository
       const key = `${name}:${repoBindingId}`
-      const notStarted = (cause: PmCause) => record(key, { kind: 'land_not_started', ...about, repoBindingId, cause })
+
+      const notStarted = (cause: PmCause) =>
+        record('land_not_started', key, { kind: 'land_not_started', ...about, repoBindingId, cause })
 
       if (openDelivery !== undefined) {
         yield* notStarted(deliveredCause(openDelivery))
@@ -1531,7 +1537,7 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
         scope: { missionId: mission.id }
       }).pipe(
         Effect.andThen(started =>
-          record(key, {
+          record('land_started', key, {
             kind: 'land_started',
             ...about,
             repoBindingId,
@@ -1803,13 +1809,14 @@ export const startReadyGate = (name: string, missionId: string, at?: string) =>
 type Refusal = { reason?: string }
 
 /**
- * Moves the Mission's unblocked Backlog Tasks to pickup, journaling released for each, or not_released with Kitman's
- * refusal when it differs from the last one.
+ * Moves the Mission's unblocked Backlog Tasks to pickup, as many as the Runners have room for, journaling released for
+ * each, or not_released with Kitman's refusal when it differs from the last one. Succeeds with when to do so again with
+ * no Event, while some wait for room.
  */
 const releaseUnblocked = (missionId: string, round: number, refusal: Refusal) =>
   releaseBacklog(`release:${round}`, missionId).pipe(
     Effect.tap(() => Effect.sync(() => delete refusal.reason)),
-    Effect.flatMap(({ released }) =>
+    Effect.flatMap(({ released, againAt }) =>
       Effect.forEach(released, task =>
         action(`released:${round}:${task.taskId}`, {
           v: 1,
@@ -1817,10 +1824,10 @@ const releaseUnblocked = (missionId: string, round: number, refusal: Refusal) =>
           subject: { type: 'task', id: task.taskId },
           fact: movedFact(task, { kind: 'nothing-blocks' }, 'released')
         })
-      )
+      ).pipe(Effect.as(againAt))
     ),
     Effect.catchTag('StepFailed', refused => {
-      if (refused.reason === refusal.reason) return Effect.void
+      if (refused.reason === refusal.reason) return Effect.undefined
 
       refusal.reason = refused.reason
 
@@ -1829,7 +1836,7 @@ const releaseUnblocked = (missionId: string, round: number, refusal: Refusal) =>
         kind: 'not_released',
         subject: { type: 'mission', id: missionId },
         fact: { kind: 'not_released', missionId, cause: refusedCause(refused) }
-      })
+      }).pipe(Effect.as(undefined))
     })
   )
 
@@ -2079,7 +2086,13 @@ export default defineLoop({
               fact: { kind: 'not_needed', runId: failedRelease.runId, cause: settledCause(standing) }
             })
 
-          const question = yield* askAboutFailedRelease(key, missionId, failedRelease, event.occurredAt)
+          const question = yield* askAboutFailedRelease(
+            key,
+            missionId,
+            failedRelease,
+            event.occurredAt,
+            standing.deployedBy
+          )
 
           if (question !== undefined) askedReleases.set(question.questionId, question)
         })
@@ -2256,9 +2269,8 @@ export default defineLoop({
       let ahead: EventsRead = { events: [], cursor: 0 }
 
       for (let round = 1; ; round++) {
-        yield* releaseUnblocked(missionId, round, refusal)
-
-        const until = earliest(reporting.until, landings.due())
+        const releaseAgainAt = yield* releaseUnblocked(missionId, round, refusal)
+        const until = earliest(earliest(reporting.until, landings.due()), releaseAgainAt)
 
         const read = yield* nextEvents(`events:${round}`, {
           types: missionEventTypes,
@@ -2299,12 +2311,27 @@ export default defineLoop({
           landings.later
         )
 
-        for (const event of read.events) {
+        for (const [index, event] of read.events.entries()) {
           yield* handleEvent(event)
           yield* followHealth(`${event.sequence}:${event.type}`, { _tag: 'Event', event })
 
-          if (event.type === 'mission.completed')
+          if (event.type === 'mission.completed') {
+            for (const trailing of read.events.slice(index + 1))
+              if (trailing.type === 'mission.land_merged')
+                yield* releaseLanded(missionId, trailing, releasedRevisions, { journalSkipped: true })
+
+            const landed = yield* nextEvents(`landed:${event.sequence}`, {
+              types: ['mission.land_merged'],
+              correlate: { missionId },
+              after,
+              until: event.occurredAt
+            })
+
+            for (const merged of landed.events)
+              yield* releaseLanded(missionId, merged, releasedRevisions, { journalSkipped: true })
+
             return { missionId, status: 'completed' as const, reason: 'Its Mission completed' }
+          }
         }
       }
     })

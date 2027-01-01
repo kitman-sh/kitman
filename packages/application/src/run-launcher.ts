@@ -15,6 +15,7 @@ import { ApplicationError } from './errors'
 import { storeEventIn } from './event.service'
 import { admitIn } from './program-run.store'
 import { planLaunch } from './run-operations'
+import { taskSimilarIn } from './similar-task'
 import { taskEvent } from './task-event-envelope'
 import type { Transaction } from './program-journal'
 
@@ -141,15 +142,19 @@ const attempt = (db: KitmanDbValue, task: TaskRow, deliveryOwner: string | undef
 
       const wantsTask = 'taskId' in launchInputSchema(manifest.input).properties
 
-      const run = yield* admitIn(tx, {
-        workspaceId: task.workspaceId,
-        ...(teamId === undefined ? undefined : { teamId }),
-        loop,
-        input: wantsTask ? { taskId: task.id, ...launch.input } : launch.input,
-        taskId: task.id,
-        actor,
-        requestedByUserId: deliveryOwner
-      })
+      const run = yield* admitIn(
+        tx,
+        {
+          workspaceId: task.workspaceId,
+          ...(teamId === undefined ? undefined : { teamId }),
+          loop,
+          input: wantsTask ? { taskId: task.id, ...launch.input } : launch.input,
+          taskId: task.id,
+          actor,
+          requestedByUserId: deliveryOwner
+        },
+        { similar: taskSimilarIn(tx) }
+      )
 
       return { runId: run.id }
     })

@@ -552,6 +552,22 @@ describe('runDisplay', () => {
     })
   })
 
+  test('a background Classifier Step that failed resolves to unknown and does not mark a completed Run partial', () => {
+    const settled = run('completed', { completedAt: '2026-10-09T11:00:00.000Z' })
+    const classifierStep = step('classify:risk:r1:0123456789abcdef', 'failed')
+    const classifierSteps = ['classify:risk:r1:0123456789abcdef']
+
+    expect(runDisplay(input(settled, { steps: [step('review'), classifierStep], classifierSteps }))).toEqual({
+      state: 'succeeded',
+      retried: false
+    })
+    expect(runDisplay(input(settled, { steps: [step('fix', 'failed'), classifierStep], classifierSteps }))).toEqual({
+      state: 'partial',
+      retried: false,
+      summary: 'fix failed'
+    })
+  })
+
   test('a completed Run whose output reports unsettled items is partial, naming them, whatever its Loop', () => {
     expect(
       runDisplay(

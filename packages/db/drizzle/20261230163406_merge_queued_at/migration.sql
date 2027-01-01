@@ -1,0 +1,1 @@
+ALTER TABLE "change_requests" ADD COLUMN "merge_queued_at" timestamp;

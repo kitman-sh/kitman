@@ -122,13 +122,15 @@ export function runnerUpdateDrain(runner: Runner, options: KitmanDateOptions = {
 
   const waited = waitedRuns(drain)
 
+  const ends = runner.container ? 'stops' : 'switches'
+
   const switches =
     waited.waitingFor.length === 0 && waited.others === undefined
-      ? 'as soon as its last work stops'
-      : 'once the Runs below finish'
+      ? `as soon as its last work stops`
+      : `once the Runs below finish`
 
   return {
-    text: `${runner.name} is draining to update to kitman ${drain.version}. It takes no new work, and switches ${switches}. A running Verification finishes first; an agent Step still running at ${until} goes back to the queue.`,
+    text: `${runner.name} is draining to update to kitman ${drain.version}. It takes no new work, and ${ends} ${switches}. A running Verification finishes first; an agent Step still running at ${until} goes back to the queue.`,
     ...waited,
     switchNow: !runner.container
   }

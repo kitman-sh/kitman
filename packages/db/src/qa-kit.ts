@@ -7,7 +7,7 @@ import * as Effect from 'effect/Effect'
 import { QaSeedFailed } from './qa-database'
 import { id, owner, workspaceId } from './qa-fixtures'
 import { fromMirroredSources } from './qa-kit-sources'
-import { auditEvents, kits, kitVersions } from './schema'
+import { auditEvents, docSections, kits, kitVersions } from './schema'
 
 const directory = fileURLToPath(new URL('../../../kits/software-engineering', import.meta.url))
 
@@ -29,11 +29,61 @@ export const installQaKit = (build: KitBuild) =>
       actor: { actorType: 'human', actorId: owner, userId: owner, workspaceRole: 'owner' }
     })
 
-    const installed = yield* db
-      .update(kitVersions)
-      .set({ id: kitVersionId })
-      .where(eq(kitVersions.kitId, kitId))
-      .returning({ status: kitVersions.status })
+    const installed = yield* db.transaction(tx =>
+      Effect.gen(function* () {
+        const existing = yield* tx
+          .select({ id: kitVersions.id, status: kitVersions.status })
+          .from(kitVersions)
+          .where(eq(kitVersions.kitId, kitId))
+
+        if (existing.length !== 1 || existing[0]?.status !== 'current') return existing
+
+        const oldVersionId = existing[0].id
+
+        const sections = yield* tx
+          .select({
+            id: docSections.id,
+            workspaceId: docSections.workspaceId,
+            ownerTeamId: docSections.ownerTeamId,
+            sourceKind: docSections.sourceKind,
+            docKey: docSections.docKey,
+            parentType: docSections.parentType,
+            parentId: docSections.parentId,
+            kitId: docSections.kitId,
+            kitVersionId: docSections.kitVersionId,
+            kitmanVersion: docSections.kitmanVersion,
+            title: docSections.title,
+            link: docSections.link,
+            body: docSections.body,
+            contentHash: docSections.contentHash,
+            slicerVersion: docSections.slicerVersion,
+            updatedAt: docSections.updatedAt
+          })
+          .from(docSections)
+          .where(eq(docSections.kitVersionId, oldVersionId))
+
+        if (sections.length > 0) yield* tx.delete(docSections).where(eq(docSections.kitVersionId, oldVersionId))
+
+        const updated = yield* tx
+          .update(kitVersions)
+          .set({ id: kitVersionId })
+          .where(eq(kitVersions.id, oldVersionId))
+          .returning({ status: kitVersions.status })
+
+        if (sections.length > 0)
+          yield* tx.insert(docSections).values(
+            sections.map(section => {
+              const docKey = section.docKey.startsWith(`${oldVersionId}:`)
+                ? `${kitVersionId}:${section.docKey.slice(oldVersionId.length + 1)}`
+                : section.docKey
+
+              return { ...section, id: id(`doc/${section.sourceKind}/${docKey}`), docKey, kitVersionId }
+            })
+          )
+
+        return updated
+      })
+    )
 
     if (installed.length !== 1 || installed[0]?.status !== 'current')
       return yield* new QaSeedFailed({ message: `${build.name} was not installed into the QA Workspace` })

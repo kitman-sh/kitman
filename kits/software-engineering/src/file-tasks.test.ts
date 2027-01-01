@@ -98,6 +98,39 @@ describe('file-tasks', () => {
       })
     ))
 
+  it('forwards each ticket planned paths to plan-review and createTasks, and refuses invalid paths before review', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const pathTickets = [
+          { ...ticket('api'), paths: ['apps/api/src/routes/team-tasks.ts', 'packages/core/src/task.ts'] },
+          ticket('web', ['api'])
+        ]
+
+        const { run, requests } = yield* filing({
+          input: { tickets: pathTickets },
+          outputs: { 'plan-review': { concerns: [] } }
+        })
+
+        expect(requests).toEqual([{ tickets: pathTickets, planReviewed: true }])
+
+        const [, api, web] = (run.agentLaunches[0]?.prompt ?? '').split('### ')
+
+        expect(api).toContain('Planned paths:\n- apps/api/src/routes/team-tasks.ts\n- packages/core/src/task.ts')
+        expect(web).not.toContain('Planned paths:')
+
+        for (const badPath of ['/abs.ts', 'src/../escape.ts', 'src/dir/', 'src/*.ts', 'src/{a,b}.ts']) {
+          const invalid = yield* filing({ input: { tickets: [{ ...ticket('bad'), paths: [badPath] }] } })
+
+          expect(Exit.findErrorOption(invalid.run.result)).toMatchObject({
+            _tag: 'Some',
+            value: expect.any(InputInvalid)
+          })
+          expect(invalid.run.agentLaunches).toEqual([])
+          expect(invalid.requests).toEqual([])
+        }
+      })
+    ))
+
   it('leaves the Project to the Task’s when none is given', () =>
     Effect.runPromise(
       Effect.gen(function* () {

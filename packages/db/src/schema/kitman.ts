@@ -10,6 +10,7 @@ import {
   bigserial,
   boolean,
   check,
+  customType,
   date,
   doublePrecision,
   foreignKey,
@@ -22,7 +23,6 @@ import {
   timestamp,
   unique,
   uniqueIndex,
-  vector,
   type AnyPgColumn
 } from 'drizzle-orm/pg-core'
 import type {
@@ -33,15 +33,21 @@ import type {
   AgentChoice,
   AgentCapability,
   AgentEffort,
+  ChoiceRecord,
+  ClassifierWaitOutcome,
+  FactSnapshot,
   ActorType,
   AgentLaunchSnapshotContent,
   AgentModelPreference,
+  BuildDigests,
+  BuildPlatform,
   ChangeRequestProviderMetadata,
   ChangeRequestReviewOutcome,
   ChangeRequestReviewProviderActionRef,
   ChangeRequestStatus,
   ContextPackBudget,
   ContextPackIndexEntry,
+  EmbedderState,
   ContextPackLaunchBrief,
   ContextPackRelevanceSummary,
   ContextPackRetrievalRef,
@@ -57,6 +63,8 @@ import type {
   EffectObservationKind,
   EffectOwnerKind,
   EffectReservationPhase,
+  EmbeddingSourceStatus,
+  EmbeddingUsagePurpose,
   EnvironmentLoss,
   ExternalEffect,
   ExternalEffectLookupIdentity,
@@ -118,14 +126,20 @@ import type {
   QuestionEvidence,
   QuestionSplit,
   ReportedEnvironmentEnd,
+  RoomBackend,
+  RoomReason,
+  RunnerRoomItemKind,
   UnclaimedEnvironmentKind,
   DeployFilesQuestion,
   AgentSandboxNetwork,
   LoopLayer,
   SkippedChoice,
   HarnessHoldReason,
+  HarnessUsageWindow,
   HarnessWayIn,
   RunnerLoginHarness,
+  RunnerEmbedderRoute,
+  RunnerEmbedderStatus,
   RunnerLoginKind,
   PassOverReason,
   StepRoutingProvenance,
@@ -163,6 +177,10 @@ export type ProgramStepLaunch = {
   readonly questions?: 'refuse'
   /** The class of each attempt's Work Unit; `io` on a Step launched before resource classes. */
   readonly resourceClass?: ResourceClass
+  /** The Loop's round number for this Step (positive integer), when declared; unchanged across retries and send-back rounds. */
+  readonly loopRound?: number
+  /** Platform Facts snapshot frozen when the Step started (with `step.attempt` reflecting this attempt). */
+  readonly facts?: FactSnapshot
   readonly agentId: string
   /** What the attempt launched once claimed; until then its first choice. */
   readonly harness?: string
@@ -171,10 +189,14 @@ export type ProgramStepLaunch = {
   readonly sandbox?: 'docker'
   /** The Agent switches its own web search off. */
   readonly webSearch?: PolicyValue
+  /** The Agent runs with no tools other than Kitman's, no package cache writes, and Kitman + provider hosts only. */
+  readonly toolless?: boolean
   /** The Agent's tool capabilities beyond the base tools. */
   readonly tools?: readonly AgentCapability[]
   /** The skills the Agent lists. */
   readonly skills?: readonly string[]
+  /** Rule-patched Agent instructions frozen on round 1 so subsequent rounds preserve them. */
+  readonly instructions?: string
   /** The names of the Secrets put into the Step's sandbox. */
   readonly secrets?: readonly string[]
   readonly effort?: AgentEffort
@@ -196,6 +218,11 @@ export type ProgramStepLaunch = {
   readonly harnessRan?: true
   /** What its Runner said the Harness ran in; absent from one that does not say. */
   readonly ranIn?: RunnerExecutionBackend
+  /**
+   * The leases its Runner held before it claimed again an agent still at work, whose credentials hold too until that
+   * Runner says it follows the agent: the agent uses one of them until then.
+   */
+  readonly earlierLeases?: readonly { readonly leaseId: string; readonly fencingToken: string }[]
   /** What signed its Harness in to `vm`: as the claim chose, or as its Runner said once the Harness started. */
   readonly wayIn?: HarnessWayIn
   /** The level that blocked subscription logins when it was claimed, which a block set since does not change. */
@@ -262,6 +289,24 @@ export type ProgramStepLaunch = {
   readonly domain?: WorkDomain
   /** Paths changed by this attempt's boundary, persisted on completion for downstream domain inference. */
   readonly changedPaths?: readonly string[]
+  /** State saved while this Step waits for model-stage classification before its first claim. */
+  readonly classificationWait?: {
+    readonly startedAt: string
+    readonly rawPrompt: string
+    readonly hasRunOverride?: boolean
+    readonly classifiers: readonly {
+      readonly classifierId: string
+      readonly classifierName: string
+      readonly classifierRevision: number
+      readonly inputHash?: string
+      readonly baseInputHash?: string
+      readonly headSha?: string
+      readonly usesDiffExcerpt?: boolean
+      readonly exampleIds?: readonly string[]
+      readonly classificationStepAttemptId?: string
+      readonly waitOutcome?: ClassifierWaitOutcome
+    }[]
+  }
 }
 
 const timestamps = {
@@ -591,6 +636,8 @@ export const tasks = pgTable(
     acceptanceCriteriaJson: jsonb('acceptance_criteria_json').$type<readonly string[]>().default([]).notNull(),
     promise: text('promise'),
     outOfScopeJson: jsonb('out_of_scope_json').$type<readonly string[]>().default([]).notNull(),
+    /** Literal repository-relative file paths the ticket that filed this Task planned to change. */
+    plannedPathsJson: jsonb('planned_paths_json').$type<readonly string[]>().default([]).notNull(),
     /** Primary work domain for dynamic model selection. */
     domain: text('domain').$type<WorkDomain>(),
     typeId: text('type_id')
@@ -621,6 +668,12 @@ export const tasks = pgTable(
     snoozedUntil: timestamp('snoozed_until'),
     snoozedBy: text('snoozed_by'),
     revision: integer('revision').default(1).notNull(),
+    search: customType<{ data: string }>({ dataType: () => 'tsvector' })('search')
+      .notNull()
+      .generatedAlwaysAs(
+        (): ReturnType<typeof sql> =>
+          sql`setweight(to_tsvector('english', ${tasks.title} || ' ' || coalesce(${tasks.promise}, '')), 'A') || setweight(to_tsvector('english', coalesce(${tasks.description}, '')), 'B') || setweight(jsonb_to_tsvector('english', ${tasks.acceptanceCriteriaJson}, '["string"]'::jsonb), 'B')`
+      ),
     ...timestamps
   },
   table => [
@@ -642,6 +695,8 @@ export const tasks = pgTable(
     index('tasks_title_trgm_idx').using('gin', table.title.asc().op('gin_trgm_ops')),
     // Global search's description match, ILIKE '%text%'.
     index('tasks_description_trgm_idx').using('gin', table.description.asc().op('gin_trgm_ops')),
+    // Full-text search for similar() over the Task's title, Promise, description, and acceptance criteria.
+    index('tasks_search_idx').using('gin', table.search),
     index('tasks_mission_milestone_idx').on(table.missionId, table.milestoneId),
     index('tasks_type_idx').on(table.typeId),
     index('tasks_triage_idx')
@@ -1487,6 +1542,7 @@ export const notifications = pgTable(
         | 'runner'
         | 'mission'
         | 'forge_connection'
+        | 'agent_rule'
       >()
       .notNull(),
     subjectId: text('subject_id').notNull(),
@@ -1834,6 +1890,94 @@ export const runnerReplicas = pgTable(
   ]
 )
 
+/** Embedders each RunnerReplica last reported; replaced on each heartbeat that carries `capabilities.embedders`. */
+export const runnerEmbedderReports = pgTable(
+  'runner_embedder_reports',
+  {
+    id: text('id').primaryKey(),
+    replicaId: text('replica_id')
+      .notNull()
+      .references(() => runnerReplicas.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    spaceKey: text('space_key').notNull(),
+    model: text('model').notNull(),
+    revision: text('revision').notNull(),
+    dimensions: integer('dimensions').notNull(),
+    maxInputs: integer('max_inputs').notNull(),
+    routeKind: text('route_kind').$type<RunnerEmbedderRoute['kind']>().notNull(),
+    routeHost: text('route_host').notNull(),
+    status: text('status').$type<RunnerEmbedderStatus>().notNull(),
+    reason: text('reason'),
+    reportedAt: timestamp('reported_at').notNull()
+  },
+  table => [
+    index('runner_embedder_reports_replica_id_idx').on(table.replicaId),
+    index('runner_embedder_reports_workspace_id_idx').on(table.workspaceId),
+    index('runner_embedder_reports_space_key_idx').on(table.spaceKey)
+  ]
+)
+
+/**
+ * Catalogue of valid Embedder spaces any Runner attached to a Workspace has reported.
+ * Kept while the Runner is offline; dropped when the last attached Runner that reported it is removed or detached.
+ */
+export const workspaceEmbedderSpaces = pgTable(
+  'workspace_embedder_spaces',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    spaceKey: text('space_key').notNull(),
+    model: text('model').notNull(),
+    revision: text('revision').notNull(),
+    dimensions: integer('dimensions').notNull(),
+    firstSeenAt: timestamp('first_seen_at').notNull(),
+    lastSeenAt: timestamp('last_seen_at').notNull()
+  },
+  table => [primaryKey({ columns: [table.workspaceId, table.spaceKey] })]
+)
+
+/**
+ * One Embedder instance selected for a Workspace's vector space.
+ * State transitions (`backfilling | active | retired`) are driven by activation; this table records rows and state.
+ */
+export const embedders = pgTable(
+  'embedders',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    spaceKey: text('space_key').notNull(),
+    model: text('model').notNull(),
+    revision: text('revision').notNull(),
+    dimensions: integer('dimensions').notNull(),
+    state: text('state').$type<EmbedderState>().notNull(),
+    createdBy: text('created_by').notNull(),
+    ...timestamps
+  },
+  table => [
+    index('embedders_workspace_id_idx').on(table.workspaceId),
+    index('embedders_workspace_space_key_idx').on(table.workspaceId, table.spaceKey),
+    check('embedders_state_check', sql`${table.state} IN ('backfilling', 'active', 'retired')`),
+    check('embedders_dimensions_check', sql`${table.dimensions} BETWEEN 1 AND 4000`)
+  ]
+)
+
+/**
+ * The Embedder currently selected by a Workspace. No row or a null `embedder_id` means `none`.
+ */
+export const workspaceEmbedderSelection = pgTable('workspace_embedder_selection', {
+  workspaceId: text('workspace_id')
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: 'cascade' }),
+  embedderId: text('embedder_id').references(() => embedders.id, { onDelete: 'set null' }),
+  savedBy: text('saved_by').notNull(),
+  savedAt: timestamp('saved_at').notNull()
+})
+
 /** A (harness, model) a Runner cannot run until `until`; `model` is `''` for the Harness's own. */
 export const runnerHarnessHolds = pgTable(
   'runner_harness_holds',
@@ -1842,6 +1986,8 @@ export const runnerHarnessHolds = pgTable(
     workspaceId: text('workspace_id').notNull(),
     harness: text('harness').notNull(),
     model: text('model').notNull(),
+    /** Which way in is held; null holds both, as holds from before this or without a known way in do. */
+    wayIn: text('way_in').$type<HarnessWayIn>(),
     reason: text('reason').$type<HarnessHoldReason>().notNull(),
     until: timestamp('until').notNull(),
     /** The quota reset its provider reported, which neither a default nor another reason's end stands in for. */
@@ -1853,6 +1999,34 @@ export const runnerHarnessHolds = pgTable(
     index('runner_harness_holds_until_idx').on(table.until),
     foreignKey({
       name: 'runner_harness_holds_runner_workspace_fkey',
+      columns: [table.runnerId, table.workspaceId],
+      foreignColumns: [runners.id, runners.workspaceId]
+    }).onDelete('cascade')
+  ]
+)
+
+/**
+ * The latest rate-limit usage reading a Runner observed for a (harness, model, way_in).
+ * Keeps only shares, window durations, and reset/read timestamps — never anything of a login.
+ */
+export const runnerHarnessUsage = pgTable(
+  'runner_harness_usage',
+  {
+    runnerId: text('runner_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    harness: text('harness').notNull(),
+    /** Empty for the Harness's own default model. */
+    model: text('model').notNull(),
+    wayIn: text('way_in').$type<HarnessWayIn>().notNull(),
+    windowsJson: jsonb('windows_json').$type<readonly HarnessUsageWindow[]>().notNull(),
+    /** When the Harness reported these windows. */
+    readAt: timestamp('read_at').notNull(),
+    ...timestamps
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.harness, table.model, table.wayIn] }),
+    foreignKey({
+      name: 'runner_harness_usage_runner_workspace_fkey',
       columns: [table.runnerId, table.workspaceId],
       foreignColumns: [runners.id, runners.workspaceId]
     }).onDelete('cascade')
@@ -1988,6 +2162,92 @@ export const runnerSizes = pgTable(
     check('runner_sizes_check_name', sql`(${table.kind} = 'check') = (${table.checkName} IS NOT NULL)`)
   ]
 )
+
+/**
+ * What `auto` (`roomPlan`) would have done for each Work Unit and unclaimed Environment on a Runner whose agents and
+ * checks both run in `vm`, compared against when the set numbers started it. Kept for 30 days.
+ */
+export const runnerRoomEntries = pgTable(
+  'runner_room_entries',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    /** `wu:<workUnitId>` or `unclaimed:<unclaimedId>`. */
+    entryKey: text('entry_key').notNull(),
+    /** No reference: outlives settled Work Units (14-day retention vs 30-day room comparison retention). */
+    workUnitId: text('work_unit_id'),
+    unclaimedId: text('unclaimed_id'),
+    /** No reference: kept even if a Run is removed or invisible to a reader. */
+    runId: text('run_id'),
+    repoBindingId: text('repo_binding_id').references(() => repoBindings.id, { onDelete: 'cascade' }),
+    step: text('step'),
+    kind: text('kind').$type<RunnerRoomItemKind>().notNull(),
+    backend: text('backend').$type<RoomBackend>().notNull(),
+    expectedMemoryMib: doublePrecision('expected_memory_mib').notNull(),
+    mayUseMemoryMib: doublePrecision('may_use_memory_mib'),
+    autoStartedAt: timestamp('auto_started_at'),
+    waitedFor: text('waited_for').$type<RoomReason>(),
+    startedAt: timestamp('started_at'),
+    /** Set when the set numbers started it and `auto` would have held it. */
+    heldReason: text('held_reason').$type<RoomReason>(),
+    firstSeenAt: timestamp('first_seen_at').notNull(),
+    lastSeenAt: timestamp('last_seen_at').notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.entryKey] }),
+    index('runner_room_entries_runner_last_seen_idx').on(table.runnerId, table.lastSeenAt),
+    index('runner_room_entries_runner_work_unit_idx').on(table.runnerId, table.workUnitId),
+    index('runner_room_entries_last_seen_idx').on(table.lastSeenAt)
+  ]
+)
+
+/**
+ * Expected and real peak memory per Environment (or non-`vm` Work Unit execution) on a Runner whose agents and checks
+ * both run in `vm`. Kept for 30 days.
+ */
+export const runnerRoomEnvironments = pgTable(
+  'runner_room_environments',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    /** `wu:<workUnitId>`, `unclaimed:<unclaimedId>`, or `env:<environment>` for a retry's Environment. */
+    envKey: text('env_key').notNull(),
+    workUnitId: text('work_unit_id'),
+    unclaimedId: text('unclaimed_id'),
+    /** The Engine's Environment id once known from `runner_unclaimed_environments` or `runner_sizes`. */
+    environment: text('environment'),
+    kind: text('kind').$type<RunnerRoomItemKind>().notNull(),
+    backend: text('backend').$type<RoomBackend>().notNull(),
+    expectedMemoryMib: doublePrecision('expected_memory_mib').notNull(),
+    peakMemoryMib: doublePrecision('peak_memory_mib'),
+    mayUseMemoryMib: doublePrecision('may_use_memory_mib'),
+    startedAt: timestamp('started_at').notNull(),
+    endedAt: timestamp('ended_at')
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.envKey] }),
+    index('runner_room_environments_runner_started_idx').on(table.runnerId, table.startedAt),
+    index('runner_room_environments_runner_env_idx').on(table.runnerId, table.environment),
+    index('runner_room_environments_runner_work_unit_idx').on(table.runnerId, table.workUnitId),
+    index('runner_room_environments_started_idx').on(table.startedAt)
+  ]
+)
+
+/** Highest concurrent expected and real peak memory sums recorded per Runner beside what it might use. */
+export const runnerRoomPeaks = pgTable('runner_room_peaks', {
+  runnerId: text('runner_id')
+    .primaryKey()
+    .references(() => runners.id, { onDelete: 'cascade' }),
+  highestExpectedMib: doublePrecision('highest_expected_mib').notNull().default(0),
+  highestExpectedMayUseMib: doublePrecision('highest_expected_may_use_mib'),
+  highestExpectedAt: timestamp('highest_expected_at'),
+  highestRealMib: doublePrecision('highest_real_mib').notNull().default(0),
+  highestRealMayUseMib: doublePrecision('highest_real_may_use_mib'),
+  highestRealAt: timestamp('highest_real_at'),
+  updatedAt: timestamp('updated_at').notNull()
+})
 
 export const agentLaunchSnapshots = pgTable(
   'agent_launch_snapshots',
@@ -2441,6 +2701,12 @@ export const decisions = pgTable(
     supersedesDecisionId: text('supersedes_decision_id'),
     approvedByActorType: text('approved_by_actor_type').notNull(),
     approvedByActorId: text('approved_by_actor_id').notNull(),
+    search: customType<{ data: string }>({ dataType: () => 'tsvector' })('search')
+      .notNull()
+      .generatedAlwaysAs(
+        (): ReturnType<typeof sql> =>
+          sql`setweight(to_tsvector('english', ${decisions.title}), 'A') || setweight(to_tsvector('english', ${decisions.decision} || ' ' || ${decisions.rationale}), 'B') || setweight(jsonb_to_tsvector('english', ${decisions.alternativesJson}, '["string"]'::jsonb), 'B') || setweight(jsonb_to_tsvector('english', ${decisions.consequencesJson}, '["string"]'::jsonb), 'B')`
+      ),
     ...timestamps
   },
   table => [
@@ -2449,6 +2715,7 @@ export const decisions = pgTable(
     index('decisions_source_proposal_id_idx').on(table.sourceProposalId),
     index('decisions_source_task_id_idx').on(table.sourceTaskId),
     index('decisions_supersedes_decision_id_idx').on(table.supersedesDecisionId),
+    index('decisions_search_idx').using('gin', table.search),
     foreignKey({
       name: 'decisions_supersedes_decision_id_fkey',
       columns: [table.supersedesDecisionId],
@@ -2472,11 +2739,15 @@ export const memories = pgTable(
     createdByActorType: text('created_by_actor_type').notNull(),
     createdByActorId: text('created_by_actor_id').notNull(),
     approvedByUserId: text('approved_by_user_id'),
+    search: customType<{ data: string }>({ dataType: () => 'tsvector' })('search')
+      .notNull()
+      .generatedAlwaysAs((): ReturnType<typeof sql> => sql`to_tsvector('english', ${memories.content})`),
     ...timestamps
   },
   table => [
     index('memories_scope_idx').on(table.scopeType, table.scopeId),
-    index('memories_workspace_status_created_id_idx').on(table.workspaceId, table.status, table.createdAt, table.id)
+    index('memories_workspace_status_created_id_idx').on(table.workspaceId, table.status, table.createdAt, table.id),
+    index('memories_search_idx').using('gin', table.search)
   ]
 )
 
@@ -2661,6 +2932,7 @@ export const runs = pgTable(
       .on(table.workspaceId, table.status, table.updatedAt)
       .where(sql`${table.teamId} IS NULL`),
     uniqueIndex('runs_id_task_uidx').on(table.id, table.taskId),
+    uniqueIndex('runs_id_workspace_uidx').on(table.id, table.workspaceId),
     uniqueIndex('runs_workspace_start_key_uidx')
       .on(table.workspaceId, table.startKey)
       .where(sql`${table.startKey} IS NOT NULL`),
@@ -2818,9 +3090,13 @@ export const stepAttempts = pgTable(
     launchJson: jsonb('launch_json').$type<ProgramStepLaunch>(),
     /** What a program's `capture` Step captures; such an attempt launches no agent, so it has no `launch_json`. */
     captureJson: jsonb('capture_json').$type<RecordedCapture>(),
+    /** Immutable Choice Record receipt for how this attempt's Harness, model, and effort were chosen. */
+    choiceRecordJson: jsonb('choice_record_json').$type<ChoiceRecord>(),
     /** The Output the agent submitted to a program's Step, before the Step settles. */
     submittedOutputJson: jsonb('submitted_output_json').$type<JsonValue>(),
     retryOfAttemptId: text('retry_of_attempt_id'),
+    /** The classification StepAttempt this attempt waits for before becoming claimable. */
+    waitingFor: text('waiting_for'),
     status: text('status').$type<StepAttemptStatus>().default('pending').notNull(),
     inputManifestJson: jsonb('input_manifest_json').$type<StepAttemptInputManifest>().notNull(),
     executionJson: jsonb('execution_json').$type<StepAttempt['execution']>().notNull(),
@@ -2857,6 +3133,9 @@ export const stepAttempts = pgTable(
     index('step_attempts_waiting_deadline_idx')
       .on(table.deadlineAt)
       .where(sql`${table.deadlineAt} IS NOT NULL AND ${table.status} = 'waiting'`),
+    index('step_attempts_waiting_for_idx')
+      .on(table.waitingFor)
+      .where(sql`${table.status} = 'waiting' AND ${table.waitingFor} IS NOT NULL`),
     index('step_attempts_run_step_status_idx').on(table.runId, table.stepKey, table.status, table.attempt),
     uniqueIndex('step_attempts_run_step_attempt_uidx').on(table.runId, table.stepKey, table.attempt),
     uniqueIndex('step_attempts_id_team_id_uidx').on(table.id, table.teamId),
@@ -2866,6 +3145,11 @@ export const stepAttempts = pgTable(
       columns: [table.retryOfAttemptId],
       foreignColumns: [table.id]
     }).onDelete('restrict'),
+    foreignKey({
+      name: 'step_attempts_waiting_for_fkey',
+      columns: [table.waitingFor],
+      foreignColumns: [table.id]
+    }).onDelete('set null'),
     check('step_attempts_attempt_check', sql`${table.attempt} > 0`),
     check(
       'step_attempts_status_check',
@@ -2874,6 +3158,10 @@ export const stepAttempts = pgTable(
     check('step_attempts_input_manifest_object_check', sql`jsonb_typeof(${table.inputManifestJson}) = 'object'`),
     check('step_attempts_execution_object_check', sql`jsonb_typeof(${table.executionJson}) = 'object'`),
     check('step_attempts_review_evidence_array_check', sql`jsonb_typeof(${table.reviewEvidenceJson}) = 'array'`),
+    check(
+      'step_attempts_choice_record_object_check',
+      sql`${table.choiceRecordJson} IS NULL OR jsonb_typeof(${table.choiceRecordJson}) = 'object'`
+    ),
     check(
       'step_attempts_tokens_check',
       sql`(${table.tokensReported} IS TRUE) = (${table.inputTokens} IS NOT NULL AND ${table.outputTokens} IS NOT NULL AND ${table.cachedTokens} IS NOT NULL)`
@@ -3129,6 +3417,8 @@ export const changeRequests = pgTable(
     mergeRevisionAskedAt: timestamp('merge_revision_asked_at'),
     /** When it merged: as its forge says, else when Kitman first saw it merged. A trigger keeps the earliest. */
     mergedAt: timestamp('merged_at'),
+    /** When a Run first found it in, or put it in, its forge's merge queue; null once one found or took it out. */
+    mergeQueuedAt: timestamp('merge_queued_at'),
     /** The last time a report said it had not merged; null where none did. */
     mergedAfter: timestamp('merged_after'),
     /** When a revert took the merged change out of its target branch; null while it is in. */
@@ -3368,6 +3658,30 @@ export const releaseCommits = pgTable(
   table => [
     primaryKey({ columns: [table.releaseId, table.revision] }),
     index('release_commits_revision_idx').on(table.revision)
+  ]
+)
+
+/**
+ * The digests of the images a Release's tag was built as, one row for each platform. The first build for a platform keeps
+ * them, and no later one replaces them.
+ */
+export const releaseBuildDigests = pgTable(
+  'release_build_digests',
+  {
+    releaseId: text('release_id')
+      .notNull()
+      .references(() => releases.id, { onDelete: 'cascade' }),
+    platform: text('platform').$type<BuildPlatform>().notNull(),
+    /** Each image's digest, by the image's name. */
+    digestsJson: jsonb('digests_json').$type<BuildDigests>().notNull(),
+    /** The Run that built them. */
+    runId: text('run_id').references(() => runs.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.releaseId, table.platform] }),
+    index('release_build_digests_run_idx').on(table.runId),
+    check('release_build_digests_platform_check', sql`${table.platform} IN ('linux/amd64', 'linux/arm64')`)
   ]
 )
 
@@ -3733,54 +4047,129 @@ export const contextFeedback = pgTable(
   ]
 )
 
+const untypedHalfvec = customType<{ data: readonly number[]; driverData: string }>({
+  dataType: () => 'halfvec',
+  toDriver: value => JSON.stringify(value),
+  // SAFETY: pgvector formats halfvec columns as JSON number arrays like `[1,0.5,-0.25]`.
+  fromDriver: value => JSON.parse(value) as number[]
+})
+
 export const contextEmbeddings = pgTable(
   'context_embeddings',
   {
     id: text('id').primaryKey(),
     workspaceId: text('workspace_id').notNull(),
-    teamId: text('team_id').references(() => teams.id, {
+    ownerTeamId: text('owner_team_id').references(() => teams.id, {
       onDelete: 'cascade'
     }),
-    taskId: text('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
+    embedderId: text('embedder_id')
+      .notNull()
+      .references(() => embedders.id, { onDelete: 'cascade' }),
     sourceType: text('source_type').notNull(),
     sourceId: text('source_id').notNull(),
-    sourceVersion: text('source_version').notNull(),
+    parentType: text('parent_type').notNull(),
+    parentId: text('parent_id').notNull(),
     sliceKind: text('slice_kind').notNull(),
     sliceId: text('slice_id').notNull(),
-    status: text('status').default('active').notNull(),
-    visibility: text('visibility').default('team').notNull(),
-    contentText: text('content_text').notNull(),
     contentHash: text('content_hash').notNull(),
-    embeddingModel: text('embedding_model').notNull(),
-    embeddingVersion: text('embedding_version').notNull(),
-    embedding: vector('embedding', { dimensions: 1536 }).notNull(),
-    metadataJson: jsonb('metadata_json').$type<PersistedJsonObject>().default({}).notNull(),
+    slicerVersion: text('slicer_version').notNull(),
+    embedding: untypedHalfvec('embedding').notNull(),
     ...timestamps
   },
   table => [
-    index('context_embeddings_workspace_visibility_status_idx').on(
-      table.workspaceId,
-      table.visibility,
-      table.status,
-      table.createdAt,
-      table.id
-    ),
-    index('context_embeddings_team_status_idx').on(table.teamId, table.status, table.createdAt, table.id),
-    index('context_embeddings_task_status_idx').on(table.taskId, table.status, table.createdAt, table.id),
-    uniqueIndex('context_embeddings_source_slice_version_uidx').on(
-      table.workspaceId,
+    uniqueIndex('context_embeddings_embedder_source_slice_uidx').on(
+      table.embedderId,
       table.sourceType,
       table.sourceId,
-      table.sliceId,
-      table.sourceVersion,
-      table.embeddingModel,
-      table.embeddingVersion
+      table.sliceId
     ),
-    index('context_embeddings_vector_cosine_idx').using('hnsw', table.embedding.op('vector_cosine_ops')),
-    foreignKey({
-      name: 'context_embeddings_task_fkey',
-      columns: [table.taskId],
-      foreignColumns: [tasks.id]
-    })
+    index('context_embeddings_workspace_source_idx').on(table.workspaceId, table.sourceType, table.sourceId),
+    index('context_embeddings_parent_idx').on(table.parentType, table.parentId)
   ]
+)
+
+/** Per-source embedding status and coalescing job for an Embedder space. */
+export const embeddingSources = pgTable(
+  'embedding_sources',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    embedderId: text('embedder_id')
+      .notNull()
+      .references(() => embedders.id, { onDelete: 'cascade' }),
+    sourceType: text('source_type').notNull(),
+    sourceId: text('source_id').notNull(),
+    parentType: text('parent_type').notNull(),
+    parentId: text('parent_id').notNull(),
+    ownerTeamId: text('owner_team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    status: text('status').$type<EmbeddingSourceStatus>().notNull(),
+    generation: bigint('generation', { mode: 'bigint' })
+      .notNull()
+      .default(sql`1`),
+    contentHash: text('content_hash'),
+    error: text('error'),
+    enqueuedAt: timestamp('enqueued_at').defaultNow().notNull(),
+    embeddedAt: timestamp('embedded_at'),
+    leaseWorkUnitId: text('lease_work_unit_id')
+  },
+  table => [
+    primaryKey({ columns: [table.embedderId, table.sourceType, table.sourceId] }),
+    index('embedding_sources_workspace_source_idx').on(table.workspaceId, table.sourceType, table.sourceId),
+    index('embedding_sources_parent_idx').on(table.parentType, table.parentId),
+    index('embedding_sources_embedder_status_idx').on(table.embedderId, table.status, table.enqueuedAt),
+    index('embedding_sources_lease_work_unit_idx')
+      .on(table.leaseWorkUnitId)
+      .where(sql`${table.leaseWorkUnitId} IS NOT NULL`),
+    check('embedding_sources_status_check', sql`${table.status} IN ('pending', 'active', 'stale', 'failed')`)
+  ]
+)
+
+/** Daily embedding request and token counts per Workspace, Embedder, and purpose. */
+export const embeddingUsage = pgTable(
+  'embedding_usage',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    embedderId: text('embedder_id')
+      .notNull()
+      .references(() => embedders.id, { onDelete: 'cascade' }),
+    day: date('day', { mode: 'string' }).notNull(),
+    purpose: text('purpose').$type<EmbeddingUsagePurpose>().notNull(),
+    requests: bigint('requests', { mode: 'number' }).notNull().default(0),
+    inputTokens: bigint('input_tokens', { mode: 'number' }).notNull().default(0),
+    unreportedRequests: bigint('unreported_requests', { mode: 'number' }).notNull().default(0)
+  },
+  table => [
+    primaryKey({ columns: [table.embedderId, table.day, table.purpose] }),
+    index('embedding_usage_workspace_day_idx').on(table.workspaceId, table.day),
+    check('embedding_usage_purpose_check', sql`${table.purpose} IN ('index', 'query')`)
+  ]
+)
+
+/** Last time each Workspace had an embedding Work Unit claimed, for fair turn-taking. */
+export const embeddingTurns = pgTable(
+  'embedding_turns',
+  {
+    workspaceId: text('workspace_id')
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    lastClaimedAt: timestamp('last_claimed_at').notNull()
+  },
+  table => [index('embedding_turns_last_claimed_at_idx').on(table.lastClaimedAt)]
+)
+
+/** Per-(Embedder, source kind) enumeration cursor and completion marker for backfill and new-kind catch-up. */
+export const embedderKindEnumerations = pgTable(
+  'embedder_kind_enumerations',
+  {
+    embedderId: text('embedder_id')
+      .notNull()
+      .references(() => embedders.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    cursor: text('cursor'),
+    completedAt: timestamp('completed_at')
+  },
+  table => [primaryKey({ columns: [table.embedderId, table.kind] })]
 )

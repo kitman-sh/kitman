@@ -120,6 +120,12 @@
           "deleted": true
         }
       },
+      "delete_branch/deleted/1": {
+        "_tag": "Success",
+        "value": {
+          "deleted": true
+        }
+      },
       "branch_pipeline/branchChecks/1": {
         "_tag": "Success",
         "value": {
@@ -176,10 +182,36 @@
           "revision": "hand-tagged"
         }
       },
+      "prepare_command_release/prepared-release/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "none"
+        }
+      },
+      "verify_command_release/verified-release/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "published",
+          "tag": "1.0.0",
+          "revision": "1111111111111111111111111111111111111111"
+        }
+      },
       "transcripts/transcripts/1": {
         "_tag": "Success",
         "value": {
           "runs": []
+        }
+      },
+      "run_telemetry/telemetry/1": {
+        "_tag": "Success",
+        "value": {
+          "runs": []
+        }
+      },
+      "comparison_tasks/comparisonTasks/1": {
+        "_tag": "Success",
+        "value": {
+          "tasks": []
         }
       },
       "propose/propose/1": {
@@ -759,6 +791,30 @@
           "unparked": [],
           "withoutPickup": []
         }
+      },
+      "similar/similar/1": {
+        "_tag": "Success",
+        "value": {
+          "items": [],
+          "mode": "lexical_only",
+          "lexicalReason": "no_embedder",
+          "pageInfo": {
+            "limit": 24,
+            "hasNextPage": false
+          }
+        }
+      },
+      "finding_fates/finding-fates/1": {
+        "_tag": "Success",
+        "value": {
+          "fates": []
+        }
+      },
+      "suggest_relations/suggest-relations/1": {
+        "_tag": "Success",
+        "value": {
+          "suggestions": []
+        }
       }
     },
     "deferreds": {}
@@ -818,6 +874,9 @@
     "discarded": {
       "deleted": true
     },
+    "deleted": {
+      "deleted": true
+    },
     "branchChecks": {
       "head": "branch-head",
       "status": "none",
@@ -850,8 +909,22 @@
       "tag": "0.9.0",
       "revision": "hand-tagged"
     },
+    "preparedRelease": {
+      "status": "none"
+    },
+    "verifiedRelease": {
+      "status": "published",
+      "tag": "1.0.0",
+      "revision": "1111111111111111111111111111111111111111"
+    },
     "transcripts": {
       "runs": []
+    },
+    "telemetry": {
+      "runs": []
+    },
+    "comparisonTasks": {
+      "tasks": []
     },
     "proposed": {
       "kind": "memory",
@@ -1226,6 +1299,21 @@
     "unparked": {
       "unparked": [],
       "withoutPickup": []
+    },
+    "similar": {
+      "items": [],
+      "mode": "lexical_only",
+      "lexicalReason": "no_embedder",
+      "pageInfo": {
+        "limit": 24,
+        "hasNextPage": false
+      }
+    },
+    "findingFates": {
+      "fates": []
+    },
+    "suggestRelations": {
+      "suggestions": []
     }
   },
   "steps": [
@@ -1380,6 +1468,14 @@
       }
     },
     {
+      "name": "deleted",
+      "kind": "delete_branch",
+      "status": "succeeded",
+      "result": {
+        "deleted": true
+      }
+    },
+    {
       "name": "branchChecks",
       "kind": "branch_pipeline",
       "status": "succeeded",
@@ -1452,11 +1548,45 @@
       }
     },
     {
+      "name": "prepared-release",
+      "kind": "prepare_command_release",
+      "status": "succeeded",
+      "result": {
+        "status": "none"
+      }
+    },
+    {
+      "name": "verified-release",
+      "kind": "verify_command_release",
+      "status": "succeeded",
+      "result": {
+        "status": "published",
+        "tag": "1.0.0",
+        "revision": "1111111111111111111111111111111111111111"
+      }
+    },
+    {
       "name": "transcripts",
       "kind": "transcripts",
       "status": "succeeded",
       "result": {
         "runs": []
+      }
+    },
+    {
+      "name": "telemetry",
+      "kind": "run_telemetry",
+      "status": "succeeded",
+      "result": {
+        "runs": []
+      }
+    },
+    {
+      "name": "comparisonTasks",
+      "kind": "comparison_tasks",
+      "status": "succeeded",
+      "result": {
+        "tasks": []
       }
     },
     {
@@ -1638,6 +1768,18 @@
       "result": {
         "status": "none"
       }
+    },
+    {
+      "name": "similar",
+      "kind": "similar"
+    },
+    {
+      "name": "finding-fates",
+      "kind": "finding_fates"
+    },
+    {
+      "name": "suggest-relations",
+      "kind": "suggest_relations"
     },
     {
       "name": "proposal",

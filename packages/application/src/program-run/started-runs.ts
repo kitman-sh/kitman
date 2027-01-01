@@ -1,4 +1,11 @@
-import { isReleaseRun, journalEntryBytes, journalEntryMaxBytes, journalSuccess, type Run } from '@kitman/core'
+import {
+  isReleaseRun,
+  journalEntryBytes,
+  journalEntryMaxBytes,
+  journalSuccess,
+  type DeployedByRelease,
+  type Run
+} from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import {
@@ -25,7 +32,7 @@ import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { deliveryOwnerOf } from '../notifications'
 import type { Transaction } from '../program-journal'
-import { publicationsOf } from '../release-runs'
+import { failedReleaseDeployedBy, publicationsOf } from '../release-runs'
 import { settledResultOf } from '../run-events'
 import {
   admitIn,
@@ -89,6 +96,8 @@ export type RunResult = {
   }
   /** It published, in a Team the Delivery Owner may not see. */
   readonly publishedHidden?: true
+  /** For a failed Release Run: the later Release that contains its merge revision and deployed to the same target. */
+  readonly deployedBy?: DeployedByRelease
   readonly output?: JsonValue
   readonly outputTooLarge?: boolean
   readonly failure?: { readonly summary?: string; readonly code?: string }
@@ -396,7 +405,17 @@ const replacementFacts = (tx: Transaction, row: typeof runs.$inferSelect) =>
     }
   })
 
-export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStore => ({
+const nonFailedReleaseOutputs = new Set([
+  'deployed',
+  'published',
+  'already_released',
+  'rejected',
+  'gate_failed',
+  'not_due',
+  'nothing_to_release'
+])
+
+export const startedRunsStore = ({ db, noticed, redactorForIn, similarService }: StoreContext): StartedRunsStore => ({
   startRun: (lease, request) =>
     db
       .transaction(tx =>
@@ -448,19 +467,23 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
 
           if (request.defaultRepository === true) yield* requireDefaultRepository(tx, caller.workspaceId, owner, teamId)
 
-          const run = yield* admitIn(tx, {
-            workspaceId: caller.workspaceId,
-            ...(teamId === undefined ? undefined : { teamId }),
-            loop: request.loop,
-            input: request.input,
-            actor: { actorType: 'human', actorId: owner },
-            requestedByUserId: owner,
-            ...(taskId === undefined ? undefined : { taskId }),
-            ...(request.missionId === undefined ? undefined : { missionId: request.missionId }),
-            ...(request.visionId === undefined ? undefined : { visionId: request.visionId }),
-            ...(request.purpose === undefined ? undefined : { purpose: request.purpose }),
-            startedBy: { runId: caller.id, startKey, granted: caller.grantedCapabilities ?? [] }
-          })
+          const run = yield* admitIn(
+            tx,
+            {
+              workspaceId: caller.workspaceId,
+              ...(teamId === undefined ? undefined : { teamId }),
+              loop: request.loop,
+              input: request.input,
+              actor: { actorType: 'human', actorId: owner },
+              requestedByUserId: owner,
+              ...(taskId === undefined ? undefined : { taskId }),
+              ...(request.missionId === undefined ? undefined : { missionId: request.missionId }),
+              ...(request.visionId === undefined ? undefined : { visionId: request.visionId }),
+              ...(request.purpose === undefined ? undefined : { purpose: request.purpose }),
+              startedBy: { runId: caller.id, startKey, granted: caller.grantedCapabilities ?? [] }
+            },
+            { redactorForIn, similar: similarService }
+          )
 
           if (request.steer !== undefined) yield* steerStarted(tx, run.id, caller.id, request.steer)
 
@@ -474,6 +497,19 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
         const { run: row, caller, reader } = yield* readRunOf(tx, lease, runId)
         const settled = !unsettledStatuses.includes(row.status)
         const published = yield* publishedBy(tx, row, { person: reader.person })
+        const settledResult = settled ? yield* settledResultOf(tx, row) : undefined
+
+        const deployedBy =
+          settled &&
+          isReleaseRun(row) &&
+          (row.status !== 'completed' ||
+            !(
+              RuntimeType.isJsonObject(row.outputJson) &&
+              RuntimeType.isString(row.outputJson.status) &&
+              nonFailedReleaseOutputs.has(row.outputJson.status)
+            ))
+            ? yield* failedReleaseDeployedBy(tx, row, { person: reader.person })
+            : undefined
 
         return {
           runId: row.id,
@@ -486,7 +522,8 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
           ...(row.inputJson === null ? undefined : { input: row.inputJson }),
           ...(row.repoBindingId === null ? undefined : { repoBindingId: row.repoBindingId }),
           ...published,
-          ...(settled ? yield* settledResultOf(tx, row) : undefined),
+          ...(deployedBy === undefined ? undefined : { deployedBy }),
+          ...settledResult,
           ...(settled && row.parentRunId === caller.id ? yield* replacementFacts(tx, row) : undefined)
         }
       })

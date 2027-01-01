@@ -1,4 +1,11 @@
-import type { RunDisplayState, RunGraphNode, SkippedChoice, StepRoutingProvenance } from '@kitman/core'
+import type {
+  ChoiceExplanation,
+  ChoiceExplanationSection,
+  RunDisplayState,
+  RunGraphNode,
+  SkippedChoice,
+  StepRoutingProvenance
+} from '@kitman/core'
 import { sandboxOfNode } from '@kitman/core/run-graph'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { skippedReasonWords } from '@kitman/core/step-fallback'
@@ -138,6 +145,30 @@ export const stepKindLine = (node: RunGraphNode) => {
   if (node.child !== undefined) return `Child Run of the ${node.child.loopTitle} Loop`
 
   return kindLines[node.kind]
+}
+
+export const NO_CHOICE_RECORD_NOTE = 'Recorded before Kitman kept Choice Records'
+
+export type ChoiceExplanationView =
+  | { readonly state: 'no_record'; readonly note: string }
+  | { readonly state: 'sections'; readonly sections: readonly ChoiceExplanationSection[] }
+
+/**
+ * Prepares a `ChoiceExplanation` for generic rendering.
+ * An explanation holding only a `no_record` section collapses to the older-attempt note.
+ * Otherwise sections are passed through in order with empty sections omitted, without
+ * branching on section kinds so future server-side kinds render unchanged.
+ */
+export const choiceExplanationView = (explanation: ChoiceExplanation): ChoiceExplanationView => {
+  const { sections } = explanation
+
+  if (sections.length === 1 && sections[0]?.kind === 'no_record')
+    return { state: 'no_record', note: NO_CHOICE_RECORD_NOTE }
+
+  return {
+    state: 'sections',
+    sections: sections.filter(section => section.items.length > 0)
+  }
 }
 
 export const stepFacts = (node: RunGraphNode, recorded: { readonly revision?: string | undefined }, now: Date) => {

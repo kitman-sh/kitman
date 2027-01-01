@@ -54,6 +54,10 @@ export type RunStarter = (typeof RunStarter)['Type']
  * when the Run has none: no Task, no Team or no repository.
  */
 export const RunContext = Schema.Struct({
+  /** The Run's own id. */
+  runId: Schema.optionalKey(Id),
+  /** The root Run id of this Run's lineage (`runId` when top-level). */
+  rootRunId: Schema.optionalKey(Id),
   /** Its key and title are left out when a reader of the Run may not read the Task. */
   task: Schema.optionalKey(
     Schema.Struct({

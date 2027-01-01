@@ -1,0 +1,1033 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "b9e27ba8-1426-4c16-a5d7-fede6af2a3cc",
+  "prevIds": [
+    "99f3c632-100f-4cac-b525-15ae8342b875"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "classifier_revisions"
+      ],
+      "writes": [
+        "s|tbl|public.classifier_revisions",
+        "n|tbl|public.classifier_revisions",
+        "e|tbl|public.classifier_revisions",
+        "n|rel|public.classifier_revisions",
+        "n|type|public.classifier_revisions",
+        "n|rel|public.classifier_revisions_pkey",
+        "n|rel|public.classifier_revisions_classifier_revision_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "classifiers"
+      ],
+      "writes": [
+        "s|tbl|public.classifiers",
+        "n|tbl|public.classifiers",
+        "e|tbl|public.classifiers",
+        "n|rel|public.classifiers",
+        "n|type|public.classifiers",
+        "n|rel|public.classifiers_pkey",
+        "n|rel|public.classifiers_owner_name_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "classifier_revisions",
+        "classifier_revisions_owner_name_idx"
+      ],
+      "writes": [
+        "s|idx|public.classifier_revisions_owner_name_idx",
+        "n|idx|public.classifier_revisions_owner_name_idx",
+        "e|idx|public.classifier_revisions_owner_name_idx",
+        "n|rel|public.classifier_revisions_owner_name_idx"
+      ],
+      "reads": [
+        "n|tbl|public.classifier_revisions",
+        "n|sch|public",
+        "n|col|public.classifier_revisions.workspace_id",
+        "n|col|public.classifier_revisions.team_id",
+        "n|col|public.classifier_revisions.name",
+        "n|col|public.classifier_revisions.revision"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "classifiers",
+        "classifiers_workspace_team_idx"
+      ],
+      "writes": [
+        "s|idx|public.classifiers_workspace_team_idx",
+        "n|idx|public.classifiers_workspace_team_idx",
+        "e|idx|public.classifiers_workspace_team_idx",
+        "n|rel|public.classifiers_workspace_team_idx"
+      ],
+      "reads": [
+        "n|tbl|public.classifiers",
+        "n|sch|public",
+        "n|col|public.classifiers.workspace_id",
+        "n|col|public.classifiers.team_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "classifier_revisions"
+      ],
+      "writes": [
+        "s|fk|public.classifier_revisions.classifier_revisions_classifier_id_classifiers_id_fkey",
+        "n|fk|public.classifier_revisions.classifier_revisions_classifier_id_classifiers_id_fkey",
+        "e|fk|public.classifier_revisions.classifier_revisions_classifier_id_classifiers_id_fkey",
+        "n|con|public.classifier_revisions.classifier_revisions_classifier_id_classifiers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.classifier_revisions",
+        "n|sch|public",
+        "n|tbl|public.classifiers",
+        "n|sch|public",
+        "n|col|public.classifier_revisions.classifier_id",
+        "n|col|public.classifiers.id",
+        "e|uniqueness|public.classifiers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "classifier_revisions"
+      ],
+      "writes": [
+        "s|fk|public.classifier_revisions.classifier_revisions_workspace_id_organizations_id_fkey",
+        "n|fk|public.classifier_revisions.classifier_revisions_workspace_id_organizations_id_fkey",
+        "e|fk|public.classifier_revisions.classifier_revisions_workspace_id_organizations_id_fkey",
+        "n|con|public.classifier_revisions.classifier_revisions_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.classifier_revisions",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.classifier_revisions.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "classifier_revisions"
+      ],
+      "writes": [
+        "s|fk|public.classifier_revisions.classifier_revisions_team_id_teams_id_fkey",
+        "n|fk|public.classifier_revisions.classifier_revisions_team_id_teams_id_fkey",
+        "e|fk|public.classifier_revisions.classifier_revisions_team_id_teams_id_fkey",
+        "n|con|public.classifier_revisions.classifier_revisions_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.classifier_revisions",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.classifier_revisions.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "classifier_revisions"
+      ],
+      "writes": [
+        "s|fk|public.classifier_revisions.classifier_revisions_team_workspace_fkey",
+        "n|fk|public.classifier_revisions.classifier_revisions_team_workspace_fkey",
+        "e|fk|public.classifier_revisions.classifier_revisions_team_workspace_fkey",
+        "n|con|public.classifier_revisions.classifier_revisions_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.classifier_revisions",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.classifier_revisions.team_id",
+        "n|col|public.classifier_revisions.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "classifiers"
+      ],
+      "writes": [
+        "s|fk|public.classifiers.classifiers_workspace_id_organizations_id_fkey",
+        "n|fk|public.classifiers.classifiers_workspace_id_organizations_id_fkey",
+        "e|fk|public.classifiers.classifiers_workspace_id_organizations_id_fkey",
+        "n|con|public.classifiers.classifiers_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.classifiers",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.classifiers.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "classifiers"
+      ],
+      "writes": [
+        "s|fk|public.classifiers.classifiers_team_id_teams_id_fkey",
+        "n|fk|public.classifiers.classifiers_team_id_teams_id_fkey",
+        "e|fk|public.classifiers.classifiers_team_id_teams_id_fkey",
+        "n|con|public.classifiers.classifiers_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.classifiers",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.classifiers.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "classifiers"
+      ],
+      "writes": [
+        "s|fk|public.classifiers.classifiers_team_workspace_fkey",
+        "n|fk|public.classifiers.classifiers_team_workspace_fkey",
+        "e|fk|public.classifiers.classifiers_team_workspace_fkey",
+        "n|con|public.classifiers.classifiers_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.classifiers",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.classifiers.team_id",
+        "n|col|public.classifiers.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "classifier_revisions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "classifiers",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "classifier_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "action",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "description",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "cardinality",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "tags_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "stages_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "restored_from_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "description",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "cardinality",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "tags_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "stages_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "deleted_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "classifier_revisions_owner_name_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "revision",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "classifiers_workspace_team_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "classifier_revisions_classifier_id_classifiers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "classifier_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "classifiers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "classifier_revisions_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "classifier_revisions_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "classifier_revisions_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "classifiers_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "classifiers_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "classifiers_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "classifier_revisions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "classifiers_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "classifier_revisions_classifier_revision_unique",
+        "nameExplicit": true,
+        "columns": [
+          "classifier_id",
+          "revision"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "classifiers_owner_name_unique",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "team_id",
+          "name"
+        ],
+        "nullsNotDistinct": true,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "classifier_revisions_revision_check",
+        "value": "\"revision\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "classifier_revisions_action_check",
+        "value": "\"action\" IN ('created', 'updated', 'deleted', 'restored')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifier_revisions",
+        "name": "classifier_revisions_cardinality_check",
+        "value": "\"cardinality\" IN ('one', 'many')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "classifiers_revision_check",
+        "value": "\"revision\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "classifiers_name_slug_check",
+        "value": "\"name\" ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "classifiers",
+        "name": "classifiers_cardinality_check",
+        "value": "\"cardinality\" IN ('one', 'many')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

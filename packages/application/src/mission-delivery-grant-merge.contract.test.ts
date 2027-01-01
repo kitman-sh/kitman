@@ -250,6 +250,7 @@ const forge = (seen: Effect.Effect<void, Error>) => {
     parents: () => Effect.succeed([]),
     contains: () => Effect.succeed(false),
     changedFiles: unused,
+    diffStat: unused,
     filesAt: unused,
     textAt: unused,
     describe: unused,
@@ -1973,6 +1974,70 @@ contract("a merge in a Mission, held to the Mission's delivery grant", () => {
         yield* grantOf(ended, { ceiling: 'tag' })
         expect(yield* missionReadBy(lease, ended)).not.toHaveProperty('deliveryGrant')
       })
+    )
+
+    it.effect(
+      'gives a completed Mission deliveryGrant to pm-mission only while a completing merge is unreleased, and still refuses new merges',
+      () =>
+        Effect.gen(function* () {
+          const missionId = yield* missionOf({ status: 'completed', releaseTrigger: 'manual' })
+          const grantId = yield* grantOf(missionId, { ceiling: 'deploy', deployTargetsJson: ['staging'] })
+          const { changeRequestId } = yield* changeRequestOf()
+          const taskId = createId()
+          const mergeRev = 'd'.repeat(40)
+
+          yield* inDb(db =>
+            Effect.gen(function* () {
+              yield* seedTask(db, {
+                id: taskId,
+                workspaceId,
+                teamId: gatedTeam,
+                key: 'GAT',
+                number: 999,
+                title: 'Final',
+                state: 'Done'
+              })
+              yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))
+              yield* db
+                .update(changeRequests)
+                .set({ status: 'merged', mergeRevision: mergeRev, mergedAt: toDate(wallClockMillis()) })
+                .where(eq(changeRequests.id, changeRequestId))
+              yield* db.insert(changeRequestTasks).values({
+                changeRequestId,
+                taskId,
+                workspaceId,
+                linkedByActorType: 'human',
+                linkedByActorId: person
+              })
+            })
+          )
+
+          const { runId: pmId, lease: pmLease } = yield* leased({ missionId })
+
+          yield* inDb(db => db.update(runs).set({ loopId: 'pm-mission' }).where(eq(runs.id, pmId)))
+
+          expect((yield* missionReadBy(pmLease, missionId)).deliveryGrant).toEqual({
+            ceiling: 'deploy',
+            deployTargets: ['staging']
+          })
+
+          // A new unrelated merge on that completed Mission is still refused!
+          const unrelated = yield* changeRequestOf()
+          const { lease: conductorLease } = yield* leased({ missionId })
+
+          expectRefused(
+            yield* mergeWith(conductorLease, { changeRequestId: unrelated.changeRequestId }),
+            'the Mission is completed'
+          )
+          expectRefused(
+            yield* enqueueWith(conductorLease, { changeRequestId: unrelated.changeRequestId }),
+            'the Mission is completed'
+          )
+
+          // Revoking the grant immediately hides it from pm-mission too.
+          yield* revoke(grantId)
+          expect(yield* missionReadBy(pmLease, missionId)).not.toHaveProperty('deliveryGrant')
+        })
     )
 
     it.effect("gives the Deploy Targets, in order, of the repositories of the Mission's work its reader may see", () =>

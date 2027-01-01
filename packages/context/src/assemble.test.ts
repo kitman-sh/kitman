@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'vitest'
 import {
   assembleContextPack,
+  ContextPackRelatedHeader,
   ContextPackTooLargeError,
+  projectContextPackRelated,
   renderStandingOrders,
   resolveContextRelevance
 } from './assemble'
@@ -685,5 +687,146 @@ describe('assembleContextPack', () => {
     expect(result.contentMarkdown).toContain('Kit Two memory survives.')
     expect(result.contentMarkdown).not.toContain('Old Kit One memory.')
     expect(result.includedMemoryIds).toEqual(['kit-2-memory', 'kit-1-new'])
+  })
+
+  test('stores relatedRefs as ids-only and relatedMode without rendering titles or links into stored markdown', () => {
+    const leakyRef = {
+      kind: 'memory' as const,
+      id: 'mem-rel-1',
+      matchedBy: 'both' as const,
+      rank: 2,
+      title: 'Secret related title',
+      link: '/knowledge?tab=memory#memory-mem-rel-1'
+    }
+
+    const result = assembleContextPack({
+      ...baseInput(),
+      relatedRefs: [leakyRef, { kind: 'task', id: 'task-rel-1', matchedBy: 'lexical', rank: 1 }],
+      relatedMode: 'hybrid'
+    })
+
+    expect(result.contentMarkdown).not.toContain('## Related\n')
+    expect(result.contentMarkdown).not.toContain('Secret related title')
+    expect(result.contentMarkdown).not.toContain('/knowledge?tab=memory#memory-mem-rel-1')
+    expect(result.relevanceSummary.relatedMode).toBe('hybrid')
+    expect(result.relevanceSummary.relatedRefs).toEqual([
+      { kind: 'task', id: 'task-rel-1', matchedBy: 'lexical', rank: 1 },
+      { kind: 'memory', id: 'mem-rel-1', matchedBy: 'both', rank: 2 }
+    ])
+    expect(result.budget.retrievalRefCount).toBe(0)
+  })
+})
+
+describe('projectContextPackRelated', () => {
+  test('renders Related after authoritative context under fixed header in strict rank order', () => {
+    const base = assembleContextPack(baseInput())
+
+    const projected = projectContextPackRelated({
+      contentMarkdown: base.contentMarkdown,
+      budget: base.budget,
+      relatedItems: [
+        {
+          kind: 'memory',
+          id: 'mem-2',
+          title: 'Second [item]\nwith newline',
+          link: '/knowledge?tab=memory#memory-mem-2',
+          matchedBy: 'lexical',
+          rank: 2
+        },
+        {
+          kind: 'task',
+          id: 'task-2',
+          title: 'First item',
+          link: '/work/tasks/ENG-2',
+          matchedBy: 'both',
+          rank: 1
+        }
+      ]
+    })
+
+    const relatedIndex = projected.contentMarkdown.indexOf('## Related\n')
+    const expectedOutputIndex = projected.contentMarkdown.indexOf('## Expected Output')
+
+    expect(relatedIndex).toBeGreaterThan(expectedOutputIndex)
+    expect(projected.contentMarkdown).toContain(ContextPackRelatedHeader)
+    expect(projected.contentMarkdown).toContain(
+      [
+        '## Related',
+        ContextPackRelatedHeader,
+        '- [task] [First item](/work/tasks/ENG-2) (matched by both)',
+        '- [memory] [Second \\[item\\] with newline](/knowledge?tab=memory#memory-mem-2) (matched by lexical)'
+      ].join('\n')
+    )
+    expect(projected.renderedCount).toBe(2)
+    expect(projected.budget.markdownChars).toBe(projected.contentMarkdown.length)
+    expect(projected.budget.retrievalRefCount).toBe(base.budget.retrievalRefCount + 2)
+  })
+
+  test('skips entries already included through scope or graph relationships and deduplicates', () => {
+    const base = assembleContextPack(baseInput())
+
+    const projected = projectContextPackRelated({
+      contentMarkdown: base.contentMarkdown,
+      budget: base.budget,
+      includedTaskIds: ['task-self', 'task-parent'],
+      includedMemoryIds: ['mem-in-scope'],
+      includedDecisionIds: ['dec-in-scope'],
+      includedRunOutputIds: ['out-in-scope'],
+      relatedItems: [
+        { kind: 'task', id: 'task-self', title: 'Self', link: '/work/tasks/1', matchedBy: 'both', rank: 1 },
+        { kind: 'task', id: 'task-parent', title: 'Parent', link: '/work/tasks/2', matchedBy: 'both', rank: 2 },
+        { kind: 'memory', id: 'mem-in-scope', title: 'Scoped mem', link: '/m/1', matchedBy: 'lexical', rank: 3 },
+        { kind: 'decision', id: 'dec-in-scope', title: 'Scoped dec', link: '/d/1', matchedBy: 'vector', rank: 4 },
+        { kind: 'run_output', id: 'out-in-scope', title: 'Scoped out', link: '/r/1', matchedBy: 'vector', rank: 5 },
+        { kind: 'task', id: 'task-new', title: 'New task', link: '/work/tasks/9', matchedBy: 'both', rank: 6 },
+        { kind: 'task', id: 'task-new', title: 'Duplicate task', link: '/work/tasks/9', matchedBy: 'lexical', rank: 7 }
+      ]
+    })
+
+    expect(projected.renderedCount).toBe(1)
+    expect(projected.contentMarkdown).toContain('New task')
+    expect(projected.contentMarkdown).not.toContain('Duplicate task')
+    expect(projected.contentMarkdown).not.toContain('Scoped mem')
+    expect(projected.contentMarkdown).not.toContain('Parent')
+    expect(projected.budget.retrievalRefCount).toBe(base.budget.retrievalRefCount + 1)
+  })
+
+  test('charges Related section to maxMarkdownChars in rank order and stops when budget is used', () => {
+    const base = assembleContextPack(baseInput())
+
+    const firstLine = '\n- [task] [First](/t/1) (matched by both)'
+    const secondLine = '\n- [task] [Second](/t/2) (matched by both)'
+    const prefix = `\n\n## Related\n${ContextPackRelatedHeader}`
+
+    // Room for header + first entry only (not second even if a shorter rank-3 entry exists).
+    const maxMarkdownChars = base.contentMarkdown.length + prefix.length + firstLine.length + secondLine.length - 1
+
+    const projected = projectContextPackRelated({
+      contentMarkdown: base.contentMarkdown,
+      budget: { ...base.budget, maxMarkdownChars },
+      relatedItems: [
+        { kind: 'task', id: 't1', title: 'First', link: '/t/1', matchedBy: 'both', rank: 1 },
+        { kind: 'task', id: 't2', title: 'Second', link: '/t/2', matchedBy: 'both', rank: 2 },
+        { kind: 'task', id: 't3', title: 'S', link: '/t/3', matchedBy: 'lexical', rank: 3 }
+      ]
+    })
+
+    expect(projected.renderedCount).toBe(1)
+    expect(projected.contentMarkdown).toContain('[First](/t/1)')
+    expect(projected.contentMarkdown).not.toContain('[Second](/t/2)')
+    expect(projected.contentMarkdown).not.toContain('[S](/t/3)')
+    expect(projected.contentMarkdown.length).toBeLessThanOrEqual(maxMarkdownChars)
+    expect(projected.budget.retrievalRefCount).toBe(base.budget.retrievalRefCount + 1)
+
+    // No room even for first entry => omit the whole Related section.
+    const noRoom = projectContextPackRelated({
+      contentMarkdown: base.contentMarkdown,
+      budget: { ...base.budget, maxMarkdownChars: base.contentMarkdown.length + prefix.length + 5 },
+      relatedItems: [{ kind: 'task', id: 't1', title: 'First', link: '/t/1', matchedBy: 'both', rank: 1 }]
+    })
+
+    expect(noRoom.renderedCount).toBe(0)
+    expect(noRoom.contentMarkdown).toBe(base.contentMarkdown)
+    expect(noRoom.budget.retrievalRefCount).toBe(base.budget.retrievalRefCount)
   })
 })

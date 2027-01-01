@@ -101,6 +101,8 @@ export const teams = pgTable(
     memberCount: integer('member_count').default(0).notNull(),
     /** `private` shows the Team and what it holds to its members alone. */
     visibility: text('visibility').$type<'workspace' | 'private'>().default('workspace').notNull(),
+    /** When true on a `private` Team, Kitman stops embedding, deletes its vectors and statuses, and stops query embedding in its scope. */
+    embeddingOptedOut: boolean('embedding_opted_out').default(false).notNull(),
     createdAt: timestamp('created_at').notNull(),
     updatedAt: timestamp('updated_at').$onUpdate(() => sql`now()`)
   },

@@ -14,6 +14,7 @@ import {
   type RunSandbox
 } from '@kitman/core'
 import type { DockerBuildSupport } from './docker-build-probe'
+import { harnessAdapter } from './harness-adapters'
 import type { HarnessDetection } from './harness-detection'
 import { herdrNativeExtensionIds } from './native-extensions'
 import { deployProjectPlatforms, hostProjectPlatforms, type SandboxHost } from './sandbox-host'
@@ -67,10 +68,19 @@ const notOffered = (harness: DetectedHarnessId, sandbox: RunnerExecutionBackend 
     : `${harness} cannot run in ${sandbox} yet; set the Runner's sandbox to host to offer it`
 }
 
+/** The Harnesses offered in `vm`: Claude Code when `waysInVm` is unspecified (legacy callers), otherwise only those with a way in. */
+const vmHarnessesOf = ({ waysInVm }: HerdrRunnerProfile) =>
+  DetectedHarnessIds.filter(harness => {
+    if (!harnessRunsInVm(harness)) return false
+
+    return waysInVm === undefined ? harness === 'claude' : (waysInVm[harness]?.length ?? 0) > 0
+  })
+
 /** The Harnesses this Runner can launch, and why the others are unavailable. */
-const launchableHarnesses = ({ harnesses: detected, agentSandbox, agentsInVm = false }: HerdrRunnerProfile) => {
+const launchableHarnesses = (profile: HerdrRunnerProfile) => {
+  const { harnesses: detected, agentSandbox, agentsInVm = false } = profile
   // An Environment brings its Harness along, whatever the machine has.
-  const inVm = agentsInVm ? DetectedHarnessIds.filter(harnessRunsInVm) : []
+  const inVm = agentsInVm ? vmHarnessesOf(profile) : []
 
   const refused = detected.harnesses.filter(harness => {
     if (inVm.includes(harness) || agentSandbox === undefined) return false
@@ -95,7 +105,7 @@ const harnessesByRunSandbox = (
   profile: HerdrRunnerProfile
 ) => ({
   agents: {
-    ...(agents.includes('vm') ? { vm: DetectedHarnessIds.filter(harnessRunsInVm) } : undefined),
+    ...(agents.includes('vm') ? { vm: vmHarnessesOf(profile) } : undefined),
     ...(agents.includes('current')
       ? { current: launchableHarnesses({ ...profile, agentsInVm: false }).harnesses }
       : undefined)
@@ -176,6 +186,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
   const sandboxBackends = (input.sandbox?.backends ?? []).filter(backend => backend !== 'host')
   const unavailable = input.sandbox?.unavailable ?? []
   const { harnesses, unavailable: harnessUnavailable } = launchableHarnesses(input)
+  const toollessHarnesses = harnesses.filter(harness => harnessAdapter(harness)?.toolless !== undefined)
   const defaultHarness = runnerDefaultHarness(harnesses, undefined)
   const projectPlatforms = input.projectPlatforms ?? hostProjectPlatforms(sandboxBackends)
 
@@ -230,6 +241,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     resourceLimits: { maxRunSeconds: 86400 },
     measure: true,
     resolve: true,
+    releaseBuild: true,
     resolveBesideSlots: true,
     deploy: true,
     deployBesideSlots: true,
@@ -251,7 +263,9 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     profileChange: true,
     isolate: true,
     applyChange: true,
-    finishedWork: true
+    finishedWork: true,
+    toollessMode: true,
+    ...(toollessHarnesses.length === 0 ? undefined : { toollessHarnesses })
   }
 }
 

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest'
 import type { Runner } from './runner'
 import {
   bestFleetChoiceIndex,
+  ClassifierNeeds,
   harnessesThatCanRun,
   choiceLack,
   choicesThatCanRun,
@@ -446,6 +447,79 @@ describe('a tool-less Step', () => {
   })
 })
 
+describe('a classifier Step (fail-closed toolless mode)', () => {
+  const capable = {
+    harnesses: ['antigravity', 'codex', 'claude', 'pi'],
+    defaultHarness: 'antigravity',
+    toollessMode: true,
+    toollessHarnesses: ['claude', 'pi'],
+    sandboxBackends: ['srt']
+  }
+
+  test('passes over Antigravity and Codex with no_toolless_mode and claims the first eligible tool-less choice', () => {
+    const runnable = harnessesThatCanRun(capable, ClassifierNeeds)
+
+    expect(
+      offeredChoice(runnable, [
+        { harness: 'antigravity', model: 'gemini-4-neon' },
+        { harness: 'codex', model: 'gpt-6.3-astra' },
+        { harness: 'claude', model: 'haiku', effort: 'low' },
+        { harness: 'pi', effort: 'low' }
+      ])
+    ).toEqual({
+      choice: { harness: 'claude', model: 'haiku', effort: 'low' },
+      skipped: [
+        { harness: 'antigravity', model: 'gemini-4-neon', reason: 'no_toolless_mode' },
+        { harness: 'codex', model: 'gpt-6.3-astra', reason: 'no_toolless_mode' }
+      ]
+    })
+  })
+
+  test('fails closed with no_toolless_mode on a Runner without a host-enforcing sandbox', () => {
+    for (const sandboxBackends of [[], ['host']]) {
+      const runnable = harnessesThatCanRun({ ...capable, sandboxBackends }, ClassifierNeeds)
+
+      expect(runnable.harnesses).toEqual([])
+      expect(choiceLack(runnable, { harness: 'claude', model: 'haiku' })).toEqual({
+        kind: 'no_toolless_mode',
+        harness: 'claude'
+      })
+      expect(offeredChoice(runnable, [{ harness: 'claude', model: 'haiku', effort: 'low' }])).toBeUndefined()
+    }
+  })
+
+  test('fails closed with no_toolless_mode on an older Runner version without toollessMode capability', () => {
+    const older = {
+      harnesses: ['claude', 'pi'],
+      defaultHarness: 'claude',
+      sandboxBackends: ['srt']
+    }
+
+    const runnable = harnessesThatCanRun(older, ClassifierNeeds)
+
+    expect(runnable.harnesses).toEqual([])
+    expect(choiceLack(runnable, { harness: 'claude', model: 'haiku' })).toEqual({
+      kind: 'no_toolless_mode',
+      harness: 'claude'
+    })
+    expect(offeredChoice(runnable, [{ harness: 'claude', model: 'haiku', effort: 'low' }])).toBeUndefined()
+  })
+
+  test('passes over a choice whose Harness is missing from toollessHarnesses with no_toolless_mode', () => {
+    const runnable = harnessesThatCanRun({ ...capable, toollessHarnesses: ['pi'] }, ClassifierNeeds)
+
+    expect(
+      offeredChoice(runnable, [
+        { harness: 'claude', model: 'haiku', effort: 'low' },
+        { harness: 'pi', effort: 'low' }
+      ])
+    ).toEqual({
+      choice: { harness: 'pi', effort: 'low' },
+      skipped: [{ harness: 'claude', model: 'haiku', effort: 'low', reason: 'no_toolless_mode' }]
+    })
+  })
+})
+
 describe('a choice’s provider', () => {
   const google = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
   const go = { harness: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' }
@@ -566,5 +640,31 @@ describe('a choice’s provider', () => {
 
     expect(firstHoldToEnd(signedIn('google-ai-plan'), [google], held)?.until).toBe('2026-12-24T00:00:00.000Z')
     expect(firstHoldToEnd(signedIn('opencode-go'), [google], held)).toBeUndefined()
+  })
+})
+
+describe('Codex subscription login eligibility with an API key', () => {
+  const codexChoice = { harness: 'codex', model: 'gpt-5' } as const
+
+  const supplyFor = (ways: readonly ('api_key' | 'subscription')[]) => ({
+    harnesses: ['codex'] as const,
+    vmLogins: { waysIn: { codex: ways }, ownerUserId: 'ada', recorded: ['codex'] }
+  })
+
+  test('uses the login for the owner and the API key for a teammate, never offering the login', () => {
+    const both = supplyFor(['api_key', 'subscription'])
+
+    const own = harnessesThatCanRun(both, { login: { requestedByUserId: 'ada', secrets: [] } })
+    expect(own.signIns?.get('codex')).toBe('subscription')
+    expect(choiceLack(own, codexChoice)).toBeUndefined()
+
+    const teammate = harnessesThatCanRun(both, { login: { requestedByUserId: 'bob', secrets: [] } })
+    expect(teammate.signIns?.get('codex')).toBe('api_key')
+    expect(choiceLack(teammate, codexChoice)).toBeUndefined()
+
+    const loginOnly = supplyFor(['subscription'])
+    const teammateWithoutKey = harnessesThatCanRun(loginOnly, { login: { requestedByUserId: 'bob', secrets: [] } })
+    expect(teammateWithoutKey.signIns?.get('codex')).toBe('refused')
+    expect(choiceLack(teammateWithoutKey, codexChoice)).toEqual({ kind: 'subscription', harness: 'codex' })
   })
 })

@@ -15,6 +15,7 @@ import {
   FurtherRepositoryName,
   HeldRepository,
   MeasurePlan,
+  PlannedPaths,
   QuestionEvidence,
   RegistryConnectionName,
   RegistryPushAccess,
@@ -24,6 +25,7 @@ import {
   ReportedSize,
   reportedSizesMax,
   ProfileSpec,
+  ReleaseBuildSpec,
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
@@ -67,7 +69,11 @@ import {
   WorkUnitRepoBinding,
   WorkUnitHold,
   WorkSize,
-  WorkToExpect
+  WorkToExpect,
+  EmbeddingClaimInput,
+  EmbeddingClaimResult,
+  EmbeddingCompleteInput,
+  EmbeddingCompleteResult
 } from '@kitman/core'
 import { ResourceClass } from '@kitman/core/resource-class'
 import * as Schema from 'effect/Schema'
@@ -248,6 +254,18 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   }),
   Rpc.make('Release', {
     payload: WorkUnitReleaseInput,
+    error: RunnerRpcError
+  }),
+  /** Claims the next eligible embedding Work Unit (query-first, then fair Workspace index work). */
+  Rpc.make('ClaimEmbedding', {
+    payload: EmbeddingClaimInput,
+    success: EmbeddingClaimResult,
+    error: RunnerRpcError
+  }),
+  /** Settles an embedding Work Unit under its fencing token. Replay or late completion is a no-op. */
+  Rpc.make('CompleteEmbedding', {
+    payload: EmbeddingCompleteInput,
+    success: EmbeddingCompleteResult,
     error: RunnerRpcError
   }),
   Rpc.make('Signals', {
@@ -663,7 +681,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       /** Explicit work domain override for dynamic model routing. */
       domain: Schema.optionalKey(WorkDomain),
       /** What the Step mostly uses; `io` when left out. */
-      resourceClass: Schema.optionalKey(ResourceClass)
+      resourceClass: Schema.optionalKey(ResourceClass),
+      /** The Loop's round number for this Step (positive integer), when declared. */
+      round: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
     },
     success: Schema.Struct({ stepAttemptId: Schema.String }),
     error: RunnerRpcError
@@ -723,6 +743,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       surfaces: Schema.optionalKey(SurfacesSpec),
       /** Reads how the Repository Profile differs between two revisions, in place of checks. */
       profileChange: Schema.optionalKey(ProfileChangeSpec),
+      /** A release tag to read the platforms and commit of, in place of checks. */
+      releaseBuild: Schema.optionalKey(ReleaseBuildSpec),
       /** Heads to merge onto the target and push as one train branch, in place of checks. */
       train: Schema.optionalKey(TrainSpec),
       /** One of the repository's commands to run, in place of checks. */
@@ -1164,6 +1186,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
           acceptanceCriteria: Schema.Array(Schema.String),
           promise: Schema.optionalKey(Schema.String),
           outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+          paths: Schema.optionalKey(PlannedPaths),
           blockedBy: Schema.Array(Schema.String),
           outcome: Schema.optionalKey(
             Schema.Literals(['feature', 'bug', 'refactor', 'investigation', 'docs', 'migration', 'performance'])

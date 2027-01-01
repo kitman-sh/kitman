@@ -618,7 +618,8 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
           workspaceId: run.workspaceId,
           missionId,
           now: yield* currentDate,
-          lock: false
+          lock: false,
+          ...(run.loopId === 'pm-mission' ? { completedScope: { kind: 'pm_mission_landed' as const, run } } : undefined)
         })
 
         const repositoryDeployTargets = yield* repositoryDeployTargetsOf(

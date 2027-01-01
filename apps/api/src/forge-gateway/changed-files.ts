@@ -1,5 +1,5 @@
 import * as Effect from 'effect/Effect'
-import type { ChangeRequestChangedFile } from '@kitman/core'
+import type { ChangeRequestChangedFile, RunDiffStatFile } from '@kitman/core'
 import type { ChangedFile } from 'forges'
 
 /** The most of one file's patch the Review page shows. */
@@ -24,6 +24,24 @@ export const changedFiles = (files: readonly ChangedFile[]): ChangeRequestChange
       ? { ...base, patch: file.patch.slice(0, patchLimit), patchState: 'truncated' }
       : { ...base, patch: file.patch, patchState: 'shown' }
   })
+
+/** Converts a forge comparison's changed files into diff stat entries, flagging truncation or missing line counts. */
+export const diffStatFromFiles = (
+  files: readonly ChangedFile[],
+  options: { readonly truncated?: boolean | undefined; readonly limit?: number | undefined } = {}
+) => {
+  const limit = options.limit ?? 300
+  const truncated = options.truncated === true || files.length >= limit
+
+  return {
+    files: files.slice(0, limit).map((file): RunDiffStatFile => ({
+      path: file.path,
+      added: file.additions ?? null,
+      removed: file.deletions ?? null
+    })),
+    truncated
+  }
+}
 
 /** Lists the files, naming the head they were read at only when the branch held still across the read. */
 export const filesAtHead = <Listed extends object, E, R>(read: {

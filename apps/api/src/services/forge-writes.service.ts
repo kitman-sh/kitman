@@ -4,15 +4,17 @@ import {
   ForgeProviderError,
   ForgeWrites,
   ReleaseHistories,
+  repositoryOf,
   type ReleaseHistory,
   type ChangeRequestRepository,
   type MergeRefusal,
   type RunChangeRequests
 } from '@kitman/application'
 import { canonicalSha256 } from '@kitman/core'
-import { integrations } from '@kitman/db'
+import { integrations, repoBindings } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import type { BranchRules } from 'forges'
+import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
 import * as Option from 'effect/Option'
@@ -27,7 +29,7 @@ import { DeliveryForge, type ChangeRequestSnapshot } from '../forge-gateway/forg
 import { forgeProvider } from '../forge-gateway/provider'
 import type { QueueEntry, QueueTarget } from '../forge-gateway/raw'
 import { mergeBlockers } from '../forge-gateway/refresh'
-import { deployFilesAt } from './deploy-files'
+import { deployFilesAt, releaseCommandAt, ReleaseCommandReader } from './deploy-files'
 import { forgeConnectionSettings, ForgeConnectionService } from './forge-connection.service'
 import { forgeFetch } from './forge-http'
 import { integrationSettings } from './delivery-operation.service'
@@ -64,13 +66,31 @@ const jobStatus = (state: string) =>
     Match.orElse(() => 'running' as const)
   )
 
-const requiredBranchHead = (forge: DeliveryForge, branch: string) =>
+const requiredBranchHead = (forge: Pick<DeliveryForge, 'readBranch'>, branch: string) =>
   Effect.gen(function* () {
     const head = yield* forge.readBranch(branch)
 
     if (head === null) return yield* new ApplicationError('step_refused', `Branch "${branch}" does not exist`)
 
     return head
+  })
+
+const exactCommitSha = /^[0-9a-f]{40}$/iu
+
+/** Resolves a branch creation base: exact 40-char commit SHAs pass straight through; branch names are read from the forge. */
+export const resolveBranchBaseHead = (forge: Pick<DeliveryForge, 'readBranch'>, from: string) =>
+  exactCommitSha.test(from) ? Effect.succeed(from.toLowerCase()) : requiredBranchHead(forge, from)
+
+const ensureBranchOn = (forge: Pick<DeliveryForge, 'readBranch' | 'createBranch'>, branch: string, from: string) =>
+  Effect.gen(function* () {
+    const existing = yield* forge.readBranch(branch)
+
+    if (existing !== null) return { revision: existing, created: false }
+
+    return {
+      revision: yield* forge.createBranch(branch, yield* resolveBranchBaseHead(forge, from)),
+      created: true
+    }
   })
 
 /** The ChangeRequest, with its target branch's head now. */
@@ -590,14 +610,7 @@ export const ForgeWritesLive = Layer.effect(
           const requiredHead = (branch: string) => requiredBranchHead(forge, branch)
           const read = (number: string) => readWithTarget(forge, number)
 
-          const ensureBranch = (branch: string, from: string) =>
-            Effect.gen(function* () {
-              const existing = yield* forge.readBranch(branch)
-
-              if (existing !== null) return { revision: existing, created: false }
-
-              return { revision: yield* forge.createBranch(branch, yield* requiredHead(from)), created: true }
-            })
+          const ensureBranch = (branch: string, from: string) => ensureBranchOn(forge, branch, from)
 
           const includes = (source: string, target: string) =>
             Effect.gen(function* () {
@@ -636,6 +649,8 @@ export const ForgeWritesLive = Layer.effect(
                 return { head: sourceSha, pipelines: yield* client.rerunFailed(number, sourceSha) }
               }),
             changedFiles: ({ base, head }) => client.changedSince(base, head),
+            diffStat: ({ base, head }) => client.diffStatSince(base, head),
+            diffPatches: ({ base, head }) => client.diffPatchesSince(base, head),
             filesAt: ({ ref }) => client.filesAt(ref),
             textAt: ({ path, ref }) => client.textFile(path, ref),
             describe: ({ number }) => Effect.map(client.changeRequest(number), request => request?.body ?? ''),
@@ -712,7 +727,7 @@ export const ForgeWritesLive = Layer.effect(
             )
         })),
       releases: repository =>
-        Effect.map(connect(repository), ({ adapterVersion, forge, accountScopeDigest }) => ({
+        Effect.map(connect(repository), ({ adapterVersion, client, forge, accountScopeDigest }) => ({
           adapterVersion,
           accountScopeDigest,
           publish: input =>
@@ -730,7 +745,23 @@ export const ForgeWritesLive = Layer.effect(
               })
             }),
           find: input => forge.findRelease(input),
-          tagged: input => forge.readTagged(input)
+          tagged: input => forge.readTagged(input),
+          listTags: () => forge.listTags(),
+          releaseCommand: ({ revision }) =>
+            Effect.flatMap(
+              db
+                .select({ pathPrefix: repoBindings.pathPrefix })
+                .from(repoBindings)
+                .where(eq(repoBindings.id, repository.repoBindingId))
+                .limit(1),
+              ([binding]) =>
+                releaseCommandAt(client, {
+                  revision,
+                  ...(binding?.pathPrefix === null || binding?.pathPrefix === undefined
+                    ? undefined
+                    : { pathPrefix: binding.pathPrefix })
+                })
+            )
         }))
     })
   })
@@ -764,6 +795,55 @@ export const DeployFileReaderLive = Layer.effect(
 
     return DeployFileReader.of({
       at: (repository, commit) => Effect.flatMap(connect(repository), ({ client }) => deployFilesAt(client, commit))
+    })
+  })
+)
+
+const releaseCommandReadLimit: Duration.Input = '30 seconds'
+
+/** A repository's configured `commands.release` on its default branch, read via the Workspace's forge connection. */
+export const ReleaseCommandReaderLive = Layer.effect(
+  ReleaseCommandReader,
+  Effect.gen(function* () {
+    const connect = forgeConnector(yield* Db, yield* ForgeConnectionService)
+
+    return ReleaseCommandReader.of({
+      forBinding: binding => {
+        const repository = repositoryOf(binding)
+
+        if (repository === undefined)
+          return Effect.succeed({
+            status: 'unread' as const,
+            reason: 'Kitman has no connected forge to read it from'
+          })
+
+        return Effect.gen(function* () {
+          const { client } = yield* connect(repository)
+          const head = yield* client.resolveRef(binding.defaultTargetBranch)
+
+          if (head === null)
+            return {
+              status: 'unread' as const,
+              reason: `Could not resolve branch "${binding.defaultTargetBranch}"`
+            }
+
+          return yield* releaseCommandAt(client, {
+            revision: head,
+            ...(binding.pathPrefix === null ? undefined : { pathPrefix: binding.pathPrefix })
+          })
+        }).pipe(
+          Effect.timeoutOption(releaseCommandReadLimit),
+          Effect.map(
+            Option.getOrElse(() => ({ status: 'unread' as const, reason: 'the forge did not answer in time' }))
+          ),
+          Effect.catch(error =>
+            Effect.as(Effect.logWarning('release_command_unread', binding.id, error.message), {
+              status: 'unread' as const,
+              reason: 'Kitman could not read commands.release from the forge'
+            })
+          )
+        )
+      }
     })
   })
 )

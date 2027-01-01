@@ -770,6 +770,38 @@ describe('Run Question routes', () => {
       expect(yield* Effect.promise(() => listed.json())).toEqual({ items: [question] })
       expect(answeredResponse.status).toBe(200)
       expect(answered).toMatchObject({ questionId: question.id, answeredByUserId: 'user-1' })
+
+      const bearerProse = yield* Effect.promise(() =>
+        app.handle(
+          new Request(`http://localhost/v1/runs/${run.id}/questions/${question.id}/answer`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: encodeJsonStringSync({ value: 'Swap a bearer reference for both', idempotencyKey: 'answer-2' })
+          })
+        )
+      )
+
+      expect(bearerProse.status).toBe(200)
+
+      const refused = yield* Effect.promise(() =>
+        app.handle(
+          new Request(`http://localhost/v1/runs/${run.id}/questions/${question.id}/answer`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: encodeJsonStringSync({
+              value: 'https://example.com/callback?code=abc123',
+              idempotencyKey: 'answer-3'
+            })
+          })
+        )
+      )
+
+      const refusedText = yield* Effect.promise(() => refused.text())
+
+      expect(refused.status).toBe(400)
+      expect(refusedText).toContain('answer looks like a URL with credentials or a query')
+      expect(refusedText).toContain('credential-url')
+      expect(refusedText).not.toContain('abc123')
     })
   )
 

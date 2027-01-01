@@ -29,7 +29,7 @@ import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError } from '../errors'
 import { expireEventWaits, expiredWaitWhere } from '../event-waits'
-import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
+import { closeCompletedMissionGrantIfDoneIn, settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { notifySettled } from '../notifications'
 import { insertOrchestration, offerResume, resolveDeferred, settleChild, type Transaction } from '../program-journal'
 import { recordRunDisplays } from '../run-display-record'
@@ -38,8 +38,10 @@ import { runFinishedIn, runSettledIn } from '../oversight'
 import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
 import { runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
+import { indexReviewRunFindingsIn } from '../review-findings'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
+import { wakeStepsWaitingOnClassificationSweepIn } from './classification-wait'
 import { claimsSettledIn } from './claims'
 import { cancelOpenQuestionsIn } from './questions'
 import { nextReset } from './quota-wait'
@@ -215,9 +217,14 @@ export const endRunIn = (tx: Transaction, runId: string, { status, ...ended }: E
     yield* settleDeploysOfEndedRunIn(tx, settled)
     yield* deployFinishedIn(tx, settled)
     yield* releaseFinishedIn(tx, settled)
+    yield* closeCompletedMissionGrantIfDoneIn(tx, settled, now)
     yield* runFailedIn(tx, settled)
     yield* runPartialIn(tx, settled)
     yield* runSettledEventIn(tx, settled)
+
+    if (status === 'completed' && settled.role === 'review' && 'outputJson' in ended)
+      yield* indexReviewRunFindingsIn(tx, settled, ended.outputJson, now)
+
     // Last: it takes the Run's Intent lock, after every Task row this transaction locks.
     yield* status === 'completed' ? runFinishedIn(tx, settled.id) : runSettledIn(tx, settled.id)
   })
@@ -389,7 +396,18 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
                   .from(runnerHarnessHolds)
                   .where(lte(runnerHarnessHolds.until, now))
               )
-              .unionAll(db.select({ runId: workUnits.runId }).from(workUnits).where(wakeWhere(now)))
+              .unionAll(
+                db
+                  .select({ runId: sql<string>`${workUnits.runId}`.as('run_id') })
+                  .from(workUnits)
+                  .where(and(wakeWhere(now), isNotNull(workUnits.runId)))
+              )
+              .unionAll(
+                db
+                  .select({ runId: stepAttempts.runId })
+                  .from(stepAttempts)
+                  .where(and(eq(stepAttempts.status, 'waiting'), isNotNull(stepAttempts.waitingFor)))
+              )
               .limit(1)
           ))
         )
@@ -432,6 +450,12 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
               Effect.map(
                 db.transaction(tx => endExpiredHolds(tx, now)),
                 ended => fired + ended
+              )
+            ),
+            Effect.flatMap(fired =>
+              Effect.map(
+                db.transaction(tx => wakeStepsWaitingOnClassificationSweepIn(tx, now)),
+                woken => fired + woken
               )
             ),
             Effect.flatMap(fired =>

@@ -57,7 +57,12 @@ const catalogOperations = [
   { operation: 'getLoopInputDefaults', namespace: 'loops', cli: ['loop', 'input', 'build'] },
   { operation: 'setLoopInputDefaults', namespace: 'loops', cli: ['loop', 'input', 'build', 'rounds=5'] },
   { operation: 'clearLoopInputDefaults', namespace: 'loops', cli: ['loop', 'input', 'build', '--clear'] },
-  { operation: 'listProgramAgents', namespace: 'agents', cli: ['agent', 'list'] }
+  { operation: 'listProgramAgents', namespace: 'agents', cli: ['agent', 'list'] },
+  {
+    operation: 'reportAgents',
+    namespace: 'agents',
+    cli: ['agent', 'report', 'reviewer', '--since', '2026-12-01']
+  }
 ] as const
 
 const apiUrl = 'https://api.kitman.test'

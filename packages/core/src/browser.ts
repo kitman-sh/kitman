@@ -8,12 +8,15 @@
 export {
   copyRunnerSetting,
   DetectedHarnessIds,
+  environmentWorkOf,
   matchRunnerToLoopStep,
   RunnerSettingNames,
   sameRunnerSetting,
+  servesTeam,
   shownRunnerSetting,
   RunnerFlightDeckLiveSnapshot,
   RunnerOperationsLiveSnapshot,
+  PinnedHarnessIds,
   runnerUpdate,
   autoComputeConcurrency,
   autoIoConcurrency,
@@ -29,6 +32,42 @@ export { Slug } from './common'
 export { TimeZone } from './me'
 
 export { ImageUrl } from './workspace'
+
+export { AgentEfforts } from './loop-layers'
+
+export { antigravityRejectsEffort } from './model-profile'
+
+export {
+  AgentRuleInstructionModes,
+  buildAgentRuleFactCatalogue,
+  formatAgentRuleFlag,
+  formatAgentRuleMatch,
+  isConditionalAgentRule,
+  normalizeAgentRuleMatch,
+  validateAgentRuleFactsAgainstClassifiers
+} from './agent-rule'
+
+export {
+  createFactCatalogue,
+  FactOperators,
+  factPredicateWords,
+  operatorsForFactType,
+  PlatformFactCatalogue,
+  validateFactPredicate,
+  WorkFactCatalogue
+} from './facts'
+
+export {
+  ClassifierCardinalities,
+  ClassifierFactCatalogue,
+  ClassifierModelInputs,
+  ClassifierModelModes,
+  classifierFactDefinition,
+  defaultClassifierStages,
+  validateClassifierPredicate
+} from './classifier'
+
+export { choiceSourceWords } from './choice-explanation'
 
 export type { ReleaseChannel } from './release-channel'
 
@@ -61,9 +100,16 @@ export {
 
 export { noWebSearchLine } from './policy'
 
-export { loginRemovedLine } from './transcript'
+export { commandOutOfMemoryLine } from './run-queue'
 
-export { openNetworkIgnoredLine, privateHostsIgnoredLine, refusedNetworkHostText } from './network-host'
+export { loginRemovedLine, terminalOpenedLine } from './transcript'
+
+export {
+  loginOnlyProvidersIgnoredLine,
+  openNetworkIgnoredLine,
+  privateHostsIgnoredLine,
+  refusedNetworkHostText
+} from './network-host'
 
 export { changeDiscarded, writtenFromText } from './notification'
 
@@ -89,11 +135,15 @@ export { redactDurableSurface } from './redaction'
 
 export { githubTokenPageUrl, gitlabRepositoryTokenPageUrl, gitlabTokenPageUrl } from './integration'
 
+export { describeEmbedderRoute, EmbedderOptOutDisclosure, EmbedderQueryDisclosure } from './embedder-disclosure'
+
 export { transcriptEnd } from './transcript'
 
 export { formatBytes, maxRunFileRetentionDays, runFileStorageWords, storageLimitWords } from './storage'
 
 export { alignCheckLogColumns } from './check-log'
+
+export { SimilarMaxTextLength } from './similar'
 
 export {
   isRunFileRefusalReason,

@@ -44,6 +44,12 @@ export interface TranscriptStoreValue {
     readonly stepAttemptId: string
     readonly entries: readonly TranscriptAppendEntry[]
   }) => Effect.Effect<void, Error>
+  /** Appends one server-recorded entry at the next sequence number for `stepAttemptId`, returning that sequence. */
+  readonly appendNext: (input: {
+    readonly stepAttemptId: string
+    readonly event: AgentEvent
+    readonly authorUserId?: string
+  }) => Effect.Effect<number, Error>
   /** A StepAttempt's entries after `after`, or the newest before `before`, oldest first. */
   readonly page: (input: {
     readonly runId: string
@@ -243,29 +249,150 @@ export const TranscriptStoreLive = Layer.effect(
               if (input.entries.some(({ event }) => event.kind === 'login_removed'))
                 yield* noticed(tellOfFoundLogin(tx, attempt))
 
-              let entries = input.entries
+              const seen = new Set<number>()
+
+              let entries: readonly TranscriptAppendEntry[] = input.entries.filter(entry => {
+                if (seen.has(entry.sequence)) return false
+
+                seen.add(entry.sequence)
+
+                return true
+              })
 
               for (const kind of saidOnce) entries = yield* unsaid(tx, attempt.runId, entries, kind)
 
               if (entries.length === 0) return
 
+              // Coordinate with appendNext so neither steals a sequence number or drops an event.
+              yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`transcript:${attempt.id}`}, 0))`)
+
+              const existing = yield* tx
+                .select({ runnerSequence: transcriptEntries.runnerSequence })
+                .from(transcriptEntries)
+                .where(
+                  and(
+                    eq(transcriptEntries.stepAttemptId, attempt.id),
+                    inArray(
+                      transcriptEntries.runnerSequence,
+                      entries.map(entry => entry.sequence)
+                    )
+                  )
+                )
+
+              const storedRunnerSequences = new Set(
+                existing.flatMap(row => (row.runnerSequence === null ? [] : [row.runnerSequence]))
+              )
+
+              const fresh = entries
+                .filter(entry => !storedRunnerSequences.has(entry.sequence))
+                .sort((a, b) => a.sequence - b.sequence)
+
+              if (fresh.length === 0) return
+
+              const takenRows = yield* tx
+                .select({ sequence: transcriptEntries.sequence })
+                .from(transcriptEntries)
+                .where(
+                  and(
+                    eq(transcriptEntries.stepAttemptId, attempt.id),
+                    inArray(
+                      transcriptEntries.sequence,
+                      fresh.map(entry => entry.sequence)
+                    )
+                  )
+                )
+
+              const taken = new Set(takenRows.map(row => row.sequence))
+
+              const [latest] = yield* tx
+                .select({ sequence: transcriptEntries.sequence })
+                .from(transcriptEntries)
+                .where(eq(transcriptEntries.stepAttemptId, attempt.id))
+                .orderBy(desc(transcriptEntries.sequence))
+                .limit(1)
+
+              let nextFree = latest?.sequence ?? 0
+
+              const values = fresh.map(entry => {
+                let sequence = entry.sequence
+
+                if (taken.has(sequence)) {
+                  nextFree += 1
+
+                  while (taken.has(nextFree)) nextFree += 1
+
+                  sequence = nextFree
+                } else if (sequence > nextFree) nextFree = sequence
+
+                taken.add(sequence)
+
+                return {
+                  stepAttemptId: attempt.id,
+                  sequence,
+                  runnerSequence: entry.sequence,
+                  runId: attempt.runId,
+                  workspaceId: attempt.workspaceId,
+                  eventJson: redact(entry.event),
+                  authorUserId: authors.get(entry.sequence) ?? null,
+                  createdAt
+                }
+              })
+
               const stored = yield* tx
                 .insert(transcriptEntries)
-                .values(
-                  entries.map(entry => ({
-                    stepAttemptId: attempt.id,
-                    sequence: entry.sequence,
-                    runId: attempt.runId,
-                    workspaceId: attempt.workspaceId,
-                    eventJson: redact(entry.event),
-                    authorUserId: authors.get(entry.sequence) ?? null,
-                    createdAt
-                  }))
-                )
+                .values(values)
                 .onConflictDoNothing()
                 .returning({ sequence: transcriptEntries.sequence })
 
               if (stored.length > 0) yield* announce(attempt, Math.max(...stored.map(row => row.sequence)), createdAt)
+            })
+          )
+        }),
+      appendNext: input =>
+        Effect.gen(function* () {
+          const [attempt] = yield* db
+            .select({
+              id: stepAttempts.id,
+              runId: stepAttempts.runId,
+              workspaceId: stepAttempts.workspaceId,
+              teamId: stepAttempts.teamId,
+              taskId: stepAttempts.taskId
+            })
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, input.stepAttemptId))
+            .limit(1)
+
+          if (attempt === undefined) return yield* new ApplicationNotFoundError('StepAttempt not found')
+
+          const redact = yield* secretStore.redactor(attempt.runId)
+          const createdAt = yield* currentDate
+
+          return yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`transcript:${attempt.id}`}, 0))`)
+
+              const [latest] = yield* tx
+                .select({ sequence: transcriptEntries.sequence })
+                .from(transcriptEntries)
+                .where(eq(transcriptEntries.stepAttemptId, attempt.id))
+                .orderBy(desc(transcriptEntries.sequence))
+                .limit(1)
+
+              const sequence = (latest?.sequence ?? 0) + 1
+
+              yield* tx.insert(transcriptEntries).values({
+                stepAttemptId: attempt.id,
+                sequence,
+                runId: attempt.runId,
+                workspaceId: attempt.workspaceId,
+                eventJson: redact(input.event),
+                authorUserId: input.authorUserId ?? null,
+                createdAt
+              })
+
+              yield* announce(attempt, sequence, createdAt)
+
+              return sequence
             })
           )
         }),

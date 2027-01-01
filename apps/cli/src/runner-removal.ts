@@ -1,6 +1,6 @@
 import { endProgramsOf } from '@kitman/agent-runtime/environment/directory-processes'
 import { environmentRuns } from '@kitman/agent-runtime/environment/engine-pause'
-import { ClaudeLogin, runnerLoginFile } from '@kitman/agent-runtime/runner-logins'
+import { ClaudeLogin, claudeLoginKind, runnerLoginFile } from '@kitman/agent-runtime/runner-logins'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
 import { runCommand } from '@kitman/agent-runtime/command'
@@ -61,7 +61,7 @@ import {
 } from './removal-note'
 import { egressOf } from './runner-egress'
 import { engineOf, engineVmsRun, OpenRunnerEngine } from './runner-engine'
-import { howToRevokeLogin, loginKindNames } from './runner-login-text'
+import { howToRevokeCodexLogin, howToRevokeLogin, loginKindNames } from './runner-login-text'
 import {
   endRunnerProcesses,
   recordedRunners,
@@ -189,7 +189,8 @@ const dataByRunner = (dataDir: string) => {
     { directory: layout.sizes, suffix: '.json' },
     { directory: layout.environmentReports, suffix: '' },
     { directory: layout.authorities, suffix: '' },
-    { directory: layout.logins, suffix: '' }
+    { directory: layout.logins, suffix: '' },
+    { directory: layout.logins, suffix: '.codex' }
   ]
 }
 
@@ -433,19 +434,26 @@ const kitmanNote = (answer: KitmanAnswer) => {
 const loginsOf = (dataDir: string, runnerId: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const file = runnerLoginFile({ dataDir, runnerId, harness: 'claude' })
+    const found: RemovalNote['logins'][number][] = []
+    const claudeFile = runnerLoginFile({ dataDir, runnerId, harness: 'claude' })
 
-    if (!(yield* fs.exists(file))) return []
+    if (yield* fs.exists(claudeFile)) {
+      const login = Schema.decodeUnknownOption(ClaudeLogin)(
+        yield* readJsonFile(claudeFile).pipe(Effect.orElseSucceed(() => undefined))
+      )
 
-    const login = Schema.decodeUnknownOption(ClaudeLogin)(
-      yield* readJsonFile(file).pipe(Effect.orElseSucceed(() => undefined))
-    )
+      found.push(Option.isSome(login) ? claudeLoginKind(login.value) : 'unknown')
+    }
 
-    return [Option.isSome(login) ? login.value.kind : ('unknown' as const)]
+    if (yield* fs.exists(runnerLoginFile({ dataDir, runnerId, harness: 'codex' }))) found.push('codex')
+
+    return found
   })
 
 const loginNote = (kind: RemovalNote['logins'][number]) =>
-  `It had your Claude login, ${kind === 'unknown' ? 'of a kind that could not be read' : loginKindNames[kind]}. ${howToRevokeLogin}`
+  kind === 'codex'
+    ? `It had your ChatGPT login for Codex. ${howToRevokeCodexLogin}`
+    : `It had your Claude login, ${kind === 'unknown' ? 'of a kind that could not be read' : loginKindNames[kind]}. ${howToRevokeLogin}`
 
 /** What an Engine that answers in time has. */
 const environmentsOf = (runnerId: string) =>

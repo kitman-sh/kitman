@@ -571,20 +571,16 @@ export const stuckLandings = (person: Person) => {
             : { kind: 'failed', errorClass: landing.ended.errorClass }
           : landing.ended
 
-      yield* journal(
-        stuck,
-        {
-          kind: 'run_started',
-          runId,
-          taskId,
-          ended: endedFact,
-          startedRunId: started.runId,
-          loop: conductorLoop.id,
-          changeRequestId,
-          cause: { kind: 'event', eventType: `run.${landing.ended.kind}` }
-        },
-        'conductor_started'
-      )
+      yield* journal(stuck, 'conductor_started', {
+        kind: 'run_started',
+        runId,
+        taskId,
+        ended: endedFact,
+        startedRunId: started.runId,
+        loop: conductorLoop.id,
+        changeRequestId,
+        cause: { kind: 'event', eventType: `run.${landing.ended.kind}` }
+      })
     })
 
   /** What is needed instead, when what it waits for will not come; undefined while it may. */
@@ -644,7 +640,7 @@ export const stuckLandings = (person: Person) => {
           next: Date.parse(read.readAt) + checkEveryMillis
         })
 
-        return journal(stuck, {
+        return journal(stuck, 'waiting', {
           kind: 'waiting',
           taskId: landing.taskId,
           detail: clipped(`Waits for ${awaitedWords(awaited)}: ${causeWords(cause, stuck.why)}`)
@@ -928,7 +924,7 @@ export const stuckLandings = (person: Person) => {
       if (isAsked(taskId)) {
         held.set(taskId, landing)
 
-        yield* journal(stuckAt(landing, key, landing.why), {
+        yield* journal(stuckAt(landing, key, landing.why), 'waiting', {
           kind: 'waiting',
           taskId,
           detail: clipped(`Waits for the answer to the open Question about its Task: ${landing.why}`)

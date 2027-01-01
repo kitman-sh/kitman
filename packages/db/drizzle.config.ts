@@ -26,7 +26,12 @@ export default defineConfig({
     './src/schema/network-host.ts',
     './src/schema/policy.ts',
     './src/schema/registry-connection.ts',
-    './src/schema/repo-token.ts'
+    './src/schema/repo-token.ts',
+    './src/schema/model-profile.ts',
+    './src/schema/agent-rule.ts',
+    './src/schema/classifier.ts',
+    './src/schema/similar.ts',
+    './src/schema/doc.ts'
   ],
   dialect: 'postgresql',
   dbCredentials: {

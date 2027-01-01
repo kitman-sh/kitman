@@ -34,6 +34,48 @@ describe('PlanTickets', () => {
     })
   )
 
+  it.effect('decodes a ticket with literal planned paths and refuses invalid ones', () =>
+    Effect.gen(function* () {
+      const valid = {
+        ...ticket('api'),
+        paths: ['src/api.ts', 'packages/core/src/task.ts', 'README.md', 'src/a..b.ts', '.github/workflows/ci.yml']
+      }
+
+      expect(yield* decoded([valid, { ...ticket('empty'), paths: [] }, ticket('none')])).toEqual([
+        valid,
+        { ...ticket('empty'), paths: [] },
+        ticket('none')
+      ])
+
+      const hundred = Array.from({ length: 100 }, (_, index) => `src/file-${index}.ts`)
+
+      expect(yield* decoded([{ ...ticket('max'), paths: hundred }])).toHaveLength(1)
+
+      const invalidCases = [
+        ['empty path', ['']],
+        ['absolute path', ['/etc/passwd']],
+        ['dot-dot alone', ['..']],
+        ['leading dot-dot', ['../secret.ts']],
+        ['middle dot-dot', ['src/../secret.ts']],
+        ['trailing dot-dot', ['src/..']],
+        ['trailing slash', ['src/api/']],
+        ['asterisk glob', ['src/*.ts']],
+        ['question mark glob', ['src/a?.ts']],
+        ['left bracket glob', ['src/[a].ts']],
+        ['right bracket glob', ['src/a].ts']],
+        ['left brace glob', ['src/{a,b}.ts']],
+        ['right brace glob', ['src/a}.ts']],
+        ['more than 100 paths', Array.from({ length: 101 }, (_, index) => `src/file-${index}.ts`)]
+      ] as const
+
+      for (const [label, paths] of invalidCases) {
+        const message = yield* refusal([{ ...ticket('bad'), paths }])
+
+        expect({ label, refused: message !== undefined }).toEqual({ label, refused: true })
+      }
+    })
+  )
+
   it.effect('refuses a ticket blocked by a ticket that does not exist', () =>
     Effect.gen(function* () {
       expect(yield* refusal([ticket('web', ['api'])])).toContain(

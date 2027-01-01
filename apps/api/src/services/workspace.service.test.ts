@@ -20,6 +20,7 @@ import { agentWorkspaceAccess, humanUserIdForSelfJoin } from './workspace-access
 import {
   agentFeedbackForActor,
   createWorkspaceForActor,
+  effectiveFleetHolds,
   findWorkspaceForActor,
   modelRoutingForActor,
   setActiveWorkspaceForActor,
@@ -997,4 +998,44 @@ describe('workspace model routing preview', () => {
       ).toMatchObject({ availability: 'held' })
     })
   )
+
+  it('respects wayIn compatibility when computing effectiveFleetHolds', () => {
+    const baseRunner = (id: string, holds: WorkspaceModelRoutingFleetRunner['holds']) => ({
+      id,
+      name: id,
+      harnesses: ['claude'],
+      disabledHarnesses: [],
+      disabledModels: [],
+      holds
+    })
+
+    const hold = (wayIn?: 'subscription' | 'api_key') => ({
+      harness: 'claude',
+      model: '',
+      ...(wayIn === undefined ? undefined : { wayIn }),
+      reason: 'out_of_quota' as const,
+      until: '2026-12-24T00:00:00.000Z',
+      since: '2026-12-23T12:00:00.000Z'
+    })
+
+    // Mismatched wayIns across the two capable runners must not produce a false fleet hold.
+    expect(effectiveFleetHolds([baseRunner('a', [hold('subscription')]), baseRunner('b', [hold('api_key')])])).toEqual(
+      []
+    )
+
+    // Matching wayIns produce a fleet hold for that wayIn.
+    expect(
+      effectiveFleetHolds([baseRunner('a', [hold('subscription')]), baseRunner('b', [hold('subscription')])])
+    ).toEqual([{ harness: 'claude', model: '', wayIn: 'subscription', reason: 'out_of_quota' }])
+
+    // A legacy (undefined) hold covers a specific wayIn, without claiming both ways in are held.
+    expect(effectiveFleetHolds([baseRunner('a', [hold()]), baseRunner('b', [hold('subscription')])])).toEqual([
+      { harness: 'claude', model: '', wayIn: 'subscription', reason: 'out_of_quota' }
+    ])
+
+    // Both runners holding undefined (legacy/unknown) still produces an unscoped fleet hold.
+    expect(effectiveFleetHolds([baseRunner('a', [hold()]), baseRunner('b', [hold()])])).toEqual([
+      { harness: 'claude', model: '', reason: 'out_of_quota' }
+    ])
+  })
 })

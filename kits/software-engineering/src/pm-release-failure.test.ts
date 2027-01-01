@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { RunResult } from '@kitman-sh/sdk/loop'
-import { type FailedRelease, retryPlanOf } from './pm-release-failure'
+import { type FailedRelease, judgePrompt, retryPlanOf } from './pm-release-failure'
 
 const releaseFailed: FailedRelease = { _tag: 'ReleaseFailed', runId: 'r-1' }
 
@@ -113,5 +113,24 @@ describe('retryPlanOf', () => {
     })
     expect(retryPlanOf(releaseFailed, set({ status: 'failed' }))._tag).toBe('None')
     expect(retryPlanOf(deployFailed, set({ output: { status: 'partly_released' } }))._tag).toBe('None')
+  })
+})
+
+describe('judgePrompt', () => {
+  it('names a later Release and its tag and tells the judge to recommend leave_to_lead when already deployed', () => {
+    const prompt = judgePrompt(
+      'mission-1',
+      releaseFailed,
+      { _tag: 'Cut', loop: 'release', input: {} },
+      ['release Run r-1: failed'],
+      {
+        runId: 'r-2',
+        tag: 'v1.3.0',
+        target: 'production'
+      }
+    )
+
+    expect(prompt).toContain('A later Release Run r-2 (v1.3.0) already deployed this merge to production.')
+    expect(prompt).toContain('recommend leave_to_lead')
   })
 })

@@ -150,21 +150,17 @@ export const settledStatuses: ReadonlySet<string> = new Set(['completed', 'faile
 
 const taskOf = ({ needed }: Stuck) => ({ type: 'task' as const, id: needed.taskId })
 
-export const journal = (stuck: Stuck, fact: PmFact, kind: string = fact.kind) =>
+export const journal = (stuck: Stuck, kind: string, fact: PmFact) =>
   action(`${kind}:${stuck.key}`, { v: 1, at: stuck.at, kind, subject: taskOf(stuck), fact })
 
 /** Journals that the PM leaves the Task as it is; `detail` is Kitman's message for it. */
 export const leave = (stuck: Stuck, cause: PmCause, detail?: string) =>
-  journal(
-    stuck,
-    {
-      kind: 'task_left',
-      taskId: stuck.needed.taskId,
-      cause,
-      ...(detail === undefined ? undefined : { detail: clipped(detail) })
-    },
-    'not_needed'
-  )
+  journal(stuck, 'not_needed', {
+    kind: 'task_left',
+    taskId: stuck.needed.taskId,
+    cause,
+    ...(detail === undefined ? undefined : { detail: clipped(detail) })
+  })
 
 const substantive = (criteria: readonly string[]) =>
   criteria.flatMap(criterion => (criterion.trim() === '' ? [] : [criterion.trim()]))
@@ -248,9 +244,9 @@ export const park = (stuck: Stuck, note: string) =>
       Effect.catchTag('StepFailed', Effect.succeed)
     )
 
-    if (refused === undefined) yield* journal(stuck, { kind: 'parked', taskId, detail })
+    if (refused === undefined) yield* journal(stuck, 'parked', { kind: 'parked', taskId, detail })
     else if (refused.code === 'task_closed') yield* leave(stuck, { kind: 'task-closed' }, refused.reason)
-    else yield* journal(stuck, { kind: 'not_parked', taskId, cause: refusedCause(refused), detail })
+    else yield* journal(stuck, 'not_parked', { kind: 'not_parked', taskId, cause: refusedCause(refused), detail })
 
     return refused?.code === 'task_closed' ? undefined : refused
   })
@@ -317,7 +313,7 @@ export const rebuildNarrowed = (
 
     const detail = steer ?? stuck.cause
 
-    yield* journal(stuck, {
+    yield* journal(stuck, 'narrowed', {
       kind: 'narrowed',
       taskId,
       startedRunId: started.runId,
@@ -342,7 +338,7 @@ export const takeOver = (stuck: Stuck, { steer, because }: Extract<Outcome, { _t
   ).pipe(
     Effect.flatMap(child =>
       Effect.as(
-        journal(stuck, {
+        journal(stuck, 'took_over', {
           kind: 'took_over',
           taskId: stuck.needed.taskId,
           startedRunId: child.runId,
@@ -621,20 +617,16 @@ const ask = (stuck: Stuck, { task }: DiagnosisGrounds, asking: Asking, asked: As
     const { taskId } = stuck.needed
 
     if ('questionId' in opened)
-      return yield* journal(
-        stuck,
-        {
-          kind: 'diagnosis_asked',
-          taskId,
-          questionId: opened.questionId,
-          decision: kind,
-          recommendation,
-          detail: reason
-        },
-        'asked'
-      )
+      return yield* journal(stuck, 'asked', {
+        kind: 'diagnosis_asked',
+        taskId,
+        questionId: opened.questionId,
+        decision: kind,
+        recommendation,
+        detail: reason
+      })
 
-    yield* journal(stuck, { kind: 'diagnosis_not_asked', taskId, detail: clipped(opened.refused) }, 'not_asked')
+    yield* journal(stuck, 'not_asked', { kind: 'diagnosis_not_asked', taskId, detail: clipped(opened.refused) })
     yield* carryOut(stuck, { _tag: 'Park', note: `The PM could not ask how it goes on: ${opened.refused}. ${reason}` })
   })
 
@@ -663,11 +655,15 @@ const propose = (stuck: Stuck, lesson: Lesson) =>
 
     switch (proposed.status) {
       case 'proposed':
-        return yield* journal(stuck, { kind: 'lesson_proposed', ...subject, memoryId: proposed.memoryId })
+        return yield* journal(stuck, 'lesson_proposed', {
+          kind: 'lesson_proposed',
+          ...subject,
+          memoryId: proposed.memoryId
+        })
       case 'already_proposed':
-        return yield* journal(stuck, { kind: 'lesson_already_proposed', ...subject })
+        return yield* journal(stuck, 'lesson_already_proposed', { kind: 'lesson_already_proposed', ...subject })
       case 'refused':
-        return yield* journal(stuck, {
+        return yield* journal(stuck, 'lesson_not_proposed', {
           kind: 'lesson_not_proposed',
           ...subject,
           cause: refusedCause({ reason: proposed.why })

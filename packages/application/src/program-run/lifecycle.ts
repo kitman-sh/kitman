@@ -32,7 +32,7 @@ import {
   type WorkUnitKind
 } from '@kitman/db'
 import { afterCommit } from '@kitman/db/pg'
-import { and, asc, desc, eq, inArray, isNull, lte, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import { buildEndedIn } from '../catalog-measures'
@@ -49,7 +49,14 @@ import { runFromRow } from '../run.service'
 import { runSettledIn } from '../oversight'
 import { runSettledEventIn } from '../run-events'
 import { claimsSettledIn, dropClaimWaitsIn } from './claims'
-import { type EnvironmentClaim, holdUnlessItFits, leavesOut, sizeInEnvironment } from './environment-room'
+import {
+  type EnvironmentClaim,
+  holdUnlessItFits,
+  leavesOut,
+  sizeInEnvironment,
+  unitFitsAfterOutOfMemory
+} from './environment-room'
+import { releaseProgramOutOfMemory } from './out-of-memory'
 import { discardUploads } from '../run-file-uploads'
 import { claimableRun, leaseHolderServes, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, failRunSteers } from '../steering'
@@ -82,12 +89,13 @@ import {
   unsettledStatuses
 } from './shared'
 import { maxUnrecordedClaims } from './unrecorded-claims'
-import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
+import { closeCompletedMissionGrantIfDoneIn, settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { endRunIn, readJournal } from './journal'
 import { endedPmTurnIfOpen } from './pm-turn'
 import { cancelOpenQuestionsIn } from './questions'
 import { waitingOf } from './waiting'
 import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
+import { expireEmbeddingLease, lapsedEmbeddingLease, lockExpiredEmbeddings } from '../embedding-work-units'
 import { expireVerificationLease, giveBackUnfetched, lockExpiredVerifications } from './verifications'
 
 /** A claimed orchestration Work Unit; `kitLoop` names the Run's Loop, whose bundle the Runner spawns. */
@@ -179,7 +187,7 @@ export interface LifecycleStore {
    * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas. A Run whose
    * orchestration leases ran out `maxUnrecordedLeases` times in a row with nothing recorded is failed instead, as died.
    */
-  readonly reofferExpiredLeases: (now?: Date) => Effect.Effect<number, Error>
+  readonly reofferExpiredLeases: (now?: Date, workspaceIds?: readonly string[]) => Effect.Effect<number, Error>
   /** Cancels the Run, its open Steps and Work Units, and its Child Runs. Idempotent. */
   /** `byUserId` is the person who stopped it, when one did. */
   readonly stop: (runId: string, reason?: string, byUserId?: string) => Effect.Effect<void, Error>
@@ -243,6 +251,7 @@ export const offeredOrchestration = (
     // One stuck on its last lease is left for the sweep, which fails its Run.
     or(isNull(workUnits.leaseExpiresAt), and(lte(workUnits.leaseExpiresAt, now), not(onLastLease))),
     leavesOut(input, 'programs') ? sql`false` : undefined,
+    unitFitsAfterOutOfMemory(input, 'programs'),
     input.personalOwnerUserId !== undefined ||
       ((input.sandboxBackends ?? []).includes('docker') && input.inEnvironments?.includes('programs') !== true)
       ? undefined
@@ -267,11 +276,13 @@ const lockOffered = (
       const [next] = yield* tx
         .select({ id: workUnits.id, runId: workUnits.runId })
         .from(workUnits)
-        .where(and(offered, passed.length === 0 ? undefined : notInArray(workUnits.id, passed)))
+        .where(
+          and(offered, isNotNull(workUnits.runId), passed.length === 0 ? undefined : notInArray(workUnits.id, passed))
+        )
         .orderBy(...claimOrderBy(now, turn, overdueSince))
         .limit(1)
 
-      if (next === undefined) return undefined
+      if (next === undefined || next.runId === null) return undefined
 
       const [run] = yield* tx
         .select({ id: runs.id })
@@ -428,12 +439,13 @@ export const lifecycleStore = ({
 
                 const candidate = held ?? offered
 
-                if (candidate === undefined) return undefined
+                if (candidate === undefined || candidate.runId === null) return undefined
 
                 const expected = yield* sizeInEnvironment(tx, input, 'programs', {
                   work: { kind: 'program' },
                   repoBindingId: null,
-                  runSandbox: null
+                  runSandbox: null,
+                  ranOutAtMib: candidate.outOfMemoryJson?.memoryMib
                 })
 
                 if (held === undefined)
@@ -443,7 +455,7 @@ export const lifecycleStore = ({
                   held ??
                   (offered === undefined ? undefined : yield* leaseWorkUnit(tx, offered, { ...input, pool: 'io' }, now))
 
-                if (unit === undefined) return undefined
+                if (unit === undefined || unit.runId === null) return undefined
 
                 if (held === undefined) {
                   yield* recordRunDisplays(tx, [unit.runId], now)
@@ -502,7 +514,7 @@ export const lifecycleStore = ({
     workUnit: workUnitId =>
       db
         .select({
-          runId: workUnits.runId,
+          runId: runs.id,
           runWorkspaceId: runs.workspaceId,
           runTeamId: runs.teamId,
           kind: workUnits.kind,
@@ -513,20 +525,40 @@ export const lifecycleStore = ({
         })
         .from(workUnits)
         .innerJoin(runs, eq(runs.id, workUnits.runId))
-        .where(eq(workUnits.id, workUnitId))
+        .where(and(eq(workUnits.id, workUnitId), sql`${workUnits.kind} <> 'embedding'`))
         .limit(1)
         .pipe(Effect.map(rows => rows[0])),
-    liveLease: lease => db.transaction(tx => Effect.map(requireLease(tx, lease), unit => ({ runId: unit.runId }))),
+    liveLease: lease =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          const unit = yield* requireLease(tx, lease)
+
+          if (unit.runId === null) return yield* new ApplicationNotFoundError('Work Unit not found')
+
+          return { runId: unit.runId }
+        })
+      ),
     heartbeat: (lease, leaseDurationSeconds) => heartbeatLease(db, lease, 'orchestration', leaseDurationSeconds),
     release: (lease, crashed) =>
       Effect.gen(function* () {
+        // Its own transaction, after the Work Unit's: the Run's lock comes before its orchestration Work Unit's.
+        const vacated = (runId: string) =>
+          db.transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, runId, now))).pipe(noticed)
+
+        const ranOut = crashed?.outOfMemory
+
+        if (ranOut !== undefined) {
+          const { runId, failure } = yield* db.transaction(tx => releaseProgramOutOfMemory(tx, lease, ranOut))
+
+          if (failure !== undefined) return { exhausted: true, failureSummary: failure }
+          yield* vacated(runId)
+
+          return { exhausted: false }
+        }
+
         const released = yield* releaseLease(db, lease, 'orchestration', crashed !== undefined)
 
-        // Its own transaction, after the Work Unit's: the Run's lock comes before its orchestration Work Unit's.
-        if (!released.exhausted)
-          yield* db
-            .transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, released.runId, now)))
-            .pipe(noticed)
+        if (!released.exhausted) yield* vacated(released.runId)
 
         if (!released.exhausted || crashed === undefined) return { exhausted: released.exhausted }
 
@@ -553,30 +585,49 @@ export const lifecycleStore = ({
       }),
     waiting: runId => Effect.map(waitingOf(db, [runId]), waiting => waiting.get(runId) ?? []),
     waitingOf: runIds => waitingOf(db, runIds),
-    reofferExpiredLeases: candidateNow =>
+    reofferExpiredLeases: (candidateNow, workspaceIds) =>
       Effect.gen(function* () {
+        if (workspaceIds !== undefined && workspaceIds.length === 0) return 0
+
         const now = candidateNow ?? (yield* currentDate)
+        const inWorkspaces = workspaceIds === undefined ? undefined : inArray(workUnits.workspaceId, [...workspaceIds])
 
         // The status is a literal so a cached plan still reads the partial lease index, not every row.
         // Only a held lease expires: an unleased Work Unit has nothing to re-offer, and would be read every tick.
-        const expiredUnit = and(sql`${workUnits.status} = 'active'`, lapsedLease(now))
+        const expiredUnit = and(
+          sql`${workUnits.status} = 'active' AND ${workUnits.kind} <> 'embedding'`,
+          lapsedLease(now),
+          inWorkspaces
+        )
+
+        const expiredEmbeddingUnit = and(
+          sql`${workUnits.status} = 'active' AND ${workUnits.kind} = 'embedding'`,
+          lapsedEmbeddingLease(now),
+          inWorkspaces
+        )
 
         const expiredOrchestration = and(sql`${workUnits.kind} = 'orchestration'`, expiredUnit)
 
-        if (!(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredUnit).limit(1)))) return 0
+        if (
+          !(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredUnit).limit(1))) &&
+          !(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredEmbeddingUnit).limit(1)))
+        )
+          return 0
 
         return yield* db
           .transaction(tx =>
             Effect.gen(function* () {
-              const attempts = yield* lockExpiredAgentSteps(tx, now)
-              const verifications = yield* lockExpiredVerifications(tx, now)
+              const attempts = yield* lockExpiredAgentSteps(tx, now, workspaceIds)
+              const verifications = yield* lockExpiredVerifications(tx, now, workspaceIds)
+              const embeddings = yield* lockExpiredEmbeddings(tx, now, workspaceIds)
 
               yield* Effect.forEach(attempts, attempt => retryIfAbandoned(tx, attempt, now), { discard: true })
               yield* Effect.forEach(verifications, verification => expireVerificationLease(tx, verification, now), {
                 discard: true
               })
+              yield* Effect.forEach(embeddings, unit => expireEmbeddingLease(tx, unit, now), { discard: true })
 
-              return attempts.length + verifications.length
+              return attempts.length + verifications.length + embeddings.length
             })
           )
           .pipe(
@@ -585,11 +636,12 @@ export const lifecycleStore = ({
                 const lapsed = yield* db
                   .select({
                     id: workUnits.id,
-                    runId: workUnits.runId,
+                    runId: runs.id,
                     until: workUnits.leaseExpiresAt,
                     stuck: sql<boolean>`${lastLeaseRanOut(now)}`
                   })
                   .from(workUnits)
+                  .innerJoin(runs, eq(runs.id, workUnits.runId))
                   .where(expiredOrchestration)
                   .orderBy(asc(workUnits.id))
 
@@ -804,6 +856,7 @@ export const stopIn = (
       yield* settleDeploysOfEndedRunIn(tx, stopped)
       yield* deployFinishedIn(tx, stopped)
       yield* releaseFinishedIn(tx, stopped)
+      yield* closeCompletedMissionGrantIfDoneIn(tx, stopped, now)
       yield* runSettledEventIn(tx, stopped)
     }
 

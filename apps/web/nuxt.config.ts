@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { parseFrontmatter } from 'comark'
 import { useNuxt } from 'nuxt/kit'
 import { verifyBrowserImportBoundary } from './browser-import-boundary'
 
@@ -116,6 +119,23 @@ export default defineNuxtConfig({
     typescript: { tsConfig: { compilerOptions: { types: ['bun-types'] } } }
   },
   vite: {
+    plugins: [
+      {
+        name: 'kitman-guide-meta',
+        enforce: 'pre',
+        load(id) {
+          if (!id.endsWith('.md?guide-meta')) return null
+          const filePath = id.slice(0, -'?guide-meta'.length)
+          this.addWatchFile(filePath)
+          const { data } = parseFrontmatter(readFileSync(filePath, 'utf8'))
+
+          return `export default ${JSON.stringify({
+            title: RuntimeType.isString(data.title) ? data.title : undefined,
+            description: RuntimeType.isString(data.description) ? data.description : ''
+          })}`
+        }
+      }
+    ],
     server:
       smokeMode || localhostProxyMode
         ? {

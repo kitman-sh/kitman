@@ -11,46 +11,55 @@ import { agentStepExecutor, askCall, services, work } from './agent-step-executo
 import { attemptThatSaid, idleInError, piReply } from './agent-step-executor.transcript.test-support'
 
 describe.concurrent('agent Step Transcript', () => {
-  it.effect('relays the session between its start and its end, with each steer as it is delivered', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
-      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
-      const sent: TranscriptAppendEntry[] = []
+  it.effect(
+    'relays the session between its start and its end, with each steer and each command out of memory as it comes',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+        const sent: TranscriptAppendEntry[] = []
 
-      const said = (text: string) =>
-        `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"${text}"}]}}\n`
+        const said = (text: string) =>
+          `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"${text}"}]}}\n`
 
-      yield* agentStepExecutor({
-        rootDir,
-        home,
-        heartbeat: () => Effect.succeed({ settled: true }),
-        transcripts: (_work, entries) => Effect.sync(() => void sent.push(...entries)),
-        runAgent: (_work, worktree, session, steered) =>
-          Effect.gen(function* () {
-            const directory = `${home}/.claude/projects/${worktree.replace(/[^a-zA-Z0-9]/g, '-')}`
-            yield* fs.makeDirectory(directory, { recursive: true })
-            yield* fs.writeFileString(`${directory}/${session.id}.jsonl`, said('Reading'))
-            yield* steered({ messageId: 'message-1', text: 'Use main' })
-            yield* fs.writeFileString(`${directory}/${session.id}.jsonl`, said('Done'), { flag: 'a' })
+        yield* agentStepExecutor({
+          rootDir,
+          home,
+          heartbeat: () => Effect.succeed({ settled: true }),
+          transcripts: (_work, entries) => Effect.sync(() => void sent.push(...entries)),
+          runAgent: (_work, worktree, session, steered, _refused, _launched, outOfMemory) =>
+            Effect.gen(function* () {
+              const directory = `${home}/.claude/projects/${worktree.replace(/[^a-zA-Z0-9]/g, '-')}`
+              yield* fs.makeDirectory(directory, { recursive: true })
+              yield* fs.writeFileString(`${directory}/${session.id}.jsonl`, said('Reading'))
+              yield* steered({ messageId: 'message-1', text: 'Use main' })
+              yield* outOfMemory({ command: 'node tsc', memoryMib: 8192 })
+              yield* fs.writeFileString(`${directory}/${session.id}.jsonl`, said('Done'), { flag: 'a' })
 
-            return { status: 'finished' as const }
+              return { status: 'finished' as const }
+            })
+        })(
+          work('unused', {
+            checkout: 'none',
+            brief: {
+              stepAttemptId: 'attempt-1',
+              harness: 'claude',
+              prompt: 'Draft it',
+              outputSchema: { type: 'object' }
+            }
           })
-      })(
-        work('unused', {
-          checkout: 'none',
-          brief: { stepAttemptId: 'attempt-1', harness: 'claude', prompt: 'Draft it', outputSchema: { type: 'object' } }
-        })
-      )
+        )
 
-      expect(sent).toEqual([
-        { sequence: 1, event: { kind: 'lifecycle', state: 'started' } },
-        { sequence: 2, event: { kind: 'steer', messageId: 'message-1', text: 'Use main' } },
-        { sequence: 3, event: { kind: 'message', role: 'assistant', text: 'Reading' } },
-        { sequence: 4, event: { kind: 'message', role: 'assistant', text: 'Done' } },
-        { sequence: 5, event: { kind: 'lifecycle', state: 'finished' } }
-      ])
-    }).pipe(Effect.scoped, Effect.provide(services))
+        expect(sent).toEqual([
+          { sequence: 1, event: { kind: 'lifecycle', state: 'started' } },
+          { sequence: 2, event: { kind: 'steer', messageId: 'message-1', text: 'Use main' } },
+          { sequence: 3, event: { kind: 'command_out_of_memory', command: 'node tsc', memoryMib: 8192 } },
+          { sequence: 4, event: { kind: 'message', role: 'assistant', text: 'Reading' } },
+          { sequence: 5, event: { kind: 'message', role: 'assistant', text: 'Done' } },
+          { sequence: 6, event: { kind: 'lifecycle', state: 'finished' } }
+        ])
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('gives way on its last flush, so the closing lifecycle entry passes an entry the API fails', () =>
@@ -705,11 +714,20 @@ describe.concurrent('agent Step Transcript', () => {
     }
   ]
 
+  const usageReading = {
+    readAt: expect.any(String),
+    windows: [
+      { usedPercent: 100, windowMinutes: 300, resetsAt: '2026-11-03T21:35:55.000Z' },
+      { usedPercent: 42, windowMinutes: 10_080, resetsAt: '2026-11-08T01:06:40.000Z' }
+    ]
+  }
+
   const outOfQuota = {
     status: 'failed',
     failureSummary: 'You’ve hit your usage limit.',
     harnessHold: { reason: 'out_of_quota', until: '2026-11-03T21:35:55.000Z' },
-    tokens: 'none'
+    tokens: 'none',
+    usageReading
   }
 
   it.live('holds a Harness out of quota whose attempt ended as output missing, blocked or stalled', () =>
@@ -754,7 +772,7 @@ describe.concurrent('agent Step Transcript', () => {
           endsAfter: '1 millis',
           outputSubmitted: true
         })
-      ).toEqual({ status: 'completed', tokens: 'none' })
+      ).toEqual({ status: 'completed', tokens: 'none', usageReading })
 
       expect(
         yield* attemptThatSaid({
@@ -763,7 +781,7 @@ describe.concurrent('agent Step Transcript', () => {
           ended: { status: 'canceled', summary: 'Canceled by a person.' },
           endsAfter: '1 millis'
         })
-      ).toEqual({ status: 'canceled', failureSummary: 'Canceled by a person.', tokens: 'none' })
+      ).toEqual({ status: 'canceled', failureSummary: 'Canceled by a person.', tokens: 'none', usageReading })
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 })
