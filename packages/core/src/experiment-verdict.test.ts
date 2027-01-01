@@ -167,6 +167,26 @@ describe('experiment-verdict pure sequential math (KIT-841)', () => {
         'no_difference_shown_yet'
       )
 
+      // Never return not_worse when nClusters === 0 or floor is >= 1, negative, or non-finite.
+      expect(decideMeasureVerdict({ kind: 'quality', interval: { low: -1, high: 1 }, floor: 1, nClusters: 0 })).toBe(
+        'no_difference_shown_yet'
+      )
+      expect(
+        decideMeasureVerdict({ kind: 'quality', interval: { low: -0.15, high: 0.1 }, floor: 0.2, nClusters: 0 })
+      ).toBe('no_difference_shown_yet')
+      expect(decideMeasureVerdict({ kind: 'quality', interval: { low: -1, high: 1 }, floor: 1, nClusters: 20 })).toBe(
+        'no_difference_shown_yet'
+      )
+      expect(
+        decideMeasureVerdict({ kind: 'quality', interval: { low: -0.15, high: 0.1 }, floor: 1.5, nClusters: 20 })
+      ).toBe('no_difference_shown_yet')
+      expect(
+        decideMeasureVerdict({ kind: 'quality', interval: { low: -0.15, high: 0.1 }, floor: -0.1, nClusters: 20 })
+      ).toBe('no_difference_shown_yet')
+      expect(
+        decideMeasureVerdict({ kind: 'quality', interval: { low: -0.15, high: 0.1 }, floor: Number.NaN, nClusters: 20 })
+      ).toBe('no_difference_shown_yet')
+
       // Empty observations return full uninformative interval.
       expect(bettingConfidenceSequence([], { alpha: 0.05, domain: 'unit' })).toEqual({ low: 0, high: 1, n: 0 })
       expect(bettingConfidenceSequence([], { alpha: 0.05, domain: 'signed' })).toEqual({ low: -1, high: 1, n: 0 })

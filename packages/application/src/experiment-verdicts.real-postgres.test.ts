@@ -6,8 +6,10 @@ import {
   type ChoiceRecord,
   type ReviewPairedReferenceEntry
 } from '@kitman/core'
-import { toDate } from '@kitman/core/time'
+import { currentDate, toDate } from '@kitman/core/time'
 import {
+  agentHosts,
+  agents,
   experimentFindingPairings,
   experimentPairElements,
   experimentRevisions,
@@ -15,13 +17,18 @@ import {
   experimentSideAttempts,
   members,
   organizations,
+  reviewFindings,
+  runnerReplicas,
+  runners,
   runs,
   stepAttempts,
   teamMembers,
   teams,
-  users
+  users,
+  workUnits
 } from '@kitman/db'
 import { scratchDatabase } from '@kitman/db/migration-test-support'
+import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { eq } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
@@ -30,17 +37,29 @@ import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Result from 'effect/Result'
 import { KitmanDb, KitmanDbLive } from './db'
+import { UnchangedDeployFiles } from './deploy-approvals.test-support'
 import { createExperiment, showExperiment, startExperiment } from './experiment'
 import { drawReplaySample } from './experiment-replay'
 import { evaluateExperimentAutoStop } from './experiment-verdicts'
+import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
 
 const client = scratchDatabase('exp-verdicts')
 
 const database = KitmanDbLive.pipe(Layer.provideMerge(client))
 
-const runtime = ManagedRuntime.make(database)
+const tasks = TasksLive.pipe(Layer.provide(database))
 
-const run = <A, E>(effect: Effect.Effect<A, E, KitmanDb>) =>
+const notifications = NotificationsPgLive.pipe(Layer.provide(database))
+
+const base = Layer.mergeAll(database, tasks, notifications, UnchangedDeployFiles)
+
+const store = ProgramRunStoreLive.pipe(Layer.provide(base))
+
+const appLayer = Layer.mergeAll(base, store)
+
+const runtime = ManagedRuntime.make(appLayer)
+
+const run = <A, E>(effect: Effect.Effect<A, E, KitmanDb | ProgramRunStore>) =>
   Effect.promise(() => runtime.runPromiseExit(effect)).pipe(
     Effect.flatMap(exit => (Exit.isSuccess(exit) ? Effect.succeed(exit.value) : Effect.failCause(exit.cause)))
   )
@@ -50,6 +69,63 @@ afterAll(() => runtime.dispose())
 const baseTime = toDate(Date.parse('2027-01-01T12:00:00.000Z'))
 
 const atOffset = (minutes: number) => toDate(baseTime.getTime() + minutes * 60_000)
+
+const seedRunnerReplica = (db: typeof KitmanDb.Service, workspaceId: string) =>
+  Effect.gen(function* () {
+    const hostId = `host-${createId()}`
+    const agentIdentityId = `agent-${createId()}`
+    const runnerId = `runner-${createId()}`
+    const replicaId = `replica-${createId()}`
+
+    yield* db.insert(agentHosts).values({ id: hostId, createdAt: baseTime, updatedAt: baseTime })
+    yield* db.insert(agents).values({
+      id: agentIdentityId,
+      hostId,
+      name: `agent-${agentIdentityId}`,
+      mode: 'autonomous',
+      publicKey: '{}',
+      metadata: '{}',
+      createdAt: baseTime,
+      updatedAt: baseTime
+    })
+    yield* db.insert(runners).values({
+      id: runnerId,
+      workspaceId,
+      agentIdentityId,
+      scopeKind: 'workspace',
+      teamAccessMode: 'all',
+      name: `runner-${runnerId}`,
+      status: 'active',
+      lastHeartbeatAt: baseTime,
+      capabilitiesJson: {
+        harnesses: ['claude', 'pi', 'codex'],
+        configWriters: [],
+        sandboxBackends: ['host'],
+        deliveryTools: [],
+        bun: { available: true },
+        secretProviderTypes: [],
+        resourceLimits: {},
+        profile: true
+      },
+      createdAt: baseTime,
+      updatedAt: baseTime
+    })
+    yield* db.insert(runnerReplicas).values({
+      id: replicaId,
+      workspaceId,
+      runnerId,
+      name: replicaId,
+      status: 'active',
+      healthStatus: 'healthy',
+      drainState: 'accepting',
+      capacityJson: { ioConcurrency: 4, computeConcurrency: 4 },
+      lastHeartbeatAt: baseTime,
+      createdAt: baseTime,
+      updatedAt: baseTime
+    })
+
+    return { runnerId, replicaId }
+  })
 
 const seedOwner = () =>
   KitmanDb.use(db =>
@@ -692,6 +768,11 @@ describe('KIT-841 Experiment verdicts, A/A floor, and auto stop (real Postgres)'
         expect(chalALatency?.excluded.armUnavailable).toBe(1)
         expect(chalAServed?.excluded.armUnavailable).toBe(0)
 
+        // Running root2 is skipped before incrementing excluded.incomplete in both quality and signal series (#5).
+        expect(chalAQuality?.excluded.incomplete).toBe(0)
+        expect(chalALatency?.excluded.incomplete).toBe(0)
+        expect(chalAServed?.excluded.incomplete).toBe(0)
+
         // Verify interval matches Bonferroni perInterval = 0.01 on single cluster q = (3 - 1) / 3 = 2/3.
         const expectedQCi = bettingConfidenceSequence([2 / 3], { alpha: 0.01, domain: 'signed' })
 
@@ -958,6 +1039,8 @@ describe('KIT-841 Experiment verdicts, A/A floor, and auto stop (real Postgres)'
 
         expect(qVerdict?.floor?.floor).toBeCloseTo(aa05.aaFloor ?? -1, 6)
         expect(qVerdict?.floor?.errorRate).toBe(0.05)
+        expect(qVerdict?.floor?.nClusters).toBe(20)
+        expect(abShown.verdicts?.aaFloor?.nClusters).toBe(20)
         expect(qVerdict?.verdict).toBe('not_worse')
       })
   )
@@ -1116,6 +1199,556 @@ describe('KIT-841 Experiment verdicts, A/A floor, and auto stop (real Postgres)'
         expect(replayShown.status).toBe('concluded')
         expect(replayShown.concludedReason).toBe('sample_exhausted')
         expect(replayShown.verdicts?.concludedReason).toBe('sample_exhausted')
+      })
+  )
+
+  it.live('regression #1: 0-cluster concluded A/A persists aaFloor=null and cannot unblock a quality A/B start', () =>
+    Effect.gen(function* () {
+      const fx = yield* run(seedOwner())
+
+      // Replay A/A with 0 qualifying candidates concludes with sample_exhausted and 0 clusters.
+      const emptyAA = yield* run(
+        KitmanDb.use(db =>
+          Effect.flatMap(
+            createExperiment(db, fx.owner, {
+              name: 'Empty AA',
+              match: { agent: 'empty-aa-agent' },
+              arms: [
+                { name: 'control', set: { effort: 'medium' } },
+                { name: 'copy', set: { effort: 'medium' } }
+              ],
+              baseline: 'control',
+              design: 'replay',
+              sample: { since: '2026-01-01T00:00:00.000Z', limit: 5 },
+              unit: 'run',
+              measure: { signals: [], quality: 'finding_fates' },
+              errorRate: 0.05,
+              userId: fx.userId
+            }),
+            created =>
+              startExperiment(db, fx.owner, created.id, { userId: fx.userId, deferReplayDraw: true }).pipe(
+                Effect.tap(() => drawReplaySample(db, fx.owner, created.id, { now: atOffset(10) }))
+              )
+          )
+        )
+      )
+
+      const [aaRow] = yield* run(
+        KitmanDb.use(db => db.select().from(experiments).where(eq(experiments.id, emptyAA.id)))
+      )
+
+      expect(aaRow?.status).toBe('concluded')
+      expect(aaRow?.concludedReason).toBe('sample_exhausted')
+      expect(aaRow?.aaFloor).toBeNull()
+      expect(aaRow?.aaErrorRate).toBeNull()
+
+      const abDraft = yield* run(
+        KitmanDb.use(db =>
+          createExperiment(db, fx.owner, {
+            name: 'Blocked quality AB',
+            match: { agent: 'empty-aa-agent' },
+            arms: [
+              { name: 'control', set: { effort: 'medium' } },
+              { name: 'chal', set: { effort: 'high' } }
+            ],
+            baseline: 'control',
+            design: 'paired',
+            unit: 'run',
+            measure: { signals: [], quality: 'finding_fates' },
+            userId: fx.userId
+          })
+        )
+      )
+
+      const blocked = yield* Effect.exit(
+        run(KitmanDb.use(db => startExperiment(db, fx.owner, abDraft.id, { userId: fx.userId })))
+      )
+
+      expect(Exit.isFailure(blocked)).toBe(true)
+
+      if (Exit.isFailure(blocked)) {
+        const failure = Cause.findError(blocked.cause)
+
+        expect(Result.isSuccess(failure)).toBe(true)
+
+        if (Result.isSuccess(failure)) {
+          const err = failure.success
+
+          expect('code' in err ? err.code : undefined).toBe('experiment_aa_required')
+        }
+      }
+    })
+  )
+
+  it.live(
+    'regression #2: auto-stops automatically on root-Run finish (all_decided) and last replay side-attempt completion (sample_exhausted) without manual evaluation',
+    () =>
+      Effect.gen(function* () {
+        const fx = yield* run(seedOwner())
+
+        // (a) all_decided triggered purely by ProgramRunStore.finish on the 20th root Run.
+        const decidedExp = yield* run(
+          KitmanDb.use(db =>
+            Effect.flatMap(
+              createExperiment(db, fx.owner, {
+                name: 'Auto stop on finish',
+                match: { agent: 'auto-finish-agent' },
+                arms: [
+                  { name: 'control', set: {} },
+                  { name: 'chal', set: { effort: 'low' } }
+                ],
+                baseline: 'control',
+                design: 'paired',
+                unit: 'run',
+                measure: { signals: ['tokens.input'] },
+                errorRate: 0.05,
+                userId: fx.userId
+              }),
+              created => startExperiment(db, fx.owner, created.id, { userId: fx.userId })
+            )
+          )
+        )
+
+        const finalRunId = yield* run(
+          KitmanDb.use(db =>
+            Effect.gen(function* () {
+              for (let i = 0; i < 19; i++) {
+                const runId = yield* seedRun(db, {
+                  workspaceId: fx.workspaceId,
+                  teamId: fx.teamId,
+                  status: 'completed',
+                  completedAt: atOffset(i + 1)
+                })
+
+                yield* seedSideElement(db, {
+                  experimentId: decidedExp.id,
+                  workspaceId: fx.workspaceId,
+                  teamId: fx.teamId,
+                  runId,
+                  rootRunId: runId,
+                  pairElementId: `auto-pe-${i}`,
+                  arm: 'control',
+                  design: 'paired',
+                  inputTokens: 1000,
+                  latencyMs: 2000,
+                  when: atOffset(i + 1)
+                })
+                yield* seedSideElement(db, {
+                  experimentId: decidedExp.id,
+                  workspaceId: fx.workspaceId,
+                  teamId: fx.teamId,
+                  runId,
+                  rootRunId: runId,
+                  pairElementId: `auto-pe-${i}`,
+                  arm: 'chal',
+                  design: 'paired',
+                  inputTokens: 500,
+                  latencyMs: 1000,
+                  when: atOffset(i + 1)
+                })
+              }
+
+              const lastRunId = yield* seedRun(db, {
+                workspaceId: fx.workspaceId,
+                teamId: fx.teamId,
+                status: 'running',
+                updatedAt: atOffset(25)
+              })
+
+              yield* seedSideElement(db, {
+                experimentId: decidedExp.id,
+                workspaceId: fx.workspaceId,
+                teamId: fx.teamId,
+                runId: lastRunId,
+                rootRunId: lastRunId,
+                pairElementId: 'auto-pe-19',
+                arm: 'control',
+                design: 'paired',
+                inputTokens: 1000,
+                latencyMs: 2000,
+                when: atOffset(24)
+              })
+              yield* seedSideElement(db, {
+                experimentId: decidedExp.id,
+                workspaceId: fx.workspaceId,
+                teamId: fx.teamId,
+                runId: lastRunId,
+                rootRunId: lastRunId,
+                pairElementId: 'auto-pe-19',
+                arm: 'chal',
+                design: 'paired',
+                inputTokens: 500,
+                latencyMs: 1000,
+                when: atOffset(24)
+              })
+
+              const { runnerId, replicaId } = yield* seedRunnerReplica(db, fx.workspaceId)
+              const leaseId = `lease-${createId()}`
+              const fencingToken = `fence-${createId()}`
+              const wuId = `wu-${createId()}`
+
+              const now = yield* currentDate
+
+              yield* db.insert(workUnits).values({
+                id: wuId,
+                workspaceId: fx.workspaceId,
+                teamId: fx.teamId,
+                runId: lastRunId,
+                kind: 'orchestration',
+                status: 'active',
+                resourceClass: 'io',
+                leaseOwnerId: runnerId,
+                leaseRunnerReplicaId: replicaId,
+                leaseId,
+                fencingToken,
+                capacitySlot: 'slot-0',
+                leaseExpiresAt: toDate(now.getTime() + 3_600_000),
+                createdAt: baseTime,
+                updatedAt: atOffset(25)
+              })
+
+              return { lastRunId, wuId, runnerId, replicaId, leaseId, fencingToken }
+            })
+          )
+        )
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, s =>
+            s.finish(
+              {
+                workUnitId: finalRunId.wuId,
+                leaseOwnerId: finalRunId.runnerId,
+                runnerReplicaId: finalRunId.replicaId,
+                leaseId: finalRunId.leaseId,
+                attempt: 1,
+                fencingToken: finalRunId.fencingToken,
+                capacitySlot: 'slot-0'
+              },
+              { status: 'completed', output: {} }
+            )
+          )
+        )
+
+        const shownAfterFinish = yield* run(KitmanDb.use(db => showExperiment(db, fx.owner, decidedExp.id)))
+
+        expect(shownAfterFinish.status).toBe('concluded')
+        expect(shownAfterFinish.concludedReason).toBe('all_decided')
+        expect(shownAfterFinish.verdicts?.measures[0]?.verdict).toBe('better')
+
+        // (b) replay sample_exhausted triggered purely by ProgramRunStore.completeAgentStep on the last queued side attempt.
+        const replayExp = yield* run(
+          KitmanDb.use(db =>
+            Effect.flatMap(
+              createExperiment(db, fx.owner, {
+                name: 'Auto stop replay on side settle',
+                match: { agent: 'auto-replay-agent' },
+                arms: [
+                  { name: 'control', set: {} },
+                  { name: 'chal', set: { effort: 'low' } }
+                ],
+                baseline: 'control',
+                design: 'replay',
+                sample: { since: '2026-01-01T00:00:00.000Z', limit: 5 },
+                unit: 'run',
+                measure: { signals: ['tokens.input'] },
+                errorRate: 0.05,
+                userId: fx.userId
+              }),
+              created => startExperiment(db, fx.owner, created.id, { userId: fx.userId, deferReplayDraw: true })
+            )
+          )
+        )
+
+        const sideLease = yield* run(
+          KitmanDb.use(db =>
+            Effect.gen(function* () {
+              const rId = yield* seedRun(db, {
+                workspaceId: fx.workspaceId,
+                teamId: fx.teamId,
+                status: 'completed',
+                completedAt: atOffset(30)
+              })
+
+              const seeded = yield* seedSideElement(db, {
+                experimentId: replayExp.id,
+                workspaceId: fx.workspaceId,
+                teamId: fx.teamId,
+                runId: rId,
+                rootRunId: rId,
+                pairElementId: 'rp-pe-1',
+                arm: 'chal',
+                design: 'replay',
+                status: 'queued',
+                inputTokens: 0,
+                latencyMs: 0,
+                when: atOffset(31)
+              })
+
+              const { runnerId, replicaId } = yield* seedRunnerReplica(db, fx.workspaceId)
+              const leaseId = `lease-${createId()}`
+              const fencingToken = `fence-${createId()}`
+
+              const now = yield* currentDate
+
+              yield* db
+                .update(stepAttempts)
+                .set({
+                  // SAFETY: minimal launch payload carrying the experimentSide linkage required by completeAgentStep.
+                  launchJson: {
+                    harness: 'pi',
+                    model: 'claude-sonnet-4-5',
+                    effort: 'low',
+                    experimentSide: {
+                      experimentId: replayExp.id,
+                      sideAttemptId: seeded.sideId,
+                      arm: 'chal',
+                      pairElementId: 'rp-pe-1'
+                    }
+                  } as never
+                })
+                .where(eq(stepAttempts.id, seeded.attemptId))
+
+              yield* db
+                .update(experimentSideAttempts)
+                .set({ outputJson: { summary: 'ok', findings: [] } })
+                .where(eq(experimentSideAttempts.id, seeded.sideId))
+
+              yield* db.insert(workUnits).values({
+                id: seeded.attemptId,
+                workspaceId: fx.workspaceId,
+                teamId: fx.teamId,
+                runId: rId,
+                kind: 'agent_step',
+                status: 'active',
+                resourceClass: 'io',
+                leaseOwnerId: runnerId,
+                leaseRunnerReplicaId: replicaId,
+                leaseId,
+                fencingToken,
+                capacitySlot: 'slot-0',
+                leaseExpiresAt: toDate(now.getTime() + 3_600_000),
+                createdAt: baseTime,
+                updatedAt: atOffset(31)
+              })
+
+              yield* db
+                .update(experiments)
+                .set({ sampleDrawnAt: atOffset(30) })
+                .where(eq(experiments.id, replayExp.id))
+
+              return {
+                workUnitId: seeded.attemptId,
+                leaseOwnerId: runnerId,
+                runnerReplicaId: replicaId,
+                leaseId,
+                attempt: 1,
+                fencingToken,
+                capacitySlot: 'slot-0'
+              }
+            })
+          )
+        )
+
+        yield* run(Effect.flatMap(ProgramRunStore, s => s.completeAgentStep(sideLease, { status: 'completed' })))
+
+        const replayShown = yield* run(KitmanDb.use(db => showExperiment(db, fx.owner, replayExp.id)))
+
+        expect(replayShown.status).toBe('concluded')
+        expect(replayShown.concludedReason).toBe('sample_exhausted')
+      })
+  )
+
+  it.live(
+    'regression #3: shadow quality Experiment resolves live baseline findings from review_findings and computes q instead of missingData',
+    () =>
+      Effect.gen(function* () {
+        const fx = yield* run(seedOwner())
+
+        // Seed a concluded A/A so the shadow quality A/B can start.
+        yield* run(
+          KitmanDb.use(db =>
+            db.insert(experiments).values({
+              id: `aa-${createId()}`,
+              workspaceId: fx.workspaceId,
+              teamId: fx.teamId,
+              name: 'Shadow AA',
+              matchJson: { agent: 'shadow-reviewer' },
+              armsJson: [
+                { name: 'control', set: {} },
+                { name: 'copy', set: {} }
+              ],
+              baseline: 'control',
+              design: 'shadow',
+              unit: 'run',
+              measureJson: { signals: [], quality: 'finding_fates' },
+              errorRate: 0.05,
+              stop: 'auto',
+              status: 'concluded',
+              revision: 3,
+              startedAt: baseTime,
+              stoppedAt: baseTime,
+              aaFloor: 0.25,
+              aaErrorRate: 0.05,
+              concludedReason: 'sample_exhausted',
+              createdBy: fx.userId,
+              createdAt: baseTime,
+              updatedAt: baseTime,
+              deletedAt: null
+            })
+          )
+        )
+
+        const shadowExp = yield* run(
+          KitmanDb.use(db =>
+            Effect.flatMap(
+              createExperiment(db, fx.owner, {
+                name: 'Shadow quality AB',
+                match: { agent: 'shadow-reviewer' },
+                arms: [
+                  { name: 'control', set: {} },
+                  { name: 'chal', set: { effort: 'high' } }
+                ],
+                baseline: 'control',
+                design: 'shadow',
+                unit: 'run',
+                measure: { signals: [], quality: 'finding_fates' },
+                errorRate: 0.05,
+                userId: fx.userId
+              }),
+              created => startExperiment(db, fx.owner, created.id, { userId: fx.userId })
+            )
+          )
+        )
+
+        yield* run(
+          KitmanDb.use(db =>
+            Effect.gen(function* () {
+              const rId = yield* seedRun(db, {
+                workspaceId: fx.workspaceId,
+                teamId: fx.teamId,
+                status: 'completed',
+                completedAt: atOffset(10)
+              })
+
+              const liveAttemptId = `live-${createId()}`
+              const otherAttemptId = `other-${createId()}`
+
+              yield* db.insert(stepAttempts).values([
+                {
+                  id: liveAttemptId,
+                  workspaceId: fx.workspaceId,
+                  teamId: fx.teamId,
+                  runId: rId,
+                  stepKey: 'review:security',
+                  sequence: 1,
+                  required: true,
+                  attempt: 1,
+                  status: 'completed',
+                  inputManifestJson: { manifestVersion: 1, assembledAt: baseTime.toISOString(), entries: [] },
+                  executionJson: { metadata: { seat: 'security' } },
+                  reviewEvidenceJson: [],
+                  createdAt: baseTime,
+                  completedAt: atOffset(10),
+                  updatedAt: atOffset(10)
+                },
+                {
+                  id: otherAttemptId,
+                  workspaceId: fx.workspaceId,
+                  teamId: fx.teamId,
+                  runId: rId,
+                  stepKey: 'review:logic',
+                  sequence: 2,
+                  required: true,
+                  attempt: 1,
+                  status: 'completed',
+                  inputManifestJson: { manifestVersion: 1, assembledAt: baseTime.toISOString(), entries: [] },
+                  executionJson: { metadata: { seat: 'logic' } },
+                  reviewEvidenceJson: [],
+                  createdAt: baseTime,
+                  completedAt: atOffset(10),
+                  updatedAt: atOffset(10)
+                }
+              ])
+
+              // Live baseline raised f1 only; f2 was raised by another seat (live missed f2).
+              yield* db.insert(reviewFindings).values([
+                {
+                  reviewLineage: 'lin-shadow',
+                  findingId: 'f1',
+                  workspaceId: fx.workspaceId,
+                  reviewRunId: rId,
+                  raisedBy: [liveAttemptId],
+                  seats: ['security'],
+                  severity: 'major',
+                  blocking: true,
+                  fate: 'open',
+                  fateHistoryJson: [{ fate: 'open', at: baseTime.toISOString(), source: rId }],
+                  createdAt: baseTime,
+                  updatedAt: baseTime
+                },
+                {
+                  reviewLineage: 'lin-shadow',
+                  findingId: 'f2',
+                  workspaceId: fx.workspaceId,
+                  reviewRunId: rId,
+                  raisedBy: [otherAttemptId],
+                  seats: ['security'],
+                  severity: 'major',
+                  blocking: true,
+                  fate: 'open',
+                  fateHistoryJson: [{ fate: 'open', at: baseTime.toISOString(), source: rId }],
+                  createdAt: baseTime,
+                  updatedAt: baseTime
+                }
+              ])
+
+              yield* db.insert(experimentPairElements).values({
+                id: `pe-${createId()}`,
+                experimentId: shadowExp.id,
+                workspaceId: fx.workspaceId,
+                teamId: fx.teamId,
+                runId: rId,
+                liveStepAttemptId: liveAttemptId,
+                pairElementId: liveAttemptId,
+                design: 'shadow',
+                status: 'complete',
+                liveArmUnavailable: false,
+                liveHasOutput: true,
+                expectedArmsJson: ['chal'],
+                createdAt: baseTime,
+                updatedAt: atOffset(10),
+                completedAt: atOffset(10)
+              })
+
+              // Challenger found both f1 and f2 => found_A = 1, found_B = 2, union = 2 => q = +0.5!
+              yield* seedSideElement(db, {
+                experimentId: shadowExp.id,
+                workspaceId: fx.workspaceId,
+                teamId: fx.teamId,
+                runId: rId,
+                rootRunId: rId,
+                pairElementId: liveAttemptId,
+                arm: 'chal',
+                design: 'shadow',
+                inputTokens: 900,
+                latencyMs: 1200,
+                references: [refEntry('f1', 'found', 'lin-shadow'), refEntry('f2', 'found', 'lin-shadow')],
+                seat: 'security',
+                round: 1,
+                when: atOffset(10)
+              })
+            })
+          )
+        )
+
+        const shown = yield* run(KitmanDb.use(db => showExperiment(db, fx.owner, shadowExp.id)))
+        const qVerdict = shown.verdicts?.measures.find(m => m.measure === 'finding_fates')
+        const expectedCi = bettingConfidenceSequence([0.5], { alpha: 0.05, domain: 'signed' })
+
+        expect(qVerdict?.nClusters).toBe(1)
+        expect(qVerdict?.excluded.missingData).toBe(0)
+        expect(qVerdict?.interval.low).toBeCloseTo(expectedCi.low, 4)
+        expect(qVerdict?.interval.high).toBeCloseTo(expectedCi.high, 4)
       })
   )
 })

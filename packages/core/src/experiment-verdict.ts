@@ -432,14 +432,24 @@ export const decideMeasureVerdict = (input: {
   readonly kind: ExperimentMeasureKind
   readonly interval: ExperimentVerdictInterval
   readonly floor?: number | undefined
+  readonly nClusters?: number | undefined
 }): ExperimentVerdictDecision => {
+  if (input.nClusters === 0) return 'no_difference_shown_yet'
+
   const noDiff = input.kind === 'sign' ? 0.5 : 0
 
   if (input.interval.low > noDiff) return 'better'
 
   if (input.interval.high < noDiff) return 'worse'
 
-  if (input.kind === 'quality' && input.floor !== undefined && input.interval.low >= -input.floor) {
+  if (
+    input.kind === 'quality' &&
+    input.floor !== undefined &&
+    Number.isFinite(input.floor) &&
+    input.floor >= 0 &&
+    input.floor < 1 &&
+    input.interval.low >= -input.floor
+  ) {
     return 'not_worse'
   }
 

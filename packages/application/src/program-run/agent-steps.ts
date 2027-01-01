@@ -164,6 +164,7 @@ import {
   readExperimentSideAttemptOutputIn,
   recordExperimentSideAttemptTokensIn
 } from '../experiment-side-attempts'
+import { evaluateAutoStopForExperimentIds } from '../experiment-verdicts'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
 import { readSubscriptionsBlockedBy } from '../subscription-policy'
@@ -2280,13 +2281,11 @@ export const agentStepsStore = ({
                 yield* forgetLostOutput(tx, attempt, now)
                 const failure = yield* recordOutOfMemory(tx, unit, crashed.outOfMemory, now)
 
-                if (failure !== undefined)
-                  return yield* settleAgentStep(
-                    tx,
-                    attempt,
-                    { status: 'failed', reason: failure, code: 'out_of_memory' },
-                    now
-                  )
+                if (failure !== undefined) {
+                  yield* settleAgentStep(tx, attempt, { status: 'failed', reason: failure, code: 'out_of_memory' }, now)
+
+                  return sideAutoStopTargetOf(attempt)
+                }
               } else if (crashed?.environmentLost === true) {
                 const unit = yield* requireLease(tx, lease, 'agent_step')
                 const failure = yield* environmentLost(tx, { attempt, unit }, now)
@@ -2297,7 +2296,9 @@ export const agentStepsStore = ({
                     `${failure}. The last time: ${crashed.reason}`
                   )
 
-                  return yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
+                  yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
+
+                  return sideAutoStopTargetOf(attempt)
                 }
               }
 
@@ -2305,9 +2306,19 @@ export const agentStepsStore = ({
             }
 
             yield* releaseLeaseIn(tx, lease, 'agent_step')
+
+            return undefined
           })
         )
-        .pipe(noticed)
+        .pipe(
+          Effect.tap(target =>
+            target === undefined
+              ? Effect.void
+              : evaluateAutoStopForExperimentIds(db, target.workspaceId, [target.experimentId])
+          ),
+          Effect.asVoid,
+          noticed
+        )
     ),
   leaveAgentStep: lease =>
     db.transaction(tx =>
@@ -2576,10 +2587,13 @@ export const agentStepsStore = ({
               harnessHold === undefined &&
               attempt.deadlineAt !== null &&
               attempt.deadlineAt <= now
-            )
-              return yield* settleOverrun(tx, attempt, now)
+            ) {
+              yield* settleOverrun(tx, attempt, now)
 
-            return yield* settleAgentStep(
+              return sideAutoStopTargetOf(attempt)
+            }
+
+            yield* settleAgentStep(
               tx,
               attempt,
               {
@@ -2589,6 +2603,8 @@ export const agentStepsStore = ({
               },
               now
             )
+
+            return sideAutoStopTargetOf(attempt)
           }
 
           const baseSync = isBaseSync(attempt)
@@ -2604,13 +2620,16 @@ export const agentStepsStore = ({
             ? yield* readExperimentSideAttemptOutputIn(tx, attempt.id)
             : (attempt.submittedOutputJson ?? (ranNoAgent ? {} : null))
 
-          if (submitted === null)
-            return yield* settleAgentStep(
+          if (submitted === null) {
+            yield* settleAgentStep(
               tx,
               attempt,
               { status: 'failed', reason: 'The agent finished without submitting its Output' },
               now
             )
+
+            return sideAutoStopTargetOf(attempt)
+          }
 
           if (
             !sideAttempt &&
@@ -2658,9 +2677,19 @@ export const agentStepsStore = ({
                 similar: similarService ?? taskSimilarIn(tx)
               })
           }
+
+          return sideAutoStopTargetOf(attempt)
         })
       )
-      .pipe(noticed)
+      .pipe(
+        Effect.tap(target =>
+          target !== undefined && 'experimentId' in target
+            ? evaluateAutoStopForExperimentIds(db, target.workspaceId, [target.experimentId])
+            : Effect.void
+        ),
+        Effect.asVoid,
+        noticed
+      )
 })
 
 /**
@@ -3115,6 +3144,20 @@ const settleOverrun = (tx: Transaction, attempt: StepAttempt, now: Date) =>
     )
   )
 
+export interface SideAutoStopTarget {
+  readonly workspaceId: string
+  readonly experimentId: string
+}
+
+export const sideAutoStopTargetOf = (attempt: {
+  readonly workspaceId: string
+  readonly launchJson: { readonly experimentSide?: { readonly experimentId: string } } | null
+}): SideAutoStopTarget | undefined => {
+  const experimentId = attempt.launchJson?.experimentSide?.experimentId
+
+  return experimentId === undefined ? undefined : { workspaceId: attempt.workspaceId, experimentId }
+}
+
 /** Fails each agent Step that ran past its time budget, ending its attempt so its Runner stops the agent. */
 export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
   Effect.gen(function* () {
@@ -3126,9 +3169,16 @@ export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
       .for('update', { skipLocked: true })
       .limit(100)
 
-    yield* Effect.forEach(overdue, attempt => settleOverrun(tx, attempt, now), { discard: true })
+    const sideTargets: SideAutoStopTarget[] = []
 
-    return overdue.length
+    for (const attempt of overdue) {
+      yield* settleOverrun(tx, attempt, now)
+      const target = sideAutoStopTargetOf(attempt)
+
+      if (target !== undefined) sideTargets.push(target)
+    }
+
+    return { count: overdue.length, sideTargets }
   })
 
 /** Locks the agent Steps whose leases lapsed, each followed by its Work Unit. */

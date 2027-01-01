@@ -22,7 +22,6 @@ import {
   type ExperimentOwner,
   type ExperimentVerdictExcludedCounts,
   type ExperimentVerdictSummary,
-  type ReviewPairedReferenceEntry,
   type SignalName
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
@@ -33,6 +32,7 @@ import {
   experimentRevisions,
   experiments,
   experimentSideAttempts,
+  reviewFindings,
   runs,
   signals,
   stepAttempts,
@@ -42,9 +42,8 @@ import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
-import { markIncompletePairElementsOnStopIn } from './experiment-pair-elements'
-import { cancelExperimentSideAttemptsIn } from './experiment-side-attempts'
-import type { Transaction } from './program-journal'
+import { cancelExperimentSideAttemptsIn, markIncompletePairElementsOnStopIn } from './experiment-pair-elements'
+import type { Transaction } from './program-run/agent-step-unit'
 
 type Reader = KitmanDbValue | Transaction
 
@@ -427,8 +426,10 @@ const excludedTotalsOf = (counts: {
   total: counts.incomplete + counts.armUnavailable + counts.skipped + counts.missingData
 })
 
-const referenceFindingKey = (entry: ReviewPairedReferenceEntry): string =>
-  JSON.stringify([entry.reviewLineage ?? '', entry.findingId])
+const referenceFindingKey = (entry: {
+  readonly reviewLineage?: string | undefined
+  readonly findingId: string
+}): string => JSON.stringify([entry.reviewLineage ?? '', entry.findingId])
 
 export interface ComputedExperimentVerdicts {
   readonly verdicts: ExperimentVerdictSummary
@@ -443,7 +444,8 @@ export interface ComputedExperimentVerdicts {
 export const computeExperimentVerdictsIn = (
   db: Reader,
   owner: ExperimentOwner,
-  experiment: typeof experiments.$inferSelect
+  experiment: typeof experiments.$inferSelect,
+  options?: { readonly skipSourceAAFloorLookup?: boolean }
 ): Effect.Effect<ComputedExperimentVerdicts, Error> =>
   Effect.gen(function* () {
     const arms: readonly ExperimentArm[] = experiment.armsJson
@@ -560,6 +562,55 @@ export const computeExperimentVerdictsIn = (
 
     for (const { pairing } of pairingRows) {
       pairingByPairArm.set(`${pairing.pairElementId}\0${pairing.arm}`, pairing)
+    }
+
+    // In `shadow` design, the baseline arm is the live attempt (no `experiment_side_attempts` row).
+    // Resolve its found set from `review_findings.raisedBy` for each challenger pairing's reference Review Run.
+    const shadowRefRunsWithFindings = new Set<string>()
+    const shadowLiveRaisedByRunAttempt = new Map<string, Set<string>>()
+
+    if (experiment.design === 'shadow' && experiment.measureJson.quality !== undefined) {
+      const shadowRefRunIds = [
+        ...new Set(
+          pairingRows
+            .filter(
+              ({ pairing }) =>
+                pairing.arm !== baseline && !pairingByPairArm.has(`${pairing.pairElementId}\0${baseline}`)
+            )
+            .map(({ pairing }) => pairing.referenceRunId)
+        )
+      ]
+
+      if (shadowRefRunIds.length > 0) {
+        const refRows = yield* db
+          .select({
+            reviewRunId: reviewFindings.reviewRunId,
+            reviewLineage: reviewFindings.reviewLineage,
+            findingId: reviewFindings.findingId,
+            raisedBy: reviewFindings.raisedBy
+          })
+          .from(reviewFindings)
+          .where(
+            and(eq(reviewFindings.workspaceId, owner.workspaceId), inArray(reviewFindings.reviewRunId, shadowRefRunIds))
+          )
+
+        for (const row of refRows) {
+          shadowRefRunsWithFindings.add(row.reviewRunId)
+          const key = referenceFindingKey({ reviewLineage: row.reviewLineage, findingId: row.findingId })
+
+          for (const attemptId of row.raisedBy) {
+            const mapKey = `${row.reviewRunId}\0${attemptId}`
+            let found = shadowLiveRaisedByRunAttempt.get(mapKey)
+
+            if (found === undefined) {
+              found = new Set<string>()
+              shadowLiveRaisedByRunAttempt.set(mapKey, found)
+            }
+
+            found.add(key)
+          }
+        }
+      }
     }
 
     const attemptIdsForSignals: string[] = []
@@ -714,6 +765,10 @@ export const computeExperimentVerdictsIn = (
           continue
         }
 
+        const isReady = isStopped || (root !== undefined && terminalRunStatuses.has(root.status))
+
+        if (!isReady) continue
+
         const baseData = getArmData(peId, baseline)
         const chalData = getArmData(peId, challengerName)
 
@@ -743,14 +798,21 @@ export const computeExperimentVerdictsIn = (
           continue
         }
 
-        const isReady = isStopped || (root !== undefined && terminalRunStatuses.has(root.status))
-
-        if (!isReady) continue
-
         const basePairing = pairingByPairArm.get(`${peId}\0${baseline}`)
         const chalPairing = pairingByPairArm.get(`${peId}\0${challengerName}`)
 
-        if (basePairing === undefined || chalPairing === undefined) {
+        if (chalPairing === undefined) {
+          excluded.missingData++
+          continue
+        }
+
+        const canUseShadowBaseline =
+          basePairing === undefined &&
+          experiment.design === 'shadow' &&
+          pe !== undefined &&
+          shadowRefRunsWithFindings.has(chalPairing.referenceRunId)
+
+        if (basePairing === undefined && !canUseShadowBaseline) {
           excluded.missingData++
           continue
         }
@@ -770,12 +832,24 @@ export const computeExperimentVerdictsIn = (
           clusters.set(clusterId, bucket)
         }
 
-        for (const ref of basePairing.referencesJson) {
-          const key = referenceFindingKey(ref)
+        if (basePairing !== undefined) {
+          for (const ref of basePairing.referencesJson) {
+            const key = referenceFindingKey(ref)
 
-          bucket.union.add(key)
+            bucket.union.add(key)
 
-          if (ref.status === 'found') bucket.foundA.add(key)
+            if (ref.status === 'found') bucket.foundA.add(key)
+          }
+        } else if (pe !== undefined) {
+          const liveFound = shadowLiveRaisedByRunAttempt.get(`${chalPairing.referenceRunId}\0${pe.liveStepAttemptId}`)
+
+          for (const ref of chalPairing.referencesJson) {
+            const key = referenceFindingKey(ref)
+
+            bucket.union.add(key)
+
+            if (liveFound?.has(key) === true) bucket.foundA.add(key)
+          }
         }
 
         for (const ref of chalPairing.referencesJson) {
@@ -970,10 +1044,34 @@ export const computeExperimentVerdictsIn = (
         const qualitySeries = computeQualitySeries(firstChallenger.name)
 
         aaClusterCount = qualitySeries.stats.length
-        computedAAFloor = computeAAFloor(
-          qualitySeries.stats.map(q => Math.abs(q)),
-          experiment.errorRate
-        )
+        computedAAFloor =
+          aaClusterCount > 0
+            ? computeAAFloor(
+                qualitySeries.stats.map(q => Math.abs(q)),
+                experiment.errorRate
+              )
+            : null
+      }
+    }
+
+    let sourceAAClusterCount = aaClusterCount
+
+    if (
+      !isAA &&
+      experiment.aaFloor !== null &&
+      experiment.aaExperimentId !== null &&
+      options?.skipSourceAAFloorLookup !== true
+    ) {
+      const [aaRow] = yield* db
+        .select()
+        .from(experiments)
+        .where(and(ownerWhere(owner), eq(experiments.id, experiment.aaExperimentId), isNull(experiments.deletedAt)))
+        .limit(1)
+
+      if (aaRow !== undefined && aaRow.id !== experiment.id && isAAExperiment(aaRow.armsJson)) {
+        const sourceAA = yield* computeExperimentVerdictsIn(db, owner, aaRow, { skipSourceAAFloorLookup: true })
+
+        sourceAAClusterCount = sourceAA.aaClusterCount
       }
     }
 
@@ -983,7 +1081,7 @@ export const computeExperimentVerdictsIn = (
             ...(experiment.aaExperimentId === null ? undefined : { experimentId: experiment.aaExperimentId }),
             floor: experiment.aaFloor,
             errorRate: experiment.aaErrorRate ?? experiment.errorRate,
-            nClusters: aaClusterCount
+            nClusters: isAA ? aaClusterCount : sourceAAClusterCount
           }
         : computedAAFloor !== null
           ? {
@@ -1039,7 +1137,8 @@ export const computeExperimentVerdictsIn = (
         const verdict = decideMeasureVerdict({
           kind: spec.kind,
           interval,
-          floor: floorForMeasure?.floor
+          floor: floorForMeasure?.floor,
+          nClusters: series.stats.length
         })
 
         verdicts.push({
@@ -1156,7 +1255,13 @@ export const evaluateExperimentAutoStop = (
         }
 
         const isAA = isAAExperiment(current.armsJson)
-        const persistAAFloor = isAA && current.measureJson.quality !== undefined && computed.computedAAFloor !== null
+
+        const persistAAFloor =
+          isAA &&
+          current.measureJson.quality !== undefined &&
+          computed.aaClusterCount > 0 &&
+          computed.computedAAFloor !== null
+
         const revision = current.revision + 1
 
         const [updated] = yield* tx
@@ -1264,8 +1369,97 @@ export const evaluateAutoStopForExperimentIds = (
     const results: EvaluateExperimentAutoStopResult[] = []
 
     for (const row of rows) {
-      results.push(yield* evaluateExperimentAutoStop(db, ownerOfRow(row), row.id, options))
+      const evaluated = yield* evaluateExperimentAutoStop(db, ownerOfRow(row), row.id, options).pipe(
+        Effect.catchIf(
+          error => error instanceof ApplicationNotFoundError,
+          () => Effect.undefined
+        )
+      )
+
+      if (evaluated !== undefined) results.push(evaluated)
     }
 
     return results
+  })
+
+/**
+ * Finds all running Experiments touching `runId`'s root-Run cluster (via side attempts, pair elements,
+ * or finding pairings) and evaluates auto-stop for each one outside the settlement transaction.
+ */
+export const evaluateAutoStopForRunCluster = (
+  db: KitmanDbValue,
+  workspaceId: string,
+  runId: string,
+  options?: { readonly now?: Date | undefined }
+): Effect.Effect<readonly EvaluateExperimentAutoStopResult[], Error> =>
+  Effect.gen(function* () {
+    const rootMap = yield* resolveRootRunsMapIn(db, workspaceId, [runId])
+    const rootRunId = rootMap.get(runId)?.id ?? runId
+
+    const clusterRunsResult = yield* db.execute<{ readonly id: string }>(sql`
+      WITH RECURSIVE cluster(id, depth, path) AS (
+        SELECT ${runs.id}, 0, ARRAY[${runs.id}]::text[]
+        FROM ${runs}
+        WHERE ${runs.workspaceId} = ${workspaceId} AND ${runs.id} = ${rootRunId}
+        UNION ALL
+        SELECT r.id, c.depth + 1, c.path || r.id
+        FROM ${runs} r
+        INNER JOIN cluster c ON (r.parent_run_id = c.id OR (r.parent_run_id IS NULL AND r.continues_run_id = c.id))
+        WHERE r.workspace_id = ${workspaceId} AND c.depth < ${maxRootHops} AND NOT (r.id = ANY(c.path))
+      )
+      SELECT id FROM cluster
+    `)
+
+    const clusterRunIds = [...new Set([runId, rootRunId, ...clusterRunsResult.rows.map(row => row.id)])]
+
+    const [sideMatches, pairMatches, findingMatches] = yield* Effect.all([
+      db
+        .selectDistinct({ experimentId: experimentSideAttempts.experimentId })
+        .from(experimentSideAttempts)
+        .innerJoin(experiments, eq(experiments.id, experimentSideAttempts.experimentId))
+        .where(
+          and(
+            eq(experimentSideAttempts.workspaceId, workspaceId),
+            inArray(experimentSideAttempts.runId, clusterRunIds),
+            eq(experiments.status, 'running'),
+            isNull(experiments.deletedAt)
+          )
+        ),
+      db
+        .selectDistinct({ experimentId: experimentPairElements.experimentId })
+        .from(experimentPairElements)
+        .innerJoin(experiments, eq(experiments.id, experimentPairElements.experimentId))
+        .where(
+          and(
+            eq(experimentPairElements.workspaceId, workspaceId),
+            inArray(experimentPairElements.runId, clusterRunIds),
+            eq(experiments.status, 'running'),
+            isNull(experiments.deletedAt)
+          )
+        ),
+      db
+        .selectDistinct({ experimentId: experimentFindingPairings.experimentId })
+        .from(experimentFindingPairings)
+        .innerJoin(experiments, eq(experiments.id, experimentFindingPairings.experimentId))
+        .where(
+          and(
+            eq(experimentFindingPairings.workspaceId, workspaceId),
+            inArray(experimentFindingPairings.rootRunId, clusterRunIds),
+            eq(experiments.status, 'running'),
+            isNull(experiments.deletedAt)
+          )
+        )
+    ])
+
+    const experimentIds = [
+      ...new Set([
+        ...sideMatches.map(row => row.experimentId),
+        ...pairMatches.map(row => row.experimentId),
+        ...findingMatches.map(row => row.experimentId)
+      ])
+    ]
+
+    if (experimentIds.length === 0) return []
+
+    return yield* evaluateAutoStopForExperimentIds(db, workspaceId, experimentIds, options)
   })
