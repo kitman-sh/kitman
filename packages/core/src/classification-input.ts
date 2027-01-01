@@ -1,9 +1,19 @@
-import { ClassifierModelInputs, type ClassifierModelInput } from './classifier'
+import { ClassifierModelInputs, sortUniqueStrings, type ClassifierModelInput } from './classifier'
 import { redactCredentialText } from './redaction'
 import type { RunDiffPatchFile, RunDiffStatFile } from './run-diff-stat'
 
 /** Whether the diff excerpt was included in `promptText`, omitted, or not declared by the model stage. */
 export type ClassifierModelExcerptStatus = 'included' | 'left_out' | 'none'
+
+/** Heading used for the few-shot tagged-neighbour examples section (KIT-890). */
+export const ClassificationExamplesHeading = '## Examples'
+
+/** Labelled neighbour Task passed as a few-shot example to a Classifier's model stage (KIT-890). */
+export interface ClassificationExample {
+  readonly taskId: string
+  readonly title: string
+  readonly tags: readonly string[]
+}
 
 /** Fixed section headings rendered in canonical `ClassifierModelInputs` order. */
 export const ClassifierModelInputHeadings: Readonly<Record<ClassifierModelInput, string>> = {
@@ -45,6 +55,8 @@ export interface ClassificationInputSources {
   readonly workPaths?: readonly string[] | undefined
   readonly diffStat?: readonly RunDiffStatFile[] | undefined
   readonly diffFiles?: readonly RunDiffPatchFile[] | undefined
+  /** Few-shot labelled neighbour examples in rank order (included in `baseText` so both hashes cover ids and tags). */
+  readonly examples?: readonly ClassificationExample[] | undefined
 }
 
 /** Redacted, budgeted input text for a Classifier model stage (before hashing). */
@@ -67,6 +79,27 @@ const compareCodePoints = (left: string, right: string): number => (left < right
 
 const redactText = (text: string, customRedactor?: (value: string) => string): string =>
   redactCredentialText(customRedactor === undefined ? text : customRedactor(text))
+
+/** Formats one redacted few-shot neighbour line with task id, title, and canonical sorted tags. */
+export const formatClassificationExampleLine = (
+  example: ClassificationExample,
+  redact?: (value: string) => string
+): string => {
+  const tags = sortUniqueStrings(example.tags)
+  const title = redactText(example.title.replace(/\s+/gu, ' ').trim(), redact)
+
+  return `- [${example.taskId}] ${title} => ${tags.join(', ')}`
+}
+
+/** Renders the canonical `## Examples` section for non-empty few-shot neighbour examples. */
+export const formatClassificationExamples = (
+  examples: readonly ClassificationExample[],
+  redact?: (value: string) => string
+): string | undefined => {
+  if (examples.length === 0) return undefined
+
+  return `${ClassificationExamplesHeading}\n${examples.map(example => formatClassificationExampleLine(example, redact)).join('\n')}`
+}
 
 /**
  * Splits a single file's unified diff patch into whole hunks starting at `@@ `.
@@ -182,6 +215,13 @@ export const buildClassificationInput = (input: {
       }
     }
   }
+
+  const examplesSection =
+    input.sources.examples === undefined
+      ? undefined
+      : formatClassificationExamples(input.sources.examples, input.redact)
+
+  if (examplesSection !== undefined) sections.push(examplesSection)
 
   const baseText = sections.join('\n\n')
   const baseTokens = estimateClassificationTokens(baseText)

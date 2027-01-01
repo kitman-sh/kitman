@@ -227,7 +227,7 @@ const retryParentIn = (tx: Transaction, runId: string) =>
     }
   })
 
-export const admissionStore = ({ db, noticed, redactorForIn }: StoreContext): AdmissionStore => ({
+export const admissionStore = ({ db, noticed, redactorForIn, similarService }: StoreContext): AdmissionStore => ({
   bundle: input => {
     const runScope = and(
       eq(runs.workspaceId, input.workspaceId),
@@ -277,12 +277,12 @@ export const admissionStore = ({ db, noticed, redactorForIn }: StoreContext): Ad
             ...(byPerson && input.inputNotTheirs !== true ? { inputGivenBy: input.requestedByUserId } : undefined)
           }
 
-          if (parent === undefined) return yield* admitIn(tx, requested, { redactorForIn })
+          if (parent === undefined) return yield* admitIn(tx, requested, { redactorForIn, similar: similarService })
 
           // A person starts it, so admissions held refuse it as they refuse any new Run.
           yield* refuseNewRunIn(tx)
 
-          return yield* admitIn(tx, { ...requested, parent }, { redactorForIn })
+          return yield* admitIn(tx, { ...requested, parent }, { redactorForIn, similar: similarService })
         })
       )
       .pipe(noticed),
@@ -344,7 +344,7 @@ export const admissionStore = ({ db, noticed, redactorForIn }: StoreContext): Ad
                 ...(child.byId === true ? { byId: true } : undefined)
               }
             },
-            { redactorForIn }
+            { redactorForIn, similar: similarService }
           )
 
           if (child.steer !== undefined) yield* steerStarted(tx, run.id, parent.id, child.steer)
@@ -1027,7 +1027,10 @@ export const holdForBlockers = (
 export const admitIn = (
   tx: Transaction,
   requested: AdmitInput,
-  options?: { readonly redactorForIn?: StoreContext['redactorForIn'] }
+  options?: {
+    readonly redactorForIn?: StoreContext['redactorForIn']
+    readonly similar?: StoreContext['similarService']
+  }
 ) =>
   Effect.gen(function* () {
     if (requested.loop === allowHostLoop && requested.proposesHost !== true)
@@ -1502,10 +1505,12 @@ export const admitIn = (
       })
 
     const redactorForIn = options?.redactorForIn
+    const similar = options?.similar
 
     yield* insertOrchestration(tx, run, now)
     yield* triggerRunClassificationsIn(tx, run, {
       now,
+      ...(similar === undefined ? undefined : { similar }),
       ...(redactorForIn === undefined ? undefined : { resolveRedact: () => redactorForIn(tx, run.id) })
     })
     yield* notifyIfNoRunner(tx, run, now)

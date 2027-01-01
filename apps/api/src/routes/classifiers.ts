@@ -9,6 +9,7 @@ import {
   resolveTaskForClassifierRef,
   restoreClassifier,
   showClassifier,
+  SimilarService,
   updateClassifier
 } from '@kitman/application'
 import {
@@ -28,6 +29,7 @@ import {
 } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
@@ -363,13 +365,22 @@ export const ClassifierRoutes = new Elysia({ tags: ['Classifiers'] })
           })
 
           const forgeContent = yield* ForgeContentAccess
+          const similar = Option.getOrUndefined(yield* Effect.serviceOption(SimilarService))
+
+          const similarActor = {
+            actorType: actor.actorType,
+            actorId: actor.actorId,
+            ...(actor.actorType === 'delegated_agent' ? { delegatedByUserId: actor.delegatedByUserId } : undefined)
+          }
 
           // SAFETY: Elysia validates this body against the route's declared response schema; nominal types match.
           return (yield* KitmanDb.use(db =>
             readTaskClassifierTags(db, task, {
               reader,
               canCorrect: canEditTask(actor),
-              canReadForgeContent: scope => forgeContent.readable(actor, scope)
+              canReadForgeContent: scope => forgeContent.readable(actor, scope),
+              similar,
+              actor: similarActor
             })
           )) as never
         })

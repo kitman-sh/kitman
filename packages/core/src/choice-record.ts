@@ -208,7 +208,9 @@ export const ChoiceRecordClassifier = Schema.Struct({
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   stage: Schema.optionalKey(ClassifierStageKind),
   tags: Schema.Union([Schema.Literal('unknown'), Schema.Array(Schema.String)]),
-  reasons: Schema.Array(ChoiceRecordClassifierReason)
+  reasons: Schema.Array(ChoiceRecordClassifierReason),
+  /** Ranked neighbour Task ids included as few-shot examples when shaping the model stage input (KIT-890). */
+  exampleIds: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
 export type ChoiceRecordClassifier = (typeof ChoiceRecordClassifier)['Type']

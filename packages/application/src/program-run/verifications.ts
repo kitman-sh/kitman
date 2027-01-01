@@ -870,7 +870,8 @@ export const verificationsStore = ({
   storedFailureSummary,
   redactorFor,
   redactorForIn,
-  deployFiles
+  deployFiles,
+  similarService
 }: StoreContext): VerificationsStore => ({
   readDeployFiles: input => readWaitingDeployFiles({ db, noticed, deployFiles }, input),
   noticeWaitingDeploys: candidateNow =>
@@ -1802,7 +1803,12 @@ export const verificationsStore = ({
             const [updatedRun] = yield* tx.select().from(runs).where(eq(runs.id, verification.runId)).limit(1)
 
             if (updatedRun !== undefined)
-              yield* triggerRunClassificationsIn(tx, updatedRun, { now, redact, skipDiffInputs: true })
+              yield* triggerRunClassificationsIn(tx, updatedRun, {
+                now,
+                redact,
+                skipDiffInputs: true,
+                ...(similarService === undefined ? undefined : { similar: similarService })
+              })
             // Its change reaches Oversight's rules as an agent Step's does.
             yield* noticed(
               boundaryReachedIn(

@@ -79,7 +79,16 @@ const buildTagsResponse = (canCorrect: boolean): TaskClassifierTagsResponse => (
         at: '2027-01-01T00:00:00.000Z',
         stale: true
       },
-      tentativeTags: ['design']
+      tentativeTags: ['design'],
+      neighbours: [
+        {
+          taskId: 'task-9',
+          title: 'Previous auth cleanup',
+          link: '/work/tasks/PLA-9',
+          tags: ['backend'],
+          rank: 1
+        }
+      ]
     }
   ]
 })
@@ -133,6 +142,9 @@ describe('TaskTagsPanel (KIT-830)', () => {
     expect(wrapper.find('[data-stage-badge]').text()).toBe('static')
     expect(wrapper.find('[data-stale-badge]').text()).toBe('stale')
     expect(wrapper.find('[data-tentative-badge]').text()).toContain('design')
+    expect(wrapper.find('[data-neighbours="area"]').text()).toContain('Previous auth cleanup')
+    expect(wrapper.find('[data-neighbours="area"]').text()).toContain('backend')
+    expect(wrapper.find('[data-neighbours="area"] a').attributes('href')).toBe('/work/tasks/PLA-9')
 
     await wrapper.find('[data-correct-button="area"]').trigger('click')
     await wrapper.find('[data-tag-option="design"]').trigger('click')

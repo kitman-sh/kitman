@@ -37109,6 +37109,12 @@ true
 ],
 "additionalProperties": false
 }
+},
+"exampleIds": {
+"type": "array",
+"items": {
+"type": "string"
+}
 }
 },
 "required": [
@@ -162451,6 +162457,44 @@ true
 "type": "array",
 "items": {
 "type": "string"
+}
+},
+"neighbours": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"taskId": {
+"type": "string",
+"minLength": 1
+},
+"title": {
+"type": "string"
+},
+"link": {
+"type": "string"
+},
+"tags": {
+"type": "array",
+"items": {
+"type": "string"
+},
+"minItems": 1
+},
+"rank": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"taskId",
+"title",
+"link",
+"tags",
+"rank"
+],
+"additionalProperties": false
 }
 }
 },

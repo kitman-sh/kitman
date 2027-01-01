@@ -1,12 +1,15 @@
 import {
   antigravityRejectsEffort,
   buildClassificationInput,
+  estimateClassificationTokens,
+  formatClassificationExamples,
   normalizeDiffStatSha,
   profileLaunchModel,
   redactCredentialText,
   resolveAgentRules,
   resolveAgentWithProvenance,
   type AgentEffort,
+  type ClassificationExample,
   type Classifier,
   type ClassifierCandidateWindow,
   type ClassifierInputBudget,
@@ -20,9 +23,15 @@ import { digestSha256 } from '@kitman/core/crypto'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import { tasks, type runs } from '@kitman/db'
+import type { TeamReaderValue } from '@kitman/db/team-reader'
 import { eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { listAgentRules } from './agent-rule'
+import {
+  collectSimilarTaggedTasks,
+  teamReaderForSimilarActor,
+  toClassificationExamples
+} from './classification-examples'
 import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import { agentListings, type LoopScope } from './loop-catalog'
@@ -30,8 +39,10 @@ import { listModelProfiles } from './model-profile'
 import type { Transaction } from './program-run/agent-step-unit'
 import { kitCandidatesOf } from './program-run/choice-record'
 import type { ChangeRequestRepository } from './program-run/forge-target'
+import type { QueryEmbeddingActor } from './query-embedding'
 import { diffStatFor, resolveRunDiffTarget } from './run-diff-stat-records'
 import { onlineRunnersOf, reaches, type OnlineRunner } from './runner-fit'
+import type { SimilarServiceValue } from './similar'
 
 type Reader = KitmanDbValue | Transaction
 
@@ -62,6 +73,14 @@ export type ClassificationInputRun = Pick<
 export interface ClassificationInputOptions {
   /** Forge gateway reader used to fetch unified diff patches for `run.headRevision`. */
   readonly forges?: DiffPatchReaders | undefined
+  /** Optional `similar()` service used to gather human-tagged neighbour Tasks as few-shot examples (KIT-890). */
+  readonly similar?: SimilarServiceValue | undefined
+  /** Optional explicit actor for `similar()` calls (defaults to `run.triggerJson.metadata.requestedByUserId`). */
+  readonly actor?: QueryEmbeddingActor | undefined
+  /** Optional explicit `TeamReader` paired with `actor` (derived fail-closed when omitted). */
+  readonly teamReader?: TeamReaderValue | undefined
+  /** Optional page size override for `similar()` cursor paging. */
+  readonly examplePageSize?: number | undefined
   /** Optional known secret-value redactor (e.g. `secretStore.redactor(run.id)`). Built-in redaction always runs too. */
   readonly redact?: ((text: string) => string) | undefined
   /** Optional clock override for Runner heartbeat liveness checks. */
@@ -72,17 +91,47 @@ export interface ClassificationInputOptions {
  * Authorized, redacted, budgeted input snapshot for a Classifier model stage.
  *
  * Security: NEVER store `promptText` outside the classification Step's brief (`ForgeContentAccess`
- * protects diff content like Run Transcripts). Record only `inputHash`, `headSha`, and `excerpt`
- * on classification results.
+ * protects diff content like Run Transcripts). Record only `inputHash`, `headSha`, `excerpt`, and
+ * `exampleIds` on classification/choice provenance records.
  */
 export interface ClassificationInputResult {
   readonly promptText: string
   readonly inputHash: string
-  /** Hash of the prompt built with the same inputs/redact/windows WITHOUT `diffFiles`. Equals `inputHash` when `diffFiles` is absent/empty. */
+  /** Hash of the prompt built with the same inputs/redact/windows/examples WITHOUT `diffFiles`. Equals `inputHash` when `diffFiles` is absent/empty. */
   readonly baseInputHash: string
   readonly headSha?: string | undefined
   readonly excerpt: ClassifierModelExcerptStatus
   readonly budget: ClassifierInputBudget
+  /** Human-tagged neighbour Tasks included in the shaped input in rank order (empty when none). */
+  readonly examples: readonly ClassificationExample[]
+  /** Task ids of `examples` in rank order for provenance (empty when none). */
+  readonly exampleIds: readonly string[]
+}
+
+const resolveSimilarCaller = (
+  run: ClassificationInputRun,
+  options: ClassificationInputOptions
+): { readonly actor: QueryEmbeddingActor; readonly teamReader: TeamReaderValue } | undefined => {
+  if (options.actor !== undefined) {
+    const teamReader = options.teamReader ?? teamReaderForSimilarActor(options.actor)
+
+    if (teamReader === undefined) return undefined
+
+    return { actor: options.actor, teamReader }
+  }
+
+  const requestedBy = requesterOfTrigger(run.triggerJson)
+
+  if (requestedBy === null) return undefined
+
+  return {
+    actor: {
+      actorType: 'delegated_agent',
+      actorId: `run:${run.id}`,
+      delegatedByUserId: requestedBy
+    },
+    teamReader: { person: requestedBy }
+  }
 }
 
 const formatPlanTicket = (task: {
@@ -321,7 +370,8 @@ const resolveClassifierCandidateWindows = (
 export const classificationInput = (
   db: Reader,
   run: ClassificationInputRun,
-  classifier: Pick<Classifier, 'name' | 'stages'>,
+  classifier: Pick<Classifier, 'name' | 'stages'> &
+    Partial<Pick<Classifier, 'id' | 'cardinality' | 'tags' | 'revision'>>,
   options: ClassificationInputOptions = {}
 ): Effect.Effect<ClassificationInputResult, Error> =>
   Effect.gen(function* () {
@@ -339,18 +389,30 @@ export const classificationInput = (
           maxOutputTokens: 0,
           baseTokens: 0,
           excerptTokens: 0
-        }
+        },
+        examples: [],
+        exampleIds: []
       }
     }
 
     const declared = new Set(modelStage.inputs)
     const headSha = normalizeDiffStatSha(run.headRevision)
 
+    const needsExamples =
+      options.similar !== undefined &&
+      run.taskId !== null &&
+      classifier.id !== undefined &&
+      classifier.cardinality !== undefined &&
+      classifier.tags !== undefined &&
+      classifier.revision !== undefined &&
+      classifier.stages.some(stage => stage.kind === 'human')
+
     const needsTask =
       declared.has('task.title') ||
       declared.has('task.description') ||
       declared.has('plan.ticket') ||
-      declared.has('work.paths')
+      declared.has('work.paths') ||
+      needsExamples
 
     const needsDiffStat = declared.has('work.diff.stat') || declared.has('work.paths')
     const needsExcerpt = declared.has('work.diff.excerpt')
@@ -359,6 +421,7 @@ export const classificationInput = (
       needsTask && run.taskId !== null
         ? yield* db
             .select({
+              teamId: tasks.teamId,
               title: tasks.title,
               description: tasks.description,
               promise: tasks.promise,
@@ -408,12 +471,101 @@ export const classificationInput = (
       ? [...(task?.plannedPathsJson ?? []), ...(diffStat?.files.map(file => file.path) ?? [])]
       : undefined
 
-    const baseSources = {
+    const baseSourcesWithoutExamples = {
       ...(task === undefined ? undefined : { taskTitle: task.title }),
       ...(task?.description == null ? undefined : { taskDescription: task.description }),
       ...(task === undefined ? undefined : { planTicket: formatPlanTicket(task) }),
       ...(workPaths === undefined ? undefined : { workPaths }),
       ...(diffStat === undefined ? undefined : { diffStat: diffStat.files })
+    }
+
+    const similarCaller = needsExamples ? resolveSimilarCaller(run, options) : undefined
+
+    const examples: readonly ClassificationExample[] =
+      !needsExamples ||
+      options.similar === undefined ||
+      similarCaller === undefined ||
+      task === undefined ||
+      run.taskId === null ||
+      classifier.id === undefined ||
+      classifier.cardinality === undefined ||
+      classifier.tags === undefined ||
+      classifier.revision === undefined ||
+      !hasKnownWindow
+        ? []
+        : yield* Effect.gen(function* () {
+            const withoutExamples = buildClassificationInput({
+              inputs: modelStage.inputs,
+              sources: baseSourcesWithoutExamples,
+              candidateWindows,
+              redact: options.redact
+            })
+
+            const excerptBudgetTokens = withoutExamples.budget.excerptBudgetTokens
+
+            if (excerptBudgetTokens === undefined || excerptBudgetTokens <= 0) return []
+
+            const basePrompt =
+              withoutExamples.excerpt === 'none'
+                ? withoutExamples.promptText
+                : buildClassificationInput({
+                    inputs: modelStage.inputs.filter(source => source !== 'work.diff.excerpt'),
+                    sources: baseSourcesWithoutExamples,
+                    candidateWindows,
+                    redact: options.redact
+                  }).promptText
+
+            const baseTokens = estimateClassificationTokens(basePrompt)
+            const similar = options.similar
+
+            if (similar === undefined) return []
+
+            const fullClassifier = {
+              id: classifier.id ?? '',
+              name: classifier.name,
+              cardinality: classifier.cardinality ?? 'one',
+              tags: classifier.tags ?? [],
+              stages: classifier.stages,
+              revision: classifier.revision ?? 1
+            }
+
+            const neighbours = yield* collectSimilarTaggedTasks({
+              db,
+              workspaceId: run.workspaceId,
+              taskId: run.taskId ?? '',
+              taskTeamId: task.teamId,
+              classifier: fullClassifier,
+              similar,
+              actor: similarCaller.actor,
+              teamReader: similarCaller.teamReader,
+              pageSize: options.examplePageSize,
+              canKeep: (collected, candidate) => {
+                const section = formatClassificationExamples(
+                  toClassificationExamples([...collected, candidate]),
+                  options.redact
+                )
+
+                if (section === undefined) return false
+
+                const candidatePrompt = basePrompt.length > 0 ? `${basePrompt}\n\n${section}` : section
+
+                return estimateClassificationTokens(candidatePrompt) - baseTokens <= excerptBudgetTokens
+              }
+            }).pipe(
+              Effect.catch(error =>
+                Effect.logWarning('classification_input.similar_failed', errorText(error)).pipe(
+                  Effect.annotateLogs({ run_id: run.id, task_id: run.taskId ?? '' }),
+                  Effect.as([])
+                )
+              )
+            )
+
+            return toClassificationExamples(neighbours)
+          })
+
+    const baseSources = {
+      ...baseSourcesWithoutExamples,
+      ...(examples.length === 0 ? undefined : { examples })
     }
 
     const built = buildClassificationInput({
@@ -447,6 +599,8 @@ export const classificationInput = (
       baseInputHash,
       ...(headSha === undefined ? undefined : { headSha }),
       excerpt: built.excerpt,
-      budget: built.budget
+      budget: built.budget,
+      examples,
+      exampleIds: examples.map(example => example.taskId)
     }
   })

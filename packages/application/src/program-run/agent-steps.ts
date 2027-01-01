@@ -975,7 +975,8 @@ export const agentStepsStore = ({
   objects,
   redactorFor,
   redactorForIn,
-  storedFailureSummary
+  storedFailureSummary,
+  similarService
 }: StoreContext): AgentStepsStore => ({
   startAgentStep: (lease, launch) =>
     db.transaction(tx =>
@@ -1141,9 +1142,17 @@ export const agentStepsStore = ({
                         }
                       | undefined
 
+                    let exampleIds: readonly string[] = []
+
                     if (modelStage !== undefined && precheck?.value.status !== 'known') {
                       const redact = yield* redactorFor(run.id)
-                      const snapshot = yield* classificationInput(tx, run, classifier, { redact })
+
+                      const snapshot = yield* classificationInput(tx, run, classifier, {
+                        redact,
+                        ...(similarService === undefined ? undefined : { similar: similarService })
+                      })
+
+                      exampleIds = snapshot.exampleIds
 
                       const stored = yield* readRunClassificationForStep(tx, {
                         runId: run.id,
@@ -1183,7 +1192,8 @@ export const agentStepsStore = ({
                           : Array.isArray(result.value.value)
                             ? [...result.value.value]
                             : [result.value.value],
-                      reasons: result.reasons.map(reason => ({ ...reason }))
+                      reasons: result.reasons.map(reason => ({ ...reason })),
+                      ...(exampleIds.length === 0 ? undefined : { exampleIds: [...exampleIds] })
                     })
                   }
                 }
@@ -2355,7 +2365,8 @@ export const agentStepsStore = ({
               yield* triggerRunClassificationsIn(tx, updatedRun, {
                 now,
                 skipDiffInputs: true,
-                resolveRedact: () => redactorForIn(tx, updatedRun.id)
+                resolveRedact: () => redactorForIn(tx, updatedRun.id),
+                ...(similarService === undefined ? undefined : { similar: similarService })
               })
           }
         })

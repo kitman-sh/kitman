@@ -237,6 +237,18 @@ const shortSha = (sha: string) => sha.slice(0, 8)
           <span v-if="entry.model.redacted">excerpt fields hidden</span>
         </div>
 
+        <div v-if="entry.neighbours && entry.neighbours.length > 0" class="space-y-1 text-xs text-muted" :data-neighbours="entry.classifier.name">
+          <p class="font-medium">Similar tagged tasks</p>
+          <ul class="space-y-0.5 pl-3">
+            <li v-for="neighbour in entry.neighbours" :key="neighbour.taskId" class="flex flex-wrap items-center gap-1.5">
+              <NuxtLink :to="neighbour.link" class="underline hover:text-default">
+                {{ neighbour.title }}
+              </NuxtLink>
+              <span class="text-highlighted">{{ neighbour.tags.join(', ') }}</span>
+            </li>
+          </ul>
+        </div>
+
         <div
           v-if="canCorrect && editing === entry.classifier.name"
           class="space-y-2 border-t border-default pt-2"
