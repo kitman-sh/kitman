@@ -193,7 +193,7 @@ const sections = [
 { section: {"title":"Dynamic tags › Token estimation and context window resolution","path":"choose-and-measure-models/dynamic-tags#token-estimation-and-context-window-resolution","level":3,"link":"https://kitman.sh/docs/choose-and-measure-models/dynamic-tags#token-estimation-and-context-window-resolution"}, text: [
 "### Token estimation and context window resolution",
 "",
-"Kitman estimates token usage as UTF-8 bytes divided by 4, rounded up (`Math.ceil(bytes / 4)`). Budgeting uses the smallest known `contextWindow` and smallest known `maxOutputTokens` (default `0`) across the `classifier` Agent's resolved candidates.",
+"Kitman estimates token usage as UTF-8 bytes divided by 4, rounded up (`Math.ceil(bytes / 4)`). Budgeting uses the smallest known `contextWindow` and smallest known `maxOutputTokens` (default `0`) across the `classifier` Agent's resolved candidates. Currently, `resolveClassifierCandidateWindows` doesn't populate `maxOutputTokens`, so it defaults to `0` at runtime.",
 "",
 "To resolve each candidate's context window, Kitman checks two sources in order:",
 "",
@@ -205,7 +205,7 @@ const sections = [
 { section: {"title":"Dynamic tags › Excerpt rules and hashes","path":"choose-and-measure-models/dynamic-tags#excerpt-rules-and-hashes","level":3,"link":"https://kitman.sh/docs/choose-and-measure-models/dynamic-tags#excerpt-rules-and-hashes"}, text: [
 "### Excerpt rules and hashes",
 "",
-"Kitman budgets `work.diff.excerpt` into `min(contextWindow) - min(maxOutputTokens) - baseTokens`:",
+"Kitman budgets `work.diff.excerpt` into `min(contextWindow) - min(maxOutputTokens) - baseTokens` (with `maxOutputTokens` currently `0` at runtime):",
 "",
 "- Only non-binary files with unified `@@ ` hunks are eligible, processed in code-point sorted path order.",
 "- Kitman adds whole hunks only and stops at the first hunk that would exceed the budget.",
@@ -249,7 +249,7 @@ const sections = [
 "",
 "Model-stage classification is built so untrusted Task text, diffs, and secrets stay contained:",
 "",
-"- **Where classification runs:** a classification Step requires `ClassifierNeeds` (`{ toolless: true, toollessMode: true }`). Only online Runners eligible for the Task's Team that report `toollessMode: true`, a tool-less adapter for the Harness (`claude` or `pi`), and a host-enforcing SandboxBackend (`srt`, `docker`, or `vm`) can claim it. Runners using `host` can't claim classification Steps. The Step runs with `checkout: \"none\"`, and the workspace is omitted from both `readAllowedPaths` and `writablePaths`.",
+"- **Where classification runs:** a classification Step requires `ClassifierNeeds` (`{ toolless: true, toollessMode: true }`). Only online Runners eligible for the Task's Team that report `toollessMode: true`, a tool-less adapter for the Harness (`claude` or `pi`), and a host-enforcing SandboxBackend (`srt`, `docker`, or `vm`) can claim it. Runners offering only `host` can't claim classification Steps. The Step runs with `checkout: \"none\"`, and the workspace is omitted from both `readAllowedPaths` and `writablePaths`.",
 "- **Redaction before budgeting and hashing:** Kitman redacts text before rendering, splitting hunks, counting tokens, and hashing. It runs the Run's secret-value redactor (when available) followed by built-in credential and URL rules (`redactCredentialText`). Full file patches are redacted before splitting into hunks so multi-line secrets stay intact.",
 "- **Excerpt access control:** on `GET /v1/workspaces/:workspaceId/tasks/:taskId/tags`, if a model result had `excerpt: \"included\"` and the caller lacks `ForgeContentAccess` for either the Task's Team or the Run's Team, Kitman sets `redacted: true` and hides `tags`, `reason`, and `tentativeTags`. Redacted model results are not used to decide the displayed tag.",
 "- **Fenced network:** `toollessNetworkAllowlist` allows outbound connections only to Kitman's API URL, the Run's storage origin (when configured), and the Harness's model provider hosts, minus any host blocked by the Workspace or Team. It excludes package registries, Environment defaults, git hosts, and Workspace, Team, or RepoBinding allowlists. `network: \"open\"` is refused.",
@@ -259,7 +259,7 @@ const sections = [
 { section: {"title":"Dynamic tags › `wait auto` and its outcomes","path":"choose-and-measure-models/dynamic-tags#wait-auto-and-its-outcomes","level":2,"link":"https://kitman.sh/docs/choose-and-measure-models/dynamic-tags#wait-auto-and-its-outcomes"}, text: [
 "## `wait auto` and its outcomes",
 "",
-"At Run admission, Kitman triggers model-stage Classifiers referenced by any Agent Rule of the Run's Owners whose `match.loop` is unset or matches the Run's Loop. Classifiers that declare `work.diff.stat`, `work.paths`, or `work.diff.excerpt` wait for the background diff stat job instead of running at initial admission.",
+"At initial Run admission, Kitman triggers all model-stage Classifiers referenced by Agent Rules of the Run's Owners whose `match.loop` is unset or matches the Run's Loop. That admission call runs without `forges`. On head updates, Kitman passes `skipDiffInputs: true`, so Classifiers declaring `work.diff.stat`, `work.paths`, or `work.diff.excerpt` wait for the background diff stat job.",
 "",
 "When a routed Step starts, Kitman checks each referenced model-stage Classifier using `wait auto`:",
 "",
