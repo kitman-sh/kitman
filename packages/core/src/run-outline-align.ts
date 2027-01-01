@@ -2089,8 +2089,10 @@ export const alignOutline = function* <H extends Happening>(
       !asking.happening.unnamed
     ) {
       const cached = goFromNothing(asking, targetList)
-      const out: Move<H>[] = []
       const hasRounds = around.place.at.size > 0
+
+      if (!hasRounds && (beam === undefined || cached.length === 0)) return cached
+      const out: Move<H>[] = []
 
       for (const move of cached) {
         if (beam !== undefined && baseCost + move.cost > beam.limit() + costSlack) break
@@ -2774,15 +2776,13 @@ export const alignOutline = function* <H extends Happening>(
 
   /** `filled` with what the name of a Step of `repeat`'s own, in no repeat or list inside it, filled in. */
   const filledBy = (filled: Filled, targets: readonly Target[], repeat: OutlineNode): Filled => {
-    const own =
-      keptFor.size === 0
-        ? []
-        : targets
-            .filter(
-              ({ frames }) =>
-                frames.findLast(({ node }) => node.kind === 'repeat' || node.kind === 'many')?.node === repeat
-            )
-            .flatMap(target => [...target.filled].filter(([hole]) => isName.test(hole)))
+    if (keptFor.size === 0) return filled
+
+    const own = targets
+      .filter(
+        ({ frames }) => frames.findLast(({ node }) => node.kind === 'repeat' || node.kind === 'many')?.node === repeat
+      )
+      .flatMap(target => [...target.filled].filter(([hole]) => isName.test(hole)))
 
     if (own.every(([hole, text]) => filled.get(hole)?.has(text) === true)) return filled
     const sum = new Map(filled)
@@ -2792,7 +2792,7 @@ export const alignOutline = function* <H extends Happening>(
     return sum
   }
 
-  const keys = new WeakMap<Reached<H>, number>()
+  const keys = new Map<Reached<H>, number>()
   const keyIds = new Map<string, number>()
   const plainIndexIds = new Map<number, number>()
   let nextKeyId = 0
@@ -2872,6 +2872,26 @@ export const alignOutline = function* <H extends Happening>(
       }
     }
 
+    const roundValue =
+      wonEmpty &&
+      noScalars &&
+      reached.within !== undefined &&
+      reached.within.kind === 'round' &&
+      reached.within.wonBefore.length === 0 &&
+      reached.within.filled.size === 0
+        ? reached.within
+        : undefined
+
+    if (roundValue !== undefined) {
+      const innerKey = keyOf(roundValue.reached)
+      const label = roundValue.value === undefined ? 'undefined' : JSON.stringify(roundValue.value)
+      const id = idOf(`r:${reached.index}:${innerKey}:${label}`)
+
+      keys.set(reached, id)
+
+      return id
+    }
+
     const won = wonEmpty
       ? ''
       : [...(reached.won ?? [])].map(([index, firsts]) => `${index}=${winnersKey(firsts)}`).join(',')
@@ -2892,7 +2912,7 @@ export const alignOutline = function* <H extends Happening>(
 
   const waysKey = (ways: Alternatives<H>) => ways.map(way => `${way.cost.toFixed(2)}:${keyOf(way.reached)}`).join()
 
-  const shardKeys = new WeakMap<ReadonlyMap<string, Visit<H>>, number>()
+  const shardKeys = new Map<ReadonlyMap<string, Visit<H>>, number>()
 
   const shardKey = (shard: ReadonlyMap<string, Visit<H>>) => {
     const known = shardKeys.get(shard)
@@ -2905,7 +2925,7 @@ export const alignOutline = function* <H extends Happening>(
     return id
   }
 
-  const withinKeys = new WeakMap<Within<H>, string>()
+  const withinKeys = new Map<Within<H>, string>()
 
   const withinKey = (within: Within<H>): string => {
     const cached = withinKeys.get(within)

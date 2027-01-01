@@ -229,13 +229,29 @@ const readWritten = (name: string) => {
 const writtenParts = (name: string) => readWritten(name).parts
 
 /** What each `${…}` stands for in `text`, each the least it can, as long as `shortest`; undefined when it is no match. */
-const filledIn = (parts: readonly string[], text: string, shortest: 0 | 1): readonly string[] | undefined => {
+const filledIn = (
+  parts: readonly string[],
+  text: string,
+  shortest: 0 | 1,
+  boundsChecked = false
+): readonly string[] | undefined => {
+  if (parts.length === 2) {
+    const head = parts[0] ?? ''
+    const tail = parts[1] ?? ''
+
+    if (!boundsChecked && (!text.startsWith(head) || !text.endsWith(tail))) return undefined
+
+    return head.length + shortest + tail.length > text.length
+      ? undefined
+      : [text.slice(head.length, text.length - tail.length)]
+  }
+
   const [head = '', ...rest] = parts
   const tail = rest.pop()
 
   if (tail === undefined) return text === head ? [] : undefined
 
-  if (!text.startsWith(head) || !text.endsWith(tail)) return undefined
+  if (!boundsChecked && (!text.startsWith(head) || !text.endsWith(tail))) return undefined
   const filled: string[] = []
   const end = text.length - tail.length
   let from = head.length
@@ -584,7 +600,7 @@ const assign = function* (
         if (!fits(node)) continue
 
         if (sorted && (!key.startsWith(head) || !key.endsWith(tail))) continue
-        const texts = sorted ? filledIn(parts, key, 1) : undefined
+        const texts = sorted ? filledIn(parts, key, 1, true) : undefined
 
         if (sorted && texts === undefined) continue
 
@@ -678,23 +694,34 @@ const assign = function* (
   for (const { entry, options } of found)
     happenings.push({ ...ofEntry(entry), options, ...keptAtOf(entry.key), ...captured(options[0]) })
 
-  const atRunTime = candidates.flatMap(node =>
-    node.kind === 'runtime' ? [{ node, filled: new Map<string, string>() }] : []
-  )
+  const emptyFilledMap: ReadonlyMap<string, string> = new Map()
+
+  const atRunTime = candidates.flatMap(node => (node.kind === 'runtime' ? [{ node, filled: emptyFilledMap }] : []))
 
   for (const entry of unmatched) happenings.push({ ...ofEntry(entry), options: atRunTime, unnamed: true })
+
+  const definedByStep = new Map<string, HappeningOption[]>()
+
+  if (visits.size > 0) {
+    for (const node of candidates) {
+      if (!isDefined(node)) continue
+      let list = definedByStep.get(node.step)
+
+      if (list === undefined) {
+        list = []
+        definedByStep.set(node.step, list)
+      }
+
+      list.push({ node, filled: emptyFilledMap })
+    }
+  }
 
   for (const visit of visits.values())
     happenings.push({
       name: visit.name,
       start: visit.start,
       visit,
-      options: enteredBy(
-        visit.start,
-        candidates.flatMap(node =>
-          isDefined(node) && node.step === visit.step ? [{ node, filled: new Map<string, string>() }] : []
-        )
-      ),
+      options: enteredBy(visit.start, definedByStep.get(visit.step) ?? []),
       ...(visit.record === undefined && stoppedAt.has(visit.name)
         ? { ended: stoppedAt.get(visit.name) ?? visit.start }
         : endOf(visit.record?.node)),
@@ -1713,6 +1740,19 @@ const settle = (nodes: readonly Draft[], done: boolean): void => {
 
 /** `nodes` with each run of them the source has in one phase held by it again. */
 const stripped = (nodes: readonly Draft[]): RunOutlineNode[] => {
+  let hasPhase = false
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const source = nodes[i]?.source
+
+    if (source !== undefined && phaseOf.has(source)) {
+      hasPhase = true
+      break
+    }
+  }
+
+  if (!hasPhase) return nodes.map(strip)
+
   const groups: { readonly phase: OutlinePhase | undefined; readonly nodes: Draft[] }[] = []
 
   for (const node of nodes) {
