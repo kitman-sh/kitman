@@ -109,6 +109,10 @@ export const storeContext = Effect.gen(function* () {
   const redactorFor = (runId: string) =>
     secretStore === undefined ? Effect.succeed<Redact>(json => json) : secretStore.redactor(runId)
 
+  /** As `redactorFor`, reading the Run and its Secrets through `tx` (including uncommitted Run rows). */
+  const redactorForIn = (tx: Transaction, runId: string) =>
+    secretStore === undefined ? Effect.succeed<Redact>(json => json) : secretStore.redactorIn(tx, runId)
+
   /** As `redactorFor`, for text cut from the end of a longer one. */
   const cutRedactorFor = (runId: string) =>
     secretStore === undefined ? Effect.succeed((text: string) => text) : secretStore.cutRedactor(runId)
@@ -128,6 +132,7 @@ export const storeContext = Effect.gen(function* () {
     missionGate,
     noticed,
     redactorFor,
+    redactorForIn,
     cutRedactorFor,
     storedFailureSummary,
     objects,

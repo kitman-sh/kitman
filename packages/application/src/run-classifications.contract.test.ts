@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, expect, it } from '@effect/vitest'
 import { createId, type Classifier, type RunDiffStatFile } from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -45,6 +46,16 @@ import {
   triggerRunClassificationsForRun,
   triggerRunClassificationsIn
 } from './run-classifications'
+import { admissionStore } from './program-run/admission'
+import { storeContext } from './program-run/shared'
+import { failedStepsOf } from './run-events'
+import { deployedLoop } from './deployed-loop.test-support'
+import { secretKeyringFrom } from './secret-keyring'
+import { newTestKey } from './secret-keyring.fixture'
+import { SecretStore, SecretStoreLive } from './secret.store'
+import { MissionGate, Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
+import * as Layer from 'effect/Layer'
+import * as Redacted from 'effect/Redacted'
 
 const { id, workspaceId, teamId, run } = createProgramRunHarness('run-classifications')
 
@@ -1664,6 +1675,422 @@ contract('run_classifications and classifier model stage execution (KIT-828)', (
         expect(rev2CacheResult?.action).toBe('cache_hit')
         expect(rev2CacheResult?.row?.classifierRevision).toBe(2)
         expect(rev2CacheResult?.row?.tagsJson).toEqual(['high'])
+      })
+  )
+
+  it.effect(
+    'admits with SecretStoreLive on an uncommitted Run row, scrubs secrets from launchJson.prompt, and matches Step-start inputHash',
+    () =>
+      Effect.gen(function* () {
+        const secretSlug = `secret-admit-${createId().slice(0, 6)}`
+        const loopSlug = `${id}-secret-loop-${createId().slice(0, 6)}`
+        const secretName = 'CLF_TEST_SECRET'
+        const secretValue = `clf-super-secret-${createId()}`
+
+        yield* run(
+          deployedLoop({
+            workspaceId,
+            digest: digestSha256(loopSlug, 'hex'),
+            loopSlug,
+            manifest: {
+              id: loopSlug,
+              capabilities: ['agent_work'],
+              checkout: 'none',
+              secrets: [secretName]
+            },
+            bundle: 'secret-loop',
+            agents: {
+              classifier: { role: 'judge', harness: 'claude', model: 'haiku', effort: 'low', toolless: true }
+            }
+          })
+        )
+
+        const { classifier } = yield* makeLoopWithTagClassifier({ slug: secretSlug, loop: loopSlug, mode: 'live' })
+
+        const db = yield* run(KitmanDb)
+        const taskCommands = yield* run(TaskCommands)
+        const notifications = yield* run(Notifications)
+        const progress = yield* run(TaskProgress)
+
+        const secretLayer = SecretStoreLive.pipe(
+          Layer.provide(Layer.merge(Layer.succeed(KitmanDb, db), secretKeyringFrom(Redacted.make(newTestKey))))
+        )
+
+        // SAFETY: admissionStore never calls MissionGate; stub satisfies storeContext only.
+        const missionGateStub = {} as typeof MissionGate.Service
+
+        // Build secretStore and capture storeContext at layer-build time (matching apps/api/src/layer.ts).
+        const { secretStore, ctx } = yield* Effect.gen(function* () {
+          const secretStore = yield* SecretStore
+          yield* secretStore.set({
+            workspaceId,
+            teamId,
+            name: secretName,
+            value: Redacted.make(secretValue),
+            actor: { actorType: 'human', actorId: userId, workspaceRole: 'admin' }
+          })
+          const ctx = yield* storeContext
+
+          return { secretStore, ctx }
+        }).pipe(
+          Effect.provide(secretLayer),
+          Effect.provideService(KitmanDb, db),
+          Effect.provideService(TaskCommands, taskCommands),
+          Effect.provideService(MissionGate, missionGateStub),
+          Effect.provideService(Notifications, notifications),
+          Effect.provideService(TaskProgress, progress)
+        )
+
+        const programs = admissionStore(ctx)
+
+        // Case (a): SecretStore is NOT in call-time runtime fiber context (matches ProgramRunStoreAppLive).
+        taskNumber += 1
+        const taskAId = createId()
+
+        yield* run(
+          withDb(database =>
+            seedTask(database, {
+              id: taskAId,
+              workspaceId,
+              teamId,
+              key: 'RC',
+              number: taskNumber,
+              title: `Secret admit task A ${createId().slice(0, 6)}`,
+              description: `Contains secret ${secretValue}`
+            })
+          )
+        )
+
+        const admittedA = yield* programs.admit({
+          workspaceId,
+          teamId,
+          loop: loopSlug,
+          input: {},
+          actor: { actorType: 'human', actorId: userId },
+          requestedByUserId: userId,
+          taskId: taskAId
+        })
+
+        const [rowA] = (yield* readClassificationsForRun(admittedA.id)).filter(
+          row => row.classifierId === classifier.id
+        )
+
+        const classifiedA = requireValue(rowA, 'rowA classification')
+
+        const [attemptA] = yield* run(
+          withDb(database =>
+            database
+              .select()
+              .from(stepAttempts)
+              .where(eq(stepAttempts.id, requireValue(classifiedA.stepAttemptId, 'attemptA id')))
+              .limit(1)
+          )
+        )
+
+        expect(attemptA?.launchJson?.prompt).not.toContain(secretValue)
+        expect(attemptA?.launchJson?.prompt).toContain(`[Secret ${secretName}]`)
+
+        const [rawRunA] = yield* run(
+          withDb(database => database.select().from(runs).where(eq(runs.id, admittedA.id)).limit(1))
+        )
+
+        const redactA = yield* secretStore.redactor(admittedA.id)
+
+        const lookupA = yield* run(
+          withDb(database =>
+            classificationInput(database, requireValue(rawRunA, 'rawRunA'), classifier, { now, redact: redactA })
+          )
+        )
+
+        expect(lookupA.inputHash).toBe(classifiedA.inputHash)
+
+        // Case (b): SecretStore IS in call-time runtime fiber context (must NOT throw Run not found on uncommitted row).
+        taskNumber += 1
+        const taskBId = createId()
+
+        yield* run(
+          withDb(database =>
+            seedTask(database, {
+              id: taskBId,
+              workspaceId,
+              teamId,
+              key: 'RC',
+              number: taskNumber,
+              title: `Secret admit task B ${createId().slice(0, 6)}`,
+              description: `Also contains secret ${secretValue}`
+            })
+          )
+        )
+
+        const admittedB = yield* programs
+          .admit({
+            workspaceId,
+            teamId,
+            loop: loopSlug,
+            input: {},
+            actor: { actorType: 'human', actorId: userId },
+            requestedByUserId: userId,
+            taskId: taskBId
+          })
+          .pipe(Effect.provideService(SecretStore, secretStore))
+
+        const [rowB] = (yield* readClassificationsForRun(admittedB.id)).filter(
+          row => row.classifierId === classifier.id
+        )
+
+        const classifiedB = requireValue(rowB, 'rowB classification')
+
+        const [attemptB] = yield* run(
+          withDb(database =>
+            database
+              .select()
+              .from(stepAttempts)
+              .where(eq(stepAttempts.id, requireValue(classifiedB.stepAttemptId, 'attemptB id')))
+              .limit(1)
+          )
+        )
+
+        expect(attemptB?.launchJson?.prompt).not.toContain(secretValue)
+        expect(attemptB?.launchJson?.prompt).toContain(`[Secret ${secretName}]`)
+      })
+  )
+
+  it.effect(
+    'reuses work.diff.excerpt classification on an empty commit / unchanged diff and updates headSha for Step-start lookup',
+    () =>
+      Effect.gen(function* () {
+        const slug = `empty-commit-${createId().slice(0, 6)}`
+
+        const { classifier: excerptClf } = yield* makeLoopWithTagClassifier({
+          slug,
+          mode: 'live',
+          inputs: ['task.title', 'work.diff.excerpt']
+        })
+
+        const head1 = '1'.repeat(40)
+        const head2 = '2'.repeat(40)
+
+        const { run: targetRun } = yield* createTaskWithRun({
+          title: `Empty commit task ${createId().slice(0, 6)}`,
+          headRevision: head1
+        })
+
+        yield* run(
+          withDb(db =>
+            db.insert(repoBindings).values({
+              id: `${id}-empty-repo-${targetRun.id}`,
+              workspaceId,
+              teamId,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: 'acme',
+              name: `empty-${targetRun.id.slice(0, 8)}`,
+              defaultTargetBranch: 'master',
+              createdAt: now,
+              updatedAt: now
+            })
+          )
+        )
+
+        yield* run(
+          withDb(db =>
+            db
+              .update(runs)
+              .set({ repoBindingId: `${id}-empty-repo-${targetRun.id}` })
+              .where(eq(runs.id, targetRun.id))
+          )
+        )
+
+        const forges = {
+          changeRequests: () =>
+            Effect.succeed({
+              diffPatches: () =>
+                Effect.succeed({
+                  baseSha: '0'.repeat(40),
+                  truncated: false,
+                  files: [
+                    {
+                      path: 'src/unchanged.ts',
+                      added: 1,
+                      removed: 0,
+                      patch: '@@ -1 +1 @@\n+export const same = true\n'
+                    }
+                  ]
+                })
+            })
+        }
+
+        const first = yield* run(withDb(db => triggerRunClassificationsForRun(db, targetRun.id, { forges, now })))
+
+        const firstResult = requireValue(
+          first.find(item => item.classifierId === excerptClf.id),
+          'first excerpt trigger'
+        )
+
+        expect(firstResult.action).toBe('enqueued')
+        expect(firstResult.row?.headSha).toBe(head1)
+
+        const attemptsAfterFirst = (yield* readClassifierAttemptsForRun(targetRun.id)).filter(attempt =>
+          attempt.stepKey.startsWith(`classify:${excerptClf.name}:`)
+        )
+
+        // Advance headSha with identical diff (empty commit / unchanged diff).
+        yield* run(withDb(db => db.update(runs).set({ headRevision: head2 }).where(eq(runs.id, targetRun.id))))
+
+        const second = yield* run(withDb(db => triggerRunClassificationsForRun(db, targetRun.id, { forges, now })))
+
+        const secondResult = requireValue(
+          second.find(item => item.classifierId === excerptClf.id),
+          'second excerpt trigger'
+        )
+
+        expect(secondResult.action).toBe('reused')
+        expect(secondResult.row?.id).toBe(firstResult.row?.id)
+        expect(secondResult.row?.headSha).toBe(head2)
+
+        const attemptsAfterSecond = (yield* readClassifierAttemptsForRun(targetRun.id)).filter(attempt =>
+          attempt.stepKey.startsWith(`classify:${excerptClf.name}:`)
+        )
+
+        expect(attemptsAfterSecond.map(attempt => attempt.id)).toEqual(attemptsAfterFirst.map(attempt => attempt.id))
+
+        const [rawRun] = yield* run(withDb(db => db.select().from(runs).where(eq(runs.id, targetRun.id)).limit(1)))
+        const runRow = requireValue(rawRun, 'empty commit run')
+        const lookup = yield* run(withDb(db => classificationInput(db, runRow, excerptClf, { now })))
+
+        const atNewHead = yield* run(
+          withDb(db =>
+            readRunClassificationForStep(db, {
+              runId: runRow.id,
+              classifierId: excerptClf.id,
+              classifierRevision: excerptClf.revision,
+              inputHash: lookup.inputHash,
+              baseInputHash: lookup.baseInputHash,
+              headSha: head2,
+              usesDiffExcerpt: true
+            })
+          )
+        )
+
+        expect(atNewHead?.id).toBe(firstResult.row?.id)
+
+        const atOldHead = yield* run(
+          withDb(db =>
+            readRunClassificationForStep(db, {
+              runId: runRow.id,
+              classifierId: excerptClf.id,
+              classifierRevision: excerptClf.revision,
+              inputHash: lookup.inputHash,
+              baseInputHash: lookup.baseInputHash,
+              headSha: head1,
+              usesDiffExcerpt: true
+            })
+          )
+        )
+
+        expect(atOldHead).toBeUndefined()
+      })
+  )
+
+  it.effect(
+    'ignores settlement when stepAttemptId is null and excludes failed classifier Steps from failedStepsOf',
+    () =>
+      Effect.gen(function* () {
+        const slug = `guards-${createId().slice(0, 6)}`
+        const { classifier } = yield* makeLoopWithTagClassifier({ slug, mode: 'live' })
+        const { run: targetRun } = yield* createTaskWithRun({ title: `Guard task ${createId().slice(0, 6)}` })
+
+        const [pendingRow] = (yield* readClassificationsForRun(targetRun.id)).filter(
+          row => row.classifierId === classifier.id
+        )
+
+        const row = requireValue(pendingRow, 'pending guard row')
+
+        const [attempt] = (yield* readClassifierAttemptsForRun(targetRun.id)).filter(
+          found => found.id === row.stepAttemptId
+        )
+
+        const classifierAttemptRow = requireValue(attempt, 'guard classifier attempt')
+
+        // MINOR 3: null stepAttemptId on a pending row must reject settlement.
+        yield* run(
+          withDb(db =>
+            db.update(runClassifications).set({ stepAttemptId: null }).where(eq(runClassifications.id, row.id))
+          )
+        )
+        yield* settleAttempt(classifierAttemptRow, {
+          status: 'completed',
+          output: { tag: 'low', reason: 'Should be ignored while stepAttemptId is null.' }
+        })
+
+        const [afterNull] = (yield* readClassificationsForRun(targetRun.id)).filter(found => found.id === row.id)
+
+        expect(afterNull?.status).toBe('pending')
+
+        // Restore stepAttemptId and fail the classifier Step; failedStepsOf must exclude it.
+        yield* run(
+          withDb(db =>
+            db
+              .update(runClassifications)
+              .set({ stepAttemptId: classifierAttemptRow.id })
+              .where(eq(runClassifications.id, row.id))
+          )
+        )
+        yield* settleAttempt(classifierAttemptRow, {
+          status: 'failed',
+          reason: 'Background classifier failed'
+        })
+        yield* run(
+          withDb(db =>
+            db
+              .update(stepAttempts)
+              .set({ status: 'failed', completedAt: now })
+              .where(eq(stepAttempts.id, classifierAttemptRow.id))
+          )
+        )
+
+        // Insert a regular failed Step attempt alongside the failed classifier attempt so the assertion is non-vacuous.
+        const regularStepAttemptId = createId()
+
+        yield* run(
+          withDb(db =>
+            db.insert(stepAttempts).values({
+              id: regularStepAttemptId,
+              workspaceId,
+              runId: targetRun.id,
+              stepKey: 'implement',
+              sequence: 1,
+              required: true,
+              outputRejections: 0,
+              reviewEvidenceJson: [],
+              deferredName: 'agent_work/implement',
+              attempt: 1,
+              status: 'failed',
+              inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
+              executionJson: { agent: { id: 'implement' }, metadata: {} },
+              failureSummary: 'Implement failed',
+              createdAt: now,
+              completedAt: now,
+              updatedAt: now
+            })
+          )
+        )
+
+        const completedAt = toDate(now.getTime() + 1_000)
+
+        yield* run(
+          withDb(db => db.update(runs).set({ status: 'completed', completedAt }).where(eq(runs.id, targetRun.id)))
+        )
+
+        const [completedRun] = yield* run(
+          withDb(db => db.select().from(runs).where(eq(runs.id, targetRun.id)).limit(1))
+        )
+
+        const failedSteps = yield* run(
+          withDb(db => failedStepsOf(db, requireValue(completedRun, 'completed guard run')))
+        )
+
+        expect(failedSteps.map(step => step.step)).toEqual(['agent_work/implement'])
       })
   )
 })

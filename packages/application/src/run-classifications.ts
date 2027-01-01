@@ -557,6 +557,36 @@ const reclassifyExistingRow = (
 
     // Same or newer revision already stored: reuse it rather than downgrading or duplicating work.
     if (existingRow.classifierRevision >= classifier.revision) {
+      const nextHeadSha = snapshot.headSha ?? null
+
+      if (
+        existingRow.classifierRevision === classifier.revision &&
+        (existingRow.headSha !== nextHeadSha || existingRow.baseInputHash !== snapshot.baseInputHash)
+      ) {
+        const [updated] = yield* tx
+          .update(runClassifications)
+          .set({
+            headSha: nextHeadSha,
+            baseInputHash: snapshot.baseInputHash,
+            updatedAt: now
+          })
+          .where(
+            and(
+              eq(runClassifications.id, existingRow.id),
+              eq(runClassifications.classifierRevision, classifier.revision)
+            )
+          )
+          .returning()
+
+        return {
+          classifierId: classifier.id,
+          classifierName: classifier.name,
+          action: 'reused' as const,
+          inputHash: snapshot.inputHash,
+          row: updated ?? existingRow
+        }
+      }
+
       return {
         classifierId: classifier.id,
         classifierName: classifier.name,

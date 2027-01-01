@@ -430,7 +430,7 @@ const laterAttempts = alias(stepAttempts, 'later_attempts')
 const earlierAttempts = alias(stepAttempts, 'earlier_attempts')
 
 /** The Steps of the Run whose latest attempt failed, as `missingParts` reads them. */
-const failedStepsOf = (tx: Transaction, run: RunRow) => {
+export const failedStepsOf = (tx: Transaction, run: RunRow) => {
   const settledAt = run.completedAt ?? run.updatedAt
 
   return tx

@@ -415,7 +415,7 @@ const nonFailedReleaseOutputs = new Set([
   'nothing_to_release'
 ])
 
-export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStore => ({
+export const startedRunsStore = ({ db, noticed, redactorForIn }: StoreContext): StartedRunsStore => ({
   startRun: (lease, request) =>
     db
       .transaction(tx =>
@@ -467,19 +467,23 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
 
           if (request.defaultRepository === true) yield* requireDefaultRepository(tx, caller.workspaceId, owner, teamId)
 
-          const run = yield* admitIn(tx, {
-            workspaceId: caller.workspaceId,
-            ...(teamId === undefined ? undefined : { teamId }),
-            loop: request.loop,
-            input: request.input,
-            actor: { actorType: 'human', actorId: owner },
-            requestedByUserId: owner,
-            ...(taskId === undefined ? undefined : { taskId }),
-            ...(request.missionId === undefined ? undefined : { missionId: request.missionId }),
-            ...(request.visionId === undefined ? undefined : { visionId: request.visionId }),
-            ...(request.purpose === undefined ? undefined : { purpose: request.purpose }),
-            startedBy: { runId: caller.id, startKey, granted: caller.grantedCapabilities ?? [] }
-          })
+          const run = yield* admitIn(
+            tx,
+            {
+              workspaceId: caller.workspaceId,
+              ...(teamId === undefined ? undefined : { teamId }),
+              loop: request.loop,
+              input: request.input,
+              actor: { actorType: 'human', actorId: owner },
+              requestedByUserId: owner,
+              ...(taskId === undefined ? undefined : { taskId }),
+              ...(request.missionId === undefined ? undefined : { missionId: request.missionId }),
+              ...(request.visionId === undefined ? undefined : { visionId: request.visionId }),
+              ...(request.purpose === undefined ? undefined : { purpose: request.purpose }),
+              startedBy: { runId: caller.id, startKey, granted: caller.grantedCapabilities ?? [] }
+            },
+            { redactorForIn }
+          )
 
           if (request.steer !== undefined) yield* steerStarted(tx, run.id, caller.id, request.steer)
 

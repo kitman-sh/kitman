@@ -297,7 +297,8 @@ contract('Evidence against Postgres', () => {
 
   // SAFETY: test double; the stores here read only the Run's redactor.
   const secretStore = Layer.succeed(SecretStore, {
-    redactor: () => Effect.succeed(redactSecretValues([['API_TOKEN', apiToken]]))
+    redactor: () => Effect.succeed(redactSecretValues([['API_TOKEN', apiToken]])),
+    redactorIn: () => Effect.succeed(redactSecretValues([['API_TOKEN', apiToken]]))
   } as never)
 
   const files = runFileStoreLayer({ maxFileBytes: 1024, maxFilesPerRun: 200 }).pipe(

@@ -240,12 +240,13 @@ export const classifierStepSettledIn = (
     // Ignore duplicate settlements or stale in-flight attempts superseded by a newer revision/attempt.
     if (row.status !== 'pending') return
 
-    if (row.stepAttemptId !== null && row.stepAttemptId !== attempt.id) return
+    if (row.stepAttemptId !== attempt.id) return
 
     const pendingGuard = and(
       eq(runClassifications.id, row.id),
       eq(runClassifications.classifierRevision, row.classifierRevision),
-      eq(runClassifications.status, 'pending')
+      eq(runClassifications.status, 'pending'),
+      eq(runClassifications.stepAttemptId, attempt.id)
     )
 
     const model = modelNameOfAttempt(attempt) ?? row.model

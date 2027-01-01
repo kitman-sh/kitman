@@ -973,6 +973,7 @@ export const agentStepsStore = ({
   noticed,
   objects,
   redactorFor,
+  redactorForIn,
   storedFailureSummary
 }: StoreContext): AgentStepsStore => ({
   startAgentStep: (lease, launch) =>
@@ -2343,7 +2344,7 @@ export const agentStepsStore = ({
               yield* triggerRunClassificationsIn(tx, updatedRun, {
                 now,
                 skipDiffInputs: true,
-                resolveRedact: () => redactorFor(updatedRun.id)
+                resolveRedact: () => redactorForIn(tx, updatedRun.id)
               })
           }
         })

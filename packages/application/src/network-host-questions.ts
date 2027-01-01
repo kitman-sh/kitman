@@ -15,6 +15,7 @@ import {
   effectiveNetworkHosts,
   requireNetworkHostsChangeable
 } from './network-host.store'
+import type { StoreContext } from './program-run/shared'
 import { proposeNetworkHostIn, proposesNetworkHostsIn } from './network-host-proposals'
 import type { Transaction } from './program-journal'
 import { requireRunResponder } from './run-responder'
@@ -88,7 +89,8 @@ export const allowThroughQuestionIn = (
   tx: Transaction,
   question: typeof questions.$inferSelect & { readonly networkHost: string },
   answer: { readonly value: string; readonly answeredByUserId?: string | undefined },
-  now: Date
+  now: Date,
+  options?: { readonly redactorForIn?: StoreContext['redactorForIn'] }
 ) =>
   Effect.gen(function* () {
     const { networkHost: host, workspaceId, runId } = question
@@ -131,7 +133,8 @@ export const allowThroughQuestionIn = (
           run,
           host,
           reason: question.networkHostReason ?? '',
-          approver: actor.userId
+          approver: actor.userId,
+          ...(options?.redactorForIn === undefined ? undefined : { redactorForIn: options.redactorForIn })
         })
     }
 

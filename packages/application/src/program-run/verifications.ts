@@ -869,6 +869,7 @@ export const verificationsStore = ({
   noticed,
   storedFailureSummary,
   redactorFor,
+  redactorForIn,
   deployFiles
 }: StoreContext): VerificationsStore => ({
   readDeployFiles: input => readWaitingDeployFiles({ db, noticed, deployFiles }, input),
@@ -1790,7 +1791,7 @@ export const verificationsStore = ({
           if (commanded === undefined)
             return yield* new ApplicationError('evidence_missing', 'A command came back without what it did')
 
-          const redact = yield* redactorFor(verification.runId)
+          const redact = yield* redactorForIn(tx, verification.runId)
           const { pushed, boundary } = outcome.evidence
 
           const result = redactedCommandResult(redact, commanded)

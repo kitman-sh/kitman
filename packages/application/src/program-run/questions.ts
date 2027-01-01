@@ -947,7 +947,8 @@ export const questionsStore = ({
               idempotencyKey: input.idempotencyKey
             },
             feedbackFiler,
-            taskCommands
+            taskCommands,
+            context.redactorForIn
           )
         )
         .pipe(noticed)
@@ -1434,7 +1435,8 @@ const answerIn = (
   questionId: string,
   answer: Answer,
   feedbackFiler?: ConfirmedFeedbackFilerValue,
-  taskCommands?: StoreContext['taskCommands']
+  taskCommands?: StoreContext['taskCommands'],
+  redactorForIn?: StoreContext['redactorForIn']
 ) =>
   Effect.gen(function* () {
     const [asked] = yield* tx
@@ -1597,7 +1599,9 @@ const answerIn = (
     const networkHostProposal =
       question.networkHost === null
         ? undefined
-        : yield* allowThroughQuestionIn(tx, { ...question, networkHost: question.networkHost }, answer, now)
+        : yield* allowThroughQuestionIn(tx, { ...question, networkHost: question.networkHost }, answer, now, {
+            ...(redactorForIn === undefined ? undefined : { redactorForIn })
+          })
 
     const answeringAgent = answer.answeredByAgent ?? (answer.byAgent === true ? delegatedAgent : undefined)
 

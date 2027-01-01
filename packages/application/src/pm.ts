@@ -254,7 +254,7 @@ const runStatus = (tx: Transaction, runId: string) =>
     ([row]) => row?.status ?? 'canceled'
   )
 
-export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
+export const pmStore = ({ db, noticed, redactorForIn }: StoreContext): PmStore => ({
   startPm: start =>
     db
       .transaction(tx =>
@@ -285,19 +285,23 @@ export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
 
           const scope = subjectColumns(subject)
 
-          const run = yield* admitIn(tx, {
-            workspaceId,
-            loop: pmLoop,
-            input: scope,
-            actor:
-              through === undefined
-                ? { actorType: 'human', actorId: personId }
-                : { actorType: 'delegated_agent', actorId: through.agentId },
-            requestedByUserId: personId,
-            ...(through === undefined ? { startedByPerson: true } : undefined),
-            ...scope,
-            purpose: 'pm'
-          })
+          const run = yield* admitIn(
+            tx,
+            {
+              workspaceId,
+              loop: pmLoop,
+              input: scope,
+              actor:
+                through === undefined
+                  ? { actorType: 'human', actorId: personId }
+                  : { actorType: 'delegated_agent', actorId: through.agentId },
+              requestedByUserId: personId,
+              ...(through === undefined ? { startedByPerson: true } : undefined),
+              ...scope,
+              purpose: 'pm'
+            },
+            { redactorForIn }
+          )
 
           if ((yield* setPm(tx, subject, run.id)).length === 0)
             return yield* Effect.die('The PM changed under its lock')
