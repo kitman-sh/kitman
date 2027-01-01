@@ -155,6 +155,7 @@ import {
 } from '../step-checkpoints'
 import { failedRunner, lostEnvironment, recordLoss } from './lost-runners'
 import { budgetAtClaim, carriedBudget, spentTime, stopBudgetClockOnPark } from './step-budget'
+import { enqueueLiveExperimentSideAttempts } from '../experiment-paired'
 import {
   experimentStepPrefix,
   isExperimentSideAttempt,
@@ -359,6 +360,8 @@ export interface AgentStepsStore {
       readonly finishedJudgement?: boolean
       /** Claims an isolated Experiment side attempt instead of live work or Judgements. */
       readonly experimentSideAttempt?: boolean
+      /** Defers queueing paired/shadow side attempts to the caller's `recordStepBrief` step (used by Runner service). */
+      readonly deferExperimentSideEnqueue?: boolean
       /** The Steps parked in an Environment the Runner has already, which are never held back for memory. */
       readonly carriesOn?: readonly string[] | undefined
       /** Takes back only a lease this claim already holds, never offered work. */
@@ -1640,7 +1643,13 @@ export const agentStepsStore = ({
 
         const experimentArm =
           earlierLaunch !== undefined
-            ? earlierLaunch.arm
+            ? earlierLaunch.arm === undefined
+              ? undefined
+              : (() => {
+                  const { unavailableReason: _unavailable, ...rest } = earlierLaunch.arm
+
+                  return rest
+                })()
             : waitingFor !== null
               ? undefined
               : yield* matchLiveExperiment(tx, {
@@ -1806,7 +1815,7 @@ export const agentStepsStore = ({
       )
         return undefined
 
-      return yield* db.transaction(tx =>
+      const claimResult = yield* db.transaction(tx =>
         Effect.gen(function* () {
           const leased = () =>
             tx
@@ -1951,26 +1960,42 @@ export const agentStepsStore = ({
           const budgetMillis = budgetAtClaim(launchJson)
           const earlierLeases = offered?.takenAgain === true ? leasesBefore(offered) : undefined
 
+          const offerPassed =
+            launchJson !== null && offer !== undefined ? firstPassedOver(launchJson, placed, offer.skipped) : undefined
+
+          const markArmUnavailable =
+            offerPassed !== undefined &&
+            (offerPassed.place > 0 || offerPassed.firstPassedOver !== undefined) &&
+            launchJson?.arm !== undefined &&
+            (launchJson.arm.design === 'paired' || launchJson.arm.design === 'shadow')
+
           const claimed =
             held ??
             (yield* Effect.gen(function* () {
+              const nextLaunch =
+                launchJson === null
+                  ? undefined
+                  : (() => {
+                      const base =
+                        offer === undefined
+                          ? launchJson
+                          : launchedOn(launchJson, offer, placed, runnable.defaultHarness)
+
+                      const withArm =
+                        markArmUnavailable && base.arm !== undefined
+                          ? { ...base, arm: { ...base.arm, unavailableReason: 'arm_unavailable' as const } }
+                          : base
+
+                      return withEarlierLeases(
+                        signedInAs(withArm, runnable.signIns, subscriptionsBlockedBy),
+                        earlierLeases
+                      )
+                    })()
+
               const [attempt] = yield* tx
                 .update(stepAttempts)
                 .set({
-                  ...(launchJson === null
-                    ? undefined
-                    : {
-                        launchJson: withEarlierLeases(
-                          signedInAs(
-                            offer === undefined
-                              ? launchJson
-                              : launchedOn(launchJson, offer, placed, runnable.defaultHarness),
-                            runnable.signIns,
-                            subscriptionsBlockedBy
-                          ),
-                          earlierLeases
-                        )
-                      }),
+                  ...(nextLaunch === undefined ? undefined : { launchJson: nextLaunch }),
                   startedAt: candidate.attempt.startedAt ?? now,
                   // The budget is for running: a Step queued behind older Runs has spent none of it.
                   ...(candidate.attempt.deadlineAt !== null || budgetMillis === undefined
@@ -1989,17 +2014,19 @@ export const agentStepsStore = ({
               const choiceRecordJson =
                 launchJson !== null &&
                 offer !== undefined &&
+                offerPassed !== undefined &&
                 attempt.choiceRecordJson !== null &&
                 attempt.choiceRecordJson.claim === undefined
                   ? yield* recordChoiceClaim(tx, {
                       stepAttemptId: attempt.id,
                       claim: buildChoiceClaim({
-                        chosenIndex: firstPassedOver(launchJson, placed, offer.skipped).place,
+                        chosenIndex: offerPassed.place,
                         choice: offer.choice,
                         skipped: offer.skipped,
                         runnerId: input.runnerId,
                         claimedAt: now
-                      })
+                      }),
+                      ...(markArmUnavailable ? { markArmUnavailable: true } : undefined)
                     })
                   : attempt.choiceRecordJson
 
@@ -2120,6 +2147,35 @@ export const agentStepsStore = ({
           }
         })
       )
+
+      // Queue paired/shadow side attempts AFTER the claim transaction commits so lock order stays
+      // `experiments -> step_attempts -> work_units -> runs -> experiment_side_attempts`.
+      const claimArm = claimResult?.attempt.launchJson?.arm
+
+      if (
+        claimResult !== undefined &&
+        input.deferExperimentSideEnqueue !== true &&
+        !isExperimentSideAttempt(claimResult.attempt) &&
+        (claimArm?.design === 'paired' || claimArm?.design === 'shadow') &&
+        (claimResult.attempt.briefJson !== null ||
+          claimResult.attempt.launchJson?.contextPackId !== undefined ||
+          claimResult.run.taskId === null)
+      ) {
+        yield* enqueueLiveExperimentSideAttempts(db, {
+          stepAttemptId: claimResult.attempt.id,
+          now
+        }).pipe(
+          Effect.catch(error =>
+            Effect.logWarning('experiment_paired.enqueue_after_claim_failed', {
+              stepAttemptId: claimResult.attempt.id,
+              experimentId: claimArm.experimentId,
+              error: error instanceof Error ? error.message : String(error)
+            })
+          )
+        )
+      }
+
+      return claimResult
     }).pipe(noticed),
   heartbeatAgentStep: (lease, leaseDurationSeconds, harnessStarted, usageReading) =>
     Effect.gen(function* () {
@@ -2763,7 +2819,20 @@ const withChoice = (launch: ProgramStepLaunch, choice: AgentChoice) => {
     ...kept
   } = launch
 
-  return { ...kept, ...choiceLaunch(choice) }
+  const arm =
+    kept.arm === undefined
+      ? undefined
+      : (() => {
+          const { unavailableReason: _unavailable, ...rest } = kept.arm
+
+          return rest
+        })()
+
+  return {
+    ...kept,
+    ...(arm === undefined ? undefined : { arm }),
+    ...choiceLaunch(choice)
+  }
 }
 
 const launchedOn = (

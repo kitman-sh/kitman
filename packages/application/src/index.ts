@@ -325,6 +325,10 @@ export * from './experiment'
 
 export * from './experiment-side-attempts'
 
+export * from './experiment-pair-elements'
+
+export * from './experiment-paired'
+
 export * from './experiment-replay'
 
 export * from './experiment-finding-pairings'

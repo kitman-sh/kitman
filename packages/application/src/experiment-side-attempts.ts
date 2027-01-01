@@ -35,6 +35,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { pairSideAttemptWithReferenceIn } from './experiment-finding-pairings'
+import { refreshPairElementOnSideOutputIn } from './experiment-pair-elements'
 import { insertAgentStepUnit, type Transaction } from './program-run/agent-step-unit'
 import { buildChoiceRecord, createAgentStepAttempt, freshChoiceRecord } from './program-run/choice-record'
 import { failPendingSteers } from './steering'
@@ -587,6 +588,7 @@ export const settleExperimentSideAttemptIn = (
         .returning()
 
       yield* pairSideAttemptWithReferenceIn(tx, completedRow ?? row, attempt, settled.output, now)
+      yield* refreshPairElementOnSideOutputIn(tx, row.experimentId, row.pairElementId, now)
 
       return { yielded: false }
     }

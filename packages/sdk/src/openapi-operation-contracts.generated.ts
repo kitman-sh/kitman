@@ -38688,6 +38688,12 @@ true
 ],
 "additionalProperties": false
 }
+},
+"unavailableReason": {
+"type": "string",
+"enum": [
+"arm_unavailable"
+]
 }
 },
 "required": [
@@ -38785,6 +38791,12 @@ true
 ],
 "additionalProperties": false
 }
+},
+"unavailableReason": {
+"type": "string",
+"enum": [
+"arm_unavailable"
+]
 }
 },
 "required": [
@@ -144414,6 +144426,75 @@ null
 },
 "required": [
 "arms",
+"skips"
+],
+"additionalProperties": false
+},
+"pairs": {
+"type": "object",
+"properties": {
+"open": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"complete": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"incomplete": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"armUnavailable": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"skipped": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"skips": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"reason": {
+"type": "string",
+"enum": [
+"arm_unavailable",
+"no_launch",
+"no_pinned_head",
+"kit_version_gone",
+"not_readable",
+"repo_gone",
+"commit_gone"
+]
+},
+"count": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"reason",
+"count"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"open",
+"complete",
+"incomplete",
+"armUnavailable",
+"skipped",
 "skips"
 ],
 "additionalProperties": false
