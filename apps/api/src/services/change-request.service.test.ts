@@ -123,6 +123,7 @@ function stepAttemptRow(overrides: Partial<typeof stepAttempts.$inferSelect> = {
     required: true,
     attempt: 1,
     retryOfAttemptId: null,
+    waitingFor: null,
     deferredName: null,
     checkout: null,
     repoBindingId: null,

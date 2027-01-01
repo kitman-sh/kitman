@@ -331,6 +331,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
               and(
                 eq(stepAttempts.status, 'waiting'),
                 isNotNull(stepAttempts.deferredName),
+                isNull(stepAttempts.waitingFor),
                 notExists(parkedOnQuestion(db))
               )
             ),

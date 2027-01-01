@@ -819,4 +819,59 @@ describe('explainChoiceRecord', () => {
 
     expect(JSON.stringify(explanation)).not.toContain('apps/web/app/secret.vue')
   })
+
+  test('shows Classifier wait outcome, model, headSha, inputHash, and tentativeTags', () => {
+    const record: ChoiceRecord = {
+      ...baseRecord,
+      classifiers: [
+        {
+          classifierId: 'clf-complexity',
+          revision: 2,
+          stage: 'model',
+          tags: ['deep'],
+          inputHash: 'abc123def456',
+          model: 'claude/haiku',
+          headSha: 'deadbeef1234',
+          waitOutcome: 'waited',
+          reasons: [{ stage: 'model', code: 'model_matched', mode: 'live', model: 'claude/haiku', tags: ['deep'] }]
+        },
+        {
+          classifierId: 'clf-risk',
+          revision: 1,
+          stage: 'model',
+          tags: 'unknown',
+          inputHash: 'ff00ee11',
+          model: 'claude/haiku',
+          tentativeTags: ['high'],
+          waitOutcome: 'failed',
+          reasons: [{ stage: 'model', code: 'invalid_output', mode: 'live', unknownReason: 'invalid_output' }]
+        }
+      ]
+    }
+
+    const explanation = explainChoiceRecord({
+      record,
+      classifierNames: {
+        [choiceExplanationClassifierKey('clf-complexity', 2)]: 'complexity',
+        [choiceExplanationClassifierKey('clf-risk', 1)]: 'risk'
+      }
+    })
+
+    expect(explanation.sections.find(section => section.kind === 'classifiers')).toEqual({
+      kind: 'classifiers',
+      title: 'Classifiers',
+      items: [
+        {
+          label: 'complexity (clf-complexity, rev 2)',
+          detail:
+            'deep via model · wait: waited · model: claude/haiku · head: deadbeef1234 · input: abc123def456 (model: model_matched)'
+        },
+        {
+          label: 'risk (clf-risk, rev 1)',
+          detail:
+            'unknown via model · wait: failed · model: claude/haiku · input: ff00ee11 · tentative: high (model: invalid_output)'
+        }
+      ]
+    })
+  })
 })

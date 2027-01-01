@@ -198,11 +198,30 @@ contract('POST /v1/workspaces/:workspaceId/agents/resolve against real Postgres'
       ownerCtx.runtime.runPromise(
         KitmanDb.use(db =>
           Effect.gen(function* () {
-            const [ar] = yield* db.select({ count: sql<number>`count(*)::int` }).from(agentRules)
-            const [arr] = yield* db.select({ count: sql<number>`count(*)::int` }).from(agentRuleRevisions)
-            const [clf] = yield* db.select({ count: sql<number>`count(*)::int` }).from(classifiers)
-            const [rn] = yield* db.select({ count: sql<number>`count(*)::int` }).from(runs)
-            const [sa] = yield* db.select({ count: sql<number>`count(*)::int` }).from(stepAttempts)
+            const [ar] = yield* db
+              .select({ count: sql<number>`count(*)::int` })
+              .from(agentRules)
+              .where(eq(agentRules.workspaceId, workspaceA))
+
+            const [arr] = yield* db
+              .select({ count: sql<number>`count(*)::int` })
+              .from(agentRuleRevisions)
+              .where(eq(agentRuleRevisions.workspaceId, workspaceA))
+
+            const [clf] = yield* db
+              .select({ count: sql<number>`count(*)::int` })
+              .from(classifiers)
+              .where(eq(classifiers.workspaceId, workspaceA))
+
+            const [rn] = yield* db
+              .select({ count: sql<number>`count(*)::int` })
+              .from(runs)
+              .where(eq(runs.workspaceId, workspaceA))
+
+            const [sa] = yield* db
+              .select({ count: sql<number>`count(*)::int` })
+              .from(stepAttempts)
+              .where(eq(stepAttempts.workspaceId, workspaceA))
 
             return {
               agentRules: ar?.count ?? 0,

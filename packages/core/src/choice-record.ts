@@ -202,6 +202,20 @@ export const ChoiceRecordClassifierReason = Schema.Struct({
 
 export type ChoiceRecordClassifierReason = (typeof ChoiceRecordClassifierReason)['Type']
 
+export const ClassifierWaitOutcomes = [
+  'cached',
+  'waited',
+  'not_needed',
+  'held',
+  'no_runner',
+  'failed',
+  'time_budget'
+] as const
+
+export const ClassifierWaitOutcome = Schema.Literals(ClassifierWaitOutcomes)
+
+export type ClassifierWaitOutcome = (typeof ClassifierWaitOutcome)['Type']
+
 /** Provenance for a Classifier evaluated at Step start because a considered rule referenced its `tag.*` Fact. */
 export const ChoiceRecordClassifier = Schema.Struct({
   classifierId: Schema.String,
@@ -209,6 +223,11 @@ export const ChoiceRecordClassifier = Schema.Struct({
   stage: Schema.optionalKey(ClassifierStageKind),
   tags: Schema.Union([Schema.Literal('unknown'), Schema.Array(Schema.String)]),
   reasons: Schema.Array(ChoiceRecordClassifierReason),
+  inputHash: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(Schema.String),
+  tentativeTags: Schema.optionalKey(Schema.Array(Schema.String)),
+  headSha: Schema.optionalKey(Schema.String),
+  waitOutcome: Schema.optionalKey(ClassifierWaitOutcome),
   /** Ranked neighbour Task ids included as few-shot examples when shaping the model stage input (KIT-890). */
   exampleIds: Schema.optionalKey(Schema.Array(Schema.String))
 })

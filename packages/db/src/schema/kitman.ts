@@ -33,6 +33,7 @@ import type {
   AgentCapability,
   AgentEffort,
   ChoiceRecord,
+  ClassifierWaitOutcome,
   FactSnapshot,
   ActorType,
   AgentLaunchSnapshotContent,
@@ -283,6 +284,24 @@ export type ProgramStepLaunch = {
   readonly domain?: WorkDomain
   /** Paths changed by this attempt's boundary, persisted on completion for downstream domain inference. */
   readonly changedPaths?: readonly string[]
+  /** State saved while this Step waits for model-stage classification before its first claim. */
+  readonly classificationWait?: {
+    readonly startedAt: string
+    readonly rawPrompt: string
+    readonly hasRunOverride?: boolean
+    readonly classifiers: readonly {
+      readonly classifierId: string
+      readonly classifierName: string
+      readonly classifierRevision: number
+      readonly inputHash?: string
+      readonly baseInputHash?: string
+      readonly headSha?: string
+      readonly usesDiffExcerpt?: boolean
+      readonly exampleIds?: readonly string[]
+      readonly classificationStepAttemptId?: string
+      readonly waitOutcome?: ClassifierWaitOutcome
+    }[]
+  }
 }
 
 const timestamps = {
@@ -3037,6 +3056,8 @@ export const stepAttempts = pgTable(
     /** The Output the agent submitted to a program's Step, before the Step settles. */
     submittedOutputJson: jsonb('submitted_output_json').$type<JsonValue>(),
     retryOfAttemptId: text('retry_of_attempt_id'),
+    /** The classification StepAttempt this attempt waits for before becoming claimable. */
+    waitingFor: text('waiting_for'),
     status: text('status').$type<StepAttemptStatus>().default('pending').notNull(),
     inputManifestJson: jsonb('input_manifest_json').$type<StepAttemptInputManifest>().notNull(),
     executionJson: jsonb('execution_json').$type<StepAttempt['execution']>().notNull(),
@@ -3073,6 +3094,9 @@ export const stepAttempts = pgTable(
     index('step_attempts_waiting_deadline_idx')
       .on(table.deadlineAt)
       .where(sql`${table.deadlineAt} IS NOT NULL AND ${table.status} = 'waiting'`),
+    index('step_attempts_waiting_for_idx')
+      .on(table.waitingFor)
+      .where(sql`${table.status} = 'waiting' AND ${table.waitingFor} IS NOT NULL`),
     index('step_attempts_run_step_status_idx').on(table.runId, table.stepKey, table.status, table.attempt),
     uniqueIndex('step_attempts_run_step_attempt_uidx').on(table.runId, table.stepKey, table.attempt),
     uniqueIndex('step_attempts_id_team_id_uidx').on(table.id, table.teamId),
@@ -3082,6 +3106,11 @@ export const stepAttempts = pgTable(
       columns: [table.retryOfAttemptId],
       foreignColumns: [table.id]
     }).onDelete('restrict'),
+    foreignKey({
+      name: 'step_attempts_waiting_for_fkey',
+      columns: [table.waitingFor],
+      foreignColumns: [table.id]
+    }).onDelete('set null'),
     check('step_attempts_attempt_check', sql`${table.attempt} > 0`),
     check(
       'step_attempts_status_check',
