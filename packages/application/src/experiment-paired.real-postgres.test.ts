@@ -1,5 +1,12 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
-import { ChoiceRecord, createId, explainChoiceRecord, mintStepCredential } from '@kitman/core'
+import {
+  buildStepBriefFromLaunch,
+  ChoiceRecord,
+  createId,
+  explainChoiceRecord,
+  extractStepBriefContextMarkdown,
+  mintStepCredential
+} from '@kitman/core'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -38,14 +45,15 @@ import { KitmanDb, KitmanDbLive } from './db'
 import { UnchangedDeployFiles } from './deploy-approvals.test-support'
 import { createExperiment, showExperiment, startExperiment, stopExperiment } from './experiment'
 import { listExperimentFindingPairings } from './experiment-finding-pairings'
-import { listExperimentPairElements } from './experiment-pair-elements'
-import { enqueueLiveExperimentSideAttempts } from './experiment-paired'
+import { listExperimentPairElements, markLivePairElementOutputIn } from './experiment-pair-elements'
+import { didLiveAttemptFallBack, enqueueLiveExperimentSideAttempts } from './experiment-paired'
 import {
   enqueueExperimentSideAttempt,
   experimentStepPrefix,
   listExperimentSideAttempts
 } from './experiment-side-attempts'
 import { createModelProfile, updateModelProfile } from './model-profile'
+import { retryLaunch } from './program-run/agent-steps'
 import { freshChoiceRecord } from './program-run/choice-record'
 import { claimInOrder, ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
 import { insertOrchestration } from './program-journal'
@@ -1102,5 +1110,407 @@ describe('paired and shadow experiments (KIT-840)', () => {
         expect(statusByPair.get(r3.stepAttemptId)).toBe('incomplete')
         expect(statusByPair.get(r4.stepAttemptId)).toBe('skipped')
       })
+  )
+
+  it.live(
+    'regression #1: retry after a fallback attempt strips launch.arm.unavailableReason so a healthy primary-choice retry is not excluded',
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* run(seedWorkspace())
+        const owner = { workspaceId: fixture.workspaceId, teamId: fixture.teamId }
+
+        const started = yield* run(
+          KitmanDb.use(db =>
+            Effect.flatMap(
+              createExperiment(db, owner, {
+                name: 'Shadow Retry Clears UnavailableReason',
+                match: { role: 'reviewer' },
+                arms: [
+                  { name: 'control', set: {} },
+                  { name: 'challenger', set: { candidates: [{ harness: 'codex', model: 'gpt-5', effort: 'high' }] } }
+                ],
+                baseline: 'control',
+                design: 'shadow',
+                unit: 'step',
+                measure: { signals: ['tokens.input'] },
+                userId: fixture.ownerUserId
+              }),
+              created => startExperiment(db, owner, created.id, { userId: fixture.ownerUserId })
+            )
+          )
+        )
+
+        yield* run(seedReviewRunAndStartSeat(fixture))
+
+        // Attempt 1 falls back to `codex` (`chosenIndex: 1`), writing `arm.unavailableReason = 'arm_unavailable'`.
+        const claimed1 = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.claimAgentStep({
+              ...fixture.claimant,
+              harnesses: ['codex'],
+              capacitySlot: `slot-${createId()}`,
+              idempotencyKey: createId(),
+              deferExperimentSideEnqueue: true
+            })
+          )
+        )
+
+        if (claimed1 === undefined) throw new Error('Expected attempt 1')
+
+        expect(claimed1.launch.arm?.unavailableReason).toBe('arm_unavailable')
+        expect(retryLaunch(claimed1.launch)?.arm).toEqual({
+          experimentId: started.id,
+          arm: null,
+          design: 'shadow',
+          role: 'baseline_live'
+        })
+
+        // Fail attempt 1 with `harness_error` to spawn attempt 2 via `startNextAttempt` -> `nextLaunch` -> `retryLaunch` -> `withChoice`.
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.completeAgentStep(leaseOf(claimed1.unit), {
+              status: 'failed',
+              failureSummary: 'harness crashed before running',
+              restart: { reason: 'harness_error' }
+            })
+          )
+        )
+
+        // Attempt 2 claims on all harnesses, getting its primary choice (`chosenIndex: 0`).
+        const claimed2 = yield* run(claimLiveAndRecordBrief(fixture))
+        const record2 = yield* decodeChoiceRecord(claimed2.attempt.choiceRecordJson)
+
+        expect(claimed2.attempt.attempt).toBe(2)
+        expect(record2.claim?.chosenIndex).toBe(0)
+        expect(record2.arm?.unavailableReason).toBeUndefined()
+        expect(claimed2.launch.arm?.unavailableReason).toBeUndefined()
+        expect(didLiveAttemptFallBack({ launchJson: claimed2.launch, choiceRecordJson: record2 })).toBe(false)
+
+        const [el2] = yield* run(
+          KitmanDb.use(db =>
+            db
+              .select()
+              .from(experimentPairElements)
+              .where(
+                and(
+                  eq(experimentPairElements.experimentId, started.id),
+                  eq(experimentPairElements.pairElementId, claimed2.attempt.id)
+                )
+              )
+          )
+        )
+
+        expect(el2?.status).toBe('open')
+        expect(el2?.liveArmUnavailable).toBe(false)
+
+        const sides = yield* run(
+          KitmanDb.use(db => listExperimentSideAttempts(db, owner, started.id)),
+          { person: fixture.ownerUserId }
+        )
+
+        expect(sides.filter(s => s.pairElementId === claimed2.attempt.id)).toHaveLength(1)
+      })
+  )
+
+  it.live(
+    'regression #2 & #6: missing context_packs row skips with no_launch and markLivePairElementOutputIn leaves non-open elements untouched',
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* run(seedWorkspace())
+        const other = yield* run(seedWorkspace())
+        const owner = { workspaceId: fixture.workspaceId, teamId: fixture.teamId }
+
+        const started = yield* run(
+          KitmanDb.use(db =>
+            Effect.flatMap(
+              createExperiment(db, owner, {
+                name: 'Shadow Missing ContextPack',
+                match: { role: 'reviewer' },
+                arms: [
+                  { name: 'control', set: {} },
+                  { name: 'challenger', set: { candidates: [{ harness: 'codex', model: 'gpt-5', effort: 'high' }] } }
+                ],
+                baseline: 'control',
+                design: 'shadow',
+                unit: 'step',
+                measure: { signals: ['tokens.input'] },
+                userId: fixture.ownerUserId
+              }),
+              created => startExperiment(db, owner, created.id, { userId: fixture.ownerUserId })
+            )
+          )
+        )
+
+        const { stepAttemptId } = yield* run(seedReviewRunAndStartSeat(fixture))
+
+        const claimed = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.claimAgentStep({
+              ...fixture.claimant,
+              capacitySlot: `slot-${createId()}`,
+              idempotencyKey: createId(),
+              deferExperimentSideEnqueue: true
+            })
+          )
+        )
+
+        if (claimed === undefined) throw new Error('Expected claimed attempt')
+
+        // Point `launchJson.contextPackId` at a cross-workspace pack while `briefJson.contextPack` is absent.
+        yield* run(
+          KitmanDb.use(db =>
+            db
+              .update(stepAttempts)
+              .set({
+                launchJson: { ...claimed.launch, contextPackId: other.contextPackId },
+                briefJson: {
+                  stepAttemptId,
+                  harness: claimed.launch.harness,
+                  prompt: claimed.launch.prompt,
+                  outputSchema: reviewSeatOutputSchema
+                }
+              })
+              .where(eq(stepAttempts.id, stepAttemptId))
+          )
+        )
+
+        const result = yield* run(KitmanDb.use(db => enqueueLiveExperimentSideAttempts(db, { stepAttemptId })))
+
+        expect(result).toEqual({
+          status: 'skipped',
+          experimentId: started.id,
+          pairElementId: stepAttemptId,
+          reason: 'no_launch'
+        })
+
+        const sides = yield* run(
+          KitmanDb.use(db => listExperimentSideAttempts(db, owner, started.id)),
+          { person: fixture.ownerUserId }
+        )
+
+        expect(sides).toHaveLength(0)
+
+        const [skippedBefore] = yield* run(
+          KitmanDb.use(db =>
+            db
+              .select()
+              .from(experimentPairElements)
+              .where(
+                and(
+                  eq(experimentPairElements.experimentId, started.id),
+                  eq(experimentPairElements.pairElementId, stepAttemptId)
+                )
+              )
+          )
+        )
+
+        expect(skippedBefore?.status).toBe('skipped')
+        expect(skippedBefore?.liveHasOutput).toBe(false)
+
+        const later = toDate(wallClockMillis() + 60_000)
+
+        const transitioned = yield* run(
+          KitmanDb.use(db => db.transaction(tx => markLivePairElementOutputIn(tx, started.id, stepAttemptId, later)))
+        )
+
+        expect(transitioned).toBe(false)
+
+        const [skippedAfter] = yield* run(
+          KitmanDb.use(db =>
+            db
+              .select()
+              .from(experimentPairElements)
+              .where(
+                and(
+                  eq(experimentPairElements.experimentId, started.id),
+                  eq(experimentPairElements.pairElementId, stepAttemptId)
+                )
+              )
+          )
+        )
+
+        expect(skippedAfter?.liveHasOutput).toBe(false)
+        expect(skippedAfter?.updatedAt.getTime()).toBe(skippedBefore?.updatedAt.getTime())
+      })
+  )
+
+  it.live('regression #3: taskless live Run preserves brief.contextMarkdown in rebuilt side-attempt briefs', () =>
+    Effect.gen(function* () {
+      const fixture = yield* run(seedWorkspace())
+      const owner = { workspaceId: fixture.workspaceId, teamId: fixture.teamId }
+
+      const started = yield* run(
+        KitmanDb.use(db =>
+          Effect.flatMap(
+            createExperiment(db, owner, {
+              name: 'Shadow Taskless ContextMarkdown',
+              match: { role: 'reviewer' },
+              arms: [
+                { name: 'control', set: {} },
+                { name: 'challenger', set: { candidates: [{ harness: 'codex', model: 'gpt-5', effort: 'high' }] } }
+              ],
+              baseline: 'control',
+              design: 'shadow',
+              unit: 'step',
+              measure: { signals: ['tokens.input'] },
+              userId: fixture.ownerUserId
+            }),
+            created => startExperiment(db, owner, created.id, { userId: fixture.ownerUserId })
+          )
+        )
+      )
+
+      const now = nowDate()
+      const runId = createId()
+      const stepKey = 'seated[code-review]/review'
+      const deferredName = `agent_work/${createId()}`
+      const tasklessContext = '## Standing Orders\nCheck every branch.\n\n## Handoff\nWatch null handling.'
+
+      yield* run(
+        KitmanDb.use(db =>
+          db.insert(runs).values({
+            id: runId,
+            workspaceId: fixture.workspaceId,
+            teamId: fixture.teamId,
+            taskId: null,
+            loopId: 'review',
+            role: 'review',
+            resourceVersion: 1,
+            claimable: false,
+            kitVersionId: fixture.kitVersionId,
+            kitBundleDigest: fixture.bundleDigest,
+            kitPinsJson: [{ name: '@acme/kit', version: '1.0.0', setupDigest: fixture.setupDigest, layer: 'team' }],
+            repoBindingId: fixture.repoBindingId,
+            baseBranch: 'main',
+            headRevision: shaA,
+            status: 'running',
+            // SAFETY: minimal run state satisfying the jsonb column shape for tests.
+            stateJson: {} as never,
+            // SAFETY: minimal capability list for test fixture runs.
+            grantedCapabilities: ['verify', 'measure', 'ask', 'agent_work'] as never,
+            // SAFETY: minimal manual trigger payload satisfying the jsonb column shape for tests.
+            triggerJson: {
+              event: 'manual.requested',
+              source: 'manual',
+              receivedAt: now.toISOString(),
+              metadata: { requestedByUserId: fixture.ownerUserId }
+            } as never,
+            createdAt: now,
+            updatedAt: now
+          })
+        )
+      )
+
+      yield* run(
+        KitmanDb.use(db =>
+          db.transaction(tx =>
+            insertOrchestration(tx, { id: runId, workspaceId: fixture.workspaceId, teamId: fixture.teamId }, now)
+          )
+        )
+      )
+
+      const claimedOrch = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.claimOrchestration({
+            ...fixture.claimant,
+            capacitySlot: `orch-${createId()}`,
+            idempotencyKey: createId()
+          })
+        )
+      )
+
+      if (claimedOrch === undefined) throw new Error('Expected orchestration work unit')
+
+      const orchLease = {
+        workUnitId: claimedOrch.id,
+        leaseOwnerId: claimedOrch.lease.leaseOwnerId,
+        runnerReplicaId: claimedOrch.lease.runnerReplicaId,
+        leaseId: claimedOrch.lease.leaseId,
+        attempt: claimedOrch.lease.attempt,
+        fencingToken: claimedOrch.lease.fencingToken,
+        capacitySlot: claimedOrch.lease.capacitySlot
+      }
+
+      const launched = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          Effect.tap(
+            store.startAgentStep(orchLease, {
+              step: stepKey,
+              deferredName,
+              role: 'reviewer',
+              agentId: 'reviewer',
+              prompt: 'Review the pull request diff.',
+              skill: 'review-base',
+              outputSchema: reviewSeatOutputSchema
+            }),
+            () => store.suspend(orchLease)
+          )
+        )
+      )
+
+      const claimedLive = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.claimAgentStep({
+            ...fixture.claimant,
+            capacitySlot: `slot-${createId()}`,
+            idempotencyKey: createId(),
+            deferExperimentSideEnqueue: true
+          })
+        )
+      )
+
+      if (claimedLive === undefined) throw new Error('Expected claimed taskless live step')
+
+      yield* run(
+        Effect.flatMap(RunService, rs => {
+          const recordBrief = rs.recordStepBrief
+
+          if (recordBrief === undefined) return Effect.die('Expected recordStepBrief')
+
+          const liveBrief = buildStepBriefFromLaunch({
+            stepAttemptId: claimedLive.attempt.id,
+            launch: {
+              harness: claimedLive.launch.harness,
+              ...(claimedLive.launch.model === undefined ? undefined : { model: claimedLive.launch.model }),
+              ...(claimedLive.launch.effort === undefined ? undefined : { effort: claimedLive.launch.effort }),
+              prompt: claimedLive.launch.prompt,
+              outputSchema: reviewSeatOutputSchema,
+              ...(claimedLive.launch.skills === undefined ? undefined : { skills: claimedLive.launch.skills }),
+              ...(claimedLive.launch.skill === undefined ? undefined : { skill: claimedLive.launch.skill })
+            },
+            kits: [{ name: '@acme/kit', version: '1.0.0', setupDigest: fixture.setupDigest }],
+            contextMarkdown: tasklessContext
+          })
+
+          return recordBrief({
+            attemptId: claimedLive.attempt.id,
+            brief: liveBrief
+          })
+        })
+      )
+
+      const sides = yield* run(
+        KitmanDb.use(db => listExperimentSideAttempts(db, owner, started.id)),
+        { person: fixture.ownerUserId }
+      )
+
+      const side = sides.find(s => s.pairElementId === launched.stepAttemptId)
+
+      if (side === undefined) throw new Error('Expected queued side attempt for taskless run')
+
+      const [sideRow] = yield* run(
+        KitmanDb.use(db =>
+          db
+            .select({ briefJson: stepAttempts.briefJson })
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, side.stepAttemptId))
+            .limit(1)
+        )
+      )
+
+      expect(sideRow?.briefJson?.contextPack).toBeUndefined()
+      expect(sideRow?.briefJson?.prompt).toBeDefined()
+      expect(extractStepBriefContextMarkdown(sideRow?.briefJson?.prompt ?? '')).toBe(tasklessContext)
+    })
   )
 })

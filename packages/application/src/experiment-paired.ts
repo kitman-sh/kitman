@@ -1,6 +1,7 @@
 import {
   buildStepBriefFromLaunch,
   createId,
+  extractStepBriefContextMarkdown,
   firstChoice,
   programStepContext,
   resolveWithArm,
@@ -292,19 +293,34 @@ export const enqueueLiveExperimentSideAttemptsIn = (
 
     const contextPackId = launchContextPackIdOf(attempt)
 
-    const briefPack =
-      attempt.briefJson?.contextPack ??
-      (contextPackId === undefined
-        ? undefined
-        : yield* Effect.map(loadContextPackIn(tx, run.workspaceId, contextPackId), row =>
-            row === undefined
-              ? undefined
-              : {
-                  contextPackId: row.id,
-                  mode: row.mode,
-                  contentMarkdown: row.contentMarkdown
-                }
-          ))
+    let briefPack = attempt.briefJson?.contextPack
+
+    if (briefPack === undefined && contextPackId !== undefined) {
+      const packRow = yield* loadContextPackIn(tx, run.workspaceId, contextPackId)
+
+      if (packRow === undefined) return yield* recordSkipped('no_launch')
+
+      briefPack = {
+        contextPackId: packRow.id,
+        mode: packRow.mode,
+        contentMarkdown: packRow.contentMarkdown
+      }
+    }
+
+    // Re-read `submittedOutputJson` under `step_attempts FOR SHARE` right before inserting `experiment_pair_elements`
+    // (preserving lock order `experiments -> step_attempts -> work_units -> runs -> experiment_side_attempts -> experiment_pair_elements`)
+    // so a concurrent `settleAgentStep` cannot commit between our read and insert leaving `liveHasOutput = false`.
+    const currentLiveHasOutput = liveHasOutput
+      ? true
+      : yield* Effect.map(
+          tx
+            .select({ submittedOutputJson: stepAttempts.submittedOutputJson })
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, attempt.id))
+            .limit(1)
+            .for('share'),
+          ([row]) => (row === undefined ? false : row.submittedOutputJson !== null)
+        )
 
     // Insert pair element first as atomic idempotency gate.
     const inserted = yield* insertPairElementOnceIn(tx, {
@@ -320,7 +336,7 @@ export const enqueueLiveExperimentSideAttemptsIn = (
       status: 'open',
       skipReason: liveArmUnavailable ? 'arm_unavailable' : null,
       liveArmUnavailable,
-      liveHasOutput,
+      liveHasOutput: currentLiveHasOutput,
       expectedArmsJson: expectedArms,
       createdAt: now,
       updatedAt: now,
@@ -334,14 +350,16 @@ export const enqueueLiveExperimentSideAttemptsIn = (
     const { candidates: ruleCandidates, fallbackChoices } = baseChoicesOf(attempt, launch)
 
     const contextMarkdown =
-      briefPack === undefined
-        ? undefined
-        : programStepContext({
+      briefPack !== undefined
+        ? programStepContext({
             taskContext: briefPack.contentMarkdown,
             runArtifacts: [],
             earlierArtifacts: [],
             handoff: []
           })
+        : attempt.briefJson === null
+          ? undefined
+          : extractStepBriefContextMarkdown(attempt.briefJson.prompt)
 
     const { baseInstructions, rawPrompt } = extractReplayBaseInstructionsAndPrompt(
       launch,

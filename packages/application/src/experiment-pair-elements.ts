@@ -168,7 +168,8 @@ export const markLivePairElementOutputIn = (
       .where(
         and(
           eq(experimentPairElements.experimentId, experimentId),
-          eq(experimentPairElements.liveStepAttemptId, liveStepAttemptId)
+          eq(experimentPairElements.liveStepAttemptId, liveStepAttemptId),
+          eq(experimentPairElements.status, 'open')
         )
       )
       .returning()

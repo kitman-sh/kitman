@@ -2819,7 +2819,20 @@ const withChoice = (launch: ProgramStepLaunch, choice: AgentChoice) => {
     ...kept
   } = launch
 
-  return { ...kept, ...choiceLaunch(choice) }
+  const arm =
+    kept.arm === undefined
+      ? undefined
+      : (() => {
+          const { unavailableReason: _unavailable, ...rest } = kept.arm
+
+          return rest
+        })()
+
+  return {
+    ...kept,
+    ...(arm === undefined ? undefined : { arm }),
+    ...choiceLaunch(choice)
+  }
 }
 
 const launchedOn = (

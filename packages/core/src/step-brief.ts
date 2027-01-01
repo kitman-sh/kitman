@@ -54,6 +54,13 @@ export function validateAgentOutput(
 
 export const maxOutputTextLength = 64 * 1024
 
+const stepBriefContextPackMarker = '\n\n# Context Pack\n\n'
+
+const stepBriefOutputHeader =
+  '\n\n# Output\n\nWhen you are done, call the Kitman MCP tool submit_output exactly once with your Output, as submit_output({ output: <your Output> }). It must match this JSON Schema:\n\n'
+
+const programStepToolsMarker = 'Kitman tools: ask a person only with ask.'
+
 /** The Step brief: the Harness's system prompt where it takes one there, otherwise the first message. */
 export function renderStepBriefPrompt(input: {
   readonly instruction: string
@@ -67,6 +74,26 @@ export function renderStepBriefPrompt(input: {
   ]
     .filter(part => part !== undefined)
     .join('\n\n')
+}
+
+/**
+ * Extracts the rendered Context Pack markdown from a `renderStepBriefPrompt` prompt string.
+ * Returns `undefined` when the prompt has no `# Context Pack` section before the `# Output` section.
+ */
+export function extractStepBriefContextMarkdown(prompt: string): string | undefined {
+  const outputStart = prompt.lastIndexOf(stepBriefOutputHeader)
+
+  if (outputStart === -1) return undefined
+
+  const toolsStart = prompt.lastIndexOf(programStepToolsMarker, outputStart)
+  const searchFrom = toolsStart === -1 ? 0 : toolsStart
+  const markerStart = prompt.indexOf(stepBriefContextPackMarker, searchFrom)
+
+  if (markerStart === -1 || markerStart >= outputStart) return undefined
+
+  const content = prompt.slice(markerStart + stepBriefContextPackMarker.length, outputStart)
+
+  return content.length === 0 ? undefined : content
 }
 
 type ContextArtifact = { readonly title: string; readonly kind: string; readonly text: string }

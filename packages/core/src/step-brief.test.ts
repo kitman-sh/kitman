@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { runFileReferences } from './run-file'
 import {
   BriefAnswerPromptCap,
+  extractStepBriefContextMarkdown,
   programStepContext,
   programStepInstruction,
   renderStepBriefPrompt,
@@ -378,5 +379,30 @@ describe('programStepInstruction with a run skill', () => {
 
     expect(instruction.startsWith('Fix login.')).toBe(true)
     expect(instruction).toContain('The skill this Step runs, implement, is not installed. Follow the prompt alone.')
+  })
+})
+
+describe('extractStepBriefContextMarkdown', () => {
+  const outputSchema = { type: 'object', properties: { summary: { type: 'string' } } }
+
+  it('round-trips contextMarkdown rendered after programStepInstruction, even if the content mentions # Context Pack', () => {
+    const contextMarkdown = '## Standing Orders\nCheck diffs.\n\n# Context Pack\n\nQuoted text in handoff.'
+
+    const prompt = renderStepBriefPrompt({
+      instruction: programStepInstruction('Review.\n\n# Context Pack\n\nExample in instructions.'),
+      contextPackMarkdown: contextMarkdown,
+      outputSchema
+    })
+
+    expect(extractStepBriefContextMarkdown(prompt)).toBe(contextMarkdown)
+  })
+
+  it('returns undefined when no Context Pack section was rendered', () => {
+    const prompt = renderStepBriefPrompt({
+      instruction: programStepInstruction('Review.'),
+      outputSchema
+    })
+
+    expect(extractStepBriefContextMarkdown(prompt)).toBeUndefined()
   })
 })
