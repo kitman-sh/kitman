@@ -256,6 +256,8 @@ describe('an Agent page', () => {
 
       if (target.includes('/agents/report')) return Response.json(emptyReport)
 
+      if (target.includes('/signals')) return Response.json(emptySignals)
+
       if (target.includes('/agents/resolved')) return Response.json(reviewer)
 
       return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
@@ -345,6 +347,8 @@ describe('an Agent page', () => {
 
         return Response.json(report)
       }
+
+      if (target.includes('/signals')) return Response.json(emptySignals)
 
       if (target.includes('/agents/resolved')) return Response.json(reviewer)
 
@@ -480,6 +484,8 @@ describe('an Agent page', () => {
       const target = input instanceof Request ? input.url : String(input)
 
       if (!target.includes('/agents/report')) {
+        if (target.includes('/signals')) return Response.json(emptySignals)
+
         if (target.includes('/agents/resolved')) return Response.json(reviewer)
 
         return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
@@ -522,6 +528,8 @@ describe('an Agent page', () => {
       const target = input instanceof Request ? input.url : String(input)
 
       if (!target.includes('/agents/report')) {
+        if (target.includes('/signals')) return Response.json(emptySignals)
+
         if (target.includes('/agents/resolved')) return Response.json(reviewer)
 
         return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
@@ -653,8 +661,12 @@ describe('an Agent page', () => {
     expect(call?.searchParams.get('agent')).toBe('reviewer')
     expect(call?.searchParams.get('teamId')).toBe('team-1')
     expect(call?.searchParams.get('by')).toBe('model')
+    expect(call?.searchParams.get('since')).toBe(new Date('2026-12-01T00:00').toISOString())
+    expect(call?.searchParams.get('until')).toBe(new Date('2026-12-07T00:00').toISOString())
 
     const chart = wrapper.get('[data-signal-chart="latency.ms"]')
+
+    expect(chart.find('[role="region"]').attributes('aria-label')).toContain('median 850ms, p90 2.4s, 2 unknown')
 
     expect(chart.text()).toContain('3 reported')
     expect(chart.text()).toContain('3 unknown')
@@ -809,5 +821,146 @@ describe('an Agent page', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('Choose a Signal')
     expect(wrapper.text()).toContain('rounds.to_green')
+  })
+
+  test('renders the error and Retry alert when signals.query returns a malformed 200 payload', async () => {
+    let malformed = true
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const target = input instanceof Request ? input.url : String(input)
+
+      if (target.includes('/agents/report')) return Response.json(emptyReport)
+
+      if (target.includes('/signals')) {
+        if (malformed) {
+          malformed = false
+
+          return Response.json({ items: [] })
+        }
+
+        return Response.json({
+          since: '2026-12-01T00:00:00.000Z',
+          signals: ['latency.ms'],
+          by: ['model'],
+          groups: [{ key: { model: 'sonnet-4' }, signal: 'latency.ms', count: 1, median: 500, p90: 900, unknown: 0 }]
+        } satisfies SignalQueryResult)
+      }
+
+      if (target.includes('/agents/resolved')) return Response.json(reviewer)
+
+      return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
+    })
+
+    const wrapper = await mountAgent('reviewer', 'team=KIT&tab=report')
+
+    await wrapper.get('input[aria-label="Since"]').setValue('2026-12-01T00:00')
+    await vi.waitFor(async () => {
+      await flushPromises()
+      expect(wrapper.text()).toContain('Signal charts are unavailable')
+      expect(wrapper.text()).toContain('Kitman sent an unexpected response. Try again.')
+    })
+
+    const retry = wrapper
+      .get('section[aria-labelledby="agent-signals-heading"]')
+      .findAll('button')
+      .find(button => button.text().includes('Retry'))
+
+    await retry?.trigger('click')
+    await vi.waitFor(async () => {
+      await flushPromises()
+      expect(wrapper.find('[data-signal-chart="latency.ms"]').text()).toContain('p50 500ms')
+    })
+  })
+
+  test('assigns consistent defined categorical colors by label across groups with matching swatch dots', async () => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const target = input instanceof Request ? input.url : String(input)
+
+      if (target.includes('/agents/report')) return Response.json(emptyReport)
+
+      if (target.includes('/signals')) {
+        const requested = (new URL(target).searchParams.get('signal') ?? '').split(',').filter(Boolean)
+
+        return Response.json({
+          since: '2026-12-01T00:00:00.000Z',
+          signals: requested,
+          by: ['model'],
+          groups: requested.includes('failed.reason')
+            ? [
+                {
+                  key: { model: 'sonnet-4' },
+                  signal: 'failed.reason',
+                  count: 8,
+                  unknown: 0,
+                  counts: { a: 1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 1, h: 1 }
+                },
+                {
+                  key: { model: 'gpt-5' },
+                  signal: 'failed.reason',
+                  count: 2,
+                  unknown: 0,
+                  counts: { e: 2 }
+                }
+              ]
+            : []
+        })
+      }
+
+      if (target.includes('/agents/resolved')) return Response.json(reviewer)
+
+      return Response.json(target.includes('/program-loops') ? { items: [] } : { items: [reviewer] })
+    })
+
+    const wrapper = await mountAgent('reviewer', 'team=KIT&tab=report')
+
+    await wrapper.get('input[aria-label="Since"]').setValue('2026-12-01T00:00')
+    await vi.waitFor(async () => {
+      await flushPromises()
+      expect(wrapper.find('[data-signal-chart="latency.ms"]').exists()).toBe(true)
+    })
+
+    const signalButtons = wrapper.get('[role="group"][aria-label="Signals to chart"]').findAll('button')
+
+    await signalButtons.find(button => button.text() === 'Failed reason')?.trigger('click')
+    await vi.waitFor(async () => {
+      await flushPromises()
+      expect(wrapper.find('[data-signal-chart="failed.reason"] [data-signal-group="gpt-5"]').exists()).toBe(true)
+    })
+
+    const chart = wrapper.get('[data-signal-chart="failed.reason"]')
+    const sonnetGroup = chart.get('[data-signal-group="sonnet-4"]')
+    const gptGroup = chart.get('[data-signal-group="gpt-5"]')
+
+    const definedPalette = new Set([
+      'bg-primary',
+      'bg-secondary',
+      'bg-info',
+      'bg-success',
+      'bg-warning',
+      'bg-error',
+      'bg-neutral-500'
+    ])
+
+    for (const segment of chart.findAll('[data-signal-segment]')) {
+      const cls = segment.classes().find(name => definedPalette.has(name))
+
+      expect(cls).toBeDefined()
+      expect(segment.classes()).not.toContain('bg-neutral')
+    }
+
+    const sonnetEClass = sonnetGroup
+      .get('[data-signal-segment="e"]')
+      .classes()
+      .find(name => definedPalette.has(name))
+
+    const gptEClass = gptGroup
+      .get('[data-signal-segment="e"]')
+      .classes()
+      .find(name => definedPalette.has(name))
+
+    expect(sonnetEClass).toBe('bg-warning')
+    expect(gptEClass).toBe(sonnetEClass)
+    expect(gptGroup.get('[data-signal-category="e"] > span').classes()).toContain(sonnetEClass)
+    expect(sonnetGroup.get('[data-signal-category="e"] > span').classes()).toContain(sonnetEClass)
   })
 })

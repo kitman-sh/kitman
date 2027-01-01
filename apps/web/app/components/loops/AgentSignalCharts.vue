@@ -14,9 +14,10 @@ import {
   signalGroupDimensionLabel,
   signalLabel,
   type AgentSignalGroupDimension,
-  type SignalChartRow
+  type SignalChartRow,
+  type SignalChartSeries
 } from '~/utils/agent-signals'
-import { browserFetchJson } from '~/utils/browser-request'
+import { BrowserRequestError, browserFetchJson } from '~/utils/browser-request'
 
 const props = defineProps<{
   readonly workspaceId: string
@@ -58,8 +59,8 @@ const signalsQuery = useQuery<SignalQueryResult>({
       selectedSignals.value.length > 0
   ),
   retry: false,
-  queryFn: ({ signal }) =>
-    browserFetchJson<SignalQueryResult>(
+  queryFn: async ({ signal }) => {
+    const data = await browserFetchJson<SignalQueryResult>(
       'signalsQuery',
       `${apiBaseUrl}/v1${agentSignalsPath({
         workspaceId: props.workspaceId,
@@ -72,14 +73,42 @@ const signalsQuery = useQuery<SignalQueryResult>({
       })}`,
       { credentials: 'include', signal }
     )
+
+    if (!isSignalQueryResult(data)) throw new BrowserRequestError('signalsQuery', 'invalid_response')
+
+    return data
+  }
 })
 
-const validResult = computed(() =>
-  isSignalQueryResult(signalsQuery.data.value) ? signalsQuery.data.value : undefined
-)
+const countPalette = [
+  'bg-primary',
+  'bg-secondary',
+  'bg-info',
+  'bg-success',
+  'bg-warning',
+  'bg-error',
+  'bg-neutral-500'
+] as const
+
+const chartCategoryClasses = (series: SignalChartSeries): ReadonlyMap<string, string> => {
+  const labels = [...new Set(series.rows.flatMap(row => row.counts.map(entry => entry.label)))].toSorted(
+    (left, right) => left.localeCompare(right)
+  )
+
+  return new Map(
+    labels.map((label, index) => [label, countPalette[index % countPalette.length] ?? 'bg-neutral-500'])
+  )
+}
 
 const charts = computed(() =>
-  selectedSignals.value.map(signal => buildSignalChartSeries(validResult.value, signal, groupBy.value))
+  selectedSignals.value.map(signal => {
+    const series = buildSignalChartSeries(signalsQuery.data.value, signal, groupBy.value)
+
+    return {
+      ...series,
+      categoryClasses: chartCategoryClasses(series)
+    }
+  })
 )
 
 const groupByLabel = computed(() => signalGroupDimensionLabel(groupBy.value))
@@ -94,11 +123,8 @@ const chartCenterY = 12
 
 const pointX = (ratio: number) => chartTrackLeft + ratio * chartTrackWidth
 
-const countBarClass = (index: number) => {
-  const palette = ['bg-primary', 'bg-secondary', 'bg-warning', 'bg-error', 'bg-neutral']
-
-  return palette[index % palette.length]
-}
+const countBarClass = (categoryClasses: ReadonlyMap<string, string>, label: string): string =>
+  categoryClasses.get(label) ?? 'bg-neutral-500'
 
 const rowStatsSummary = (row: SignalChartRow) => {
   const parts: string[] = []
@@ -224,7 +250,7 @@ const rowChartLabel = (signal: SignalName, row: SignalChartRow) =>
           No {{ chart.label.toLowerCase() }} samples matched {{ agentId }} in this period.
         </p>
 
-        <div v-else class="space-y-3" :aria-label="chart.ariaLabel">
+        <div v-else role="region" class="space-y-3" :aria-label="chart.ariaLabel">
           <div v-for="row in chart.rows" :key="row.id" class="space-y-1.5" :data-signal-group="row.label">
             <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm">
               <span class="font-medium text-highlighted break-all">{{ row.label }}</span>
@@ -284,14 +310,24 @@ const rowChartLabel = (signal: SignalName, row: SignalChartRow) =>
             <div v-if="row.counts.length > 0" class="space-y-1">
               <div class="flex h-2 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
                 <div
-                  v-for="(entry, index) in row.counts"
+                  v-for="entry in row.counts"
                   :key="entry.label"
-                  :class="countBarClass(index)"
+                  :class="countBarClass(chart.categoryClasses, entry.label)"
                   :style="{ width: `${entry.ratio * 100}%` }"
+                  :data-signal-segment="entry.label"
                 />
               </div>
               <p class="text-xs text-muted tabular-nums">
-                {{ row.counts.map(entry => `${entry.label}: ${formatAgentReportCount(entry.count)}`).join(' · ') }}
+                <template v-for="(entry, index) in row.counts" :key="entry.label">
+                  <span v-if="index > 0" aria-hidden="true">{{ ' · ' }}</span>
+                  <span class="inline-flex items-center gap-1" :data-signal-category="entry.label">
+                    <span
+                      class="inline-block size-2 rounded-full"
+                      :class="countBarClass(chart.categoryClasses, entry.label)"
+                      aria-hidden="true"
+                    /><span>{{ entry.label }}: {{ formatAgentReportCount(entry.count) }}</span>
+                  </span>
+                </template>
               </p>
             </div>
           </div>
