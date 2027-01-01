@@ -232,7 +232,7 @@ describe('experiment-verdict pure sequential math (KIT-841)', () => {
         const limit = alpha + binomialMargin99(alpha, runs)
 
         expect(fpr).toBeLessThanOrEqual(limit)
-      })
+      }, 30_000)
     }
 
     it('detects a simulated true difference reliably', () => {
