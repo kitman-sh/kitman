@@ -66,7 +66,7 @@ const ProposalQuery = Schema.Struct({
   status: Schema.optionalKey(ProposalStatus),
   targetType: Schema.optionalKey(ProposalTargetType),
   limit: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))),
-  offset: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(0)))
+  offset: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(10_000)))
 })
 
 /** A Task Proposal names the Team its Task goes to; `revisionId` is the revision reviewed, required for a mission Proposal. */

@@ -442,7 +442,7 @@ describe('explainChoiceRecord', () => {
         {
           harness: 'future-harness',
           model: 'future-model',
-          source: { kind: 'experiment_arm', arm: 'b' }
+          source: { kind: 'future_experiment_arm', arm: 'b' }
         }
       ]
     })

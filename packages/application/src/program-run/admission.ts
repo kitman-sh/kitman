@@ -28,6 +28,7 @@ import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
 import { currentDate } from '@kitman/core/time'
 import { waitingOnFrom, waitingOnWords } from '@kitman/core/waiting-on'
+import { emitReworkSignalIfNeededIn } from '../signal-producers'
 import {
   auditEvents,
   changeRequests,
@@ -1518,6 +1519,8 @@ export const admitIn = (
       .returning()
 
     if (run === undefined) return yield* new ApplicationError('run_not_admitted', 'Run was not admitted')
+
+    yield* emitReworkSignalIfNeededIn(tx, run)
 
     if (overridden.length > 0)
       yield* tx.insert(auditEvents).values({

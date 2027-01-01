@@ -16,6 +16,11 @@ import { awaitsRetry, JournalChildFailed, journalFailure } from '@kitman/core/ru
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import {
+  emitAttemptEndedSignalsIn,
+  emitCanceledStepSettledIfDoneIn,
+  emitVerificationSignalIn
+} from '../signal-producers'
+import {
   kitVersions,
   questions,
   runClosures,
@@ -825,19 +830,46 @@ export const stopIn = (
       .update(workUnits)
       .set({ status: 'canceled', settledAt: now, updatedAt: now })
       .where(and(eq(workUnits.runId, runId), eq(workUnits.status, 'active')))
-    yield* tx
+
+    const canceledAttempts = yield* tx
       .update(stepAttempts)
       .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
       .where(and(eq(stepAttempts.runId, runId), inArray(stepAttempts.status, ['pending', 'waiting'])))
+      .returning()
+
+    const settledSteps = new Set<string>()
+
+    for (const canceled of canceledAttempts) {
+      yield* emitAttemptEndedSignalsIn(tx, canceled, now)
+      const stepId = `${canceled.runId}:${canceled.stepKey}`
+
+      if (!settledSteps.has(stepId)) {
+        settledSteps.add(stepId)
+        yield* emitCanceledStepSettledIfDoneIn(
+          tx,
+          {
+            workspaceId: canceled.workspaceId,
+            teamId: canceled.teamId,
+            runId: canceled.runId,
+            stepKey: canceled.stepKey
+          },
+          now
+        )
+      }
+    }
+
     yield* failRunSteers(tx, runId)
 
     if (stopped !== undefined) yield* cancelOpenQuestionsIn(tx, stopped, now)
     yield* recordRunDisplays(tx, [runId], now)
 
-    yield* tx
+    const canceledVerifications = yield* tx
       .update(runVerifications)
       .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
       .where(and(eq(runVerifications.runId, runId), eq(runVerifications.status, 'waiting')))
+      .returning()
+
+    for (const verification of canceledVerifications) yield* emitVerificationSignalIn(tx, verification, now)
 
     const children = yield* tx
       .select({ id: runs.id })
@@ -919,22 +951,52 @@ const stopLaunchesIn = (
     const verificationIds = verifications.map(row => row.id)
     const canceled = [...attempts.map(row => row.id), ...verificationIds]
 
-    if (attempts.length > 0)
-      yield* tx
-        .update(stepAttempts)
-        .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
-        .where(
-          inArray(
-            stepAttempts.id,
-            attempts.map(row => row.id)
-          )
-        )
+    const canceledAttempts =
+      attempts.length > 0
+        ? yield* tx
+            .update(stepAttempts)
+            .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
+            .where(
+              inArray(
+                stepAttempts.id,
+                attempts.map(row => row.id)
+              )
+            )
+            .returning()
+        : []
 
-    if (verifications.length > 0)
-      yield* tx
-        .update(runVerifications)
-        .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
-        .where(inArray(runVerifications.id, verificationIds))
+    const settledSteps = new Set<string>()
+
+    for (const canceledAttempt of canceledAttempts) {
+      yield* emitAttemptEndedSignalsIn(tx, canceledAttempt, now)
+      const stepId = `${canceledAttempt.runId}:${canceledAttempt.stepKey}`
+
+      if (!settledSteps.has(stepId)) {
+        settledSteps.add(stepId)
+        yield* emitCanceledStepSettledIfDoneIn(
+          tx,
+          {
+            workspaceId: canceledAttempt.workspaceId,
+            teamId: canceledAttempt.teamId,
+            runId: canceledAttempt.runId,
+            stepKey: canceledAttempt.stepKey
+          },
+          now
+        )
+      }
+    }
+
+    const canceledVerifications =
+      verifications.length > 0
+        ? yield* tx
+            .update(runVerifications)
+            .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
+            .where(inArray(runVerifications.id, verificationIds))
+            .returning()
+        : []
+
+    for (const canceledVerification of canceledVerifications)
+      yield* emitVerificationSignalIn(tx, canceledVerification, now)
 
     yield* Effect.forEach(attempts, attempt => failPendingSteers(tx, attempt.id), { discard: true })
 

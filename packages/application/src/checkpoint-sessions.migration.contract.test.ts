@@ -53,6 +53,8 @@ const choiceRecord = await Effect.runPromise(migrationNamed('choice_record'))
 
 const stepAttemptWaitingFor = await Effect.runPromise(migrationNamed('step_attempt_waiting_for'))
 
+const signalsMigration = await Effect.runPromise(migrationNamed('signals'))
+
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
 const countedSessionKey = 'step-checkpoints/workspace/review-1/session.gz'
@@ -100,7 +102,7 @@ contract('keeping checkpoint sessions as Run Files', () => {
             const sql = yield* PgClient.PgClient
             const now = toDate(wallClockMillis())
 
-            yield* sql`INSERT INTO organizations (id, name, slug, created_at) VALUES ('workspace', 'Workspace', 'workspace', now())`
+            yield* sql`INSERT INTO organizations (id, name, slug, created_at) VALUES ('workspace', 'Workspace', 'workspace', ${now})`
             yield* db.insert(agentHosts).values({ id: 'host', createdAt: now, updatedAt: now })
             yield* db.insert(agents).values({
               id: 'agent',
@@ -213,7 +215,8 @@ contract('keeping checkpoint sessions as Run Files', () => {
                 unrecordedClaims,
                 workUnitOutOfMemory,
                 choiceRecord,
-                stepAttemptWaitingFor
+                stepAttemptWaitingFor,
+                signalsMigration
               ],
               name => migrations.apply(name)
             )

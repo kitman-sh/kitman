@@ -84,9 +84,9 @@ const latestByKey = (db: Pick<Transaction, 'select'>, where: SQL | undefined) =>
         partial: runnerSizes.partial,
         outOfMemoryMib: runnerSizes.outOfMemoryMib,
         wholeSince:
-          sql<number>`count(*) FILTER (WHERE NOT ${runnerSizes.partial}) OVER (PARTITION BY ${runnerSizes.repoBindingId}, ${runnerSizes.kind}, ${runnerSizes.checkName} ORDER BY ${runnerSizes.endedAt} DESC, ${runnerSizes.id} DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)`.as(
-            'whole_since'
-          )
+          sql<number>`count(*) FILTER (WHERE NOT ${runnerSizes.partial}) OVER (PARTITION BY ${runnerSizes.repoBindingId}, ${runnerSizes.kind}, ${runnerSizes.checkName} ORDER BY ${runnerSizes.endedAt} DESC, ${runnerSizes.id} DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)::int`
+            .mapWith(Number)
+            .as('whole_since')
       })
       .from(runnerSizes)
       .where(and(where, tells))
@@ -94,7 +94,19 @@ const latestByKey = (db: Pick<Transaction, 'select'>, where: SQL | undefined) =>
 
     const sizes = new Map<string, LatestSizes>()
 
-    for (const row of yield* db.select().from(ranked).where(lt(ranked.wholeSince, latestSizes))) {
+    for (const row of yield* db
+      .select({
+        repoBindingId: ranked.repoBindingId,
+        kind: ranked.kind,
+        checkName: ranked.checkName,
+        memoryMib: ranked.memoryMib,
+        cores: ranked.cores,
+        durationMillis: ranked.durationMillis,
+        partial: ranked.partial,
+        outOfMemoryMib: ranked.outOfMemoryMib
+      })
+      .from(ranked)
+      .where(lt(ranked.wholeSince, latestSizes))) {
       const key = textOf(row)
       const { whole, ranOutAtMib } = sizes.get(key) ?? noSizes
 

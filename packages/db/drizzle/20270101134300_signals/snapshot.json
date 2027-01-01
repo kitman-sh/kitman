@@ -1,0 +1,881 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7960b1dc-b3e2-4245-ad15-1e6d1e8ec81f",
+  "prevIds": [
+    "27ce0bc8-e951-4dd5-9a38-a24718848ee4"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "signals"
+      ],
+      "writes": [
+        "s|tbl|public.signals",
+        "n|tbl|public.signals",
+        "e|tbl|public.signals",
+        "n|rel|public.signals",
+        "n|type|public.signals",
+        "n|rel|public.signals_pkey",
+        "n|rel|public.signals_id_chain_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "organizations",
+        "signals_started_at"
+      ],
+      "writes": [
+        "s|col|public.organizations.signals_started_at",
+        "n|col|public.organizations.signals_started_at",
+        "e|col|public.organizations.signals_started_at"
+      ],
+      "reads": [
+        "n|tbl|public.organizations",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "signals",
+        "signals_root_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.signals_root_key_uidx",
+        "n|idx|public.signals_root_key_uidx",
+        "e|idx|public.signals_root_key_uidx",
+        "n|rel|public.signals_root_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|col|public.signals.workspace_id",
+        "n|col|public.signals.subject_kind",
+        "n|col|public.signals.subject_id",
+        "n|col|public.signals.name",
+        "n|col|public.signals.key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "signals",
+        "signals_supersedes_uidx"
+      ],
+      "writes": [
+        "s|idx|public.signals_supersedes_uidx",
+        "n|idx|public.signals_supersedes_uidx",
+        "e|idx|public.signals_supersedes_uidx",
+        "n|rel|public.signals_supersedes_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|col|public.signals.supersedes"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "signals",
+        "signals_workspace_name_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.signals_workspace_name_at_idx",
+        "n|idx|public.signals_workspace_name_at_idx",
+        "e|idx|public.signals_workspace_name_at_idx",
+        "n|rel|public.signals_workspace_name_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|col|public.signals.workspace_id",
+        "n|col|public.signals.name",
+        "n|col|public.signals.at",
+        "n|col|public.signals.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "signals",
+        "signals_workspace_subject_idx"
+      ],
+      "writes": [
+        "s|idx|public.signals_workspace_subject_idx",
+        "n|idx|public.signals_workspace_subject_idx",
+        "e|idx|public.signals_workspace_subject_idx",
+        "n|rel|public.signals_workspace_subject_idx"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|col|public.signals.workspace_id",
+        "n|col|public.signals.subject_kind",
+        "n|col|public.signals.subject_id",
+        "n|col|public.signals.name"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "signals",
+        "signals_team_name_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.signals_team_name_at_idx",
+        "n|idx|public.signals_team_name_at_idx",
+        "e|idx|public.signals_team_name_at_idx",
+        "n|rel|public.signals_team_name_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|col|public.signals.team_id",
+        "n|col|public.signals.name",
+        "n|col|public.signals.at",
+        "n|col|public.signals.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "signals"
+      ],
+      "writes": [
+        "s|fk|public.signals.signals_workspace_id_organizations_id_fkey",
+        "n|fk|public.signals.signals_workspace_id_organizations_id_fkey",
+        "e|fk|public.signals.signals_workspace_id_organizations_id_fkey",
+        "n|con|public.signals.signals_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.signals.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "signals"
+      ],
+      "writes": [
+        "s|fk|public.signals.signals_team_id_teams_id_fkey",
+        "n|fk|public.signals.signals_team_id_teams_id_fkey",
+        "e|fk|public.signals.signals_team_id_teams_id_fkey",
+        "n|con|public.signals.signals_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.signals.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "signals"
+      ],
+      "writes": [
+        "s|fk|public.signals.signals_supersedes_fkey",
+        "n|fk|public.signals.signals_supersedes_fkey",
+        "e|fk|public.signals.signals_supersedes_fkey",
+        "n|con|public.signals.signals_supersedes_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|col|public.signals.supersedes",
+        "n|col|public.signals.workspace_id",
+        "n|col|public.signals.subject_kind",
+        "n|col|public.signals.subject_id",
+        "n|col|public.signals.name",
+        "n|col|public.signals.key",
+        "n|col|public.signals.id",
+        "n|col|public.signals.workspace_id",
+        "n|col|public.signals.subject_kind",
+        "n|col|public.signals.subject_id",
+        "n|col|public.signals.name",
+        "n|col|public.signals.key",
+        "e|uniqueness|public.signals.id.key.name.subject_id.subject_kind.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "signals",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "organizations",
+        "name": "signals_started_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "subject_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "subject_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "value_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "value_number",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "value_boolean",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "value_enum",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "unit",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "supersedes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_root_key_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "subject_kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "subject_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"supersedes\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_supersedes_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "supersedes",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"supersedes\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_workspace_name_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_workspace_subject_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "subject_kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "subject_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_team_name_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"team_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_supersedes_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "supersedes",
+          "workspace_id",
+          "subject_kind",
+          "subject_id",
+          "name",
+          "key"
+        ],
+        "schemaTo": "public",
+        "tableTo": "signals",
+        "columnsTo": [
+          "id",
+          "workspace_id",
+          "subject_kind",
+          "subject_id",
+          "name",
+          "key"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_id_chain_key",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "workspace_id",
+          "subject_kind",
+          "subject_id",
+          "name",
+          "key"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_subject_kind_check",
+        "value": "\"subject_kind\" IN ('attempt', 'step', 'run', 'task')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_name_check",
+        "value": "\"name\" IN ('tokens.input', 'tokens.output', 'tokens.cache', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_value_kind_check",
+        "value": "\"value_kind\" IN ('number', 'boolean', 'enum', 'unknown')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_value_shape_check",
+        "value": "(\"value_kind\" = 'number' AND \"value_number\" IS NOT NULL AND \"value_boolean\" IS NULL AND \"value_enum\" IS NULL) OR (\"value_kind\" = 'boolean' AND \"value_boolean\" IS NOT NULL AND \"value_number\" IS NULL AND \"value_enum\" IS NULL) OR (\"value_kind\" = 'enum' AND \"value_enum\" IS NOT NULL AND \"value_number\" IS NULL AND \"value_boolean\" IS NULL) OR (\"value_kind\" = 'unknown' AND \"value_number\" IS NULL AND \"value_boolean\" IS NULL AND \"value_enum\" IS NULL)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_supersedes_not_self_check",
+        "value": "\"supersedes\" IS NULL OR \"supersedes\" <> \"id\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "signals",
+        "name": "signals_key_nonempty_check",
+        "value": "length(trim(\"key\")) > 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -2583,6 +2583,15 @@ const operationSpecs: readonly OperationSpec[] = [
       'Per-Agent report of how each Harness, model, and effort performed in `[since, until]`, with Step fallback measures and Review finding fates.'
   },
   {
+    name: 'signalsQuery',
+    parameters: ['workspaceId', 'options'],
+    namespacePath: ['signals', 'query'],
+    tags: ['signals'],
+    readOnly: true,
+    summary:
+      'Queries active (unsuperseded) platform Signals grouped by attribution dimensions with count, sum, mean, median, p90, and unknown counts.'
+  },
+  {
     name: 'showRun',
     parameters: ['runId'],
     namespacePath: ['runs', 'show'],
@@ -3124,6 +3133,72 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['agentRules', 'reorder'],
     tags: ['agentRules'],
     summary: 'Reorder active Agent Rules for an Owner and write one reordered revision per moved rule.'
+  },
+  {
+    name: 'listExperiments',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['experiments', 'list'],
+    tags: ['experiments'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List active (non-deleted) Experiments for the Workspace or `options.teamId`.'
+  },
+  {
+    name: 'showExperiment',
+    parameters: ['workspaceId', 'id', ['options', false]],
+    namespacePath: ['experiments', 'show'],
+    tags: ['experiments'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Show an active Experiment by id for the Workspace or `options.teamId`, including its Bonferroni `perInterval` error rate.'
+  },
+  {
+    name: 'createExperiment',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['experiments', 'create'],
+    tags: ['experiments'],
+    summary:
+      'Create a draft Experiment for the Workspace or `input.teamId`, storing `errorRate` explicitly (0.05 default: lower rate needs more clusters before any verdict, higher rate makes verdicts and Proposals more likely to be noise).'
+  },
+  {
+    name: 'updateExperiment',
+    parameters: ['workspaceId', 'id', 'input'],
+    namespacePath: ['experiments', 'update'],
+    tags: ['experiments'],
+    summary:
+      'Update a draft Experiment and write a new immutable revision. Running, stopped, and concluded Experiments cannot be edited.'
+  },
+  {
+    name: 'deleteExperiment',
+    parameters: ['workspaceId', 'id', ['options', false]],
+    namespacePath: ['experiments', 'delete'],
+    tags: ['experiments'],
+    summary: 'Delete a draft Experiment while keeping its revision history readable.'
+  },
+  {
+    name: 'experimentHistory',
+    parameters: ['workspaceId', 'id', ['options', false]],
+    namespacePath: ['experiments', 'history'],
+    tags: ['experiments'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List all immutable revisions of an Owner Experiment, including deleted drafts.'
+  },
+  {
+    name: 'startExperiment',
+    parameters: ['workspaceId', 'id', ['input', false]],
+    namespacePath: ['experiments', 'start'],
+    tags: ['experiments'],
+    summary:
+      'Start a draft Experiment under a per-Owner lock: refuses overlapping running Experiments in the same Owner and pins referenced Model Profiles to their current revisions.'
+  },
+  {
+    name: 'stopExperiment',
+    parameters: ['workspaceId', 'id', ['input', false]],
+    namespacePath: ['experiments', 'stop'],
+    tags: ['experiments'],
+    summary: 'Stop a running Experiment and write a stopped revision.'
   },
   {
     name: 'listClassifiers',

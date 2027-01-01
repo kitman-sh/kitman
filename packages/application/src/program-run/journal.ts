@@ -39,6 +39,7 @@ import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
 import { runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
 import { indexReviewRunFindingsIn } from '../review-findings'
+import { emitReviewRunRoundsSignalIn, supersedeRefusedAttemptSignalsIn } from '../signal-producers'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
 import { wakeStepsWaitingOnClassificationSweepIn } from './classification-wait'
@@ -222,8 +223,10 @@ export const endRunIn = (tx: Transaction, runId: string, { status, ...ended }: E
     yield* runPartialIn(tx, settled)
     yield* runSettledEventIn(tx, settled)
 
-    if (status === 'completed' && settled.role === 'review' && 'outputJson' in ended)
+    if (status === 'completed' && settled.role === 'review' && 'outputJson' in ended) {
       yield* indexReviewRunFindingsIn(tx, settled, ended.outputJson, now)
+      yield* emitReviewRunRoundsSignalIn(tx, settled, ended.outputJson, now)
+    }
 
     // Last: it takes the Run's Intent lock, after every Task row this transaction locks.
     yield* status === 'completed' ? runFinishedIn(tx, settled.id) : runSettledIn(tx, settled.id)
@@ -288,14 +291,19 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
 
       if (submitted === undefined) return
 
-      yield* tx
+      const now = yield* currentDate
+
+      const [refused] = yield* tx
         .update(stepAttempts)
         .set({
           status: 'failed',
           failureSummary: yield* storedFailureSummary(submitted.runId, `The Output was refused: ${reason}`),
-          updatedAt: yield* currentDate
+          updatedAt: now
         })
         .where(eq(stepAttempts.id, submitted.id))
+        .returning()
+
+      if (refused !== undefined) yield* supersedeRefusedAttemptSignalsIn(tx, refused, now)
     })
 
   return {

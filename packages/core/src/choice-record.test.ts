@@ -80,11 +80,11 @@ describe('ChoiceRecord codec (version 1)', () => {
           }
         }
       ],
-      arm: 'treatment'
+      futureField: 'treatment'
     })
 
     expect(decoded.candidates[0]?.source).toEqual({ kind: 'unknown' })
-    expect('arm' in decoded).toBe(false)
+    expect('futureField' in decoded).toBe(false)
   })
 
   it('round-trips rules, profiles, agent_rule, and profile sources strictly', () => {

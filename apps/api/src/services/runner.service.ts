@@ -350,6 +350,8 @@ import {
   RunFileStore,
   stepAttemptFromRow,
   drainWaits,
+  experimentSideGrantFor,
+  isExperimentSideAttempt,
   notifyRunnerPeople as notifyRunnerPeopleOf,
   runsBesideSlots,
   recordRunnerReachChange,
@@ -1131,7 +1133,8 @@ export interface RunnerServiceValue {
   /** The Run File store and the scope the StepAttempt's agent keeps files under, in its Step. */
   readonly stepRunFiles?: (
     stepAttemptId: string,
-    credential: string
+    credential: string,
+    options?: { readonly write?: boolean }
   ) => Effect.Effect<
     {
       readonly store: RunFileStoreValue
@@ -1357,8 +1360,8 @@ function parseWorkUnitReleaseInput(value: WorkUnitReleaseInput): WorkUnitRelease
   return value
 }
 
-function runnerListLimit(value: number | undefined) {
-  if (value === undefined) return
+function runnerListLimit(value: number | undefined): number {
+  if (value === undefined) return MaxRunnerListLimit
 
   if (!Number.isInteger(value) || value < 1) throw new BadRequestError('Runner list limit must be a positive integer')
 
@@ -3206,6 +3209,7 @@ export const RunnerServiceLive = Layer.effect(
             })
 
         const policies = yield* policiesOf(attempt.runId, claimed.launch)
+        const sideAttempt = isExperimentSideAttempt(attempt) ? claimed.launch.experimentSide : undefined
 
         return {
           kind: 'agent_step',
@@ -3239,11 +3243,20 @@ export const RunnerServiceLive = Layer.effect(
             fencingToken: unit.fencingToken
           }),
           checkout: isToolless ? 'none' : (attempt.checkout ?? 'none'),
+          ...(sideAttempt === undefined ? undefined : { experimentSide: experimentSideGrantFor(sideAttempt) }),
           ...(isToolless || claimed.repoBinding === undefined
             ? undefined
             : { repoBinding: workUnitRepoBinding(claimed.repoBinding) }),
-          ...(isToolless || attempt.branch === null ? undefined : { branch: attempt.branch }),
-          ...(isToolless || attempt.baseRevision === null ? undefined : { baseRevision: attempt.baseRevision }),
+          ...(isToolless || sideAttempt !== undefined || attempt.branch === null
+            ? undefined
+            : { branch: attempt.branch }),
+          ...(isToolless
+            ? undefined
+            : sideAttempt !== undefined
+              ? { baseRevision: sideAttempt.pinnedCommitSha }
+              : attempt.baseRevision === null
+                ? undefined
+                : { baseRevision: attempt.baseRevision }),
           ...(isToolless || claimed.baselineBranch === undefined || claimed.baselineBranch === null
             ? undefined
             : { baseline: `origin/${claimed.baselineBranch}` }),
@@ -3263,15 +3276,23 @@ export const RunnerServiceLive = Layer.effect(
           ...(claimed.run.sandbox === null ? undefined : { runSandbox: claimed.run.sandbox }),
           ...delivered,
           ...(claimed.runBaseRevision === undefined ? undefined : { runBaseRevision: claimed.runBaseRevision }),
-          ...(isToolless || claimed.launch.mergeTarget === undefined || attempt.checkout !== 'write'
+          ...(isToolless ||
+          sideAttempt !== undefined ||
+          claimed.launch.mergeTarget === undefined ||
+          attempt.checkout !== 'write'
             ? undefined
             : { mergeTarget: claimed.launch.mergeTarget }),
           ...(claimed.launch.leavesConflicts === true ? { leavesConflicts: true as const } : undefined),
-          ...(isToolless || claimed.launch.applyChange === undefined || attempt.checkout !== 'write'
+          ...(isToolless ||
+          sideAttempt !== undefined ||
+          claimed.launch.applyChange === undefined ||
+          attempt.checkout !== 'write'
             ? undefined
             : { applyChange: claimed.launch.applyChange }),
           ...(claimed.launch.surfaces === undefined ? undefined : { surfaces: claimed.launch.surfaces }),
-          ...(claimed.launch.finishedWork === true ? { finishedWork: true as const } : undefined),
+          ...(sideAttempt !== undefined || claimed.launch.finishedWork !== true
+            ? undefined
+            : { finishedWork: true as const }),
           ...(claimed.launch.ranIn === undefined ? undefined : { ranIn: claimed.launch.ranIn }),
           ...(claimed.launch.wayIn === undefined ? undefined : { wayIn: claimed.launch.wayIn })
         } satisfies AgentStepWorkUnit
@@ -4022,13 +4043,12 @@ export const RunnerServiceLive = Layer.effect(
           const { userId, snapshot } = yield* requireWorkspaceOperatorAccess(actor, workspaceId)
           const limit = runnerListLimit(options.limit)
 
-          const query = db
+          const rows = yield* db
             .select()
             .from(runners)
             .where(runnersVisibleTo(workspaceId, userId, snapshot.workspaceRole))
             .orderBy(desc(runners.updatedAt), desc(runners.id))
-
-          const rows = limit === undefined ? yield* query : yield* query.limit(limit)
+            .limit(limit)
 
           return { items: yield* toRunnersWithGrants(workspaceId, rows) }
         }),
@@ -6427,6 +6447,18 @@ export const RunnerServiceLive = Layer.effect(
               return capture === undefined ? undefined : { workUnit: yield* captureWorkUnit(capture) }
             })
 
+            const claimExperimentSideAttempt = Effect.fnUntraced(function* ({ withoutEnvironments }: ClaimPass) {
+              const step = yield* programs.claimAgentStep({
+                ...claimant,
+                ...capabilities,
+                readsProfiles,
+                withoutEnvironments,
+                experimentSideAttempt: true
+              })
+
+              return yield* answered(step, claimed => agentStepWorkUnit(programs, claimed))
+            })
+
             const claimVerification = Effect.fnUntraced(function* (pass: ClaimPass) {
               const verification = yield* programs.claimVerification({
                 ...claimant,
@@ -6459,6 +6491,7 @@ export const RunnerServiceLive = Layer.effect(
               agent_step: claimAgentStep,
               finished_judgement: claimFinishedJudgement,
               capture: claimCapture,
+              experiment_side_attempt: claimExperimentSideAttempt,
               verification: claimVerification
             }
 
@@ -6481,7 +6514,8 @@ export const RunnerServiceLive = Layer.effect(
               kind: ClaimKind,
               pass: ClaimPass
             ): Effect.Effect<Pick<WorkUnitClaimResult, 'workUnit' | 'expected'> | undefined, Error> =>
-              (kind === 'agent_step' || kind === 'finished_judgement') && !runnerTakesAgentSteps(runner.capabilities)
+              (kind === 'agent_step' || kind === 'finished_judgement' || kind === 'experiment_side_attempt') &&
+              !runnerTakesAgentSteps(runner.capabilities)
                 ? Effect.undefined
                 : claims[kind](pass)
 
@@ -6620,6 +6654,9 @@ export const RunnerServiceLive = Layer.effect(
               )
 
               if (yield* programs.yieldFinishedJudgement(lease, claimant))
+                return { settled: true, outputSubmitted: false, outputMerged: false, questionOpen: false }
+
+              if (yield* programs.yieldExperimentSideAttempt(lease, claimant))
                 return { settled: true, outputSubmitted: false, outputMerged: false, questionOpen: false }
 
               const state = yield* withNetworkRevision(
@@ -7745,7 +7782,7 @@ export const RunnerServiceLive = Layer.effect(
             ...update
           })
         }),
-      stepRunFiles: (stepAttemptId, credential) =>
+      stepRunFiles: (stepAttemptId, credential, options) =>
         Effect.gen(function* () {
           if (runFileStore === undefined || runs.stepFileScope === undefined)
             return yield* new InternalError({ message: 'Run Files are not available' })
@@ -7753,7 +7790,8 @@ export const RunnerServiceLive = Layer.effect(
           const { step, teamId, ...scope } = yield* runs.stepFileScope({
             attemptId: stepAttemptId,
             credential,
-            secret: yield* stepCredentialSecret
+            secret: yield* stepCredentialSecret,
+            ...(options?.write === true ? { write: true } : undefined)
           })
 
           return { store: runFileStore, scope, step, ...(teamId === undefined ? undefined : { teamId }) }

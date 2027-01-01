@@ -393,11 +393,12 @@ type LeasingClaim = PoolSlots &
     readonly idempotencyKey: string
     readonly leaseDurationSeconds?: number
     readonly finishedJudgement?: boolean
+    readonly experimentSideAttempt?: boolean
   }
 
 /**
  * Passes the turn of the claim's pool on by the Work Unit it is about to lease, whose `claim_rank` the lease changes. Work
- * claimed outside the claim order, beside the slots or a completed Run's Judgement, takes no turn.
+ * claimed outside the claim order, beside the slots, a completed Run's Judgement, or an Experiment side attempt, takes no turn.
  */
 const passClaimTurn = (
   tx: Transaction,
@@ -406,7 +407,7 @@ const passClaimTurn = (
   now: Date
 ) =>
   Effect.gen(function* () {
-    if (asksBesideSlots(claim) || claim.finishedJudgement === true) return
+    if (asksBesideSlots(claim) || claim.finishedJudgement === true || claim.experimentSideAttempt === true) return
 
     const [claimed] = yield* tx
       .select({

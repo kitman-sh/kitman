@@ -146,6 +146,8 @@ export * from './change-request-review'
 
 export * from './agent-report'
 
+export * from './signal'
+
 export * from './review-finding'
 
 export * from './change-request-review-comment'
@@ -331,6 +333,8 @@ export * from './choice-explanation'
 export * from './model-profile'
 
 export * from './agent-rule'
+
+export * from './experiment'
 
 export * from './agent-resolve'
 

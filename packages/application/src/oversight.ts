@@ -26,6 +26,7 @@ import {
   type RouteModelChoicesResult
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
+import { emitAttemptEndedSignalsIn, emitCanceledStepSettledIfDoneIn } from './signal-producers'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import {
@@ -424,11 +425,27 @@ export const judgeLauncherOn = (tx: Transaction) =>
         if (judging.leaseId !== null) return false
         const now = yield* currentDate
 
-        yield* tx
+        const [canceled] = yield* tx
           .update(stepAttempts)
           .set({ status: 'canceled', failureSummary: safeFailureSummary(reason), completedAt: now, updatedAt: now })
           .where(eq(stepAttempts.id, stepAttemptId))
+          .returning()
+
         yield* settleWorkUnit(tx, stepAttemptId, 'canceled', now)
+
+        if (canceled !== undefined) {
+          yield* emitAttemptEndedSignalsIn(tx, canceled, now)
+          yield* emitCanceledStepSettledIfDoneIn(
+            tx,
+            {
+              workspaceId: canceled.workspaceId,
+              teamId: canceled.teamId,
+              runId: canceled.runId,
+              stepKey: canceled.stepKey
+            },
+            now
+          )
+        }
 
         return true
       })

@@ -302,7 +302,10 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
       return run(
         Effect.gen(function* () {
           const credential = yield* requiredCredential(request.headers)
-          const { store, scope, step } = yield* (yield* service).stepRunFiles(params.stepAttemptId, credential)
+
+          const { store, scope, step } = yield* (yield* service).stepRunFiles(params.stepAttemptId, credential, {
+            write: true
+          })
 
           const slotted = yield* store
             .slot(scope, { ...body, step, stepAttemptId: params.stepAttemptId, madeBy: 'agent' })
@@ -351,7 +354,11 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
       return run(
         Effect.gen(function* () {
           const credential = yield* requiredCredential(request.headers)
-          const { store, scope } = yield* (yield* service).stepRunFiles(params.stepAttemptId, credential)
+
+          const { store, scope } = yield* (yield* service).stepRunFiles(params.stepAttemptId, credential, {
+            write: true
+          })
+
           const parts = yield* store.parts(scope, { fileId: params.fileId, partNumbers: body.partNumbers })
 
           return { parts: parts.map(part => ({ partNumber: part.partNumber, ...presigned(part) })) }
@@ -374,7 +381,10 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
       return run(
         Effect.gen(function* () {
           const credential = yield* requiredCredential(request.headers)
-          const { store, scope } = yield* (yield* service).stepRunFiles(params.stepAttemptId, credential)
+
+          const { store, scope } = yield* (yield* service).stepRunFiles(params.stepAttemptId, credential, {
+            write: true
+          })
 
           return runFileRecord(
             yield* store.complete(scope, {

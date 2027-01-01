@@ -9,11 +9,20 @@ import {
   type VmLogins,
   type WorkUnitClaimInput
 } from '@kitman/core'
-import type { ResourcePool } from '@kitman/core/resource-class'
-import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
+import { resourcePool, type ResourcePool } from '@kitman/core/resource-class'
+import {
+  experiments,
+  kitVersions,
+  runs,
+  runVerifications,
+  stepAttempts,
+  workUnits,
+  type WorkUnitKind
+} from '@kitman/db'
 import { and, asc, eq, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
+import { experimentSideAttemptYieldedReason, experimentStepPrefix } from '../experiment-side-attempts'
 import { judgementPrefix } from '../oversight'
 import { settleAgentStep, type Transaction } from '../program-journal'
 import {
@@ -27,7 +36,13 @@ import {
   verificationNeedColumns,
   type WorkNeed
 } from '../runner-fit'
-import { offeredFinishedJudgement, offeredStep, requireStepLease, takesAgain } from './agent-steps'
+import {
+  offeredExperimentSideAttempt,
+  offeredFinishedJudgement,
+  offeredStep,
+  requireStepLease,
+  takesAgain
+} from './agent-steps'
 import { offeredCapture } from './captures'
 import { type EnvironmentClaim, WorkHeldBack } from './environment-room'
 import { offeredOrchestration } from './lifecycle'
@@ -58,10 +73,14 @@ import { offeredVerification, readsBaseProfile } from './verifications'
 const overdueRecordBatch = 200
 
 /**
- * A kind of Work Unit, with a completed Run's Judgement apart from the agent Steps that move a Run forward, and a
- * `capture`, which launches no agent, apart from both.
+ * A kind of Work Unit, with a completed Run's Judgement and Experiment side attempts apart from live work, and a
+ * `capture`, which launches no agent, apart from all three.
  */
-export type ClaimKind = Exclude<WorkUnitKind, 'embedding'> | 'finished_judgement' | 'capture'
+export type ClaimKind =
+  | Exclude<WorkUnitKind, 'embedding'>
+  | 'finished_judgement'
+  | 'capture'
+  | 'experiment_side_attempt'
 
 type Claimant = TeamReach &
   Omit<EnvironmentClaim, 'freeMemoryMib'> & {
@@ -262,6 +281,15 @@ export interface ClaimOrderStore {
     lease: ProgramLease,
     claimant: Effect.Effect<Claimant, Error>
   ) => Effect.Effect<boolean, Error>
+  /**
+   * Cancels the running Experiment side attempt `lease` holds when its replica has no free slot in its pool and live
+   * work waits for this Runner. The cancelled attempt ends `yielded` (overhead tokens recorded, never counted in a pair)
+   * and a new attempt for the same pair element is queued unless the Experiment has stopped. True when it was yielded.
+   */
+  readonly yieldExperimentSideAttempt: (
+    lease: ProgramLease,
+    claimant: Effect.Effect<Claimant, Error>
+  ) => Effect.Effect<boolean, Error>
 }
 
 const yieldedReason = 'It gave its Runner slot to a Run still working'
@@ -364,11 +392,19 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
           kinds: (yield* oldest(db, input, now, turn, offeredVerification(db, input, now))).map(head => head.kind)
         }
 
-      const [[orchestration, step, capture, verification], judgement] = yield* Effect.all([
+      const [[orchestration, step, capture, verification], judgement, sideAttempt] = yield* Effect.all([
         liveHeads(db, input, now, turn),
         input.pool === 'io'
           ? oldestStep(db, input, now, turn, offeredFinishedJudgement(db, input, now))
-          : Effect.succeed([])
+          : Effect.succeed([]),
+        // Plain FIFO (createdAt, id) ignores Runner Priority even among competing side attempts.
+        db
+          .select({ kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind') })
+          .from(workUnits)
+          .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
+          .where(offeredExperimentSideAttempt(db, input, now))
+          .orderBy(asc(workUnits.createdAt), asc(workUnits.id))
+          .limit(1)
       ])
 
       const heads = [...orchestration, ...step, ...capture, ...verification]
@@ -385,7 +421,14 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
         ...new Set([...(takenAgain === undefined ? [] : [takenAgain]), ...heads].map(head => head.kind))
       ]
 
-      return { kinds: judgement.length > 0 ? [...kinds, 'finished_judgement'] : kinds, turn }
+      return {
+        kinds: [
+          ...kinds,
+          ...(judgement.length > 0 ? (['finished_judgement'] as const) : []),
+          ...(sideAttempt.length > 0 ? (['experiment_side_attempt'] as const) : [])
+        ],
+        turn
+      }
     }),
   replicaFull: (runnerReplicaId, pool) =>
     Effect.flatMap(currentDate, now => replicaLooksFull(db, { runnerReplicaId, pool }, now)),
@@ -644,6 +687,67 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
           if (attempt === undefined) return false
 
           yield* settleAgentStep(tx, attempt, { status: 'canceled', reason: yieldedReason }, now)
+
+          return true
+        })
+      )
+    }).pipe(noticed),
+  yieldExperimentSideAttempt: (lease, claimant) =>
+    Effect.gen(function* () {
+      // Read without a lock: nearly every heartbeating agent Step is not an Experiment side attempt.
+      const [side] = yield* db
+        .select({
+          id: stepAttempts.id,
+          resourceClass: workUnits.resourceClass,
+          experimentId: sql<string | null>`${stepAttempts.launchJson}->'experimentSide'->>'experimentId'`,
+          workspaceId: stepAttempts.workspaceId
+        })
+        .from(stepAttempts)
+        .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+        .where(
+          and(
+            eq(stepAttempts.id, lease.workUnitId),
+            eq(stepAttempts.status, 'waiting'),
+            like(stepAttempts.deferredName, `${experimentStepPrefix}%`)
+          )
+        )
+        .limit(1)
+
+      if (side === undefined) return false
+      const pool = resourcePool(side.resourceClass)
+      const input = { ...(yield* claimant), pool }
+      const now = input.now ?? (yield* currentDate)
+
+      return yield* db.transaction(tx =>
+        Effect.gen(function* () {
+          if (yield* replicaHasRoom(tx, { runnerReplicaId: lease.runnerReplicaId, pool }, now)) return false
+
+          if ((yield* liveHeads(tx, input, now, 'overdue')).every(heads => heads.length === 0)) return false
+
+          // Lock the Experiment before the StepAttempt/WorkUnit to match stopExperiment's lock order.
+          if (side.experimentId !== null)
+            yield* tx
+              .select({ id: experiments.id })
+              .from(experiments)
+              .where(and(eq(experiments.id, side.experimentId), eq(experiments.workspaceId, side.workspaceId)))
+              .for('no key update')
+              .limit(1)
+
+          const attempt = yield* requireStepLease(tx, lease).pipe(
+            Effect.catchIf(
+              error => error instanceof ApplicationError && error.code === 'stale_lease',
+              () => Effect.undefined
+            )
+          )
+
+          if (attempt === undefined) return false
+
+          yield* settleAgentStep(
+            tx,
+            attempt,
+            { status: 'canceled', reason: experimentSideAttemptYieldedReason, yielded: true },
+            now
+          )
 
           return true
         })

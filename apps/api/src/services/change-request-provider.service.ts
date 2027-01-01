@@ -1,5 +1,6 @@
 import { guard } from '@kitman/core/schema'
 import { currentDate, earlierDate, toDate } from '@kitman/core/time'
+import { emitChangeRequestMergedSignalsIn } from '@kitman/application'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { isUniqueConstraintError } from '../infra/db'
 import { digestSha256 } from '@kitman/core/crypto'
@@ -2593,6 +2594,9 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                         yield* noticed(
                           announceDelivery(tx, changeRequest.id === attached?.id ? undefined : changeRequest, updated)
                         )
+
+                        if (updated.status === 'merged')
+                          yield* emitChangeRequestMergedSignalsIn(tx, updated, updated.mergedAt ?? now, taskIds)
 
                         // Recorded with the delivery, so a redelivery after a failure takes them in again.
                         const delivered = yield* recordDeliveryEventsIn(tx, {

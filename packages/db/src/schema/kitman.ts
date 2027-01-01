@@ -34,6 +34,7 @@ import type {
   AgentCapability,
   AgentEffort,
   ChoiceRecord,
+  ChoiceRecordArm,
   ClassifierWaitOutcome,
   FactSnapshot,
   ActorType,
@@ -285,6 +286,17 @@ export type ProgramStepLaunch = {
   readonly untrustedEvidence?: string
   /** Dynamic model routing provenance recorded when the Step launched. */
   readonly routing?: StepRoutingProvenance
+  /** Experiment arm treatment recorded on matched live attempts. */
+  readonly arm?: ChoiceRecordArm
+  /** Metadata for an isolated Experiment side attempt (KIT-837). */
+  readonly experimentSide?: {
+    readonly experimentId: string
+    readonly arm: string
+    readonly pairElementId: string
+    readonly pinnedCommitSha: string
+    readonly checkout: 'read' | 'write'
+    readonly attemptNumber: number
+  }
   /** Resolved work domain for this Step. */
   readonly domain?: WorkDomain
   /** Paths changed by this attempt's boundary, persisted on completion for downstream domain inference. */
