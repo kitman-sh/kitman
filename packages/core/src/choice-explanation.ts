@@ -154,6 +154,10 @@ const buildFactsSection = (
 
 const classifierReasonWords = (reason: ChoiceRecordClassifierReason): string => {
   switch (reason.code) {
+    case 'correction_matched':
+      return `human correction matched${reason.tags === undefined || reason.tags.length === 0 ? '' : `: ${reason.tags.join(', ')}`}`
+    case 'correction_outdated':
+      return `human correction outdated${reason.tags === undefined || reason.tags.length === 0 ? '' : `: ${reason.tags.join(', ')}`}`
     case 'label_matched':
       return `human label matched${reason.labels === undefined || reason.labels.length === 0 ? '' : `: ${reason.labels.join(', ')}`}`
     case 'conflicting_labels':

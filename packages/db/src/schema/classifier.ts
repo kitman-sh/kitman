@@ -23,7 +23,7 @@ import {
   uniqueIndex
 } from 'drizzle-orm/pg-core'
 import { organizations, teams } from './better-auth'
-import { runs, stepAttempts } from './kitman'
+import { runs, stepAttempts, tasks } from './kitman'
 
 /**
  * A named Classifier mapping Facts into a closed tag set, owned by a Workspace or one of its Teams (ADR-0145).
@@ -219,6 +219,53 @@ export const runClassifications = pgTable(
     check(
       'run_classifications_tentative_tags_array_check',
       sql`${table.tentativeTagsJson} IS NULL OR jsonb_typeof(${table.tentativeTagsJson}) = 'array'`
+    )
+  ]
+)
+
+/**
+ * Append-only history of human Classifier tag corrections for a Task (KIT-830).
+ * The latest row per `(task_id, classifier_id)` (highest `revision`) is the current correction;
+ * `tags_json = NULL` records a clear while preserving prior history.
+ */
+export const taskClassifierCorrections = pgTable(
+  'task_classifier_corrections',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    taskId: text('task_id').notNull(),
+    classifierId: text('classifier_id').notNull(),
+    classifierRevision: integer('classifier_revision').notNull(),
+    revision: integer('revision').notNull(),
+    tagsJson: jsonb('tags_json').$type<readonly string[] | null>(),
+    by: text('by').notNull(),
+    at: timestamp('at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    unique('task_classifier_corrections_task_classifier_revision_unique').on(
+      table.taskId,
+      table.classifierId,
+      table.revision
+    ),
+    index('task_classifier_corrections_workspace_idx').on(table.workspaceId),
+    index('task_classifier_corrections_task_classifier_idx').on(table.taskId, table.classifierId),
+    foreignKey({
+      name: 'task_classifier_corrections_task_workspace_fkey',
+      columns: [table.taskId, table.workspaceId],
+      foreignColumns: [tasks.id, tasks.workspaceId]
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'task_classifier_corrections_classifier_workspace_fkey',
+      columns: [table.classifierId, table.workspaceId],
+      foreignColumns: [classifiers.id, classifiers.workspaceId]
+    }).onDelete('cascade'),
+    check('task_classifier_corrections_classifier_revision_check', sql`${table.classifierRevision} >= 1`),
+    check('task_classifier_corrections_revision_check', sql`${table.revision} >= 1`),
+    check(
+      'task_classifier_corrections_tags_array_check',
+      sql`${table.tagsJson} IS NULL OR (jsonb_typeof(${table.tagsJson}) = 'array' AND jsonb_array_length(${table.tagsJson}) >= 1)`
     )
   ]
 )

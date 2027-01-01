@@ -317,6 +317,10 @@ export * from './agent-resolve'
 
 export * from './classifier'
 
+export * from './task-classifier-corrections'
+
+export * from './task-classifier-tags'
+
 export * from './classification-input'
 
 export * from './facts'

@@ -45,6 +45,7 @@ export const taskKeys = {
   timeline: (taskId: string) => `task:${taskId}:timeline`,
   mine: (userId: string) => `user:${userId}:tasks`,
   runs: (taskId: string) => `task:${taskId}:runs`,
+  tags: (taskId: string) => `task:${taskId}:tags`,
   latestRuns: (workspaceId: string) => `workspace:${workspaceId}:task-runs`,
   triage: (workspaceId: string) => `workspace:${workspaceId}:triage`,
   /** Sent with every Task change, for views that cross Teams and people. */
@@ -588,4 +589,27 @@ export const moveTaskAtom = kitmanRuntime.fn((input: { readonly task: TeamTask; 
 export const batchTasksAtom = kitmanRuntime.fn(
   (input: { readonly workspaceId: string; readonly batch: TeamTaskBatch }) =>
     withApi(api => api.batchTeamTasks(input.workspaceId, input.batch)).pipe(changesWorkspaceTasks(input.workspaceId))
+)
+
+export const taskTagsAtom = Atom.family((workspaceId: string) =>
+  innerFamily((taskId: string) =>
+    kitmanRuntime
+      .atom(withApi(api => api.taskClassifierTags(workspaceId, taskId)))
+      .pipe(taggedWith([taskKeys.tags(taskId), taskKeys.task(taskId), taskKeys.workspace(workspaceId)]))
+  )
+)
+
+export const correctTaskTagsAtom = kitmanRuntime.fn(
+  (input: {
+    readonly workspaceId: string
+    readonly taskId: string
+    readonly classifier: string
+    readonly tags: readonly string[] | null
+  }) =>
+    withApi(api =>
+      api.correctTaskClassifierTags(input.workspaceId, input.taskId, {
+        classifier: input.classifier,
+        tags: input.tags === null ? null : [...input.tags]
+      })
+    ).pipe(Reactivity.mutation([taskKeys.tags(input.taskId)]))
 )

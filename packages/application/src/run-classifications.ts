@@ -30,6 +30,7 @@ import {
   type ClassificationInputResult
 } from './classification-input'
 import { listClassifiers } from './classifier'
+import { readLatestTaskCorrections, toClassifyTaskInput } from './task-classifier-corrections'
 import type { KitmanDbValue } from './db'
 import { readTaskFactInputs, workFactProvider } from './facts'
 import { resolveProgramAgentWithProvenance } from './loop-catalog'
@@ -734,7 +735,7 @@ const triggerRunClassificationsInWithSnapshots = (
 
     const now = options.now ?? (yield* currentDate)
     const { facts, labels } = yield* admissionFactsForRun(tx, run)
-    const taskInput = labels === undefined ? undefined : { labels }
+    const taskCorrections = run.taskId === null ? undefined : yield* readLatestTaskCorrections(tx, run.taskId)
     const visibilityPartition = yield* resolveVisibilityPartition(tx, run)
     const results: RunClassificationTriggerResult[] = []
     let resolvedRedact = options.redact
@@ -744,6 +745,11 @@ const triggerRunClassificationsInWithSnapshots = (
       const modelStage = modelStageOf(classifier)
 
       if (modelStage === undefined) continue
+
+      const correction = taskCorrections?.get(classifier.id)
+
+      const taskInput =
+        labels === undefined && correction === undefined ? undefined : toClassifyTaskInput(labels ?? [], correction)
 
       const nonModelStages = classifier.stages.filter(stage => stage.kind !== 'model')
       const precheck = classify({ ...classifier, stages: nonModelStages }, facts, taskInput)
@@ -1013,12 +1019,17 @@ export const triggerRunClassificationsForRun = (
     if (modelTargets.length === 0) return []
 
     const { facts, labels } = yield* admissionFactsForRun(db, run)
-    const taskInput = labels === undefined ? undefined : { labels }
+    const taskCorrections = run.taskId === null ? undefined : yield* readLatestTaskCorrections(db, run.taskId)
     const precomputedSnapshots = new Map<string, ClassificationInputResult>()
     let resolvedRedact = options.redact
     let redactLoaded = options.redact !== undefined || options.resolveRedact === undefined
 
     for (const classifier of modelTargets) {
+      const correction = taskCorrections?.get(classifier.id)
+
+      const taskInput =
+        labels === undefined && correction === undefined ? undefined : toClassifyTaskInput(labels ?? [], correction)
+
       const nonModelStages = classifier.stages.filter(stage => stage.kind !== 'model')
       const precheck = classify({ ...classifier, stages: nonModelStages }, facts, taskInput)
 

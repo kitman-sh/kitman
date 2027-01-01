@@ -34,6 +34,7 @@ import TaskRelationSuggestions from './TaskRelationSuggestions.vue'
 import TaskRunsPanel from './TaskRunsPanel.vue'
 import TaskStartRun from './TaskStartRun.vue'
 import TaskSubTasks from './TaskSubTasks.vue'
+import TaskTagsPanel from './TaskTagsPanel.vue'
 import TaskTimeline from './TaskTimeline.vue'
 
 // The description's editor (Tiptap, ProseMirror, markdown) is most of the page's code; the rest renders while it loads.
@@ -407,6 +408,7 @@ onBeforeUnmount(() => {
           :task="view.value"
         />
         <TaskRunsPanel :workspace-id="workspaceId" :task="view.value" />
+        <TaskTagsPanel :workspace-id="workspaceId" :task="view.value" />
         <TaskDelivery :task="view.value" :workspace-id="workspaceId" />
         <TaskDescription :task="view.value" :change="change" :reload="reload" />
         <TaskPromise :task="view.value" :change="change" />

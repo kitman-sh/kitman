@@ -194,7 +194,10 @@ export const ChoiceRecordClassifierReason = Schema.Struct({
   mode: Schema.optionalKey(ClassifierModelMode),
   unknownReason: Schema.optionalKey(ClassifierModelUnknownReason),
   reason: Schema.optionalKey(Schema.String),
-  model: Schema.optionalKey(Schema.String)
+  model: Schema.optionalKey(Schema.String),
+  by: Schema.optionalKey(Schema.String),
+  at: Schema.optionalKey(Schema.String),
+  classifierRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
 })
 
 export type ChoiceRecordClassifierReason = (typeof ChoiceRecordClassifierReason)['Type']

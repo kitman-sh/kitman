@@ -1,15 +1,20 @@
 import {
   classifierHistory,
+  correctTaskClassifierTags,
   createClassifier,
   deleteClassifier,
   KitmanDb,
   listClassifiers,
+  readTaskClassifierTags,
+  resolveTaskForClassifierRef,
   restoreClassifier,
   showClassifier,
   updateClassifier
 } from '@kitman/application'
 import {
   Classifier,
+  ClassifierCorrectionRequest,
+  ClassifierCorrectionResult,
   ClassifierCreate,
   ClassifierDeleted,
   ClassifierHistory,
@@ -18,16 +23,18 @@ import {
   ClassifierQuery,
   ClassifierRestore,
   ClassifierUpdate,
+  TaskClassifierTagsResponse,
   type ClassifierOwner
 } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
-import type { ActorContext } from '../auth/actor-context'
-import { NotFoundError } from '../http-error'
+import { teamReaderOf, type ActorContext } from '../auth/actor-context'
+import { ForbiddenError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
+import { ForgeContentAccess } from '../services/forge-content-access.service'
 import { TeamService } from '../services/team-context.service'
 import {
   requireTeamContentAccessForActor,
@@ -40,7 +47,7 @@ import { createAuthenticatedRouteContextParser, routeContextCandidates } from '.
 
 type ClassifierRouteContext = {
   readonly actor: ActorContext
-  readonly run: RunEffect<KitmanDb | TeamService | WorkspaceAccessService>
+  readonly run: RunEffect<KitmanDb | TeamService | WorkspaceAccessService | ForgeContentAccess>
 }
 
 const parseContext = createAuthenticatedRouteContextParser<ClassifierRouteContext>()
@@ -54,6 +61,25 @@ const contextOf = <Context extends object>(context: Context) => {
 const workspaceParams = standard(Schema.Struct({ workspaceId: Schema.String }))
 
 const nameParams = standard(Schema.Struct({ workspaceId: Schema.String, name: ClassifierName }))
+
+const taskTagsParams = standard(Schema.Struct({ workspaceId: Schema.String, taskId: Schema.String }))
+
+const correctorIdOf = (actor: ActorContext): string => {
+  switch (actor.actorType) {
+    case 'human':
+      return actor.userId
+    case 'delegated_agent':
+      return actor.delegatedByUserId
+    case 'agent':
+      return actor.actorId
+  }
+}
+
+const canEditTask = (actor: ActorContext): boolean => {
+  if (actor.actorType === 'human' && actor.converse !== undefined) return false
+
+  return true
+}
 
 /**
  * Checks access to a Classifier's Owner using the same rules as Model Profiles (ADR-0145):
@@ -310,6 +336,100 @@ export const ClassifierRoutes = new Elysia({ tags: ['Classifiers'] })
       detail: {
         description:
           'Restores a prior non-deleted revision of a Classifier (even if currently deleted) by writing a new restored revision.'
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/tasks/:taskId/tags',
+    ({ params, ...context }) => {
+      const { actor, run } = contextOf(context)
+
+      return run(
+        Effect.gen(function* () {
+          const access = yield* WorkspaceAccessService
+          yield* access.requireWorkspaceMember(actor, params.workspaceId)
+
+          const reader = teamReaderOf(actor)
+
+          const task = yield* KitmanDb.use(db =>
+            resolveTaskForClassifierRef(db, params.workspaceId, params.taskId, reader)
+          )
+
+          if (task === undefined) return yield* new NotFoundError('Task not found')
+
+          yield* requireTeamContentAccessForActor(access, actor, {
+            workspaceId: task.workspaceId,
+            teamId: task.teamId
+          })
+
+          const forgeContent = yield* ForgeContentAccess
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; nominal types match.
+          return (yield* KitmanDb.use(db =>
+            readTaskClassifierTags(db, task, {
+              reader,
+              canCorrect: canEditTask(actor),
+              canReadForgeContent: scope => forgeContent.readable(actor, scope)
+            })
+          )) as never
+        })
+      )
+    },
+    {
+      params: taskTagsParams,
+      response: { 200: standardResponse(TaskClassifierTagsResponse) },
+      detail: {
+        description:
+          'Lists every effective Classifier for the Task Team (Team shadows Workspace) with its human-stage result (correction or labels, marking invalid corrections outdated), latest readable stored model result (marked stale when Run head or Classifier revision moved), tentative tags, and deciding stage. Excerpt-derived fields require ForgeContentAccess.'
+      }
+    }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/tags',
+    ({ params, body, ...context }) => {
+      const { actor, run } = contextOf(context)
+
+      return run(
+        Effect.gen(function* () {
+          const access = yield* WorkspaceAccessService
+          yield* access.requireWorkspaceMember(actor, params.workspaceId)
+
+          if (!canEditTask(actor)) return yield* new ForbiddenError('Caller cannot correct Task tags')
+
+          const reader = teamReaderOf(actor)
+
+          const task = yield* KitmanDb.use(db =>
+            resolveTaskForClassifierRef(db, params.workspaceId, params.taskId, reader)
+          )
+
+          if (task === undefined) return yield* new NotFoundError('Task not found')
+
+          yield* requireTeamContentAccessForActor(access, actor, {
+            workspaceId: task.workspaceId,
+            teamId: task.teamId
+          })
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; nominal types match.
+          return (yield* KitmanDb.use(db =>
+            correctTaskClassifierTags(db, {
+              workspaceId: task.workspaceId,
+              taskId: task.id,
+              teamId: task.teamId,
+              classifierName: body.classifier,
+              tags: body.tags,
+              by: correctorIdOf(actor)
+            })
+          )) as never
+        })
+      )
+    },
+    {
+      params: taskTagsParams,
+      body: standard(ClassifierCorrectionRequest),
+      response: { 200: standardResponse(ClassifierCorrectionResult) },
+      detail: {
+        description:
+          'Sets, replaces, or clears (tags: null) a human Classifier tag correction on a Task. Appends an immutable revision row so history is kept. Refuses tags outside the closed tag set or more than one tag for a one-cardinality Classifier.'
       }
     }
   )

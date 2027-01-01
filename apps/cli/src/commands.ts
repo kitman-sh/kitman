@@ -52,7 +52,9 @@ import type {
   ModelProfileSaved,
   Classifier,
   ClassifierDeleted,
+  ClassifierCorrectionResult,
   ClassifierHistory,
+  TaskClassifierTagsResponse,
   ClassifierList,
   AgentResolveResponse,
   AgentRule,
@@ -1232,6 +1234,8 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--context-window requires a value')
       flags.contextWindow = parsePositiveIntegerFlag('--context-window', value)
+    } else if (group === 'classifier' && action === 'correct' && arg === '--clear') {
+      flags.clear = true
     } else if (arg === '--revision' && (group === 'profile' || group === 'classifier')) {
       const value = args[++index]
 
@@ -2522,10 +2526,109 @@ function readClassifierFile(filePath: string, name: string) {
   })
 }
 
+function formatTaskClassifierTags(response: TaskClassifierTagsResponse): string {
+  if (response.items.length === 0) return 'No Classifiers apply to this Task.'
+
+  const lines: string[] = []
+
+  for (const item of response.items) {
+    const tagText = item.tags === 'unknown' ? 'unknown' : item.tags.length === 0 ? '(none)' : item.tags.join(', ')
+    const stageText = item.stage === undefined ? 'undecided' : item.stage
+    const marks: string[] = []
+
+    if (item.correction?.outdated === true) marks.push('outdated')
+
+    if (item.model?.stale === true) marks.push('stale')
+
+    if (item.model?.mode === 'shadow') marks.push('shadow')
+
+    if (item.model?.redacted === true) marks.push('redacted')
+
+    if (item.tentativeTags !== undefined && item.tentativeTags.length > 0)
+      marks.push(`tentative=${item.tentativeTags.join(',')}`)
+
+    const markText = marks.length === 0 ? '' : ` [${marks.join(', ')}]`
+
+    lines.push(`${item.classifier.name} (rev ${item.classifier.revision}): ${tagText} via ${stageText}${markText}`)
+
+    if (item.correction !== undefined) {
+      const state = item.correction.outdated ? ' outdated' : ''
+
+      lines.push(
+        `  correction${state}: ${item.correction.tags.join(', ')} (rev ${item.correction.revision}, classifier rev ${item.correction.classifierRevision}) by ${item.correction.by} at ${item.correction.at}`
+      )
+    }
+
+    if (item.model !== undefined) {
+      const head = item.model.headSha === undefined ? '' : ` head=${item.model.headSha}`
+      const stale = item.model.stale ? ' stale' : ''
+
+      const modelTags =
+        item.model.tags !== undefined && item.model.tags.length > 0 ? item.model.tags.join(', ') : item.model.status
+
+      const redacted = item.model.redacted ? ' (excerpt fields redacted)' : ''
+
+      lines.push(
+        `  model${stale}: ${modelTags} run=${item.model.runId}${head} classifier rev ${item.model.classifierRevision} at ${item.model.at}${redacted}`
+      )
+    }
+  }
+
+  return lines.join('\n')
+}
+
+function formatClassifierCorrection(result: ClassifierCorrectionResult): string {
+  if (result.tags === null) {
+    return `Cleared ${result.classifierName} correction on ${result.taskId} (rev ${result.revision}, classifier rev ${result.classifierRevision}) by ${result.by} at ${result.at}`
+  }
+
+  return `Corrected ${result.classifierName}=${result.tags.join(',')} on ${result.taskId} (rev ${result.revision}, classifier rev ${result.classifierRevision}) by ${result.by} at ${result.at}`
+}
+
+function parseClassifierCorrectionSpec(
+  rawSpec: string,
+  clear: boolean
+): { readonly classifier: string; readonly tags: string[] | null } | { readonly error: string } {
+  const equals = rawSpec.indexOf('=')
+
+  if (clear) {
+    const classifier = equals === -1 ? rawSpec.trim() : rawSpec.slice(0, equals).trim()
+
+    if (classifier.length === 0) return { error: 'Expected <classifier> name with --clear.' }
+
+    if (equals !== -1) return { error: 'Do not pass =<tags> together with --clear.' }
+
+    return { classifier, tags: null }
+  }
+
+  if (equals === -1) {
+    return {
+      error: `Expected <classifier>=<tag>[,<tag>] or <classifier> --clear, got "${rawSpec}".`
+    }
+  }
+
+  const classifier = rawSpec.slice(0, equals).trim()
+  const rawTags = rawSpec.slice(equals + 1).trim()
+
+  if (classifier.length === 0) return { error: `Missing classifier name in "${rawSpec}".` }
+
+  const rawSegments = rawTags.split(',').map(tag => tag.trim())
+
+  if (rawSegments.length === 1 && rawSegments[0] === '') {
+    return { error: `No tags provided in "${rawSpec}". Use --clear to clear a correction.` }
+  }
+
+  if (rawSegments.some(tag => tag.length === 0)) {
+    return { error: `Empty tag segment in "${rawSpec}".` }
+  }
+
+  return { classifier, tags: rawSegments }
+}
+
 function classifierCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
-    const { apiUrl: apiUrlFlag, team, json, file, revision } = command.flags
+    const { apiUrl: apiUrlFlag, team, json, file, revision, clear } = command.flags
 
     if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
       return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
@@ -2534,6 +2637,45 @@ function classifierCommand(args: readonly string[]) {
     const session = yield* requiredSessionForApi(apiUrl)
     const client = yield* clientFor(apiUrl, session)
     const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.action === 'tags') {
+      const taskRef = command.args[0]
+
+      if (taskRef === undefined || command.args.length > 1)
+        return yield* new CliError({
+          message: 'Usage: kitman classifier tags <task> [--json]'
+        })
+
+      const result = yield* client.taskClassifierTags(workspaceId, taskRef)
+
+      if (json) return yield* printJson(result)
+
+      return yield* Console.log(formatTaskClassifierTags(result))
+    }
+
+    if (command.action === 'correct') {
+      const taskRef = command.args[0]
+      const rawSpec = command.args[1]
+
+      if (taskRef === undefined || rawSpec === undefined || command.args.length > 2)
+        return yield* new CliError({
+          message: 'Usage: kitman classifier correct <task> <classifier>=<tag>[,<tag>] | <classifier> --clear [--json]'
+        })
+
+      const parsed = parseClassifierCorrectionSpec(rawSpec, clear === true)
+
+      if ('error' in parsed) return yield* new CliError({ message: parsed.error })
+
+      const saved = yield* client.correctTaskClassifierTags(workspaceId, taskRef, {
+        classifier: parsed.classifier,
+        tags: parsed.tags
+      })
+
+      if (json) return yield* printJson(saved)
+
+      return yield* Console.log(formatClassifierCorrection(saved))
+    }
+
     const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
     const query = teamId === undefined ? {} : { teamId }
 
@@ -2635,7 +2777,7 @@ function classifierCommand(args: readonly string[]) {
     }
 
     return yield* new CliError({
-      message: `Unknown classifier action "${command.action}". Expected list, show, set, delete, history, or restore.`
+      message: `Unknown classifier action "${command.action}". Expected list, show, set, delete, history, restore, tags, or correct.`
     })
   })
 }

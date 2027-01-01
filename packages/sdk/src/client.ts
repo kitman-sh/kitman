@@ -202,6 +202,8 @@ import type {
   AgentRuleRestore,
   AgentRuleUpdate,
   Classifier,
+  ClassifierCorrectionRequest,
+  ClassifierCorrectionResult,
   ClassifierCreate,
   ClassifierDeleted,
   ClassifierHistory,
@@ -209,6 +211,7 @@ import type {
   ClassifierQuery,
   ClassifierRestore,
   ClassifierUpdate,
+  TaskClassifierTagsResponse,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -2083,6 +2086,18 @@ export class KitmanClient {
 
   restoreClassifier(workspaceId: string, name: string, input: ClassifierRestore): Promise<Classifier> {
     return this.run(this.effectClient.restoreClassifier(workspaceId, name, input))
+  }
+
+  taskClassifierTags(workspaceId: string, taskId: string): Promise<TaskClassifierTagsResponse> {
+    return this.run(this.effectClient.taskClassifierTags(workspaceId, taskId))
+  }
+
+  correctTaskClassifierTags(
+    workspaceId: string,
+    taskId: string,
+    input: ClassifierCorrectionRequest
+  ): Promise<ClassifierCorrectionResult> {
+    return this.run(this.effectClient.correctTaskClassifierTags(workspaceId, taskId, input))
   }
 
   listForegroundRunners(teamId: string): Promise<RunnerList> {

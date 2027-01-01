@@ -3142,6 +3142,24 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Restore a prior non-deleted revision of a Classifier by writing a new restored revision.'
   },
   {
+    name: 'taskClassifierTags',
+    parameters: ['workspaceId', 'taskId'],
+    namespacePath: ['classifiers', 'tags'],
+    tags: ['classifiers'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Read each effective Classifier for a Task Team with its human-stage result (correction or labels, marking invalid corrections outdated), latest readable stored model result (stale if head or revision moved), tentative tags, and deciding stage.'
+  },
+  {
+    name: 'correctTaskClassifierTags',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['classifiers', 'correct'],
+    tags: ['classifiers'],
+    summary:
+      'Set, replace, or clear (tags: null) a human Classifier tag correction on a Task while keeping correction history. Refuses tags outside the closed tag set or multiple tags for a one-cardinality Classifier.'
+  },
+  {
     name: 'listForegroundRunners',
     parameters: ['teamId'],
     namespacePath: ['runners', 'listForeground'],
