@@ -403,6 +403,7 @@ definePageMeta({ layout: 'dashboard' })
                 variant="soft"
                 :loading="actingKind === 'start'"
                 :disabled="actingKind !== ''"
+                :title="actingKind !== '' && actingKind !== 'start' ? 'Wait until the other Experiment action finishes' : undefined"
                 @click="runLifecycle('start')"
               />
               <UButton
@@ -413,6 +414,7 @@ definePageMeta({ layout: 'dashboard' })
                 variant="soft"
                 :loading="actingKind === 'stop'"
                 :disabled="actingKind !== ''"
+                :title="actingKind !== '' && actingKind !== 'stop' ? 'Wait until the other Experiment action finishes' : undefined"
                 @click="runLifecycle('stop')"
               />
               <CommonConfirmAction

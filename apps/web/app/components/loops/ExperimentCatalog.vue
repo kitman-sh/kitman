@@ -357,6 +357,7 @@ const runLifecycle = async (experiment: Experiment, kind: 'start' | 'stop' | 'de
             variant="soft"
             :loading="actingId === experiment.id && actingKind === 'start'"
             :disabled="actingId !== ''"
+            :title="actingId !== '' && !(actingId === experiment.id && actingKind === 'start') ? 'Wait until the other Experiment action finishes' : undefined"
             @click="runLifecycle(experiment, 'start')"
           />
           <UButton
@@ -368,6 +369,7 @@ const runLifecycle = async (experiment: Experiment, kind: 'start' | 'stop' | 'de
             variant="soft"
             :loading="actingId === experiment.id && actingKind === 'stop'"
             :disabled="actingId !== ''"
+            :title="actingId !== '' && !(actingId === experiment.id && actingKind === 'stop') ? 'Wait until the other Experiment action finishes' : undefined"
             @click="runLifecycle(experiment, 'stop')"
           />
           <UButton

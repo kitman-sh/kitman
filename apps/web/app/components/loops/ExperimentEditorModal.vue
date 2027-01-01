@@ -872,6 +872,7 @@ const onSubmit = async () => {
         :label="isEditing ? 'Save draft' : 'Create experiment'"
         :loading="saving"
         :disabled="saving || hasNonRuleArms"
+        :title="hasNonRuleArms ? 'Arms use non-rule patches; edit via the CLI or API' : undefined"
       />
     </template>
   </UModal>
