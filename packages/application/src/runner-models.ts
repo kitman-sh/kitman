@@ -1,6 +1,8 @@
 import {
   claimCapabilities,
+  ClassifierNeeds,
   DefaultRunnerHeartbeatStaleAfterSeconds,
+  harnessesThatCanRun,
   runnerOwnershipFromStorage,
   type RunnerHarnessModelReason,
   type RunnerModelsList
@@ -90,14 +92,18 @@ export const ownerRunnerModelsList = (
 
     const byHarness = new Map<
       string,
-      { readonly models: Map<string, MutableModel>; readonly unknownOn: Map<string, MutableUnknown> }
+      {
+        readonly models: Map<string, MutableModel>
+        readonly unknownOn: Map<string, MutableUnknown>
+        readonly toollessRunners: Map<string, { readonly runnerId: string; readonly name: string }>
+      }
     >()
 
     const ensureHarness = (harness: string) => {
       let entry = byHarness.get(harness)
 
       if (entry === undefined) {
-        entry = { models: new Map(), unknownOn: new Map() }
+        entry = { models: new Map(), unknownOn: new Map(), toollessRunners: new Map() }
         byHarness.set(harness, entry)
       }
 
@@ -111,6 +117,8 @@ export const ownerRunnerModelsList = (
         row.settingsJson?.disabledHarnesses
       )
 
+      const toollessHarnesses = new Set(harnessesThatCanRun(capabilities, ClassifierNeeds).harnesses)
+
       const disabledModels = new Set(row.settingsJson?.disabledModels ?? [])
 
       const isModelDisabled = (harness: string, id: string) =>
@@ -120,6 +128,11 @@ export const ownerRunnerModelsList = (
 
       for (const harness of capabilities.harnesses) {
         const bucket = ensureHarness(harness)
+
+        if (toollessHarnesses.has(harness)) {
+          bucket.toollessRunners.set(row.id, { runnerId: row.id, name: row.name })
+        }
+
         const report = reportsByHarness.get(harness)
 
         if (report === undefined) {
@@ -179,7 +192,8 @@ export const ownerRunnerModelsList = (
             ...(model.contextWindow === undefined ? undefined : { contextWindow: model.contextWindow }),
             runners: [...model.runners.values()].sort(byRunnerName)
           })),
-        unknownOn: [...bucket.unknownOn.values()].sort(byRunnerName)
+        unknownOn: [...bucket.unknownOn.values()].sort(byRunnerName),
+        toollessRunners: [...bucket.toollessRunners.values()].sort(byRunnerName)
       }))
 
     return {

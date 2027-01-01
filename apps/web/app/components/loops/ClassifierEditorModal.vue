@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Classifier, ClassifierCardinality } from '@kitman/core'
+import type { Classifier, ClassifierCardinality, ClassifierModelInput, ClassifierModelMode } from '@kitman/core'
 import { ClassifierFactCatalogue } from '@kitman/core/browser'
 import FactPredicateBuilder from '~/components/loops/FactPredicateBuilder.vue'
 import { kitmanRequest } from '~/utils/browser-request'
@@ -7,10 +7,14 @@ import {
   classifierCardinalityOptions,
   classifierDefinedTagNames,
   classifierErrorMessage,
+  classifierModelInputOptions,
+  classifierModelModeOptions,
   draftFromClassifier,
   emptyClassifierDraft,
+  emptyClassifierModelStageDraft,
   emptyClassifierStaticEntryDraft,
   emptyClassifierTagDraft,
+  normalizeClassifierModelInputs,
   toClassifierCreatePayload,
   toClassifierUpdatePayload,
   validateClassifierDraft,
@@ -27,6 +31,7 @@ const props = defineProps<{
   teamName?: string | undefined
   mode: ClassifierEditorMode
   classifier?: Classifier | undefined
+  toollessWarning?: string | undefined
 }>()
 
 const open = defineModel<boolean>('open', { default: false })
@@ -178,6 +183,43 @@ const toggleManyEntryTag = (entry: ClassifierStaticEntryDraft, tagName: string, 
     entry.tags = entry.tags.filter(item => item !== tagName)
   }
 }
+
+const addModelStage = () => {
+  if (draft.modelStage !== undefined) return
+  draft.modelStage = emptyClassifierModelStageDraft()
+
+  if (fieldErrors.value.modelStage) fieldErrors.value = { ...fieldErrors.value, modelStage: undefined }
+}
+
+const removeModelStage = () => {
+  draft.modelStage = undefined
+
+  if (fieldErrors.value.modelStage) fieldErrors.value = { ...fieldErrors.value, modelStage: undefined }
+}
+
+const onModelModeChange = (event: Event) => {
+  if (!(event.target instanceof HTMLSelectElement) || draft.modelStage === undefined) return
+  const next: ClassifierModelMode = event.target.value === 'live' ? 'live' : 'shadow'
+
+  draft.modelStage.mode = next
+}
+
+const toggleModelInput = (input: ClassifierModelInput, event: Event) => {
+  if (draft.modelStage === undefined) return
+  const checked = event.target instanceof HTMLInputElement ? event.target.checked : false
+
+  draft.modelStage.inputs = checked
+    ? normalizeClassifierModelInputs([...draft.modelStage.inputs, input])
+    : draft.modelStage.inputs.filter(item => item !== input)
+
+  if (draft.modelStage.inputs.length > 0 && fieldErrors.value.modelStage) {
+    fieldErrors.value = { ...fieldErrors.value, modelStage: undefined }
+  }
+}
+
+const activeModelModeDescription = computed(
+  () => classifierModelModeOptions.find(option => option.value === draft.modelStage?.mode)?.description
+)
 
 const onSubmit = async () => {
   if (saving.value) return
@@ -452,6 +494,99 @@ const onSubmit = async () => {
                   </label>
                 </div>
               </template>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="space-y-3 border-t border-default pt-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <legend class="text-sm font-semibold text-highlighted">Model stage</legend>
+              <p class="text-xs text-muted">
+                Runs the toolless, read-only, network-less <code>classifier</code> Agent when human and static stages are unknown.
+                New model stages start in <code>shadow</code> mode.
+              </p>
+            </div>
+            <UButton
+              v-if="draft.modelStage === undefined"
+              type="button"
+              icon="i-lucide-plus"
+              label="Add model stage"
+              size="xs"
+              color="neutral"
+              variant="outline"
+              @click="addModelStage"
+            />
+            <UButton
+              v-else
+              type="button"
+              icon="i-lucide-x"
+              label="Remove model stage"
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              @click="removeModelStage"
+            />
+          </div>
+
+          <p v-if="draft.modelStage === undefined" class="text-xs text-muted">
+            No model stage configured. Only human labels and static entries will classify work.
+          </p>
+
+          <div v-else class="space-y-4 rounded-md border border-default p-3" data-model-stage-editor>
+            <UAlert
+              v-if="toollessWarning"
+              color="warning"
+              variant="soft"
+              icon="i-lucide-triangle-alert"
+              title="No counted Runner can run the classifier Agent toolless"
+              :description="toollessWarning"
+              role="alert"
+            />
+
+            <UFormField
+              label="Mode"
+              :description="activeModelModeDescription"
+            >
+              <select
+                :value="draft.modelStage.mode"
+                aria-label="Model stage mode"
+                class="w-full max-w-xs rounded-md border border-default bg-default px-2.5 py-1.5 text-sm text-default"
+                @change="onModelModeChange"
+              >
+                <option v-for="option in classifierModelModeOptions" :key="option.value" :value="option.value">
+                  {{ option.label }} ({{ option.value }})
+                </option>
+              </select>
+            </UFormField>
+
+            <div class="space-y-2">
+              <div class="text-xs font-medium text-highlighted">Declared inputs</div>
+              <p v-if="fieldErrors.modelStage" class="text-xs text-error" role="alert">{{ fieldErrors.modelStage }}</p>
+              <div class="space-y-2" role="group" aria-label="Model stage inputs">
+                <label
+                  v-for="option in classifierModelInputOptions"
+                  :key="option.value"
+                  class="flex cursor-pointer items-start gap-2.5 rounded-md border border-default bg-default p-2.5 text-xs"
+                  :data-model-input="option.value"
+                >
+                  <input
+                    type="checkbox"
+                    :value="option.value"
+                    :checked="draft.modelStage.inputs.includes(option.value)"
+                    :aria-label="`Model input ${option.value}`"
+                    class="mt-0.5 rounded border-default"
+                    @change="toggleModelInput(option.value, $event)"
+                  />
+                  <span class="min-w-0 space-y-0.5">
+                    <span class="flex flex-wrap items-center gap-1.5">
+                      <span class="font-medium text-highlighted">{{ option.label }}</span>
+                      <code class="text-muted">{{ option.value }}</code>
+                    </span>
+                    <span class="block text-muted">{{ option.disclosure }}</span>
+                  </span>
+                </label>
+              </div>
             </div>
           </div>
         </fieldset>

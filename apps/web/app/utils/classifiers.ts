@@ -1,15 +1,27 @@
 import type {
+  AgentEffort,
   Classifier,
   ClassifierCardinality,
   ClassifierCreate,
   ClassifierHistory,
+  ClassifierModelInput,
+  ClassifierModelMode,
   ClassifierModelStage,
   ClassifierRevision,
   ClassifierStage,
   ClassifierStaticEntry,
-  ClassifierUpdate
+  ClassifierUpdate,
+  ResolvedProgramAgent,
+  RunnerModelsList,
+  RunnerModelsOfferer
 } from '@kitman/core'
-import { ClassifierCardinalities, ClassifierFactCatalogue, factPredicateWords } from '@kitman/core/browser'
+import {
+  ClassifierCardinalities,
+  ClassifierFactCatalogue,
+  ClassifierModelInputs,
+  ClassifierModelModes,
+  factPredicateWords
+} from '@kitman/core/browser'
 import { BrowserRequestError } from './browser-request'
 import {
   createPredicateKey,
@@ -36,6 +48,11 @@ export type ClassifierStaticEntryDraft = {
   repoBinding: string
 }
 
+export type ClassifierModelStageDraft = {
+  mode: ClassifierModelMode
+  inputs: ClassifierModelInput[]
+}
+
 export type ClassifierDraft = {
   name: string
   description: string
@@ -43,8 +60,7 @@ export type ClassifierDraft = {
   humanStage: boolean
   tags: ClassifierTagDraft[]
   staticEntries: ClassifierStaticEntryDraft[]
-  /** Preserved verbatim on edit until the UI exposes model-stage editing. */
-  modelStage?: ClassifierModelStage | undefined
+  modelStage?: ClassifierModelStageDraft | undefined
 }
 
 export type ClassifierFieldErrors = {
@@ -53,7 +69,74 @@ export type ClassifierFieldErrors = {
   tags?: string
   staticEntries?: string
   entryErrors?: Record<string, string>
+  modelStage?: string
 }
+
+export const classifierModelModeOptions: readonly {
+  readonly label: string
+  readonly value: ClassifierModelMode
+  readonly description: string
+}[] = ClassifierModelModes.map(value => ({
+  label: value === 'shadow' ? 'Shadow' : 'Live',
+  value,
+  description:
+    value === 'shadow'
+      ? 'Records predictions without affecting routing.'
+      : 'Tags work when human and static stages are unknown.'
+}))
+
+const classifierModelInputMeta: Readonly<
+  Record<ClassifierModelInput, { readonly label: string; readonly disclosure: string }>
+> = {
+  'task.title': {
+    label: 'Task title',
+    disclosure: 'Discloses the Task title. Secrets are redacted before sending.'
+  },
+  'task.description': {
+    label: 'Task description',
+    disclosure: 'Discloses the Task description text. Secrets are redacted before sending.'
+  },
+  'plan.ticket': {
+    label: 'Plan ticket',
+    disclosure: 'Discloses the plan ticket summary and details. Secrets are redacted before sending.'
+  },
+  'work.paths': {
+    label: 'Work paths',
+    disclosure: 'Discloses changed or planned file paths (sorted). Secrets are redacted before sending.'
+  },
+  'work.diff.stat': {
+    label: 'Diff stat',
+    disclosure:
+      'Discloses changed file paths and line counts (+/-), without patch text. Secrets are redacted before sending.'
+  },
+  'work.diff.excerpt': {
+    label: 'Diff excerpt',
+    disclosure:
+      'Repository content: discloses unified diff patch hunks from the change, budgeted to fit the smallest known candidate context window. Secrets are redacted before sending.'
+  }
+}
+
+export const classifierModelInputOptions: readonly {
+  readonly value: ClassifierModelInput
+  readonly label: string
+  readonly disclosure: string
+}[] = ClassifierModelInputs.map(value => ({
+  value,
+  ...classifierModelInputMeta[value]
+}))
+
+/** Canonical, deduplicated copy of selected model stage inputs. */
+export const normalizeClassifierModelInputs = (inputs: readonly ClassifierModelInput[]): ClassifierModelInput[] => {
+  const selected = new Set<ClassifierModelInput>(inputs)
+
+  return ClassifierModelInputs.filter(input => selected.has(input))
+}
+
+/** A new model stage always starts in `shadow` mode (ADR-0145). */
+export const emptyClassifierModelStageDraft = (): ClassifierModelStageDraft => ({
+  mode: 'shadow',
+  inputs: []
+})
 
 export const classifierCardinalityOptions: readonly {
   readonly label: string
@@ -111,7 +194,14 @@ export const draftFromClassifier = (classifier: Classifier): ClassifierDraft => 
       tags: [...entry.tags],
       repoBinding: entry.repoBinding ?? ''
     })),
-    ...(modelStage === undefined ? undefined : { modelStage: { ...modelStage, inputs: [...modelStage.inputs] } })
+    ...(modelStage === undefined
+      ? undefined
+      : {
+          modelStage: {
+            mode: modelStage.mode,
+            inputs: normalizeClassifierModelInputs(modelStage.inputs)
+          }
+        })
   }
 }
 
@@ -215,6 +305,19 @@ export const validateClassifierDraft = (
     errors.staticEntries = 'Fix the highlighted static entries before saving.'
   }
 
+  if (draft.modelStage !== undefined) {
+    const validModes = new Set<string>(ClassifierModelModes)
+    const validInputs = new Set<string>(ClassifierModelInputs)
+
+    if (!validModes.has(draft.modelStage.mode)) {
+      errors.modelStage = 'Choose either shadow or live mode.'
+    } else if (draft.modelStage.inputs.length === 0) {
+      errors.modelStage = 'Select at least one input for the model stage.'
+    } else if (draft.modelStage.inputs.some(input => !validInputs.has(input))) {
+      errors.modelStage = 'Model stage inputs must come from the closed input list.'
+    }
+  }
+
   return errors
 }
 
@@ -243,7 +346,11 @@ const buildStages = (draft: ClassifierDraft): ClassifierStage[] => {
   }
 
   if (draft.modelStage !== undefined) {
-    stages.push({ kind: 'model', mode: draft.modelStage.mode, inputs: [...draft.modelStage.inputs] })
+    stages.push({
+      kind: 'model',
+      mode: draft.modelStage.mode,
+      inputs: normalizeClassifierModelInputs(draft.modelStage.inputs)
+    })
   }
 
   return stages
@@ -293,6 +400,149 @@ export const formatClassifierStaticSummary = (entry: ClassifierStaticEntry): str
 
 export const classifierStaticEntriesOf = (classifier: { readonly stages: readonly ClassifierStage[] }) =>
   classifier.stages.find(stage => stage.kind === 'static')?.entries ?? []
+
+export const classifierModelStageOf = (classifier: {
+  readonly stages: readonly ClassifierStage[]
+}): ClassifierModelStage | undefined =>
+  classifier.stages.find((stage): stage is ClassifierModelStage => stage.kind === 'model')
+
+export const formatClassifierModelSummary = (stage: ClassifierModelStage): string =>
+  `${stage.mode} · ${stage.inputs.join(', ')}`
+
+export type ClassifierAgentCandidate = {
+  readonly harness?: string | undefined
+  readonly model?: string | undefined
+  readonly effort?: AgentEffort | undefined
+  readonly isFallback: boolean
+}
+
+export type ClassifierCandidateToollessStatus = {
+  readonly candidate: ClassifierAgentCandidate
+  readonly label: string
+  readonly canRunToolless: boolean
+  readonly runners: readonly RunnerModelsOfferer[]
+  readonly reason?: 'no_toolless_runner' | 'model_not_offered' | undefined
+}
+
+export type ClassifierToollessEvaluation = {
+  readonly candidates: readonly ClassifierCandidateToollessStatus[]
+  readonly canRunToolless: boolean
+  readonly eligibleRunners: readonly RunnerModelsOfferer[]
+}
+
+export const classifierAgentCandidates = (
+  agent: ResolvedProgramAgent | undefined
+): readonly ClassifierAgentCandidate[] => {
+  if (agent === undefined) return []
+
+  const primary: ClassifierAgentCandidate = {
+    ...(agent.harness === undefined ? undefined : { harness: agent.harness }),
+    ...(agent.model === undefined ? undefined : { model: agent.model }),
+    ...(agent.effort === undefined ? undefined : { effort: agent.effort }),
+    isFallback: false
+  }
+
+  const fallbacks: ClassifierAgentCandidate[] = (agent.fallbacks ?? []).map(fallback => ({
+    ...(fallback.harness === undefined ? undefined : { harness: fallback.harness }),
+    ...(fallback.model === undefined ? undefined : { model: fallback.model }),
+    ...(fallback.effort === undefined ? undefined : { effort: fallback.effort }),
+    isFallback: true
+  }))
+
+  return [primary, ...fallbacks]
+}
+
+export const formatClassifierCandidate = (candidate: ClassifierAgentCandidate): string =>
+  [
+    candidate.harness ?? 'default Harness',
+    candidate.model ?? 'default model',
+    ...(candidate.effort === undefined ? [] : [`${candidate.effort} effort`])
+  ].join(' · ')
+
+const sortOfferers = (offerers: Iterable<RunnerModelsOfferer>): RunnerModelsOfferer[] => {
+  const byId = new Map<string, RunnerModelsOfferer>()
+
+  for (const offerer of offerers) byId.set(offerer.runnerId, offerer)
+
+  return [...byId.values()].sort(
+    (left, right) => left.name.localeCompare(right.name) || left.runnerId.localeCompare(right.runnerId)
+  )
+}
+
+const matchingToollessRunnersForSummary = (
+  summary: RunnerModelsList['harnesses'][number],
+  model: string | undefined
+): readonly RunnerModelsOfferer[] => {
+  const toolless = summary.toollessRunners ?? []
+
+  if (toolless.length === 0 || model === undefined) return toolless
+
+  const modelOffering = summary.models.find(entry => entry.id === model)
+  const modelRunnerIds = new Set((modelOffering?.runners ?? []).map(runner => runner.runnerId))
+  const unknownRunnerIds = new Set(summary.unknownOn.map(runner => runner.runnerId))
+
+  return toolless.filter(runner => modelRunnerIds.has(runner.runnerId) || unknownRunnerIds.has(runner.runnerId))
+}
+
+/** Evaluates which counted Runners from `runners.models` can run each resolved `classifier` Agent candidate toolless. */
+export const evaluateClassifierToollessSupport = (
+  agent: ResolvedProgramAgent | undefined,
+  modelsList: RunnerModelsList | undefined
+): ClassifierToollessEvaluation => {
+  const candidates = classifierAgentCandidates(agent)
+  const allEligible = new Map<string, RunnerModelsOfferer>()
+
+  const statuses: ClassifierCandidateToollessStatus[] = candidates.map(candidate => {
+    const label = formatClassifierCandidate(candidate)
+
+    if (modelsList === undefined) {
+      return { candidate, label, canRunToolless: false, runners: [], reason: 'no_toolless_runner' }
+    }
+
+    if (candidate.harness !== undefined) {
+      const summary = modelsList.harnesses.find(entry => entry.harness === candidate.harness)
+      const toolless = summary?.toollessRunners ?? []
+
+      if (summary === undefined || toolless.length === 0) {
+        return { candidate, label, canRunToolless: false, runners: [], reason: 'no_toolless_runner' }
+      }
+
+      const matching = sortOfferers(matchingToollessRunnersForSummary(summary, candidate.model))
+
+      if (matching.length === 0) {
+        return { candidate, label, canRunToolless: false, runners: [], reason: 'model_not_offered' }
+      }
+
+      for (const runner of matching) allEligible.set(runner.runnerId, runner)
+
+      return { candidate, label, canRunToolless: true, runners: matching }
+    }
+
+    const toollessAny = modelsList.harnesses.flatMap(entry => entry.toollessRunners ?? [])
+
+    if (toollessAny.length === 0) {
+      return { candidate, label, canRunToolless: false, runners: [], reason: 'no_toolless_runner' }
+    }
+
+    const matching = sortOfferers(
+      modelsList.harnesses.flatMap(entry => matchingToollessRunnersForSummary(entry, candidate.model))
+    )
+
+    if (matching.length === 0) {
+      return { candidate, label, canRunToolless: false, runners: [], reason: 'model_not_offered' }
+    }
+
+    for (const runner of matching) allEligible.set(runner.runnerId, runner)
+
+    return { candidate, label, canRunToolless: true, runners: matching }
+  })
+
+  return {
+    candidates: statuses,
+    canRunToolless: statuses.some(status => status.canRunToolless),
+    eligibleRunners: sortOfferers(allEligible.values())
+  }
+}
 
 export const sortClassifierRevisionsNewestFirst = (
   revisions: readonly ClassifierRevision[]

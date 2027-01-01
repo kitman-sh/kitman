@@ -5,7 +5,9 @@ import {
   canRestoreClassifierRevision,
   classifierActionColor,
   classifierErrorMessage,
+  classifierModelStageOf,
   classifierStaticEntriesOf,
+  formatClassifierModelSummary,
   formatClassifierStaticSummary,
   sortClassifierRevisionsNewestFirst
 } from '~/utils/classifiers'
@@ -53,6 +55,12 @@ const history = useQuery<ClassifierHistory>({
 })
 
 const revisions = computed(() => sortClassifierRevisionsNewestFirst(history.data.value?.items ?? []))
+
+const modelStageSummaryOf = (revision: ClassifierRevision): string | undefined => {
+  const stage = classifierModelStageOf(revision)
+
+  return stage === undefined ? undefined : formatClassifierModelSummary(stage)
+}
 
 const restoringRevision = ref<number>()
 
@@ -195,6 +203,9 @@ const onRestore = async (item: ClassifierRevision) => {
                   </span>
                   <span v-for="(entry, idx) in classifierStaticEntriesOf(item)" :key="idx" class="kitman-resource-fact">
                     {{ formatClassifierStaticSummary(entry) }}
+                  </span>
+                  <span v-if="modelStageSummaryOf(item)" class="kitman-resource-fact">
+                    Model stage {{ modelStageSummaryOf(item) }}
                   </span>
                 </div>
               </div>

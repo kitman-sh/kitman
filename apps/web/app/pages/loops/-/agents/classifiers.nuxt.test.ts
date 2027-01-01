@@ -3,6 +3,7 @@ import {
   AgentResolveRequest,
   AgentRuleCreate,
   ClassifierCreate,
+  ClassifierModelInputs,
   ClassifierRestore,
   type AgentResolveResponse,
   type AgentRule,
@@ -12,7 +13,8 @@ import {
   type ModelProfile,
   type ProgramAgentList,
   type ProgramLoopList,
-  type ResolvedProgramAgent
+  type ResolvedProgramAgent,
+  type RunnerModelsList
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
@@ -263,6 +265,14 @@ describe('Classifiers tab, conditional rules, and Try it resolve panel (KIT-824)
 
       if (url.pathname === '/v1/workspaces/ws-1/program-loops' && method === 'GET') {
         return Response.json(programLoops)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/agents/resolved' && method === 'GET') {
+        return Response.json({ error: { message: 'Agent "classifier" not found' } }, { status: 404 })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/runners/models' && method === 'GET') {
+        return Response.json({ workspaceId: 'ws-1', harnesses: [] })
       }
 
       return Response.json({ items: [] })
@@ -579,6 +589,14 @@ describe('Classifiers tab, conditional rules, and Try it resolve panel (KIT-824)
           stages: [{ kind: 'human' }],
           restoredFrom: payload.revision
         })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/agents/resolved' && method === 'GET') {
+        return Response.json({ error: { message: 'Agent "classifier" not found' } }, { status: 404 })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/runners/models' && method === 'GET') {
+        return Response.json({ workspaceId: 'ws-1', teamId: 'team-1', harnesses: [] })
       }
 
       return Response.json({ items: [] })
@@ -968,5 +986,259 @@ describe('Classifiers tab, conditional rules, and Try it resolve panel (KIT-824)
     expect(agentWrapper.text()).toContain('Classifiers failed to load')
     expect(agentWrapper.text()).toContain('Kitman is having trouble right now. Try again in a moment.')
     expect(agentWrapper.text()).toContain('tag.* Facts are unavailable until Classifiers load.')
+  })
+
+  test('adding a model stage with mode shadow and two inputs sends the expected Classifier JSON', async () => {
+    let classifiers: Classifier[] = []
+    const requests: RecordedRequest[] = []
+
+    const classifierAgentResolved: ResolvedProgramAgent = {
+      id: 'classifier',
+      layer: 'workspace',
+      kit: 'software',
+      harness: 'claude',
+      model: 'claude-haiku-4-5',
+      effort: 'low',
+      fallbacks: [{ harness: 'pi', model: 'anthropic/claude-haiku-4-5' }],
+      sources: {
+        harness: { kind: 'layer', layer: 'workspace' },
+        model: { kind: 'layer', layer: 'workspace' },
+        effort: { kind: 'layer', layer: 'workspace' }
+      }
+    }
+
+    const toollessRunnerModels: RunnerModelsList = {
+      workspaceId: 'ws-1',
+      harnesses: [
+        {
+          harness: 'claude',
+          models: [
+            {
+              id: 'claude-haiku-4-5',
+              runners: [{ runnerId: 'r-1', name: 'ci-runner' }]
+            }
+          ],
+          unknownOn: [],
+          toollessRunners: [{ runnerId: 'r-1', name: 'ci-runner' }]
+        }
+      ]
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
+      const { method, body } = await readBodyJson(input, init)
+
+      requests.push({ method, url, body })
+
+      if (url.pathname === '/v1/workspaces/ws-1/classifiers' && method === 'GET') {
+        return Response.json({ workspaceId: 'ws-1', items: classifiers })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/classifiers' && method === 'POST') {
+        const payload = decodeClassifierCreate(body)
+
+        const created: Classifier = {
+          id: 'clf-area',
+          owner: { workspaceId: 'ws-1' },
+          name: payload.name,
+          description: payload.description,
+          cardinality: payload.cardinality,
+          tags: [...payload.tags],
+          stages: [...payload.stages],
+          revision: 1,
+          createdBy: 'user-1',
+          createdAt: '2026-12-31T10:00:00.000Z'
+        }
+
+        classifiers = [created]
+
+        return Response.json(created)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/agents/resolved' && method === 'GET') {
+        return Response.json(classifierAgentResolved)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/runners/models' && method === 'GET') {
+        return Response.json(toollessRunnerModels)
+      }
+
+      return Response.json({ items: [] })
+    })
+
+    const wrapper = await mountSuspended(AgentsPage, {
+      route: '/loops/-/agents?tab=classifiers',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(wrapper)
+
+    await settle()
+
+    // Shows resolved classifier Agent candidates and ready toolless Runner
+    const statusSection = wrapper.get('[data-classifier-agent-status]').text()
+
+    expect(statusSection).toContain('claude · claude-haiku-4-5 · low effort')
+    expect(statusSection).toContain('pi · anthropic/claude-haiku-4-5')
+    expect(statusSection).toContain('Toolless ready')
+    expect(statusSection).toContain('ci-runner')
+    expect(statusSection).not.toContain('No counted Runner can run the classifier Agent toolless')
+
+    await wrapper
+      .findAll('button')
+      .find(button => button.text().includes('New classifier'))
+      ?.trigger('click')
+    await settle()
+
+    const body = bodyWrapper()
+
+    await body.get('input[aria-label="Classifier name"]').setValue('area')
+    await body.get('input[aria-label="Description"]').setValue('Primary product area')
+    await body.get('input[aria-label="Tag 1 name"]').setValue('frontend')
+    await body.get('input[aria-label="Tag 1 description"]').setValue('Web UI')
+
+    await body
+      .findAll('button')
+      .find(button => button.text().trim() === 'Add model stage')
+      ?.trigger('click')
+    await settle()
+
+    // Defaults to shadow mode
+    expect(body.get<HTMLSelectElement>('select[aria-label="Model stage mode"]').element.value).toBe('shadow')
+
+    // Select two inputs
+    await body.get('input[aria-label="Model input task.title"]').setValue(true)
+    await body.get('input[aria-label="Model input work.diff.excerpt"]').setValue(true)
+
+    await body.get('#classifier-editor-form').trigger('submit')
+    await settle()
+
+    const createReq = requests.find(
+      req => req.method === 'POST' && req.url.pathname === '/v1/workspaces/ws-1/classifiers'
+    )
+
+    expect(createReq?.body).toEqual({
+      name: 'area',
+      description: 'Primary product area',
+      cardinality: 'one',
+      tags: [{ name: 'frontend', description: 'Web UI' }],
+      stages: [
+        { kind: 'human' },
+        {
+          kind: 'model',
+          mode: 'shadow',
+          inputs: ['task.title', 'work.diff.excerpt']
+        }
+      ]
+    })
+
+    // Row displays the saved model stage summary
+    const row = wrapper.get('article[data-classifier="area"]').text()
+
+    expect(row).toContain('Model stage')
+    expect(row).toContain('shadow')
+    expect(row).toContain('task.title, work.diff.excerpt')
+  })
+
+  test('editor offers only the closed input list and warns when no counted Runner can run the classifier Agent toolless', async () => {
+    const classifierAgentResolved: ResolvedProgramAgent = {
+      id: 'classifier',
+      layer: 'workspace',
+      kit: 'software',
+      harness: 'antigravity',
+      model: 'gemini-4-neon',
+      fallbacks: [{ harness: 'claude', model: 'claude-haiku-4-5' }],
+      sources: {
+        harness: { kind: 'layer', layer: 'workspace' },
+        model: { kind: 'layer', layer: 'workspace' }
+      }
+    }
+
+    const noToollessModels: RunnerModelsList = {
+      workspaceId: 'ws-1',
+      harnesses: [
+        {
+          harness: 'antigravity',
+          models: [{ id: 'gemini-4-neon', runners: [{ runnerId: 'r-1', name: 'host-runner' }] }],
+          unknownOn: [],
+          toollessRunners: []
+        },
+        {
+          harness: 'claude',
+          models: [{ id: 'claude-haiku-4-5', runners: [{ runnerId: 'r-1', name: 'host-runner' }] }],
+          unknownOn: [],
+          toollessRunners: []
+        }
+      ]
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
+
+      if (url.pathname === '/v1/workspaces/ws-1/classifiers') {
+        return Response.json({ workspaceId: 'ws-1', items: [] })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/agents/resolved') {
+        return Response.json(classifierAgentResolved)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/runners/models') {
+        return Response.json(noToollessModels)
+      }
+
+      return Response.json({ items: [] })
+    })
+
+    const wrapper = await mountSuspended(AgentsPage, {
+      route: '/loops/-/agents?tab=classifiers',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(wrapper)
+
+    await settle()
+
+    // Main Classifiers view warns clearly and shows candidates
+    const statusSection = wrapper.get('[data-classifier-agent-status]').text()
+
+    expect(statusSection).toContain('No counted Runner can run the classifier Agent toolless')
+    expect(statusSection).toContain('antigravity · gemini-4-neon')
+    expect(statusSection).toContain('claude · claude-haiku-4-5')
+    expect(statusSection).toContain('No toolless Runner')
+
+    // Open editor and add model stage
+    await wrapper
+      .findAll('button')
+      .find(button => button.text().includes('New classifier'))
+      ?.trigger('click')
+    await settle()
+
+    const body = bodyWrapper()
+
+    await body
+      .findAll('button')
+      .find(button => button.text().trim() === 'Add model stage')
+      ?.trigger('click')
+    await settle()
+
+    const editor = body.get('[data-model-stage-editor]')
+
+    // Shows warning inside the editor too
+    expect(editor.text()).toContain('No counted Runner can run the classifier Agent toolless')
+
+    // Offers strictly the closed ClassifierModelInputs list
+    const offeredInputs = editor
+      .findAll('[role="group"][aria-label="Model stage inputs"] input[type="checkbox"]')
+      .map(input => input.attributes('value'))
+
+    expect(offeredInputs).toEqual([...ClassifierModelInputs])
+
+    // Discloses that work.diff.excerpt is repository content
+    const excerptNote = editor.get('[data-model-input="work.diff.excerpt"]').text().toLowerCase()
+
+    expect(excerptNote).toContain('repository content')
   })
 })
