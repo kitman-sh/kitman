@@ -681,6 +681,8 @@ export interface AppliedAgentRuleRef {
   readonly skippedSkills?: readonly string[]
   /** Present on conditional rules considered at Step start: whether the Fact predicate matched. */
   readonly matched?: boolean
+  /** Reason this rule was skipped without evaluating (e.g. `tag_fact_for_classifier`). */
+  readonly skippedReason?: string
 }
 
 /** Summary of an expanded Model Profile recorded on a Choice Record or `agent list`. */
@@ -759,6 +761,8 @@ export const resolveAgentRules = (input: {
   readonly baseInstructions?: string | undefined
   /** Skills currently provided by the Owner's Kits. When supplied, missing skills in `add`/`remove` are skipped and recorded. */
   readonly providedSkills?: ReadonlySet<string> | undefined
+  /** When true (e.g. for `classifier` / toolless classification Steps), any rule reading a `tag.*` Fact is skipped and recorded. */
+  readonly skipTagFacts?: boolean | undefined
 }): AgentRuleResolution => {
   const appliedRules: AppliedAgentRuleRef[] = []
   const evaluatedRules: AppliedAgentRuleRef[] = []
@@ -786,6 +790,19 @@ export const resolveAgentRules = (input: {
     let matched: boolean | undefined
 
     if (rule.match.facts !== undefined) {
+      if (input.skipTagFacts === true && agentRuleClassifierNames(rule.match).length > 0) {
+        hasConditionalRules = true
+        evaluatedRules.push({
+          ruleId: rule.id,
+          revision: rule.revision,
+          owner: rule.owner,
+          fields: [],
+          matched: false,
+          skippedReason: 'tag_fact_for_classifier'
+        })
+        continue
+      }
+
       if (input.facts === undefined) continue
 
       hasConditionalRules = true

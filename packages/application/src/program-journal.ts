@@ -10,28 +10,18 @@ import {
 import { agentRoundName, agentRoundOf } from '@kitman/core/agent-round'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import type { StepTime } from '@kitman/core/step-time'
-import { questions, runJournalDeferreds, runs, stepAttempts, workUnits, type ProgramStepLaunch } from '@kitman/db'
+import { questions, runJournalDeferreds, runs, stepAttempts, workUnits } from '@kitman/db'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
+import { insertAgentStepUnit, rootRunCreatedAt, type Transaction } from './program-run/agent-step-unit'
+import { classifierStepSettledIn, isClassifierStep } from './program-run/classifier-step'
 import { occupationEnded } from './run-idle'
 import { enqueueRunDiffStatIn } from './run-diff-stat-records'
 import { failPendingSteers } from './steering'
 
-/** A transaction, or the database inside the caller's ambient one. */
-export type Transaction = KitmanDbValue | Parameters<Parameters<KitmanDbValue['transaction']>[0]>[0]
-
-/** When the Run at the top of `runId`'s tree was created, as a value for a new Work Unit. */
-export const rootRunCreatedAt = (runId: string) => sql`(
-  WITH RECURSIVE tree AS (
-    SELECT ${runs.parentRunId} AS parent_id, ${runs.createdAt} AS created_at FROM ${runs} WHERE ${runs.id} = ${runId}
-    UNION ALL
-    SELECT ${runs.parentRunId}, ${runs.createdAt} FROM ${runs} JOIN tree ON ${runs.id} = tree.parent_id
-  )
-  SELECT created_at FROM tree WHERE parent_id IS NULL
-)`
+export { insertAgentStepUnit, rootRunCreatedAt, type Transaction }
 
 /** The index in `StoredClaimRanks` of a Run's orchestration Work Unit. */
 const orchestrationRank = (runId: string) => sql`(
@@ -77,45 +67,6 @@ export const insertOrchestration = (
       updatedAt: now
     })
     .onConflictDoNothing()
-
-/** The Work Unit that leases a program's StepAttempt; a retry's `fencingToken` continues from the attempt it retries. */
-export const insertAgentStepUnit = (
-  tx: Transaction,
-  attempt: {
-    readonly id: string
-    readonly workspaceId: string
-    readonly teamId: string | null
-    readonly runId: string
-    readonly launchJson: Pick<ProgramStepLaunch, 'resourceClass'> | null
-    readonly createdAt: Date
-  },
-  {
-    fencingToken = null,
-    wakeAt,
-    outOfMemoryJson = null
-  }: {
-    readonly fencingToken?: string | null
-    readonly wakeAt?: Date | undefined
-    readonly outOfMemoryJson?: (typeof workUnits.$inferSelect)['outOfMemoryJson']
-  } = {}
-) =>
-  tx
-    .insert(workUnits)
-    .values({
-      id: attempt.id,
-      workspaceId: attempt.workspaceId,
-      teamId: attempt.teamId,
-      runId: attempt.runId,
-      kind: 'agent_step',
-      resourceClass: attempt.launchJson?.resourceClass ?? 'io',
-      fencingToken,
-      outOfMemoryJson,
-      ...(wakeAt === undefined ? undefined : { wakeAt }),
-      rootRunCreatedAt: rootRunCreatedAt(attempt.runId),
-      createdAt: attempt.createdAt,
-      updatedAt: attempt.createdAt
-    })
-    .returning()
 
 export const settleWorkUnit = (
   tx: Transaction,
@@ -204,6 +155,8 @@ export type AgentStepResult =
       readonly code?: string
       /** How a Step that ran past its time budget spent its time, when it waited on a person. */
       readonly time?: StepTime
+      /** Raw invalid Output payload preserved for Classifier invalid-output recording. */
+      readonly rawOutput?: JsonValue
     }
 
 /** The Questions of every attempt at the Step's work the attempt belongs to. */
@@ -271,6 +224,20 @@ export const settleAgentStep = (
         tx,
         { runId: attempt.runId, deferredName: attempt.deferredName },
         result.status === 'completed' ? { status: 'completed', output: result.output } : result
+      )
+
+    if (isClassifierStep(attempt))
+      return yield* classifierStepSettledIn(
+        tx,
+        attempt,
+        result.status === 'completed'
+          ? { status: 'completed', output: result.output }
+          : {
+              status: result.status,
+              reason: result.reason,
+              ...(result.rawOutput === undefined ? undefined : { rawOutput: result.rawOutput })
+            },
+        now
       )
 
     if (result.status === 'completed' && result.revision !== undefined) {

@@ -130,6 +130,7 @@ import { failedCheck } from './runs-below'
 import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
+import { isClassifierStep } from './program-run/classifier-step'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
 import { createAgentStepAttempt, freshChoiceRecord } from './program-run/choice-record'
 import { withFullBudget } from './program-run/step-budget'
@@ -166,6 +167,8 @@ import {
   stepFallback,
   stepsOf,
   unsettledBelow,
+  classifierAttemptColumns,
+  classifierStepsOf,
   unstartedJudgeColumns,
   unstartedJudgesOf
 } from './run-displays'
@@ -968,7 +971,8 @@ const resumeRunIn = (
       if (
         (attempt.status !== 'failed' && attempt.status !== 'canceled') ||
         !unfinished(attempt.deferredName) ||
-        isJudgement(attempt)
+        isJudgement(attempt) ||
+        isClassifierStep(attempt)
       )
         continue
       retried.push(attempt.deferredName)
@@ -2596,7 +2600,12 @@ export const RunOperationsLive = Layer.effect(
           } = yield* Effect.all(
             {
               attempts: db
-                .select({ ...launchedColumns, ...launchedAttemptColumns, ...unstartedJudgeColumns })
+                .select({
+                  ...launchedColumns,
+                  ...launchedAttemptColumns,
+                  ...unstartedJudgeColumns,
+                  ...classifierAttemptColumns
+                })
                 .from(stepAttempts)
                 .where(and(eq(stepAttempts.runId, runId), isNotNull(stepAttempts.deferredName)))
                 .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
@@ -2760,6 +2769,7 @@ export const RunOperationsLive = Layer.effect(
               runnerOnline,
               failedChecks: failedChecks.map(check => check.step),
               unstartedJudges: unstartedJudgesOf(attempts),
+              classifierSteps: classifierStepsOf(attempts),
               questionsBelow: asksBelow
             }),
             graph,

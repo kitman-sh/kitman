@@ -2876,6 +2876,7 @@ export const runs = pgTable(
       .on(table.workspaceId, table.status, table.updatedAt)
       .where(sql`${table.teamId} IS NULL`),
     uniqueIndex('runs_id_task_uidx').on(table.id, table.taskId),
+    uniqueIndex('runs_id_workspace_uidx').on(table.id, table.workspaceId),
     uniqueIndex('runs_workspace_start_key_uidx')
       .on(table.workspaceId, table.startKey)
       .where(sql`${table.startKey} IS NOT NULL`),

@@ -36763,6 +36763,9 @@ true
 "items": {
 "type": "string"
 }
+},
+"skippedReason": {
+"type": "string"
 }
 },
 "required": [
@@ -36950,6 +36953,12 @@ true
 "type": "string"
 }
 },
+"tentativeTags": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "facts": {
 "type": "array",
 "items": {
@@ -36957,6 +36966,27 @@ true
 }
 },
 "repoBinding": {
+"type": "string"
+},
+"mode": {
+"type": "string",
+"enum": [
+"live",
+"shadow"
+]
+},
+"unknownReason": {
+"type": "string",
+"enum": [
+"unsure",
+"invalid_output",
+"step_failed"
+]
+},
+"reason": {
+"type": "string"
+},
+"model": {
 "type": "string"
 }
 },
@@ -121384,6 +121414,12 @@ null
 "type": "string"
 }
 },
+"tentativeTags": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "facts": {
 "type": "array",
 "items": {
@@ -121391,6 +121427,27 @@ null
 }
 },
 "repoBinding": {
+"type": "string"
+},
+"mode": {
+"type": "string",
+"enum": [
+"live",
+"shadow"
+]
+},
+"unknownReason": {
+"type": "string",
+"enum": [
+"unsure",
+"invalid_output",
+"step_failed"
+]
+},
+"reason": {
+"type": "string"
+},
+"model": {
 "type": "string"
 }
 },

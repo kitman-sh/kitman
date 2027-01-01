@@ -103,7 +103,10 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import { listAgentRules } from '../agent-rule'
+import { classificationInput } from '../classification-input'
 import { listClassifiers } from '../classifier'
+import { triggerRunClassificationsIn } from '../run-classifications'
+import { isClassifierStep, readRunClassificationForStep } from './classifier-step'
 import { stepFacts } from '../facts'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { heldLeaseWhere, holdsLease } from '../lease'
@@ -970,6 +973,7 @@ export const agentStepsStore = ({
   noticed,
   objects,
   redactorFor,
+  redactorForIn,
   storedFailureSummary
 }: StoreContext): AgentStepsStore => ({
   startAgentStep: (lease, launch) =>
@@ -1071,15 +1075,20 @@ export const agentStepsStore = ({
                   loop: run.loopId
                 }
 
+                // Classification Steps (and any toolless Classifier Step) are never routed by `tag.*` Facts.
+                const skipTagFacts = launch.agentId === 'classifier' || isToolless
+
                 // Only run `classify` for Classifiers referenced by conditional rules considered for this Step.
                 const referencedClassifiers = new Set<string>()
 
-                for (const rule of [...workspaceRules, ...teamRules]) {
-                  if (rule.match.facts === undefined) continue
+                if (!skipTagFacts) {
+                  for (const rule of [...workspaceRules, ...teamRules]) {
+                    if (rule.match.facts === undefined) continue
 
-                  if (!agentRuleMatches(rule.match, target)) continue
+                    if (!agentRuleMatches(rule.match, target)) continue
 
-                  for (const name of agentRuleClassifierNames(rule.match)) referencedClassifiers.add(name)
+                    for (const name of agentRuleClassifierNames(rule.match)) referencedClassifiers.add(name)
+                  }
                 }
 
                 const classifiedFacts: Record<string, FactValue> = {}
@@ -1101,7 +1110,56 @@ export const agentStepsStore = ({
                   for (const classifier of available) {
                     if (!referencedClassifiers.has(classifier.name)) continue
 
-                    const result = classify(classifier, baseFacts, taskInput)
+                    const modelStage = classifier.stages.find(stage => stage.kind === 'model')
+                    const nonModelStages = classifier.stages.filter(stage => stage.kind !== 'model')
+
+                    const precheck =
+                      modelStage === undefined
+                        ? undefined
+                        : classify({ ...classifier, stages: nonModelStages }, baseFacts, taskInput)
+
+                    let modelResult:
+                      | {
+                          readonly mode: 'live' | 'shadow'
+                          readonly status: 'pending' | 'tags' | 'unknown'
+                          readonly tags?: readonly string[]
+                          readonly unknownReason?: 'unsure' | 'invalid_output' | 'step_failed'
+                          readonly reason?: string
+                          readonly tentativeTags?: readonly string[]
+                          readonly model?: string
+                        }
+                      | undefined
+
+                    if (modelStage !== undefined && precheck?.value.status !== 'known') {
+                      const redact = yield* redactorFor(run.id)
+                      const snapshot = yield* classificationInput(tx, run, classifier, { redact })
+
+                      const stored = yield* readRunClassificationForStep(tx, {
+                        runId: run.id,
+                        classifierId: classifier.id,
+                        classifierRevision: classifier.revision,
+                        inputHash: snapshot.inputHash,
+                        baseInputHash: snapshot.baseInputHash,
+                        headSha: snapshot.headSha,
+                        usesDiffExcerpt: modelStage.inputs.includes('work.diff.excerpt')
+                      })
+
+                      if (stored !== undefined) {
+                        modelResult = {
+                          mode: modelStage.mode,
+                          status: stored.status,
+                          ...(stored.tagsJson === null ? undefined : { tags: stored.tagsJson }),
+                          ...(stored.unknownReason === null ? undefined : { unknownReason: stored.unknownReason }),
+                          ...(stored.reason === null ? undefined : { reason: stored.reason }),
+                          ...(stored.tentativeTagsJson === null
+                            ? undefined
+                            : { tentativeTags: stored.tentativeTagsJson }),
+                          ...(stored.model === null ? undefined : { model: stored.model })
+                        }
+                      }
+                    }
+
+                    const result = classify(classifier, baseFacts, taskInput, modelResult)
 
                     classifiedFacts[`tag.${classifier.name}`] = classifierResultToFactValue(result)
                     classifierRecords.push({
@@ -1147,7 +1205,8 @@ export const agentStepsStore = ({
                   baseEffort: agent?.effort,
                   baseSkills: agent?.skills,
                   baseInstructions: agent?.instructions,
-                  ...(providedSkills === undefined ? undefined : { providedSkills })
+                  ...(providedSkills === undefined ? undefined : { providedSkills }),
+                  ...(skipTagFacts ? { skipTagFacts: true } : undefined)
                 })
 
                 if (applied.rules.length === 0 && !applied.hasConditionalRules) return undefined
@@ -1208,7 +1267,8 @@ export const agentStepsStore = ({
                   agent: effectiveAgent,
                   agentId: launch.agentId,
                   role: launch.role,
-                  explicitDomain: launch.domain
+                  explicitDomain: launch.domain,
+                  ...(isToolless ? { needs: ClassifierNeeds } : undefined)
                 })
 
                 const ruleLeftOut: LeftOutChoice[] = []
@@ -1776,7 +1836,8 @@ export const agentStepsStore = ({
             .limit(1)
 
           const judge = isJudgement(attempt)
-          const intent = judge ? undefined : yield* intentBriefIn(tx, run.id)
+          const classifierJob = isClassifierStep(attempt)
+          const intent = judge || classifierJob ? undefined : yield* intentBriefIn(tx, run.id)
 
           const runBaseRevision = yield* runBaseRevisionIn(tx, run, repoBinding?.defaultTargetBranch)
 
@@ -1795,9 +1856,9 @@ export const agentStepsStore = ({
             run,
             ...(repoBinding === undefined ? undefined : { repoBinding }),
             handoff,
-            // Steers are for the agents doing the Run's work; a judge, a base sync or a side job reads only its brief.
+            // Steers are for the agents doing the Run's work; a judge, a classifier, a base sync or a side job reads only its brief.
             steering:
-              judge || launch.finishedWork === true
+              judge || classifierJob || launch.finishedWork === true
                 ? []
                 : yield* takeQueuedSteers(
                     tx,
@@ -2275,6 +2336,17 @@ export const agentStepsStore = ({
             },
             now
           )
+
+          if (outcome.revision !== undefined && outcome.unsettledSync === undefined && !isClassifierStep(attempt)) {
+            const [updatedRun] = yield* tx.select().from(runs).where(eq(runs.id, attempt.runId)).limit(1)
+
+            if (updatedRun !== undefined)
+              yield* triggerRunClassificationsIn(tx, updatedRun, {
+                now,
+                skipDiffInputs: true,
+                resolveRedact: () => redactorForIn(tx, updatedRun.id)
+              })
+          }
         })
       )
       .pipe(noticed)

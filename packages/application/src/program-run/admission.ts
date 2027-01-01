@@ -69,6 +69,7 @@ import { refuseNewRunIn } from '../admission-hold'
 import { insertOrchestration, type Transaction } from '../program-journal'
 import { requireRunnableLoop } from '../kit-compatibility'
 import { resolveCarriedInstalls } from '../kit.store'
+import { triggerRunClassificationsIn } from '../run-classifications'
 import { runFromRow } from '../run.service'
 import { secretsWithoutValue } from '../secret.store'
 import { seedIntentIn } from '../oversight'
@@ -226,7 +227,7 @@ const retryParentIn = (tx: Transaction, runId: string) =>
     }
   })
 
-export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore => ({
+export const admissionStore = ({ db, noticed, redactorForIn }: StoreContext): AdmissionStore => ({
   bundle: input => {
     const runScope = and(
       eq(runs.workspaceId, input.workspaceId),
@@ -276,12 +277,12 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
             ...(byPerson && input.inputNotTheirs !== true ? { inputGivenBy: input.requestedByUserId } : undefined)
           }
 
-          if (parent === undefined) return yield* admitIn(tx, requested)
+          if (parent === undefined) return yield* admitIn(tx, requested, { redactorForIn })
 
           // A person starts it, so admissions held refuse it as they refuse any new Run.
           yield* refuseNewRunIn(tx)
 
-          return yield* admitIn(tx, { ...requested, parent })
+          return yield* admitIn(tx, { ...requested, parent }, { redactorForIn })
         })
       )
       .pipe(noticed),
@@ -320,27 +321,31 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
             model: child.model
           })
 
-          const run = yield* admitIn(tx, {
-            workspaceId: parent.workspaceId,
-            ...(parent.teamId === null ? undefined : { teamId: parent.teamId }),
-            loop: child.loop,
-            input: child.input,
-            actor: { actorType: 'human', actorId: requestedBy },
-            requestedByUserId: requestedBy,
-            ...(taskId === null ? undefined : { taskId }),
-            ...(child.constraints === undefined ? undefined : { constraints: child.constraints }),
-            ...(child.purpose === undefined ? undefined : { purpose: child.purpose }),
-            ...(sandbox === undefined ? undefined : { sandbox }),
-            ...(harnessOverride === undefined ? undefined : { harnessOverride }),
-            ...(modelOverride === undefined ? undefined : { modelOverride }),
-            parent: {
-              runId: parent.id,
-              deferredName: child.deferredName,
-              granted: parent.grantedCapabilities ?? [],
-              ...(parent.repoBindingId === null ? undefined : { repoBindingId: parent.repoBindingId }),
-              ...(child.byId === true ? { byId: true } : undefined)
-            }
-          })
+          const run = yield* admitIn(
+            tx,
+            {
+              workspaceId: parent.workspaceId,
+              ...(parent.teamId === null ? undefined : { teamId: parent.teamId }),
+              loop: child.loop,
+              input: child.input,
+              actor: { actorType: 'human', actorId: requestedBy },
+              requestedByUserId: requestedBy,
+              ...(taskId === null ? undefined : { taskId }),
+              ...(child.constraints === undefined ? undefined : { constraints: child.constraints }),
+              ...(child.purpose === undefined ? undefined : { purpose: child.purpose }),
+              ...(sandbox === undefined ? undefined : { sandbox }),
+              ...(harnessOverride === undefined ? undefined : { harnessOverride }),
+              ...(modelOverride === undefined ? undefined : { modelOverride }),
+              parent: {
+                runId: parent.id,
+                deferredName: child.deferredName,
+                granted: parent.grantedCapabilities ?? [],
+                ...(parent.repoBindingId === null ? undefined : { repoBindingId: parent.repoBindingId }),
+                ...(child.byId === true ? { byId: true } : undefined)
+              }
+            },
+            { redactorForIn }
+          )
 
           if (child.steer !== undefined) yield* steerStarted(tx, run.id, parent.id, child.steer)
 
@@ -1019,7 +1024,11 @@ export const holdForBlockers = (
  * Admits a Run in the caller's transaction. A closed admission gate refuses every new top-level Run, but not a Child
  * Run: an admitted Run is let call its children, so that a hold drains it to settlement.
  */
-export const admitIn = (tx: Transaction, requested: AdmitInput) =>
+export const admitIn = (
+  tx: Transaction,
+  requested: AdmitInput,
+  options?: { readonly redactorForIn?: StoreContext['redactorForIn'] }
+) =>
   Effect.gen(function* () {
     if (requested.loop === allowHostLoop && requested.proposesHost !== true)
       return yield* new ApplicationError(
@@ -1492,7 +1501,13 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         }
       })
 
+    const redactorForIn = options?.redactorForIn
+
     yield* insertOrchestration(tx, run, now)
+    yield* triggerRunClassificationsIn(tx, run, {
+      now,
+      ...(redactorForIn === undefined ? undefined : { resolveRedact: () => redactorForIn(tx, run.id) })
+    })
     yield* notifyIfNoRunner(tx, run, now)
 
     if (input.taskId !== undefined) yield* resolveTask(input.taskId, ['start_blocked'])

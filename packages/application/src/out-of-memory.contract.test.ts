@@ -458,7 +458,8 @@ const lossesOf = (runId: string) =>
 contract('Out of memory against Postgres', () => {
   // SAFETY: test double; the stores here read only the Run's redactor.
   const secretStore = Layer.succeed(SecretStore, {
-    redactor: () => Effect.succeed(<A>(value: A) => value)
+    redactor: () => Effect.succeed(<A>(value: A) => value),
+    redactorIn: () => Effect.succeed(<A>(value: A) => value)
   } as never)
 
   const runtime = ManagedRuntime.make(

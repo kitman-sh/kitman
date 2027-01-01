@@ -8,11 +8,13 @@ import {
   classifierOutputJsonSchema,
   classifierOutputSchema,
   classifierResultToFactValue,
+  classifierVisibilityPartition,
   classify,
   effectiveClassifiers,
   knownPathSetFact,
   knownSetFact,
   knownStringFact,
+  parseClassifierModelOutput,
   unknownFact,
   validateAgentOutput,
   validateClassifierDefinition,
@@ -512,5 +514,115 @@ describe('classifierOutputSchema', () => {
   it('refuses empty tag sets and reserved "unsure" inside the tag set', () => {
     expect(() => classifierOutputSchema({ tags: [], cardinality: 'one' })).toThrow(/at least one tag/u)
     expect(() => classifierOutputSchema({ tags: ['unsure'], cardinality: 'one' })).toThrow(/reserved tag/u)
+  })
+})
+
+describe('model stage evaluation and parsing', () => {
+  const complexityClassifier = {
+    name: 'complexity',
+    cardinality: 'one' as const,
+    tags: [
+      { name: 'low', description: 'Small change.' },
+      { name: 'high', description: 'Complex change.' }
+    ],
+    stages: [
+      { kind: 'human' as const },
+      {
+        kind: 'static' as const,
+        entries: [
+          {
+            when: { fact: 'work.paths.planned', matchesAny: ['docs/**'] },
+            tags: ['low']
+          }
+        ]
+      },
+      {
+        kind: 'model' as const,
+        mode: 'live' as const,
+        inputs: ['task.title' as const]
+      }
+    ]
+  }
+
+  it('uses model stage only when human and static are unknown, and hides shadow tags from routing', () => {
+    // Static stage decides -> model stage is ignored even if provided.
+    const staticWins = classify(
+      complexityClassifier,
+      { 'work.paths.planned': knownPathSetFact(['docs/guide.md']) },
+      { labels: [] },
+      { mode: 'live', status: 'tags', tags: ['high'], reason: 'Model thought high.' }
+    )
+
+    expect(staticWins.stage).toBe('static')
+    expect(staticWins.value).toEqual({ status: 'known', value: 'low' })
+
+    // Live model stage decides when human & static are unknown.
+    const liveResult = classify(
+      complexityClassifier,
+      {},
+      { labels: [] },
+      { mode: 'live', status: 'tags', tags: ['high'], reason: 'Large refactor.', model: 'claude/haiku' }
+    )
+
+    expect(liveResult.stage).toBe('model')
+    expect(liveResult.value).toEqual({ status: 'known', value: 'high' })
+    expect(classifierResultToFactValue(liveResult)).toEqual({ status: 'known', value: 'high' })
+
+    // Shadow model stage records tags in reasons while returning unknown for routing.
+    const shadowResult = classify(
+      complexityClassifier,
+      {},
+      { labels: [] },
+      { mode: 'shadow', status: 'tags', tags: ['high'], reason: 'Large refactor.', model: 'claude/haiku' }
+    )
+
+    expect(shadowResult.value).toEqual({ status: 'unknown' })
+    expect(classifierResultToFactValue(shadowResult)).toEqual({ status: 'unknown' })
+    expect(shadowResult.reasons).toContainEqual({
+      stage: 'model',
+      code: 'shadow_mode',
+      mode: 'shadow',
+      tags: ['high'],
+      reason: 'Large refactor.',
+      model: 'claude/haiku'
+    })
+  })
+
+  it('parses valid tags, unsure, and invalid output while preserving tentativeTags', () => {
+    expect(
+      parseClassifierModelOutput(
+        { tags: ['low', 'high'], cardinality: 'one' },
+        { tag: 'high', reason: 'Spans multiple services.' }
+      )
+    ).toEqual({
+      kind: 'tags',
+      tags: ['high'],
+      reason: 'Spans multiple services.'
+    })
+
+    expect(
+      parseClassifierModelOutput(
+        { tags: ['auth', 'billing'], cardinality: 'many' },
+        { tags: ['auth'], unsure: true, reason: 'Could be auth only.' }
+      )
+    ).toEqual({
+      kind: 'unsure',
+      reason: 'Could be auth only.',
+      tentativeTags: ['auth']
+    })
+
+    expect(
+      parseClassifierModelOutput(
+        { tags: ['low', 'high'], cardinality: 'one' },
+        { tag: 'extreme', reason: 'Outside allowed set.' }
+      )
+    ).toEqual({
+      kind: 'invalid_output',
+      reason: 'Outside allowed set.',
+      tentativeTags: ['extreme']
+    })
+
+    expect(classifierVisibilityPartition({ workspaceId: 'ws-1' })).toBe('workspace:ws-1')
+    expect(classifierVisibilityPartition({ workspaceId: 'ws-1', privateTeamId: 'team-p' })).toBe('team:team-p')
   })
 })

@@ -23,6 +23,8 @@ export type RunDisplayInput = SlotWait &
     readonly failedChecks: readonly string[]
     /** The judge Steps among `steps` whose latest attempt never ran its agent, so did none of the Run's work. */
     readonly unstartedJudges?: readonly string[]
+    /** The background Classifier Steps among `steps`; their failure resolves to `unknown` rather than leaving the Run partial. */
+    readonly classifierSteps?: readonly string[]
     /** Open Questions of unsettled Runs below it, reached through unsettled Runs, oldest first. */
     readonly questionsBelow?: readonly {
       readonly name: string
@@ -171,11 +173,20 @@ const startedAfterSettled = (run: Run, step: RunDisplayInput['steps'][number]) =
 /** Why a completed Release or Release Set published no tag, as its Output says, such as `gate_failed` with its gate's reason. */
 const releaseShortfallOf = (run: Run) => (isReleaseRun(run) ? releaseShortfall(run.output) : undefined)
 
-const missingParts = ({ run, steps, children, failedChecks, unstartedJudges = [] }: RunDisplayInput) => [
+const missingParts = ({
+  run,
+  steps,
+  children,
+  failedChecks,
+  unstartedJudges = [],
+  classifierSteps = []
+}: RunDisplayInput) => [
   ...unsettledItems({ run, children }),
   ...children.filter(child => child.status !== 'completed').map(child => `${child.name} ${child.status}`),
   ...steps
-    .filter(step => step.status === 'failed' && !unstartedJudges.includes(step.name))
+    .filter(
+      step => step.status === 'failed' && !unstartedJudges.includes(step.name) && !classifierSteps.includes(step.name)
+    )
     .map(step => `${step.name} failed`),
   ...failedChecks.map(check => `${check} failed`)
 ]
