@@ -127,7 +127,10 @@ import type {
   ClassifierHistory,
   ClassifierList,
   ClassifierQuery,
+  ClassifierCorrectionRequest,
+  ClassifierCorrectionResult,
   ClassifierRestore,
+  TaskClassifierTagsResponse,
   ClassifierUpdate,
   AgentRule,
   AgentRuleCreate,
@@ -4824,6 +4827,31 @@ export class KitmanEffectClient {
     return this.request(
       'restoreClassifier',
       `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}/restore`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify(input)
+      }
+    )
+  }
+
+  taskClassifierTags(
+    workspaceId: string,
+    taskId: string
+  ): Effect.Effect<TaskClassifierTagsResponse, KitmanClientError> {
+    return this.request('taskClassifierTags', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/tags`, {
+      headers: this.headers()
+    })
+  }
+
+  correctTaskClassifierTags(
+    workspaceId: string,
+    taskId: string,
+    input: ClassifierCorrectionRequest
+  ): Effect.Effect<ClassifierCorrectionResult, KitmanClientError> {
+    return this.request(
+      'correctTaskClassifierTags',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/tags`,
       {
         method: 'POST',
         headers: this.headers(),

@@ -11,12 +11,14 @@ import {
   classifierVisibilityPartition,
   classify,
   effectiveClassifiers,
+  isClassifierCorrectionValid,
   knownPathSetFact,
   knownSetFact,
   knownStringFact,
   parseClassifierModelOutput,
   unknownFact,
   validateAgentOutput,
+  validateClassifierCorrection,
   validateClassifierDefinition,
   type Classifier,
   type FactSnapshot
@@ -624,5 +626,64 @@ describe('model stage evaluation and parsing', () => {
 
     expect(classifierVisibilityPartition({ workspaceId: 'ws-1' })).toBe('workspace:ws-1')
     expect(classifierVisibilityPartition({ workspaceId: 'ws-1', privateTeamId: 'team-p' })).toBe('team:team-p')
+  })
+})
+
+describe('Classifier human corrections (KIT-830)', () => {
+  it('validates tags against closed tag set and cardinality', () => {
+    expect(validateClassifierCorrection(areaClassifier, ['design'])).toBeUndefined()
+    expect(isClassifierCorrectionValid(areaClassifier, ['design'])).toBe(true)
+
+    expect(validateClassifierCorrection(areaClassifier, ['unknown'])).toMatch(/outside/)
+    expect(isClassifierCorrectionValid(areaClassifier, ['unknown'])).toBe(false)
+
+    expect(validateClassifierCorrection(areaClassifier, ['design', 'backend'])).toMatch(/cardinality "one"/)
+    expect(isClassifierCorrectionValid(areaClassifier, ['design', 'backend'])).toBe(false)
+
+    expect(validateClassifierCorrection(riskClassifier, ['auth', 'billing'])).toBeUndefined()
+    expect(validateClassifierCorrection(riskClassifier, ['auth', 'bogus'])).toMatch(/outside/)
+  })
+
+  it('prefers a valid correction over labels and static stages, and ignores outdated corrections', () => {
+    const webSnapshot: FactSnapshot = {
+      'work.paths.planned': knownPathSetFact(['apps/web/src/page.vue'])
+    }
+
+    const overridden = classify(areaClassifier, webSnapshot, {
+      labels: ['area:backend'],
+      correction: { tags: ['design'], by: 'user-1', at: '2027-01-01T00:00:00.000Z', classifierRevision: 1 }
+    })
+
+    expect(overridden.stage).toBe('human')
+    expect(overridden.value).toEqual({ status: 'known', value: 'design' })
+    expect(overridden.reasons).toEqual([
+      {
+        stage: 'human',
+        code: 'correction_matched',
+        tags: ['design'],
+        by: 'user-1',
+        at: '2027-01-01T00:00:00.000Z',
+        classifierRevision: 1
+      }
+    ])
+
+    const outdated = classify(areaClassifier, webSnapshot, {
+      labels: ['area:backend'],
+      correction: { tags: ['mobile'], by: 'user-1', at: '2027-01-01T00:00:00.000Z', classifierRevision: 1 }
+    })
+
+    expect(outdated.stage).toBe('human')
+    expect(outdated.value).toEqual({ status: 'known', value: 'backend' })
+    expect(outdated.reasons).toEqual([
+      {
+        stage: 'human',
+        code: 'correction_outdated',
+        tags: ['mobile'],
+        by: 'user-1',
+        at: '2027-01-01T00:00:00.000Z',
+        classifierRevision: 1
+      },
+      { stage: 'human', code: 'label_matched', labels: ['area:backend'] }
+    ])
   })
 })

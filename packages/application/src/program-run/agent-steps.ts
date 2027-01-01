@@ -106,6 +106,7 @@ import { listAgentRules } from '../agent-rule'
 import { classificationInput } from '../classification-input'
 import { listClassifiers } from '../classifier'
 import { triggerRunClassificationsIn } from '../run-classifications'
+import { readLatestTaskCorrections, toClassifyTaskInput } from '../task-classifier-corrections'
 import { isClassifierStep, readRunClassificationForStep } from './classifier-step'
 import { stepFacts } from '../facts'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -1102,13 +1103,23 @@ export const agentStepsStore = ({
 
                   const labelsEntry = baseFacts['task.labels']
 
-                  const taskInput =
+                  const baseLabels =
                     labelsEntry !== undefined && labelsEntry.status === 'known' && Array.isArray(labelsEntry.value)
-                      ? { labels: labelsEntry.value }
+                      ? labelsEntry.value
                       : undefined
+
+                  const taskCorrections =
+                    run.taskId === null ? undefined : yield* readLatestTaskCorrections(tx, run.taskId)
 
                   for (const classifier of available) {
                     if (!referencedClassifiers.has(classifier.name)) continue
+
+                    const correction = taskCorrections?.get(classifier.id)
+
+                    const taskInput =
+                      baseLabels === undefined && correction === undefined
+                        ? undefined
+                        : toClassifyTaskInput(baseLabels ?? [], correction)
 
                     const modelStage = classifier.stages.find(stage => stage.kind === 'model')
                     const nonModelStages = classifier.stages.filter(stage => stage.kind !== 'model')

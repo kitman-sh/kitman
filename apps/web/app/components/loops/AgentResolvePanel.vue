@@ -262,6 +262,10 @@ const formatRuleMatch = (rule: AgentResolveRule) => {
 
 const formatClassifierReason = (reason: ChoiceRecordClassifierReason): string => {
   switch (reason.code) {
+    case 'correction_matched':
+      return `human correction matched${reason.tags?.length ? `: ${reason.tags.join(', ')}` : ''}`
+    case 'correction_outdated':
+      return `human correction outdated${reason.tags?.length ? `: ${reason.tags.join(', ')}` : ''}`
     case 'label_matched':
       return `human label matched${reason.labels?.length ? `: ${reason.labels.join(', ')}` : ''}`
     case 'conflicting_labels':

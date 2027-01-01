@@ -489,9 +489,19 @@ export const effectiveClassifiers = (listings: {
   return [...byName.values()].sort((left, right) => left.name.localeCompare(right.name))
 }
 
-/** Input shape for the Task portion of `classify`. */
+/** Human correction attached to a Task for a specific Classifier (KIT-830). */
+export interface ClassifyTaskCorrection {
+  readonly tags: readonly string[]
+  readonly classifierRevision?: number | undefined
+  readonly by?: string | undefined
+  readonly at?: string | undefined
+}
+
+/** Input fields for the Task portion of `classify`. */
 export interface ClassifyTaskInput {
   readonly labels: readonly string[]
+  /** Optional latest human correction for the Classifier being evaluated (read before labels). */
+  readonly correction?: ClassifyTaskCorrection | undefined
 }
 
 /** Minimal Classifier fields needed by `classify`. */
@@ -509,6 +519,22 @@ export interface ClassifyModelInput {
 }
 
 export type ClassifierReason =
+  | {
+      readonly stage: 'human'
+      readonly code: 'correction_matched'
+      readonly tags: readonly string[]
+      readonly by?: string
+      readonly at?: string
+      readonly classifierRevision?: number
+    }
+  | {
+      readonly stage: 'human'
+      readonly code: 'correction_outdated'
+      readonly tags: readonly string[]
+      readonly by?: string
+      readonly at?: string
+      readonly classifierRevision?: number
+    }
   | {
       readonly stage: 'human'
       readonly code: 'label_matched'
@@ -570,6 +596,40 @@ interface ClassifierStageOutcome {
 const sortUnique = (values: Iterable<string>): string[] =>
   [...new Set(values)].sort((left, right) => left.localeCompare(right))
 
+/** Sorts and deduplicates a list of strings using locale-aware comparison. */
+export const sortUniqueStrings = sortUnique
+
+/**
+ * Validates a human correction's tags against a Classifier's current closed tag set and cardinality.
+ * Returns `undefined` when valid, or a descriptive error message.
+ */
+export const validateClassifierCorrection = (
+  classifier: Pick<Classifier, 'name' | 'cardinality' | 'tags'>,
+  tags: readonly string[]
+): string | undefined => {
+  const uniqueTags = sortUnique(tags)
+
+  if (uniqueTags.length === 0) return `Correction for Classifier "${classifier.name}" must name at least one tag`
+
+  const allowedTags = new Set(classifier.tags.map(tag => tag.name))
+
+  for (const tag of uniqueTags) {
+    if (!allowedTags.has(tag))
+      return `Tag "${tag}" is outside Classifier "${classifier.name}" closed tag set (${[...allowedTags].join(', ')})`
+  }
+
+  if (classifier.cardinality === 'one' && uniqueTags.length !== 1)
+    return `Classifier "${classifier.name}" has cardinality "one" and accepts exactly 1 tag; got ${uniqueTags.length}`
+
+  return undefined
+}
+
+/** Returns true when a stored correction's tags fit the Classifier's current tag set and cardinality. */
+export const isClassifierCorrectionValid = (
+  classifier: Pick<Classifier, 'name' | 'cardinality' | 'tags'>,
+  tags: readonly string[]
+): boolean => validateClassifierCorrection(classifier, tags) === undefined
+
 const evaluateHumanStage = (
   classifier: ClassifyTarget,
   allowedTags: ReadonlySet<string>,
@@ -580,6 +640,40 @@ const evaluateHumanStage = (
       value: { status: 'unknown' },
       reasons: [{ stage: 'human', code: 'no_task' }]
     }
+  }
+
+  const extraReasons: ClassifierReason[] = []
+
+  if (task.correction !== undefined && task.correction.tags.length > 0) {
+    const correctionTags = sortUnique(task.correction.tags)
+
+    const correctionMeta = {
+      ...(task.correction.by === undefined ? undefined : { by: task.correction.by }),
+      ...(task.correction.at === undefined ? undefined : { at: task.correction.at }),
+      ...(task.correction.classifierRevision === undefined
+        ? undefined
+        : { classifierRevision: task.correction.classifierRevision })
+    }
+
+    if (isClassifierCorrectionValid(classifier, correctionTags)) {
+      if (classifier.cardinality === 'one') {
+        const [only] = correctionTags
+
+        if (only !== undefined) {
+          return {
+            value: { status: 'known', value: only },
+            reasons: [{ stage: 'human', code: 'correction_matched', tags: correctionTags, ...correctionMeta }]
+          }
+        }
+      } else {
+        return {
+          value: { status: 'known', value: correctionTags },
+          reasons: [{ stage: 'human', code: 'correction_matched', tags: correctionTags, ...correctionMeta }]
+        }
+      }
+    }
+
+    extraReasons.push({ stage: 'human', code: 'correction_outdated', tags: correctionTags, ...correctionMeta })
   }
 
   const prefix = `${classifier.name}:`
@@ -606,7 +700,7 @@ const evaluateHumanStage = (
   if (sortedTags.length === 0) {
     return {
       value: { status: 'unknown' },
-      reasons: [{ stage: 'human', code: 'no_valid_labels', ignoredLabels: sortUnique(ignoredLabels) }]
+      reasons: [...extraReasons, { stage: 'human', code: 'no_valid_labels', ignoredLabels: sortUnique(ignoredLabels) }]
     }
   }
 
@@ -617,20 +711,20 @@ const evaluateHumanStage = (
       if (only !== undefined) {
         return {
           value: { status: 'known', value: only },
-          reasons: [{ stage: 'human', code: 'label_matched', labels: sortedLabels }]
+          reasons: [...extraReasons, { stage: 'human', code: 'label_matched', labels: sortedLabels }]
         }
       }
     }
 
     return {
       value: { status: 'unknown' },
-      reasons: [{ stage: 'human', code: 'conflicting_labels', labels: sortedLabels }]
+      reasons: [...extraReasons, { stage: 'human', code: 'conflicting_labels', labels: sortedLabels }]
     }
   }
 
   return {
     value: { status: 'known', value: sortedTags },
-    reasons: [{ stage: 'human', code: 'label_matched', labels: sortedLabels }]
+    reasons: [...extraReasons, { stage: 'human', code: 'label_matched', labels: sortedLabels }]
   }
 }
 
@@ -1070,3 +1164,123 @@ export const parseClassifierModelOutput = (
     reason: fallbackReason
   }
 }
+
+/** Request body to set, replace, or clear (`tags: null`) a human Classifier tag correction on a Task (KIT-830). */
+export const ClassifierCorrectionRequest = Schema.Struct({
+  classifier: ClassifierName,
+  tags: Schema.Union([Schema.Array(ClassifierTagName).check(Schema.isMinLength(1)), Schema.Null])
+})
+
+export type ClassifierCorrectionRequest = (typeof ClassifierCorrectionRequest)['Type']
+
+/** Stored append-only human correction record returned when setting, replacing, or clearing a correction. */
+export const ClassifierCorrectionResult = Schema.Struct({
+  taskId: Id,
+  classifierId: Id,
+  classifierName: ClassifierName,
+  classifierRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  tags: Schema.Union([Schema.Array(Schema.String), Schema.Null]),
+  by: Schema.String,
+  at: Timestamp
+})
+
+export type ClassifierCorrectionResult = (typeof ClassifierCorrectionResult)['Type']
+
+/** Latest active (non-cleared) human correction shown on a Task's Classifier tag entry. */
+export const TaskClassifierCorrectionEntry = Schema.Struct({
+  taskId: Id,
+  classifierId: Id,
+  classifierRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  tags: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+  by: Schema.String,
+  at: Timestamp,
+  outdated: Schema.Boolean
+})
+
+export type TaskClassifierCorrectionEntry = (typeof TaskClassifierCorrectionEntry)['Type']
+
+export const TaskClassifierReason = Schema.Struct({
+  stage: ClassifierStageKind,
+  code: Schema.String,
+  labels: Schema.optionalKey(Schema.Array(Schema.String)),
+  ignoredLabels: Schema.optionalKey(Schema.Array(Schema.String)),
+  entryIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  tags: Schema.optionalKey(Schema.Array(Schema.String)),
+  tentativeTags: Schema.optionalKey(Schema.Array(Schema.String)),
+  facts: Schema.optionalKey(Schema.Array(Schema.String)),
+  repoBinding: Schema.optionalKey(Schema.String),
+  mode: Schema.optionalKey(ClassifierModelMode),
+  unknownReason: Schema.optionalKey(ClassifierModelUnknownReason),
+  reason: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(Schema.String),
+  by: Schema.optionalKey(Schema.String),
+  at: Schema.optionalKey(Schema.String),
+  classifierRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
+})
+
+export type TaskClassifierReason = (typeof TaskClassifierReason)['Type']
+
+export const TaskClassifierHumanResult = Schema.Struct({
+  source: Schema.Literals(['correction', 'labels', 'none']),
+  tags: Schema.Union([Schema.Literal('unknown'), Schema.Array(Schema.String)]),
+  outdated: Schema.Boolean,
+  reasons: Schema.Array(TaskClassifierReason)
+})
+
+export type TaskClassifierHumanResult = (typeof TaskClassifierHumanResult)['Type']
+
+export const TaskClassifierModelExcerpt = Schema.Literals(['included', 'left_out', 'none'])
+
+export const TaskClassifierModelResult = Schema.Struct({
+  runId: Id,
+  classifierRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  headSha: Schema.optionalKey(Schema.String),
+  runHeadSha: Schema.optionalKey(Schema.String),
+  excerpt: TaskClassifierModelExcerpt,
+  mode: ClassifierModelMode,
+  status: RunClassificationStatus,
+  tags: Schema.optionalKey(Schema.Array(Schema.String)),
+  unknownReason: Schema.optionalKey(ClassifierModelUnknownReason),
+  reason: Schema.optionalKey(Schema.String),
+  tentativeTags: Schema.optionalKey(Schema.Array(Schema.String)),
+  model: Schema.optionalKey(Schema.String),
+  at: Timestamp,
+  stale: Schema.Boolean,
+  redacted: Schema.optionalKey(Schema.Literal(true))
+})
+
+export type TaskClassifierModelResult = (typeof TaskClassifierModelResult)['Type']
+
+export const TaskClassifierTagEntry = Schema.Struct({
+  classifier: Schema.Struct({
+    id: Id,
+    owner: ClassifierOwner,
+    name: ClassifierName,
+    description: Schema.String,
+    cardinality: ClassifierCardinality,
+    tags: Schema.Array(ClassifierTag),
+    stages: Schema.Array(ClassifierStage),
+    revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+  }),
+  stage: Schema.optionalKey(ClassifierStageKind),
+  tags: Schema.Union([Schema.Literal('unknown'), Schema.Array(Schema.String)]),
+  reasons: Schema.Array(TaskClassifierReason),
+  human: TaskClassifierHumanResult,
+  correction: Schema.optionalKey(TaskClassifierCorrectionEntry),
+  model: Schema.optionalKey(TaskClassifierModelResult),
+  tentativeTags: Schema.optionalKey(Schema.Array(Schema.String))
+})
+
+export type TaskClassifierTagEntry = (typeof TaskClassifierTagEntry)['Type']
+
+export const TaskClassifierTagsResponse = Schema.Struct({
+  workspaceId: Id,
+  taskId: Id,
+  teamId: Id,
+  canCorrect: Schema.Boolean,
+  items: Schema.Array(TaskClassifierTagEntry)
+})
+
+export type TaskClassifierTagsResponse = (typeof TaskClassifierTagsResponse)['Type']

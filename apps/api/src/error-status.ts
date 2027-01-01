@@ -211,6 +211,7 @@ const ApplicationBadRequestCodes = new Set([
   'unknown_harness',
   'unknown_kit_skill',
   'classifier_invalid',
+  'classifier_correction_invalid',
   'classifier_missing',
   'classifier_revision_deleted',
   'model_profile_revision_deleted',

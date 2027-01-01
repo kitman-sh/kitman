@@ -1,0 +1,474 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "920a19e3-671c-4b57-988f-4b0da250f2d1",
+  "prevIds": [
+    "d1547395-fbd9-49fc-bae6-8bc6e56c1573"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_classifier_corrections"
+      ],
+      "writes": [
+        "s|tbl|public.task_classifier_corrections",
+        "n|tbl|public.task_classifier_corrections",
+        "e|tbl|public.task_classifier_corrections",
+        "n|rel|public.task_classifier_corrections",
+        "n|type|public.task_classifier_corrections",
+        "n|rel|public.task_classifier_corrections_pkey",
+        "n|rel|public.task_classifier_corrections_task_classifier_revision_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_classifier_corrections",
+        "task_classifier_corrections_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_classifier_corrections_workspace_idx",
+        "n|idx|public.task_classifier_corrections_workspace_idx",
+        "e|idx|public.task_classifier_corrections_workspace_idx",
+        "n|rel|public.task_classifier_corrections_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_classifier_corrections",
+        "n|sch|public",
+        "n|col|public.task_classifier_corrections.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_classifier_corrections",
+        "task_classifier_corrections_task_classifier_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_classifier_corrections_task_classifier_idx",
+        "n|idx|public.task_classifier_corrections_task_classifier_idx",
+        "e|idx|public.task_classifier_corrections_task_classifier_idx",
+        "n|rel|public.task_classifier_corrections_task_classifier_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_classifier_corrections",
+        "n|sch|public",
+        "n|col|public.task_classifier_corrections.task_id",
+        "n|col|public.task_classifier_corrections.classifier_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_classifier_corrections"
+      ],
+      "writes": [
+        "s|fk|public.task_classifier_corrections.task_classifier_corrections_workspace_id_organizations_id_fkey",
+        "n|fk|public.task_classifier_corrections.task_classifier_corrections_workspace_id_organizations_id_fkey",
+        "e|fk|public.task_classifier_corrections.task_classifier_corrections_workspace_id_organizations_id_fkey",
+        "n|con|public.task_classifier_corrections.task_classifier_corrections_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_classifier_corrections",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.task_classifier_corrections.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_classifier_corrections"
+      ],
+      "writes": [
+        "s|fk|public.task_classifier_corrections.task_classifier_corrections_task_id_tasks_id_fkey",
+        "n|fk|public.task_classifier_corrections.task_classifier_corrections_task_id_tasks_id_fkey",
+        "e|fk|public.task_classifier_corrections.task_classifier_corrections_task_id_tasks_id_fkey",
+        "n|con|public.task_classifier_corrections.task_classifier_corrections_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_classifier_corrections",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.task_classifier_corrections.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_classifier_corrections"
+      ],
+      "writes": [
+        "s|fk|public.task_classifier_corrections.task_classifier_corrections_classifier_workspace_fkey",
+        "n|fk|public.task_classifier_corrections.task_classifier_corrections_classifier_workspace_fkey",
+        "e|fk|public.task_classifier_corrections.task_classifier_corrections_classifier_workspace_fkey",
+        "n|con|public.task_classifier_corrections.task_classifier_corrections_classifier_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_classifier_corrections",
+        "n|sch|public",
+        "n|tbl|public.classifiers",
+        "n|sch|public",
+        "n|col|public.task_classifier_corrections.classifier_id",
+        "n|col|public.task_classifier_corrections.workspace_id",
+        "n|col|public.classifiers.id",
+        "n|col|public.classifiers.workspace_id",
+        "e|uniqueness|public.classifiers.id.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "task_classifier_corrections",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "classifier_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "classifier_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "tags_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "task_classifier_corrections_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "task_classifier_corrections_task_classifier_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "classifier_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "task_classifier_corrections_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "task_classifier_corrections_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "task_classifier_corrections_classifier_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "classifier_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "classifiers",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "task_classifier_corrections_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "task_classifier_corrections_task_classifier_revision_unique",
+        "nameExplicit": true,
+        "columns": [
+          "task_id",
+          "classifier_id",
+          "revision"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "task_classifier_corrections_classifier_revision_check",
+        "value": "\"classifier_revision\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "task_classifier_corrections_revision_check",
+        "value": "\"revision\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_classifier_corrections",
+        "name": "task_classifier_corrections_tags_array_check",
+        "value": "\"tags_json\" IS NULL OR (jsonb_typeof(\"tags_json\") = 'array' AND jsonb_array_length(\"tags_json\") >= 1)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

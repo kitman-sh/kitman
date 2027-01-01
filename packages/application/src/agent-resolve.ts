@@ -36,6 +36,7 @@ import { priorityFromValue } from '@kitman/tasks/domain'
 import { and, eq, or } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { listClassifiers } from './classifier'
+import { readLatestTaskCorrections, toClassifyTaskInput } from './task-classifier-corrections'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { readTaskFactInputs } from './facts'
@@ -268,10 +269,12 @@ export const resolveAgentDryRun = (
 
     const labelsEntry = baseFacts.get('task.labels')
 
-    const taskInput =
+    const baseLabels =
       labelsEntry !== undefined && labelsEntry.status === 'known' && Array.isArray(labelsEntry.value)
-        ? { labels: labelsEntry.value }
+        ? labelsEntry.value
         : undefined
+
+    const taskCorrections = input.task === undefined ? undefined : yield* readLatestTaskCorrections(db, input.task.id)
 
     const baseFactSnapshot: FactSnapshot = Object.fromEntries(baseFacts.entries())
     const evalFacts = new Map<string, FactValue>(baseFacts.entries())
@@ -303,6 +306,13 @@ export const resolveAgentDryRun = (
         })
         continue
       }
+
+      const correction = taskCorrections?.get(classifier.id)
+
+      const taskInput =
+        baseLabels === undefined && correction === undefined
+          ? undefined
+          : toClassifyTaskInput(baseLabels ?? [], correction)
 
       const result = classify(classifier, baseFactSnapshot, taskInput)
 
