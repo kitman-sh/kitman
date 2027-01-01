@@ -336,7 +336,75 @@ describe('Classifier schema and validation', () => {
         tags: [{ name: 'frontend', description: 'a' }],
         stages: [{ kind: 'static', entries: [] }, { kind: 'human' }]
       })
-    ).toContain('human then static')
+    ).toContain('human, static, then model')
+  })
+
+  it('accepts a valid model stage after human and static, and refuses invalid ordering, duplicates, or empty inputs', () => {
+    const validWithModel = {
+      ...baseValid,
+      stages: [
+        ...baseValid.stages,
+        {
+          kind: 'model' as const,
+          mode: 'shadow' as const,
+          inputs: ['task.title', 'work.paths', 'work.diff.excerpt'] as const
+        }
+      ]
+    }
+
+    expect(Schema.decodeSync(ClassifierCreate)(validWithModel)).toEqual(validWithModel)
+
+    expect(
+      validateClassifierDefinition({
+        name: 'area',
+        cardinality: 'one',
+        tags: [{ name: 'frontend', description: 'a' }],
+        stages: [
+          { kind: 'model', mode: 'live', inputs: ['task.title'] },
+          { kind: 'static', entries: [] }
+        ]
+      })
+    ).toContain('human, static, then model')
+
+    expect(
+      validateClassifierDefinition({
+        name: 'area',
+        cardinality: 'one',
+        tags: [{ name: 'frontend', description: 'a' }],
+        stages: [
+          { kind: 'model', mode: 'shadow', inputs: ['task.title'] },
+          { kind: 'model', mode: 'live', inputs: ['work.paths'] }
+        ]
+      })
+    ).toContain('duplicate stage')
+
+    expect(
+      validateClassifierDefinition({
+        name: 'area',
+        cardinality: 'one',
+        tags: [{ name: 'frontend', description: 'a' }],
+        stages: [{ kind: 'model', mode: 'shadow', inputs: ['task.title', 'task.title'] }]
+      })
+    ).toContain('duplicate input')
+
+    expect(
+      validateClassifierDefinition({
+        name: 'area',
+        cardinality: 'one',
+        tags: [{ name: 'frontend', description: 'a' }],
+        stages: [{ kind: 'model', mode: 'shadow', inputs: [] }]
+      })
+    ).toContain('at least one input')
+
+    const modelOnly: Classifier = {
+      ...areaClassifier,
+      stages: [{ kind: 'model', mode: 'live', inputs: ['task.title'] }]
+    }
+
+    expect(classify(modelOnly, {}, { labels: [] })).toEqual({
+      value: { status: 'unknown' },
+      reasons: []
+    })
   })
 })
 

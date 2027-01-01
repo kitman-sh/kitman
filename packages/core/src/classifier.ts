@@ -132,11 +132,32 @@ export const ClassifierStaticEntry = Schema.Struct({
 
 export type ClassifierStaticEntry = (typeof ClassifierStaticEntry)['Type']
 
-export const ClassifierStageKinds = ['human', 'static'] as const
+export const ClassifierStageKinds = ['human', 'static', 'model'] as const
 
 export const ClassifierStageKind = Schema.Literals(ClassifierStageKinds)
 
 export type ClassifierStageKind = (typeof ClassifierStageKind)['Type']
+
+/** Canonical order of input sources a Classifier model stage may declare (ADR-0145). */
+export const ClassifierModelInputs = [
+  'task.title',
+  'task.description',
+  'plan.ticket',
+  'work.paths',
+  'work.diff.stat',
+  'work.diff.excerpt'
+] as const
+
+export const ClassifierModelInput = Schema.Literals(ClassifierModelInputs)
+
+export type ClassifierModelInput = (typeof ClassifierModelInput)['Type']
+
+/** Whether a Classifier model stage drives routing (`live`) or only records predictions (`shadow`). */
+export const ClassifierModelModes = ['live', 'shadow'] as const
+
+export const ClassifierModelMode = Schema.Literals(ClassifierModelModes)
+
+export type ClassifierModelMode = (typeof ClassifierModelMode)['Type']
 
 /** Human stage: reads Task labels of the form `<classifier>:<tag>`. */
 export const ClassifierHumanStage = Schema.Struct({
@@ -153,7 +174,16 @@ export const ClassifierStaticStage = Schema.Struct({
 
 export type ClassifierStaticStage = (typeof ClassifierStaticStage)['Type']
 
-export const ClassifierStage = Schema.Union([ClassifierHumanStage, ClassifierStaticStage])
+/** Model stage: invokes the toolless `classifier` Agent over declared, redacted, budgeted inputs (ADR-0145). */
+export const ClassifierModelStage = Schema.Struct({
+  kind: Schema.Literal('model'),
+  mode: ClassifierModelMode,
+  inputs: Schema.Array(ClassifierModelInput).check(Schema.isMinLength(1))
+})
+
+export type ClassifierModelStage = (typeof ClassifierModelStage)['Type']
+
+export const ClassifierStage = Schema.Union([ClassifierHumanStage, ClassifierStaticStage, ClassifierModelStage])
 
 export type ClassifierStage = (typeof ClassifierStage)['Type']
 
@@ -236,8 +266,19 @@ export const validateClassifierDefinition = (definition: {
 
     const order = ClassifierStageKinds.indexOf(stage.kind)
 
-    if (order < lastStageOrder) return `${label} must order stages as human then static`
+    if (order < lastStageOrder) return `${label} must order stages as human, static, then model`
     lastStageOrder = order
+
+    if (stage.kind === 'model') {
+      if (stage.inputs.length === 0) return `${label} model stage must declare at least one input`
+
+      const seenInputs = new Set<ClassifierModelInput>()
+
+      for (const input of stage.inputs) {
+        if (seenInputs.has(input)) return `${label} model stage declares duplicate input "${input}"`
+        seenInputs.add(input)
+      }
+    }
 
     if (stage.kind === 'static') {
       for (const [entryIndex, entry] of stage.entries.entries()) {
@@ -628,7 +669,8 @@ const evaluateStaticStage = (
 /**
  * Evaluates a Classifier over a Fact snapshot and optional Task labels (ADR-0145).
  * Runs stages in declared order (`human`, then `static`); the first non-unknown stage decides
- * and later stages are skipped.
+ * and later stages are skipped. Model stages are skipped here because they execute asynchronously
+ * via the `classifier` Agent.
  */
 export const classify = (
   classifier: ClassifyTarget,
@@ -639,6 +681,8 @@ export const classify = (
   const reasons: ClassifierReason[] = []
 
   for (const stage of classifier.stages) {
+    if (stage.kind === 'model') continue
+
     const outcome =
       stage.kind === 'human'
         ? evaluateHumanStage(classifier, allowedTags, task)

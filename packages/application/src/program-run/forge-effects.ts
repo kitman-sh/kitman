@@ -9,8 +9,7 @@ import {
   releaseCommandName,
   runActorId,
   runBranch,
-  type ActorType,
-  type ForgeKind
+  type ActorType
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -71,6 +70,9 @@ import {
   type InheritedApproval,
   type RevisionHistory
 } from '../approved-revision'
+import { forgeTarget, type ChangeRequestRepository } from './forge-target'
+
+export { forgeTarget, type ChangeRequestRepository }
 
 export type RunChangeRequestTarget = {
   readonly workspaceId: string
@@ -155,17 +157,6 @@ export type HostEffectTarget = {
   readonly sourceBranch: string
   /** The branch the ChangeRequest merges into. */
   readonly targetBranch: string
-}
-
-/** Where a ChangeRequest lives on its forge. */
-export type ChangeRequestRepository = {
-  readonly workspaceId: string
-  readonly repoBindingId: string
-  readonly provider: ForgeKind
-  readonly host: string
-  readonly owner: string
-  readonly name: string
-  readonly providerRepositoryId: string
 }
 
 /** A Run's approval of a ChangeRequest's head, or why it was refused. */
@@ -2233,24 +2224,6 @@ const reusableReview = (
 
     return yield* reusable(tx, changeRequest, review, head)
   })
-
-/** A repository as its forge names it; none for a plain git remote. */
-export const forgeTarget = (row: typeof repoBindings.$inferSelect): ChangeRequestRepository | undefined => {
-  const { provider } = row
-
-  return provider === 'generic_git'
-    ? undefined
-    : {
-        workspaceId: row.workspaceId,
-        repoBindingId: row.id,
-        provider,
-        host: row.host,
-        owner: row.owner,
-        name: row.name,
-        // The path names the repository on both hosts; a ChangeRequest is recorded under the id opening it reads.
-        providerRepositoryId: `${row.owner}/${row.name}`
-      }
-}
 
 /** The Run's repository, as a forge target. */
 export const runRepository = (

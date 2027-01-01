@@ -14868,6 +14868,45 @@ true
 "entries"
 ],
 "additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"model"
+]
+},
+"mode": {
+"type": "string",
+"enum": [
+"live",
+"shadow"
+]
+},
+"inputs": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"task.title",
+"task.description",
+"plan.ticket",
+"work.paths",
+"work.diff.stat",
+"work.diff.excerpt"
+]
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"mode",
+"inputs"
+],
+"additionalProperties": false
 }
 ]
 },
@@ -20688,6 +20727,45 @@ false
 "entries"
 ],
 "additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"model"
+]
+},
+"mode": {
+"type": "string",
+"enum": [
+"live",
+"shadow"
+]
+},
+"inputs": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"task.title",
+"task.description",
+"plan.ticket",
+"work.paths",
+"work.diff.stat",
+"work.diff.excerpt"
+]
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"mode",
+"inputs"
+],
+"additionalProperties": false
 }
 ]
 },
@@ -20832,6 +20910,45 @@ false
 "required": [
 "kind",
 "entries"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"model"
+]
+},
+"mode": {
+"type": "string",
+"enum": [
+"live",
+"shadow"
+]
+},
+"inputs": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"task.title",
+"task.description",
+"plan.ticket",
+"work.paths",
+"work.diff.stat",
+"work.diff.excerpt"
+]
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"mode",
+"inputs"
 ],
 "additionalProperties": false
 }
@@ -36774,7 +36891,8 @@ true
 "type": "string",
 "enum": [
 "human",
-"static"
+"static",
+"model"
 ]
 },
 "tags": {
@@ -36802,7 +36920,8 @@ true
 "type": "string",
 "enum": [
 "human",
-"static"
+"static",
+"model"
 ]
 },
 "code": {
@@ -64464,6 +64583,45 @@ true
 "required": [
 "kind",
 "entries"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"model"
+]
+},
+"mode": {
+"type": "string",
+"enum": [
+"live",
+"shadow"
+]
+},
+"inputs": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"task.title",
+"task.description",
+"plan.ticket",
+"work.paths",
+"work.diff.stat",
+"work.diff.excerpt"
+]
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"mode",
+"inputs"
 ],
 "additionalProperties": false
 }
@@ -121167,6 +121325,7 @@ null
 "enum": [
 "human",
 "static",
+"model",
 "given"
 ]
 },
@@ -121195,7 +121354,8 @@ null
 "type": "string",
 "enum": [
 "human",
-"static"
+"static",
+"model"
 ]
 },
 "code": {
@@ -124003,6 +124163,45 @@ null
 "required": [
 "kind",
 "entries"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"model"
+]
+},
+"mode": {
+"type": "string",
+"enum": [
+"live",
+"shadow"
+]
+},
+"inputs": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"task.title",
+"task.description",
+"plan.ticket",
+"work.paths",
+"work.diff.stat",
+"work.diff.excerpt"
+]
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"mode",
+"inputs"
 ],
 "additionalProperties": false
 }
@@ -141164,6 +141363,45 @@ null
 "required": [
 "kind",
 "entries"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"model"
+]
+},
+"mode": {
+"type": "string",
+"enum": [
+"live",
+"shadow"
+]
+},
+"inputs": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"task.title",
+"task.description",
+"plan.ticket",
+"work.paths",
+"work.diff.stat",
+"work.diff.excerpt"
+]
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"mode",
+"inputs"
 ],
 "additionalProperties": false
 }
@@ -164243,6 +164481,45 @@ null
 "entries"
 ],
 "additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"model"
+]
+},
+"mode": {
+"type": "string",
+"enum": [
+"live",
+"shadow"
+]
+},
+"inputs": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"task.title",
+"task.description",
+"plan.ticket",
+"work.paths",
+"work.diff.stat",
+"work.diff.excerpt"
+]
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"mode",
+"inputs"
+],
+"additionalProperties": false
 }
 ]
 },
@@ -164380,6 +164657,45 @@ null
 "required": [
 "kind",
 "entries"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"model"
+]
+},
+"mode": {
+"type": "string",
+"enum": [
+"live",
+"shadow"
+]
+},
+"inputs": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"task.title",
+"task.description",
+"plan.ticket",
+"work.paths",
+"work.diff.stat",
+"work.diff.excerpt"
+]
+},
+"minItems": 1
+}
+},
+"required": [
+"kind",
+"mode",
+"inputs"
 ],
 "additionalProperties": false
 }

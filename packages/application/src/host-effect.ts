@@ -8,6 +8,7 @@ import {
   type ReleaseShippedCommits,
   type RepositoryReleaseCommand,
   type RequestDigestInput,
+  type RunDiffPatchListing,
   type RunDiffStatListing,
   runActorId,
   tagVersion
@@ -161,6 +162,11 @@ export type RunChangeRequests = {
     readonly base: string
     readonly head: string
   }) => Effect.Effect<RunDiffStatListing | undefined, Error>
+  /** The changed files and unified patches between the merge base of `base` and `head` and `head`; undefined where unsupported. */
+  readonly diffPatches?: (input: {
+    readonly base: string
+    readonly head: string
+  }) => Effect.Effect<RunDiffPatchListing | undefined, Error>
   /** Every file of the repository at `ref`, a branch or a revision. */
   readonly filesAt: GateReader['filesAt']
   /** A text file at `ref`, a branch or a revision; undefined when there is none. */

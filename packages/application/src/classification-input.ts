@@ -1,0 +1,429 @@
+import {
+  antigravityRejectsEffort,
+  buildClassificationInput,
+  normalizeDiffStatSha,
+  profileLaunchModel,
+  redactCredentialText,
+  resolveAgentRules,
+  resolveAgentWithProvenance,
+  type AgentEffort,
+  type Classifier,
+  type ClassifierCandidateWindow,
+  type ClassifierInputBudget,
+  type ClassifierModelExcerptStatus,
+  type ClassifierModelStage,
+  type ModelProfile,
+  type Run,
+  type RunDiffPatchListing
+} from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { currentDate } from '@kitman/core/time'
+import { tasks, type runs } from '@kitman/db'
+import { eq } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import { listAgentRules } from './agent-rule'
+import type { KitmanDbValue } from './db'
+import { ApplicationError } from './errors'
+import { agentListings, type LoopScope } from './loop-catalog'
+import { listModelProfiles } from './model-profile'
+import type { Transaction } from './program-journal'
+import { kitCandidatesOf } from './program-run/choice-record'
+import type { ChangeRequestRepository } from './program-run/forge-target'
+import { diffStatFor, resolveRunDiffTarget } from './run-diff-stat-records'
+import { onlineRunnersOf, reaches, type OnlineRunner } from './runner-fit'
+
+type Reader = KitmanDbValue | Transaction
+
+const maxErrorLength = 500
+
+const errorText = (error: Error) => redactCredentialText(error.message).slice(0, maxErrorLength)
+
+/** Minimal forge reader contract for fetching unified diff patches for a Run's current head. */
+export type DiffPatchReader = {
+  readonly diffPatches?: (input: {
+    readonly base: string
+    readonly head: string
+  }) => Effect.Effect<RunDiffPatchListing | undefined, Error>
+}
+
+export type DiffPatchReaders = {
+  readonly changeRequests: (repository: ChangeRequestRepository) => Effect.Effect<DiffPatchReader, Error>
+}
+
+/** Run fields read when building a Classifier model stage input snapshot. */
+export type ClassificationInputRun = Pick<
+  typeof runs.$inferSelect,
+  'id' | 'workspaceId' | 'teamId' | 'taskId' | 'repoBindingId' | 'branch' | 'baseBranch' | 'headRevision'
+> & {
+  readonly triggerJson?: Run['trigger'] | null | undefined
+}
+
+export interface ClassificationInputOptions {
+  /** Forge gateway reader used to fetch unified diff patches for `run.headRevision`. */
+  readonly forges?: DiffPatchReaders | undefined
+  /** Optional known secret-value redactor (e.g. `secretStore.redactor(run.id)`). Built-in redaction always runs too. */
+  readonly redact?: ((text: string) => string) | undefined
+  /** Optional clock override for Runner heartbeat liveness checks. */
+  readonly now?: Date | undefined
+}
+
+/**
+ * Authorized, redacted, budgeted input snapshot for a Classifier model stage.
+ *
+ * Security: NEVER store `promptText` outside the classification Step's brief (`ForgeContentAccess`
+ * protects diff content like Run Transcripts). Record only `inputHash`, `headSha`, and `excerpt`
+ * on classification results.
+ */
+export interface ClassificationInputResult {
+  readonly promptText: string
+  readonly inputHash: string
+  readonly headSha?: string | undefined
+  readonly excerpt: ClassifierModelExcerptStatus
+  readonly budget: ClassifierInputBudget
+}
+
+const formatPlanTicket = (task: {
+  readonly promise: string | null
+  readonly outOfScopeJson: readonly string[]
+  readonly acceptanceCriteriaJson: readonly string[]
+  readonly originJson: { readonly kind: string; readonly [field: string]: RuntimeType.JsonValue }
+}): string | undefined => {
+  const parts: string[] = []
+
+  if (task.originJson.kind === 'plan_ticket' && RuntimeType.isString(task.originJson.ticketKey)) {
+    parts.push(`Ticket: ${task.originJson.ticketKey}`)
+  }
+
+  if (task.promise !== null && task.promise.trim().length > 0) {
+    parts.push(`Promise: ${task.promise.trim()}`)
+  }
+
+  if (task.acceptanceCriteriaJson.length > 0) {
+    parts.push('Acceptance Criteria:')
+
+    for (const item of task.acceptanceCriteriaJson) parts.push(`- ${item}`)
+  }
+
+  if (task.outOfScopeJson.length > 0) {
+    parts.push('Out of Scope:')
+
+    for (const item of task.outOfScopeJson) parts.push(`- ${item}`)
+  }
+
+  return parts.length === 0 ? undefined : parts.join('\n')
+}
+
+const requesterOfTrigger = (trigger: Run['trigger'] | null | undefined): string | null => {
+  const metadata = trigger?.metadata
+
+  if (!RuntimeType.isJsonObject(metadata)) return null
+  const requestedBy = metadata.requestedByUserId
+
+  return RuntimeType.isString(requestedBy) ? requestedBy : null
+}
+
+const smallestRunnerContextWindow = (
+  runners: readonly OnlineRunner[],
+  candidate: {
+    readonly harness: string
+    readonly model: string
+    readonly effort?: AgentEffort | undefined
+  }
+): number | undefined => {
+  const launchedModel =
+    candidate.harness === 'antigravity'
+      ? profileLaunchModel(candidate.harness, candidate.model, candidate.effort)
+      : candidate.model
+
+  let smallest: number | undefined
+
+  for (const runner of runners) {
+    if (!runner.capabilities.harnesses.includes(candidate.harness)) continue
+
+    const disabledModels = runner.disabledModels ?? []
+
+    if (
+      disabledModels.includes(candidate.model) ||
+      disabledModels.includes(`${candidate.harness}/${candidate.model}`) ||
+      disabledModels.includes(launchedModel) ||
+      disabledModels.includes(`${candidate.harness}/${launchedModel}`)
+    ) {
+      continue
+    }
+
+    const report = (runner.capabilities.harnessModels ?? []).find(entry => entry.harness === candidate.harness)
+
+    if (report === undefined || !Array.isArray(report.models)) continue
+
+    for (const modelEntry of report.models) {
+      if (modelEntry.id !== launchedModel && modelEntry.id !== candidate.model) continue
+
+      if (modelEntry.contextWindow === undefined || modelEntry.contextWindow <= 0) continue
+
+      if (smallest === undefined || modelEntry.contextWindow < smallest) smallest = modelEntry.contextWindow
+    }
+  }
+
+  return smallest
+}
+
+interface CandidateForWindow {
+  readonly harness?: string | undefined
+  readonly model?: string | undefined
+  readonly effort?: AgentEffort | undefined
+  readonly profileId?: string | undefined
+}
+
+/**
+ * Resolves the `classifier` Agent's candidates using Kit definitions plus UNCONDITIONAL Agent Rules only.
+ * Tag/conditional rules are explicitly excluded so a Classifier never depends on another Classifier's tags.
+ */
+const resolveClassifierCandidateWindows = (
+  db: Reader,
+  run: ClassificationInputRun,
+  now: Date
+): Effect.Effect<readonly ClassifierCandidateWindow[], Error> =>
+  Effect.gen(function* () {
+    const scope: LoopScope = {
+      workspaceId: run.workspaceId,
+      ...(run.teamId === null ? undefined : { teamId: run.teamId })
+    }
+
+    const listings = yield* agentListings(db, scope)
+
+    const merged = yield* Effect.try({
+      try: () => resolveAgentWithProvenance('classifier', listings),
+      catch: error => new ApplicationError('agent_unresolved', error instanceof Error ? error.message : String(error))
+    }).pipe(Effect.catch(() => Effect.undefined))
+
+    if (merged === undefined) return []
+
+    // Explicitly restrict to unconditional rules (no `match.facts` predicates, never tag rules).
+    const workspaceRules = (yield* listAgentRules(db, { workspaceId: run.workspaceId })).items.filter(
+      rule => rule.match.facts === undefined
+    )
+
+    const teamRules =
+      run.teamId === null
+        ? []
+        : (yield* listAgentRules(db, { workspaceId: run.workspaceId, teamId: run.teamId })).items.filter(
+            rule => rule.match.facts === undefined
+          )
+
+    const profiles: readonly ModelProfile[] =
+      workspaceRules.length === 0 && teamRules.length === 0
+        ? []
+        : (yield* listModelProfiles(db, {
+            workspaceId: run.workspaceId,
+            ...(run.teamId === null ? undefined : { teamId: run.teamId })
+          })).items
+
+    const ruleResolution = resolveAgentRules({
+      target: {
+        agent: { id: 'classifier', extendsChain: merged.extendsChain },
+        ...(merged.agent.role === undefined ? undefined : { role: merged.agent.role })
+      },
+      workspaceRules,
+      teamRules,
+      profiles,
+      baseEffort: merged.agent.effort
+    })
+
+    const candidates: readonly CandidateForWindow[] =
+      ruleResolution.candidates !== undefined && ruleResolution.candidates.length > 0
+        ? ruleResolution.candidates.map(candidate => ({
+            harness: candidate.choice.harness,
+            model: candidate.choice.model,
+            effort: candidate.choice.effort,
+            ...(candidate.source.kind === 'profile' ? { profileId: candidate.source.profileId } : undefined)
+          }))
+        : kitCandidatesOf(merged).map((candidate, index) => {
+            const applyEffort =
+              ruleResolution.effort !== undefined &&
+              (index === 0
+                ? !antigravityRejectsEffort(merged.agent.harness, merged.agent.model)
+                : candidate.effort === undefined && !antigravityRejectsEffort(candidate.harness, candidate.model))
+
+            return {
+              harness: candidate.harness,
+              model: candidate.model,
+              effort: applyEffort ? ruleResolution.effort : candidate.effort
+            }
+          })
+
+    if (candidates.length === 0) return []
+
+    const profileById = new Map(profiles.map(profile => [profile.id, profile]))
+
+    const needsRunnerLookup = candidates.some(candidate => {
+      const profileWindow =
+        candidate.profileId === undefined ? undefined : profileById.get(candidate.profileId)?.contextWindow
+
+      return profileWindow === undefined && candidate.harness !== undefined && candidate.model !== undefined
+    })
+
+    const countedRunners: readonly OnlineRunner[] = !needsRunnerLookup
+      ? []
+      : (yield* onlineRunnersOf(db, {
+          workspaceId: run.workspaceId,
+          teamIds: run.teamId === null ? [] : [run.teamId],
+          now
+        })).filter(runner =>
+          reaches(
+            runner,
+            {
+              teamId: run.teamId,
+              requestedByUserId: requesterOfTrigger(run.triggerJson),
+              heldFor: null
+            },
+            true
+          )
+        )
+
+    // Priority order per candidate:
+    // 1. Model Profile `contextWindow`
+    // 2. Smallest `contextWindow` reported by any counted Runner for that model
+    // (3. Price catalogue is out of scope for KIT-827.)
+    return candidates.map(candidate => {
+      const profileWindow =
+        candidate.profileId === undefined ? undefined : profileById.get(candidate.profileId)?.contextWindow
+
+      const contextWindow =
+        profileWindow !== undefined
+          ? profileWindow
+          : candidate.harness !== undefined && candidate.model !== undefined
+            ? smallestRunnerContextWindow(countedRunners, {
+                harness: candidate.harness,
+                model: candidate.model,
+                effort: candidate.effort
+              })
+            : undefined
+
+      return {
+        ...(candidate.harness === undefined ? undefined : { harness: candidate.harness }),
+        ...(candidate.model === undefined ? undefined : { model: candidate.model }),
+        ...(contextWindow === undefined ? undefined : { contextWindow })
+      }
+    })
+  })
+
+/**
+ * Builds the authorized, redacted, canonically ordered, budgeted input snapshot for a Classifier's
+ * `model` stage.
+ *
+ * - Never persists `promptText` or diff content.
+ * - Never fetches anything from inside a Classifier Step; diff patches are read here via the forge
+ *   gateway for `run.headRevision` when an excerpt is declared and a candidate context window is known.
+ */
+export const classificationInput = (
+  db: Reader,
+  run: ClassificationInputRun,
+  classifier: Pick<Classifier, 'name' | 'stages'>,
+  options: ClassificationInputOptions = {}
+): Effect.Effect<ClassificationInputResult, Error> =>
+  Effect.gen(function* () {
+    const modelStage = classifier.stages.find((stage): stage is ClassifierModelStage => stage.kind === 'model')
+
+    if (modelStage === undefined) {
+      return {
+        promptText: '',
+        inputHash: digestSha256('', 'hex'),
+        excerpt: 'none',
+        budget: {
+          maxOutputTokens: 0,
+          baseTokens: 0,
+          excerptTokens: 0
+        }
+      }
+    }
+
+    const declared = new Set(modelStage.inputs)
+    const headSha = normalizeDiffStatSha(run.headRevision)
+
+    const needsTask =
+      declared.has('task.title') ||
+      declared.has('task.description') ||
+      declared.has('plan.ticket') ||
+      declared.has('work.paths')
+
+    const needsDiffStat = declared.has('work.diff.stat') || declared.has('work.paths')
+    const needsExcerpt = declared.has('work.diff.excerpt')
+
+    const [task] =
+      needsTask && run.taskId !== null
+        ? yield* db
+            .select({
+              title: tasks.title,
+              description: tasks.description,
+              promise: tasks.promise,
+              outOfScopeJson: tasks.outOfScopeJson,
+              acceptanceCriteriaJson: tasks.acceptanceCriteriaJson,
+              plannedPathsJson: tasks.plannedPathsJson,
+              originJson: tasks.originJson
+            })
+            .from(tasks)
+            .where(eq(tasks.id, run.taskId))
+            .limit(1)
+        : []
+
+    const diffStat =
+      needsDiffStat && headSha !== undefined ? yield* diffStatFor(db, { id: run.id, headRevision: headSha }) : undefined
+
+    const now = options.now ?? (yield* currentDate)
+    const candidateWindows = yield* resolveClassifierCandidateWindows(db, run, now)
+    const hasKnownWindow = candidateWindows.some(candidate => (candidate.contextWindow ?? 0) > 0)
+    const { forges } = options
+
+    const diffFiles =
+      !needsExcerpt || !hasKnownWindow || headSha === undefined || forges === undefined
+        ? undefined
+        : yield* Effect.gen(function* () {
+            const target = yield* resolveRunDiffTarget(db, run)
+
+            if (target.kind === 'skip') return undefined
+
+            const listing = yield* Effect.flatMap(forges.changeRequests(target.repository), reader =>
+              reader.diffPatches === undefined
+                ? Effect.undefined
+                : reader.diffPatches({ base: target.base, head: headSha })
+            ).pipe(
+              Effect.catch(error =>
+                Effect.logWarning('classification_input.forge_failed', errorText(error)).pipe(
+                  Effect.annotateLogs({ run_id: run.id, head_sha: headSha }),
+                  Effect.as(undefined)
+                )
+              )
+            )
+
+            return listing?.files
+          })
+
+    const workPaths = declared.has('work.paths')
+      ? [...(task?.plannedPathsJson ?? []), ...(diffStat?.files.map(file => file.path) ?? [])]
+      : undefined
+
+    const built = buildClassificationInput({
+      inputs: modelStage.inputs,
+      sources: {
+        ...(task === undefined ? undefined : { taskTitle: task.title }),
+        ...(task?.description == null ? undefined : { taskDescription: task.description }),
+        ...(task === undefined ? undefined : { planTicket: formatPlanTicket(task) }),
+        ...(workPaths === undefined ? undefined : { workPaths }),
+        ...(diffStat === undefined ? undefined : { diffStat: diffStat.files }),
+        ...(diffFiles === undefined ? undefined : { diffFiles })
+      },
+      candidateWindows,
+      redact: options.redact
+    })
+
+    const inputHash = digestSha256(built.promptText, 'hex')
+
+    return {
+      promptText: built.promptText,
+      inputHash,
+      ...(headSha === undefined ? undefined : { headSha }),
+      excerpt: built.excerpt,
+      budget: built.budget
+    }
+  })
