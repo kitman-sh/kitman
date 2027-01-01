@@ -347,7 +347,10 @@ export const dispatchPushes = Effect.gen(function* () {
       const claimed = plan.send.flatMap(group => group.notificationIds)
 
       if (claimed.length > 0)
-        yield* tx.update(pushOutbox).set({ sentAt: now }).where(inArray(pushOutbox.notificationId, claimed))
+        yield* tx
+          .update(pushOutbox)
+          .set({ dueAt: toDate(now.getTime() + pushBatchWindowMs) })
+          .where(inArray(pushOutbox.notificationId, claimed))
 
       return plan.send
     })
@@ -356,8 +359,14 @@ export const dispatchPushes = Effect.gen(function* () {
   yield* Effect.forEach(
     toSend,
     group =>
-      // One group's failure must not lose the others, which are already marked sent.
+      // One group's failure must not stop the others; its lease on dueAt lets a later run retry it.
       pushGroup(group, now).pipe(
+        Effect.andThen(() =>
+          db
+            .update(pushOutbox)
+            .set({ sentAt: now })
+            .where(and(inArray(pushOutbox.notificationId, [...group.notificationIds]), isNull(pushOutbox.sentAt)))
+        ),
         Effect.catch(error => Effect.logWarning('push_group_failed', group.subjectId, error)),
         Effect.catchDefect(defect => Effect.logWarning('push_group_failed', group.subjectId, defect))
       ),

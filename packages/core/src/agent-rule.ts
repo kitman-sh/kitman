@@ -699,6 +699,7 @@ export interface ResolvedRuleCandidate {
   readonly source:
     | { readonly kind: 'agent_rule'; readonly ruleId: string; readonly revision: number }
     | { readonly kind: 'profile'; readonly profileId: string; readonly revision: number }
+    | { readonly kind: 'experiment_arm'; readonly experimentId: string; readonly arm: string }
   /** Where `choice.effort` came from when present. */
   readonly effortSource?: 'candidate' | 'effort_rule' | 'base'
 }

@@ -22,6 +22,7 @@ import {
   RUN_ARTIFACT_PARENT_TYPE,
   RUN_OUTPUT_SOURCE_TYPE
 } from '@kitman/db/embeddings'
+import { beforeCommit } from '@kitman/db/pg'
 import { readableRun, teamReadByEveryReaderOfRun, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -135,38 +136,42 @@ export const postRunNote = (
 
     if (entry === undefined) return yield* new ApplicationNotFoundError('Thread entry not stored')
 
-    yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${liveEventsCommitLock}, 0))`)
+    yield* beforeCommit(
+      Effect.gen(function* () {
+        yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${liveEventsCommitLock}, 0))`)
 
-    const announced = tx
-      .insert(liveEvents)
-      .values({
-        id: createId(),
-        workspaceId: run.workspaceId,
-        teamId: task.teamId,
-        taskId: task.id,
-        type: LiveEventTypes.TaskThreadEntryCreated,
-        source: `/workspaces/${run.workspaceId}/tasks/${task.id}/thread-entries/${entry.id}`,
-        subject: entry.id,
-        dataJson: {
-          kind: 'task_detail',
-          operation: 'created',
-          workspaceId: run.workspaceId,
-          teamId: task.teamId,
-          taskId: task.id,
-          detailKind: 'thread_entry',
-          detailId: entry.id,
-          detailOperation: 'created'
-        } satisfies LiveEventPayload,
-        invalidationKeys: [`task:${task.id}`, `task:${task.id}:timeline`],
-        ...actor,
-        createdAt: entry.createdAt
-      })
-      .returning({ id: liveEvents.id })
+        const announced = tx
+          .insert(liveEvents)
+          .values({
+            id: createId(),
+            workspaceId: run.workspaceId,
+            teamId: task.teamId,
+            taskId: task.id,
+            type: LiveEventTypes.TaskThreadEntryCreated,
+            source: `/workspaces/${run.workspaceId}/tasks/${task.id}/thread-entries/${entry.id}`,
+            subject: entry.id,
+            dataJson: {
+              kind: 'task_detail',
+              operation: 'created',
+              workspaceId: run.workspaceId,
+              teamId: task.teamId,
+              taskId: task.id,
+              detailKind: 'thread_entry',
+              detailId: entry.id,
+              detailOperation: 'created'
+            } satisfies LiveEventPayload,
+            invalidationKeys: [`task:${task.id}`, `task:${task.id}:timeline`],
+            ...actor,
+            createdAt: entry.createdAt
+          })
+          .returning({ id: liveEvents.id })
 
-    yield* tx.execute(
-      sql`with announced as ${announced}
-          select pg_notify(${liveEventFanoutChannel}, json_build_object('eventId', announced.id, 'workspaceId', ${run.workspaceId}::text)::text)
-          from announced`
+        yield* tx.execute(
+          sql`with announced as ${announced}
+              select pg_notify(${liveEventFanoutChannel}, json_build_object('eventId', announced.id, 'workspaceId', ${run.workspaceId}::text)::text)
+              from announced`
+        )
+      }).pipe(Effect.orDie)
     )
   })
 

@@ -296,6 +296,8 @@ const startupParameters = { jit: 'off' }
 
 export const defaultPgMaxConnections = 10
 
+export const defaultPgAcquireTimeoutMs = 5_000
+
 export const defaultPgStatementTimeoutMs = 15_000
 
 export const defaultPgLockTimeoutMs = 5_000
@@ -344,6 +346,7 @@ export const kitmanPgClientLayer = (options: KitmanPgClientOptions) => {
     Effect.map(
       PgClient.make({
         ...poolOptions,
+        acquireTimeout: poolOptions.acquireTimeout ?? defaultPgAcquireTimeoutMs,
         maxConnections: maxConnections ?? defaultPgMaxConnections,
         startupParameters: kitmanPgStartupParameters({
           statementTimeoutMs,

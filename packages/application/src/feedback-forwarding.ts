@@ -174,40 +174,58 @@ export const feedbackForwardBatch = 20
 
 const isPayload = Schema.is(Schema.Union([PersonFeedbackPayload, AgentBugPayload]))
 
+const feedbackForwardLeaseMs = 60_000
+
 /** Forwards each stored Feedback that is due, exactly as it was stored, until the intake accepts or rejects it. */
 export const forwardPendingFeedback = Effect.gen(function* () {
   const db = yield* KitmanDb
   const intake = yield* FeedbackIntakeClient
   const now = yield* currentDate
+  const leaseUntil = toDate(now.getTime() + feedbackForwardLeaseMs)
 
-  const due = yield* db
-    .select({
-      id: kitmanFeedback.id,
-      submissionId: kitmanFeedback.submissionId,
-      payload: kitmanFeedback.payload,
-      senderWorkspaceId: kitmanFeedback.senderWorkspaceId,
-      senderType: kitmanFeedback.senderType,
-      forwardAttempts: kitmanFeedback.forwardAttempts
+  const due = yield* db.transaction(tx =>
+    Effect.gen(function* () {
+      const claimed = yield* tx
+        .select({
+          id: kitmanFeedback.id,
+          submissionId: kitmanFeedback.submissionId,
+          payload: kitmanFeedback.payload,
+          senderWorkspaceId: kitmanFeedback.senderWorkspaceId,
+          senderType: kitmanFeedback.senderType,
+          forwardAttempts: kitmanFeedback.forwardAttempts
+        })
+        .from(kitmanFeedback)
+        .where(
+          and(
+            eq(kitmanFeedback.forwardState, 'pending'),
+            or(isNull(kitmanFeedback.forwardAfter), lte(kitmanFeedback.forwardAfter, now))
+          )
+        )
+        .orderBy(asc(kitmanFeedback.createdAt))
+        .limit(feedbackForwardBatch)
+        .for('update', { skipLocked: true })
+
+      if (claimed.length > 0)
+        yield* tx
+          .update(kitmanFeedback)
+          .set({ forwardAfter: leaseUntil })
+          .where(
+            inArray(
+              kitmanFeedback.id,
+              claimed.map(row => row.id)
+            )
+          )
+
+      return claimed
     })
-    .from(kitmanFeedback)
-    .where(
-      and(
-        eq(kitmanFeedback.forwardState, 'pending'),
-        or(isNull(kitmanFeedback.forwardAfter), lte(kitmanFeedback.forwardAfter, now))
-      )
-    )
-    .orderBy(asc(kitmanFeedback.createdAt))
-    .limit(feedbackForwardBatch)
+  )
 
   for (const row of due) {
-    const update = (set: Partial<typeof kitmanFeedback.$inferInsert>) =>
-      db
-        .update(kitmanFeedback)
-        .set(set)
-        .where(and(eq(kitmanFeedback.id, row.id), eq(kitmanFeedback.forwardState, 'pending')))
-
     if (!isPayload(row.payload) || row.senderWorkspaceId === null) {
-      yield* update({ forwardState: 'failed', forwardError: 'This Feedback could not be read to forward it' })
+      yield* db
+        .update(kitmanFeedback)
+        .set({ forwardState: 'failed', forwardError: 'This Feedback could not be read to forward it' })
+        .where(and(eq(kitmanFeedback.id, row.id), eq(kitmanFeedback.forwardState, 'pending')))
       continue
     }
 
@@ -232,7 +250,7 @@ export const forwardPendingFeedback = Effect.gen(function* () {
       }),
       Rejected: ({ reason }) => ({ forwardState: 'failed' as const, forwardError: reason }),
       Unavailable: ({ reason }) => ({
-        forwardAttempts: row.forwardAttempts + 1,
+        forwardAttempts: sql`${kitmanFeedback.forwardAttempts} + 1`,
         forwardAfter: toDate(now.getTime() + forwardBackoffMs(row.forwardAttempts + 1)),
         forwardError: reason
       })
@@ -250,7 +268,11 @@ export const forwardPendingFeedback = Effect.gen(function* () {
           if (updated.length > 0) yield* openUndeliverableFeedbackQuestionsIn(tx, row.id, answer.reason)
         })
       )
-    else yield* update(set)
+    else
+      yield* db
+        .update(kitmanFeedback)
+        .set(set)
+        .where(and(eq(kitmanFeedback.id, row.id), eq(kitmanFeedback.forwardState, 'pending')))
   }
 
   return due.length
@@ -302,7 +324,15 @@ export const refreshForwardedFeedback = (ids?: readonly string[]) =>
               resolution: answer.value.resolution ?? null,
               fixReleaseTag: answer.value.fixReleaseTag ?? null
             })
-            .where(eq(kitmanFeedback.id, row.id))
+            .where(
+              and(
+                eq(kitmanFeedback.id, row.id),
+                or(
+                  isNull(kitmanFeedback.intakeStatusVersion),
+                  lte(kitmanFeedback.intakeStatusVersion, answer.value.statusVersion)
+                )
+              )
+            )
         }),
       { concurrency: refreshConcurrency, discard: true }
     )

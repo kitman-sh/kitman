@@ -165,15 +165,19 @@ const attributionOf = (tx: Transaction, run: RunRow) =>
         )
       )
 
-    for (const release of cut) {
+    if (cut.length > 0) {
       const contained = yield* tx
         .select({ id: changeRequests.id })
         .from(changeRequests)
         .innerJoin(releaseCommits, eq(releaseCommits.revision, changeRequests.mergeRevision))
+        .innerJoin(releases, eq(releases.id, releaseCommits.releaseId))
         .where(
           and(
-            eq(releaseCommits.releaseId, release.releaseId),
-            eq(changeRequests.repoBindingId, release.repoBindingId),
+            inArray(
+              releaseCommits.releaseId,
+              cut.map(release => release.releaseId)
+            ),
+            eq(changeRequests.repoBindingId, releases.repoBindingId),
             eq(changeRequests.status, 'merged')
           )
         )

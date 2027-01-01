@@ -29,6 +29,7 @@ export default defineConfig({
     './src/schema/repo-token.ts',
     './src/schema/model-profile.ts',
     './src/schema/agent-rule.ts',
+    './src/schema/experiment.ts',
     './src/schema/classifier.ts',
     './src/schema/similar.ts',
     './src/schema/doc.ts',

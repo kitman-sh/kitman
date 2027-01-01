@@ -14,7 +14,7 @@ import {
   REVIEW_FINDING_SOURCE_TYPE
 } from '@kitman/db/embeddings'
 import { readableRun, type TeamReaderValue } from '@kitman/db/team-reader'
-import { and, asc, desc, eq } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
@@ -145,58 +145,74 @@ export const readFindingFates = (
   }
 ): Effect.Effect<FindingFatesResult, Error> =>
   Effect.gen(function* () {
-    const lineageCache = new Map<string, readonly { readonly id: string; readonly dataJson: JsonValue | null }[]>()
+    const parsedRefs = input.refs.map(ref => ({ ref, parsed: parseReviewFindingSourceId(ref) }))
+
+    const artifactIds = [
+      ...new Set(parsedRefs.flatMap(({ parsed }) => (parsed === undefined ? [] : [parsed.artifactId])))
+    ]
+
+    const refArtifactRows =
+      artifactIds.length === 0
+        ? []
+        : yield* db
+            .select({ id: runArtifacts.id, rootRunId: runArtifacts.rootRunId })
+            .from(runArtifacts)
+            .innerJoin(runs, eq(runs.id, runArtifacts.runId))
+            .where(
+              and(
+                inArray(runArtifacts.id, artifactIds),
+                eq(runArtifacts.workspaceId, input.workspaceId),
+                eq(runs.workspaceId, input.workspaceId),
+                eq(runArtifacts.kind, REVIEW_FINDING_ARTIFACT_KIND),
+                readableRun(input.reader)
+              )
+            )
+
+    const refArtifactById = new Map(refArtifactRows.map(row => [row.id, row]))
+    const rootRunIds = [...new Set(refArtifactRows.map(row => row.rootRunId))]
+
+    const lineageByRootRun = new Map<string, { readonly id: string; readonly dataJson: JsonValue | null }[]>()
+
+    if (rootRunIds.length > 0) {
+      const allLineageRows = yield* db
+        .select({ id: runArtifacts.id, rootRunId: runArtifacts.rootRunId, dataJson: runArtifacts.dataJson })
+        .from(runArtifacts)
+        .innerJoin(runs, eq(runs.id, runArtifacts.runId))
+        .where(
+          and(
+            eq(runArtifacts.workspaceId, input.workspaceId),
+            eq(runs.workspaceId, input.workspaceId),
+            inArray(runArtifacts.rootRunId, rootRunIds),
+            eq(runArtifacts.kind, REVIEW_FINDING_ARTIFACT_KIND),
+            readableRun(input.reader)
+          )
+        )
+        .orderBy(asc(runArtifacts.createdAt), asc(runArtifacts.id))
+
+      for (const row of allLineageRows) {
+        const group = lineageByRootRun.get(row.rootRunId)
+
+        if (group === undefined) lineageByRootRun.set(row.rootRunId, [{ id: row.id, dataJson: row.dataJson }])
+        else group.push({ id: row.id, dataJson: row.dataJson })
+      }
+    }
 
     const fates: FindingFateEntry[] = []
 
-    for (const ref of input.refs) {
-      const parsed = parseReviewFindingSourceId(ref)
-
+    for (const { ref, parsed } of parsedRefs) {
       if (parsed === undefined) {
         fates.push({ ref, fate: 'not-found' })
         continue
       }
 
-      const [refArtifact] = yield* db
-        .select({ id: runArtifacts.id, rootRunId: runArtifacts.rootRunId })
-        .from(runArtifacts)
-        .innerJoin(runs, eq(runs.id, runArtifacts.runId))
-        .where(
-          and(
-            eq(runArtifacts.id, parsed.artifactId),
-            eq(runArtifacts.workspaceId, input.workspaceId),
-            eq(runs.workspaceId, input.workspaceId),
-            eq(runArtifacts.kind, REVIEW_FINDING_ARTIFACT_KIND),
-            readableRun(input.reader)
-          )
-        )
-        .limit(1)
+      const refArtifact = refArtifactById.get(parsed.artifactId)
 
       if (refArtifact === undefined) {
         fates.push({ ref, fate: 'not-found' })
         continue
       }
 
-      let lineageRows = lineageCache.get(refArtifact.rootRunId)
-
-      if (lineageRows === undefined) {
-        lineageRows = yield* db
-          .select({ id: runArtifacts.id, dataJson: runArtifacts.dataJson })
-          .from(runArtifacts)
-          .innerJoin(runs, eq(runs.id, runArtifacts.runId))
-          .where(
-            and(
-              eq(runArtifacts.workspaceId, input.workspaceId),
-              eq(runs.workspaceId, input.workspaceId),
-              eq(runArtifacts.rootRunId, refArtifact.rootRunId),
-              eq(runArtifacts.kind, REVIEW_FINDING_ARTIFACT_KIND),
-              readableRun(input.reader)
-            )
-          )
-          .orderBy(asc(runArtifacts.createdAt), asc(runArtifacts.id))
-
-        lineageCache.set(refArtifact.rootRunId, lineageRows)
-      }
+      const lineageRows = lineageByRootRun.get(refArtifact.rootRunId) ?? []
 
       const refIndex = lineageRows.findIndex(row => row.id === refArtifact.id)
 
