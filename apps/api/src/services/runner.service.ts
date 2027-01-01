@@ -1290,8 +1290,8 @@ function parseWorkUnitReleaseInput(value: WorkUnitReleaseInput): WorkUnitRelease
   return value
 }
 
-function runnerListLimit(value: number | undefined) {
-  if (value === undefined) return
+function runnerListLimit(value: number | undefined): number {
+  if (value === undefined) return MaxRunnerListLimit
 
   if (!Number.isInteger(value) || value < 1) throw new BadRequestError('Runner list limit must be a positive integer')
 
@@ -3814,13 +3814,12 @@ export const RunnerServiceLive = Layer.effect(
           const { userId, snapshot } = yield* requireWorkspaceOperatorAccess(actor, workspaceId)
           const limit = runnerListLimit(options.limit)
 
-          const query = db
+          const rows = yield* db
             .select()
             .from(runners)
             .where(runnersVisibleTo(workspaceId, userId, snapshot.workspaceRole))
             .orderBy(desc(runners.updatedAt), desc(runners.id))
-
-          const rows = limit === undefined ? yield* query : yield* query.limit(limit)
+            .limit(limit)
 
           return { items: yield* toRunnersWithGrants(workspaceId, rows) }
         }),

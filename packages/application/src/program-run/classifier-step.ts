@@ -17,7 +17,7 @@ import {
   type stepAttempts
 } from '@kitman/db'
 import { classifierStepPrefix } from '@kitman/db/runs-below'
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 
@@ -48,10 +48,15 @@ export const resolveVisibilityPartition = (
 
     if (candidateTeamIds.length === 0) return classifierVisibilityPartition({ workspaceId: run.workspaceId })
 
-    for (const teamId of candidateTeamIds) {
-      const [team] = yield* tx.select({ visibility: teams.visibility }).from(teams).where(eq(teams.id, teamId)).limit(1)
+    const visibilityRows = yield* tx
+      .select({ id: teams.id, visibility: teams.visibility })
+      .from(teams)
+      .where(inArray(teams.id, candidateTeamIds))
 
-      if (team?.visibility === 'private') {
+    const visibilityById = new Map(visibilityRows.map(row => [row.id, row.visibility]))
+
+    for (const teamId of candidateTeamIds) {
+      if (visibilityById.get(teamId) === 'private') {
         return classifierVisibilityPartition({ workspaceId: run.workspaceId, privateTeamId: teamId })
       }
     }

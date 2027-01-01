@@ -515,6 +515,7 @@ export const MemoryServiceLive = Layer.effect(
               )
             )
             .orderBy(asc(memories.createdAt), asc(memories.id))
+            .limit(200)
 
           return rows.map(toMemoryValue)
         }),

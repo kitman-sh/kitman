@@ -64892,7 +64892,8 @@ true
 "type": "string"
 }
 ],
-"minimum": 0
+"minimum": 0,
+"maximum": 10000
 }
 }
 }
@@ -75474,7 +75475,8 @@ false
 "type": "string"
 }
 ],
-"minimum": 0
+"minimum": 0,
+"maximum": 10000
 }
 }
 }
@@ -93385,7 +93387,8 @@ true
 "type": "string"
 }
 ],
-"minimum": 0
+"minimum": 0,
+"maximum": 10000
 }
 }
 }
