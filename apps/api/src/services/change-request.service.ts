@@ -1748,19 +1748,22 @@ export const ChangeRequestServiceLive = Layer.effect(
                       payload: { cause: review.outcome },
                       ...(actor.actorType === 'human' ? { actor: { type: 'human', id: actor.actorId } } : undefined)
                     })
-
-                  yield* tx.insert(taskThreadEntries).values({
-                    id: createId(),
-                    workspaceId: changeRequest.workspaceId,
-                    taskId,
-                    // A Session joins only the thread of its own Task.
-                    sessionId: session?.taskId === taskId ? (input.sessionId ?? null) : null,
-                    kind: 'change_request_review',
-                    content: input.summary,
-                    metadataJson: details,
-                    ...threadActorFields(actor)
-                  })
                 }
+
+                if (taskIds.length > 0)
+                  yield* tx.insert(taskThreadEntries).values(
+                    taskIds.map(taskId => ({
+                      id: createId(),
+                      workspaceId: changeRequest.workspaceId,
+                      taskId,
+                      // A Session joins only the thread of its own Task.
+                      sessionId: session?.taskId === taskId ? (input.sessionId ?? null) : null,
+                      kind: 'change_request_review' as const,
+                      content: input.summary,
+                      metadataJson: details,
+                      ...threadActorFields(actor)
+                    }))
+                  )
 
                 const recorded = {
                   type: LiveEventTypes.ChangeRequestReviewRecorded,

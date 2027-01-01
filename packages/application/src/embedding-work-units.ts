@@ -674,20 +674,25 @@ const claimWorkspaceIndexIn = (
           updatedAt: now
         })
 
-        for (const item of accepted) {
+        if (accepted.length > 0)
           yield* tx
             .update(embeddingSources)
             .set({ leaseWorkUnitId: unitId })
             .where(
               and(
-                eq(embeddingSources.embedderId, item.source.embedderId),
-                eq(embeddingSources.sourceType, item.source.sourceType),
-                eq(embeddingSources.sourceId, item.source.sourceId),
-                eq(embeddingSources.generation, item.source.generation),
-                isNull(embeddingSources.leaseWorkUnitId)
+                isNull(embeddingSources.leaseWorkUnitId),
+                or(
+                  ...accepted.map(item =>
+                    and(
+                      eq(embeddingSources.embedderId, item.source.embedderId),
+                      eq(embeddingSources.sourceType, item.source.sourceType),
+                      eq(embeddingSources.sourceId, item.source.sourceId),
+                      eq(embeddingSources.generation, item.source.generation)
+                    )
+                  )
+                )
               )
             )
-        }
 
         yield* recordEmbeddingTurnIn(tx, workspaceId, now)
 

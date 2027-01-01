@@ -219,6 +219,7 @@ export const SessionServiceLive = Layer.effect(
             .from(workSessions)
             .where(eq(workSessions.taskId, taskId))
             .orderBy(desc(workSessions.startedAt), desc(workSessions.id))
+            .limit(200)
 
           return { items: rows.map(toSessionValue) }
         }),
@@ -239,6 +240,7 @@ export const SessionServiceLive = Layer.effect(
             .from(workSessionUpdates)
             .where(eq(workSessionUpdates.sessionId, sessionId))
             .orderBy(desc(workSessionUpdates.createdAt), desc(workSessionUpdates.id))
+            .limit(500)
 
           return { items: rows.map(row => toSessionUpdateValue(row, session)) }
         }),

@@ -500,7 +500,12 @@ export const createLiveEventFanoutRuntime = (
 
     const connectListenClient = (initial: boolean): Effect.Effect<void, Error> =>
       Effect.gen(function* () {
-        const client = createClient(clientConfig)
+        const client = createClient({
+          ...clientConfig,
+          connectionTimeoutMillis: notifyTimeoutMs,
+          options: '-c lock_timeout=5000 -c idle_in_transaction_session_timeout=30000'
+        })
+
         client.onNotification(notificationListener)
         client.onNotification(presenceListener)
         client.onNotification(workSignalListener)
@@ -577,7 +582,7 @@ export const createLiveEventFanoutRuntime = (
       const client = createClient({
         ...clientConfig,
         connectionTimeoutMillis: notifyTimeoutMs,
-        query_timeout: notifyTimeoutMs,
+        query_timeout: notifyTimeoutMs + 1_000,
         statement_timeout: notifyTimeoutMs
       })
 

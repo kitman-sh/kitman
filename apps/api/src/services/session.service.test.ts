@@ -146,7 +146,7 @@ function createDb(input: {
       from: <TableType>(table: TableType) => ({
         where: () => ({
           limit: (limit: number) => Effect.succeed(rowsFor(table).slice(0, limit)),
-          orderBy: () => Effect.succeed(rowsFor(table))
+          orderBy: () => ({ limit: (limit: number) => Effect.succeed(rowsFor(table).slice(0, limit)) })
         })
       })
     }),
