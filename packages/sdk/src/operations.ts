@@ -2354,7 +2354,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['proposals', 'apply'],
     tags: ['proposals'],
     summary:
-      "Apply an approved Proposal's latest revision; a mission Proposal creates its planned Mission once, and applying it again returns that Mission; a model_profile or agent_rule Proposal writes a new revision when its base revision still matches. A mission Proposal is decided by its Vision's owner or a Workspace admin, in person or through their own agent, which sends personsWords."
+      "Apply an approved Proposal's latest revision; a mission Proposal creates its planned Mission once, and applying it again returns that Mission; a model_profile, agent_rule, or classifier Proposal writes a new revision when its base revision still matches. A mission Proposal is decided by its Vision's owner or a Workspace admin, in person or through their own agent, which sends personsWords."
   },
   {
     name: 'revertProposal',
@@ -2362,7 +2362,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['proposals', 'revert'],
     tags: ['proposals'],
     summary:
-      'Revert an applied model_profile or agent_rule Proposal by restoring its base revision (or deleting the rule it created).'
+      'Revert an applied model_profile, agent_rule, or classifier Proposal by restoring its base revision (or deleting the rule it created).'
   },
   {
     name: 'listMissionProposals',
@@ -3172,7 +3172,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['experiments', 'propose'],
     tags: ['experiments'],
     summary:
-      'Open a model_profile or agent_rule Proposal by hand for the named arm of an Experiment. When the arm does not qualify, the Proposal body says so and names the disqualifying measures.'
+      'Open a model_profile, agent_rule, or classifier Proposal by hand for the named arm of an Experiment. When the arm does not qualify, the Proposal body says so and names the disqualifying measures.'
   },
   {
     name: 'listClassifiers',
@@ -3200,7 +3200,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['classifiers', 'create'],
     tags: ['classifiers'],
     summary:
-      'Create a Classifier for the Workspace or `input.teamId` and write an immutable revision. Refuses tags outside the closed set, one-cardinality entries with != 1 tag, or predicates reading tag.* Facts.'
+      'Create a Classifier for the Workspace or `input.teamId` and write an immutable revision. Refuses tags outside the closed set, one-cardinality entries with != 1 tag, predicates reading tag.* Facts, or out-of-range agreementErrorRate. A new model stage defaults to shadow and starts a shadow agreement Experiment (default errorRate 0.05).'
   },
   {
     name: 'updateClassifier',
@@ -3208,7 +3208,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['classifiers', 'update'],
     tags: ['classifiers'],
     summary:
-      'Update an active Classifier and write a new immutable revision. Validates the merged definition against the closed tag set, cardinality, and no-tag.* Fact rules.'
+      'Update an active Classifier and write a new immutable revision. Validates the merged definition against the closed tag set, cardinality, no-tag.* Fact rules, and agreementErrorRate range. Adding a model stage or changing its inputs sets it to shadow and starts an agreement Experiment unless mode is explicitly set to live in the same edit.'
   },
   {
     name: 'deleteClassifier',

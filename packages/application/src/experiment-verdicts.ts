@@ -3,6 +3,7 @@ import {
   bettingConfidenceSequence,
   canonicalExperimentArmSetKey,
   canonicalExperimentMatchKey,
+  classifierAgreementExperimentAgent,
   clusterQualityContrast,
   clusterSignStatistic,
   computeAAFloor,
@@ -11,6 +12,7 @@ import {
   experimentMeasureSpecOf,
   experimentPerIntervalErrorRate,
   isAAExperiment,
+  isClassifierAgreementExperiment,
   qualifyingExperimentArms,
   type ChoiceRecord,
   type Experiment,
@@ -40,8 +42,9 @@ import {
   stepAttempts,
   type ProgramStepLaunch
 } from '@kitman/db'
-import { and, desc, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { computeClassifierAgreementSeriesIn } from './classifier-agreement-experiment'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { cancelExperimentSideAttemptsIn, markIncompletePairElementsOnStopIn } from './experiment-pair-elements'
@@ -1096,6 +1099,11 @@ export const computeExperimentVerdictsIn = (
             }
           : undefined
 
+    const isAgreementExperiment = isClassifierAgreementExperiment({
+      match: experiment.matchJson,
+      measure: experiment.measureJson
+    })
+
     const verdicts: ExperimentMeasureVerdict[] = []
 
     for (const challenger of challengers) {
@@ -1118,9 +1126,11 @@ export const computeExperimentVerdictsIn = (
         }
 
         const series =
-          spec.kind === 'quality'
-            ? computeQualitySeries(challenger.name)
-            : computeSignalSeries(measureName, challenger.name, spec.intentionToTreat)
+          isAgreementExperiment && measureName === 'classifier.agreement'
+            ? yield* computeClassifierAgreementSeriesIn(db, owner, experiment)
+            : spec.kind === 'quality'
+              ? computeQualitySeries(challenger.name)
+              : computeSignalSeries(measureName, challenger.name, spec.intentionToTreat)
 
         const interval =
           perInterval === null
@@ -1585,6 +1595,54 @@ export const evaluateAutoStopForRunCluster = (
     Effect.catch(error =>
       Effect.as(
         Effect.logWarning('experiment_auto_stop_failed', { workspaceId, runId }, error.message),
+        emptyAutoStopResults
+      )
+    )
+  )
+
+/**
+ * Finds running shadow agreement Experiments for `classifierId` in the Task's Team or Workspace
+ * and evaluates auto-stop for each one outside the correction transaction.
+ * Best-effort post-commit: logs any failure without rejecting.
+ */
+export const evaluateAgreementExperimentsForClassifier = (
+  db: KitmanDbValue,
+  workspaceId: string,
+  teamId: string,
+  classifierId: string,
+  options?: { readonly now?: Date | undefined }
+): Effect.Effect<readonly EvaluateExperimentAutoStopResult[]> =>
+  Effect.gen(function* () {
+    const agentKey = classifierAgreementExperimentAgent(classifierId)
+
+    const rows = yield* db
+      .select({
+        id: experiments.id,
+        matchJson: experiments.matchJson
+      })
+      .from(experiments)
+      .where(
+        and(
+          eq(experiments.workspaceId, workspaceId),
+          or(isNull(experiments.teamId), eq(experiments.teamId, teamId)),
+          eq(experiments.status, 'running'),
+          isNull(experiments.deletedAt)
+        )
+      )
+
+    const matchingIds = rows.filter(row => row.matchJson.agent === agentKey).map(row => row.id)
+
+    if (matchingIds.length === 0) return []
+
+    return yield* evaluateAutoStopForExperimentIds(db, workspaceId, matchingIds, options)
+  }).pipe(
+    Effect.catch(error =>
+      Effect.as(
+        Effect.logWarning(
+          'classifier_agreement_auto_stop_failed',
+          { workspaceId, teamId, classifierId },
+          error.message
+        ),
         emptyAutoStopResults
       )
     )

@@ -3615,7 +3615,7 @@ export class KitmanEffectClient {
     })
   }
 
-  /** Reverts an applied model_profile or agent_rule Proposal by restoring its base revision. */
+  /** Reverts an applied model_profile, agent_rule, or classifier Proposal by restoring its base revision. */
   revertProposal(
     proposalId: string,
     input: ProposalApplicationInput

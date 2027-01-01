@@ -128,7 +128,7 @@ export const experimentMeasureSpecOf = (measure: string): ExperimentMeasureSpec 
     }
   }
 
-  if (measure === 'served') {
+  if (measure === 'served' || measure === 'classifier.agreement') {
     return {
       kind: 'difference',
       direction: 'higher_is_better',
@@ -159,6 +159,30 @@ export const clusterSignStatistic = (baselineMean: number, challengerMean: numbe
   if (challengerMean > baselineMean) return 0
 
   return 0.5
+}
+
+/**
+ * Per-Task net agreement score for a Classifier shadow model stage against human corrections:
+ * - baseline is correct when the static stage decided and agreed;
+ * - challenger is correct when it decided and agreed (static if static decided, else model);
+ * - challenger is also wrong when the model stage decided and disagreed;
+ * - `net = correct_challenger - correct_baseline - (wrong_challenger - wrong_baseline)`, in `[-1, 1]`.
+ *
+ * Returns `null` when neither stage has a saved prediction for the Task.
+ */
+export const classifierAgreementNetScore = (input: {
+  readonly staticAgreement: boolean | null
+  readonly modelAgreement: boolean | null
+}): number | null => {
+  if (input.staticAgreement === null && input.modelAgreement === null) return null
+
+  const correctBaseline = input.staticAgreement === true ? 1 : 0
+  const wrongBaseline = input.staticAgreement === false ? 1 : 0
+  const challengerAgreed = input.staticAgreement !== null ? input.staticAgreement : input.modelAgreement
+  const correctChallenger = challengerAgreed === true ? 1 : 0
+  const wrongChallenger = challengerAgreed === false || input.modelAgreement === false ? 1 : 0
+
+  return correctChallenger - correctBaseline - (wrongChallenger - wrongBaseline)
 }
 
 /**

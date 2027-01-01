@@ -5,16 +5,20 @@ import {
   findForbiddenProposalPayloadPath,
   formatAgentRuleMatch,
   formatExperimentProposalBody,
+  isClassifierAgreementExperiment,
   isClassifierArmSet,
   isKnownHarness,
   isSimilarArmSet,
   normalizeAgentRuleMatch,
+  parseClassifierAgreementExperimentId,
   PinnedHarnessIds,
   type AgentRuleCandidate,
   type AgentRuleMatch,
   type AgentRuleOwner,
   type AgentRuleProposalDiff,
   type AgentRuleSet,
+  type ClassifierProposalDiff,
+  type ClassifierStage,
   type Experiment,
   type ExperimentArm,
   type ExperimentMatch,
@@ -32,6 +36,8 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   agentRuleRevisions,
   agentRules,
+  classifierRevisions,
+  classifiers,
   modelProfileRevisions,
   modelProfiles,
   proposalRevisions,
@@ -46,6 +52,10 @@ import {
   validateAgentRuleMatchIn,
   validateAgentRuleSetIn
 } from './agent-rule'
+import {
+  classifierAgreementChallengerRevision,
+  stopRunningClassifierAgreementExperimentsIn
+} from './classifier-agreement-experiment'
 import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import type { Transaction } from './program-run/agent-step-unit'
@@ -71,6 +81,12 @@ const ownerWhereAgentRule = (owner: AgentRuleOwner) =>
   and(
     eq(agentRules.workspaceId, owner.workspaceId),
     owner.teamId === undefined ? isNull(agentRules.teamId) : eq(agentRules.teamId, owner.teamId)
+  )
+
+const ownerWhereClassifier = (owner: ModelProfileOwner) =>
+  and(
+    eq(classifiers.workspaceId, owner.workspaceId),
+    owner.teamId === undefined ? isNull(classifiers.teamId) : eq(classifiers.teamId, owner.teamId)
   )
 
 const sortJsonValue = (node: RuntimeType.JsonValue): RuntimeType.JsonValue => {
@@ -203,7 +219,7 @@ export interface ExperimentProposalActor {
 export interface OpenExperimentProposalResult {
   readonly proposalId: string
   readonly revisionId: string
-  readonly targetType: 'model_profile' | 'agent_rule'
+  readonly targetType: 'model_profile' | 'agent_rule' | 'classifier'
   readonly targetId: string | null
   readonly qualifies: boolean
   readonly qualificationReasons: readonly string[]
@@ -218,7 +234,7 @@ const findExistingAutoProposalIn = (
   | {
       readonly proposalId: string
       readonly revisionId: string
-      readonly targetType: 'model_profile' | 'agent_rule'
+      readonly targetType: 'model_profile' | 'agent_rule' | 'classifier'
       readonly targetId: string | null
       readonly qualifies: boolean
     }
@@ -229,7 +245,7 @@ const findExistingAutoProposalIn = (
     const result = yield* db.execute<{
       readonly proposal_id: string
       readonly revision_id: string
-      readonly target_type: 'model_profile' | 'agent_rule'
+      readonly target_type: 'model_profile' | 'agent_rule' | 'classifier'
       readonly target_id: string | null
       readonly qualifies: boolean | null
     }>(sql`
@@ -240,19 +256,22 @@ const findExistingAutoProposalIn = (
         p.target_id,
         COALESCE(
           (pr.payload_json->'model_profile'->>'qualifies')::boolean,
-          (pr.payload_json->'agent_rule'->>'qualifies')::boolean
+          (pr.payload_json->'agent_rule'->>'qualifies')::boolean,
+          (pr.payload_json->'classifier'->>'qualifies')::boolean
         ) AS qualifies
       FROM ${proposals} p
       INNER JOIN ${proposalRevisions} pr
         ON pr.proposal_id = p.id
         AND pr.revision_number = 1
       WHERE p.workspace_id = ${workspaceId}
-        AND p.target_type IN ('agent_rule', 'model_profile')
+        AND p.target_type IN ('agent_rule', 'model_profile', 'classifier')
         AND (
           (pr.payload_json->'model_profile'->>'experimentId' = ${experimentId}
             AND pr.payload_json->'model_profile'->>'source' = 'auto')
           OR (pr.payload_json->'agent_rule'->>'experimentId' = ${experimentId}
             AND pr.payload_json->'agent_rule'->>'source' = 'auto')
+          OR (pr.payload_json->'classifier'->>'experimentId' = ${experimentId}
+            AND pr.payload_json->'classifier'->>'source' = 'auto')
         )
       ORDER BY p.created_at ASC, p.id ASC
       LIMIT 1
@@ -401,6 +420,76 @@ const resolveExperimentProposalTargetIn = (
         'experiment_invalid',
         `Arm "${input.armName}" not found on Experiment "${input.experiment.id}".`
       )
+    }
+
+    if (isClassifierAgreementExperiment(input.experiment)) {
+      const classifierId = parseClassifierAgreementExperimentId(input.experiment.match)
+
+      if (classifierId === undefined) {
+        return yield* new ApplicationError(
+          'experiment_invalid',
+          `Agreement Experiment "${input.experiment.id}" is missing its Classifier id.`
+        )
+      }
+
+      const [classifierRow] = yield* tx
+        .select()
+        .from(classifiers)
+        .where(and(ownerWhereClassifier(input.owner), eq(classifiers.id, classifierId), isNull(classifiers.deletedAt)))
+        .limit(1)
+
+      if (classifierRow === undefined) {
+        return yield* new ApplicationError(
+          'proposal_target_stale',
+          `Classifier "${classifierId}" no longer exists or was deleted.`
+        )
+      }
+
+      const modelStage = classifierRow.stagesJson.find(stage => stage.kind === 'model')
+
+      if (modelStage === undefined) {
+        return yield* new ApplicationError(
+          'experiment_invalid',
+          `Classifier "${classifierRow.name}" no longer has a model stage.`
+        )
+      }
+
+      const baseRevision =
+        classifierAgreementChallengerRevision({
+          arms: input.experiment.arms,
+          baseline: input.experiment.baseline
+        }) ?? classifierRow.revision
+
+      if (baseRevision < 1) {
+        return yield* new ApplicationError(
+          'experiment_invalid',
+          `Agreement Experiment "${input.experiment.id}" has invalid challenger revision ${String(baseRevision)}.`
+        )
+      }
+
+      const diff: ClassifierProposalDiff = {
+        owner: input.owner,
+        classifierId: classifierRow.id,
+        name: classifierRow.name,
+        baseRevision,
+        mode: 'live',
+        experimentId: input.experiment.id,
+        arm: input.armName,
+        qualifies: input.qualifies,
+        source: input.source
+      }
+
+      const prefix = input.qualifies ? '' : '[Does not qualify] '
+
+      return {
+        target: { type: 'classifier', id: classifierRow.id },
+        targetId: classifierRow.id,
+        title: truncate(`${prefix}Set Classifier "${classifierRow.name}" model stage to live`, 240),
+        payload: { classifier: diff },
+        beforeSummary: `rev ${baseRevision}: model stage mode=shadow, inputs=[${modelStage.inputs.join(', ')}]`,
+        afterSummary: `model stage mode=live, inputs=[${modelStage.inputs.join(', ')}]`,
+        sectionTitle: `Classifier ${classifierRow.name}`
+      }
     }
 
     if (
@@ -650,10 +739,19 @@ export const openExperimentProposalIn = (
       createdAt: input.now
     })
 
+    const targetType: OpenExperimentProposalResult['targetType'] =
+      resolved.target.type === 'model_profile'
+        ? 'model_profile'
+        : (() => {
+            if (resolved.target.type === 'classifier') return 'classifier'
+
+            return 'agent_rule'
+          })()
+
     return {
       proposalId,
       revisionId,
-      targetType: resolved.target.type === 'model_profile' ? 'model_profile' : 'agent_rule',
+      targetType,
       targetId: resolved.targetId,
       qualifies: qualification.qualifies,
       qualificationReasons: qualification.reasons,
@@ -1112,6 +1210,193 @@ export const revertAgentRuleProposalIn = (
       matchJson: match,
       setJson: set,
       position: target.position,
+      restoredFromRevision: target.revision,
+      createdBy: userId,
+      createdAt: now
+    })
+
+    return {
+      targetId: current.id,
+      versionBefore: String(current.revision),
+      versionAfter: String(nextRevision)
+    }
+  })
+
+/**
+ * Applies a `classifier` Proposal diff inside a transaction, setting the Classifier's model stage
+ * to `live` and writing a new immutable revision. Refuses as `proposal_target_stale` when the
+ * Classifier's current revision differs from `diff.baseRevision`, or when it no longer exists or
+ * lacks a model stage.
+ */
+export const applyClassifierProposalIn = (
+  tx: Transaction,
+  diff: ClassifierProposalDiff,
+  userId: string,
+  now: Date
+): Effect.Effect<AppliedTargetRevision, Error> =>
+  Effect.gen(function* () {
+    yield* lockModelChoiceConfig(tx, diff.owner.workspaceId)
+
+    const [current] = yield* tx
+      .select()
+      .from(classifiers)
+      .where(
+        and(ownerWhereClassifier(diff.owner), eq(classifiers.id, diff.classifierId), isNull(classifiers.deletedAt))
+      )
+      .limit(1)
+      .for('update')
+
+    if (current === undefined) {
+      return yield* new ApplicationError(
+        'proposal_target_stale',
+        `Classifier "${diff.name}" (${diff.classifierId}) no longer exists or was deleted. Propose again.`
+      )
+    }
+
+    if (current.revision !== diff.baseRevision) {
+      return yield* new ApplicationError(
+        'proposal_target_stale',
+        `Classifier "${diff.name}" is stale: Proposal pinned revision ${diff.baseRevision}, current revision is ${current.revision}. Propose again.`
+      )
+    }
+
+    if (!current.stagesJson.some(stage => stage.kind === 'model')) {
+      return yield* new ApplicationError(
+        'proposal_target_stale',
+        `Classifier "${diff.name}" no longer has a model stage. Propose again.`
+      )
+    }
+
+    const nextStages: ClassifierStage[] = current.stagesJson.map(stage => {
+      if (stage.kind !== 'model') return stage
+
+      return {
+        kind: 'model',
+        mode: diff.mode,
+        inputs: [...stage.inputs],
+        ...(stage.agreementErrorRate === undefined ? undefined : { agreementErrorRate: stage.agreementErrorRate })
+      }
+    })
+
+    const nextRevision = current.revision + 1
+
+    const [updated] = yield* tx
+      .update(classifiers)
+      .set({
+        stagesJson: nextStages,
+        revision: nextRevision,
+        createdBy: userId,
+        createdAt: now
+      })
+      .where(eq(classifiers.id, current.id))
+      .returning()
+
+    if (updated === undefined) return yield* new ApplicationError('internal', 'Failed to apply Classifier Proposal')
+
+    yield* tx.insert(classifierRevisions).values({
+      id: createId(),
+      classifierId: current.id,
+      workspaceId: diff.owner.workspaceId,
+      teamId: diff.owner.teamId ?? null,
+      name: current.name,
+      revision: nextRevision,
+      action: 'updated',
+      description: current.description,
+      cardinality: current.cardinality,
+      tagsJson: [...current.tagsJson],
+      stagesJson: nextStages,
+      restoredFromRevision: null,
+      createdBy: userId,
+      createdAt: now
+    })
+
+    yield* stopRunningClassifierAgreementExperimentsIn(tx, diff.owner, current.id, { userId, now })
+
+    return {
+      targetId: current.id,
+      versionBefore: String(current.revision),
+      versionAfter: String(nextRevision)
+    }
+  })
+
+/**
+ * Reverts an applied `classifier` Proposal by restoring `diff.baseRevision` as a new `restored` revision.
+ * Refuses as `proposal_target_stale` when the Classifier changed after the Proposal was applied.
+ */
+export const revertClassifierProposalIn = (
+  tx: Transaction,
+  diff: ClassifierProposalDiff,
+  expectedVersionAfter: string | null,
+  userId: string,
+  now: Date
+): Effect.Effect<AppliedTargetRevision, Error> =>
+  Effect.gen(function* () {
+    yield* lockModelChoiceConfig(tx, diff.owner.workspaceId)
+
+    const [current] = yield* tx
+      .select()
+      .from(classifiers)
+      .where(
+        and(ownerWhereClassifier(diff.owner), eq(classifiers.id, diff.classifierId), isNull(classifiers.deletedAt))
+      )
+      .limit(1)
+      .for('update')
+
+    if (current === undefined) {
+      return yield* new ApplicationError(
+        'proposal_target_stale',
+        `Classifier "${diff.name}" (${diff.classifierId}) no longer exists or was deleted.`
+      )
+    }
+
+    if (expectedVersionAfter !== null && String(current.revision) !== expectedVersionAfter) {
+      return yield* new ApplicationError(
+        'proposal_target_stale',
+        `Classifier "${diff.name}" changed after this Proposal was applied (expected revision ${expectedVersionAfter}, current revision is ${current.revision}).`
+      )
+    }
+
+    const [target] = yield* tx
+      .select()
+      .from(classifierRevisions)
+      .where(and(eq(classifierRevisions.classifierId, current.id), eq(classifierRevisions.revision, diff.baseRevision)))
+      .limit(1)
+
+    if (target === undefined || target.action === 'deleted') {
+      return yield* new ApplicationError(
+        'proposal_target_stale',
+        `Revision ${diff.baseRevision} of Classifier "${diff.name}" cannot be restored.`
+      )
+    }
+
+    const nextRevision = current.revision + 1
+
+    yield* tx
+      .update(classifiers)
+      .set({
+        description: target.description,
+        cardinality: target.cardinality,
+        tagsJson: [...target.tagsJson],
+        stagesJson: [...target.stagesJson],
+        revision: nextRevision,
+        createdBy: userId,
+        createdAt: now,
+        deletedAt: null
+      })
+      .where(eq(classifiers.id, current.id))
+
+    yield* tx.insert(classifierRevisions).values({
+      id: createId(),
+      classifierId: current.id,
+      workspaceId: diff.owner.workspaceId,
+      teamId: diff.owner.teamId ?? null,
+      name: current.name,
+      revision: nextRevision,
+      action: 'restored',
+      description: target.description,
+      cardinality: target.cardinality,
+      tagsJson: [...target.tagsJson],
+      stagesJson: [...target.stagesJson],
       restoredFromRevision: target.revision,
       createdBy: userId,
       createdAt: now

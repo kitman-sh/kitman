@@ -154,7 +154,7 @@ describe('proposalActionAuthority', () => {
       agentId: 'auto-agent-1'
     } as const
 
-    for (const targetType of ['model_profile', 'agent_rule'] as const) {
+    for (const targetType of ['model_profile', 'agent_rule', 'classifier'] as const) {
       for (const [action, status] of [
         ['approve', 'proposed'],
         ['reject', 'proposed'],

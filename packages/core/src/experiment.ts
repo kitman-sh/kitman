@@ -12,6 +12,12 @@ import {
   type ResolvedRuleCandidate
 } from './agent-rule'
 import { Id, Timestamp } from './common'
+import {
+  DefaultExperimentErrorRate,
+  ExperimentErrorRate,
+  ExperimentErrorRateHelp,
+  isValidExperimentErrorRate
+} from './error-rate'
 import { ExperimentConcludedReason, ExperimentVerdictSummary } from './experiment-verdict'
 import { AgentEfforts, matchesAgentFamily, type AgentEffort } from './loop-layers'
 import {
@@ -74,26 +80,7 @@ export const ExperimentArmUnavailableReason = Schema.Literal('arm_unavailable')
 
 export type ExperimentArmUnavailableReason = (typeof ExperimentArmUnavailableReason)['Type']
 
-/** Default Experiment verdict error rate stored explicitly when create omits `errorRate`. */
-export const DefaultExperimentErrorRate = 0.05
-
-/** Trade-off explanation shown wherever `errorRate` / `--error-rate` is chosen. */
-export const ExperimentErrorRateHelp =
-  'Verdict error rate strictly between 0 and 1 (default 0.05). A lower rate needs more clusters before any verdict, and a higher rate makes it more likely that a verdict, and the Proposal it opens, is noise.'
-
-/** Returns true when `value` is a finite number strictly between 0 and 1. */
-export const isValidExperimentErrorRate = (value: number): boolean => Number.isFinite(value) && value > 0 && value < 1
-
-/** Experiment verdict error rate strictly between 0 and 1. */
-export const ExperimentErrorRate = Schema.Finite.check(
-  Schema.makeFilter(value => value > 0 && value < 1, {
-    expected: 'a number strictly between 0 and 1'
-  })
-).annotate({
-  description: ExperimentErrorRateHelp
-})
-
-export type ExperimentErrorRate = (typeof ExperimentErrorRate)['Type']
+export { DefaultExperimentErrorRate, ExperimentErrorRate, ExperimentErrorRateHelp, isValidExperimentErrorRate }
 
 /** Non-empty name for an Experiment. */
 export const ExperimentName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160))
@@ -129,9 +116,33 @@ export const ExperimentNeighbourExamples = Schema.Literals(['on', 'off'])
 
 export type ExperimentNeighbourExamples = (typeof ExperimentNeighbourExamples)['Type']
 
+/** Prefix used in `Experiment.match.agent` for Classifier shadow agreement Experiments. */
+export const ClassifierAgreementAgentPrefix = 'classifier-agreement:'
+
+/** Builds the synthetic `match.agent` key scoping a shadow agreement Experiment to one Classifier. */
+export const classifierAgreementExperimentAgent = (classifierId: string): string =>
+  `${ClassifierAgreementAgentPrefix}${classifierId}`
+
+/** Extracts the Classifier id from a shadow agreement Experiment's `match`, or `undefined`. */
+export const parseClassifierAgreementExperimentId = (match: ExperimentMatch): string | undefined => {
+  if (!RuntimeType.isString(match.agent) || !match.agent.startsWith(ClassifierAgreementAgentPrefix)) return undefined
+
+  const id = match.agent.slice(ClassifierAgreementAgentPrefix.length)
+
+  return id.length > 0 ? id : undefined
+}
+
+/** Returns true when an Experiment measures a Classifier shadow model stage's `classifier.agreement` net score. */
+export const isClassifierAgreementExperiment = (experiment: {
+  readonly match: ExperimentMatch
+  readonly measure: ExperimentMeasure
+}): boolean =>
+  parseClassifierAgreementExperimentId(experiment.match) !== undefined &&
+  experiment.measure.signals.includes('classifier.agreement')
+
 /** Arm patch selecting a Classifier revision and/or neighbour examples mode instead of Agent Rule fields. */
 export const ExperimentClassifierArmSet = Schema.Struct({
-  classifierRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  classifierRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   neighbourExamples: Schema.optionalKey(ExperimentNeighbourExamples)
 }).check(
   Schema.makeFilter(set => set.classifierRevision !== undefined || set.neighbourExamples !== undefined, {

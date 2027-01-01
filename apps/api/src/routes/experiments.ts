@@ -393,7 +393,7 @@ export const ExperimentRoutes = new Elysia({ tags: ['Experiments'] })
       response: { 200: standardResponse(Proposal) },
       detail: {
         description:
-          'Opens a Proposal (model_profile or agent_rule) by hand for the named arm of an Experiment. When the arm does not qualify, the Proposal body explicitly says so and names the disqualifying measures.'
+          'Opens a Proposal (model_profile, agent_rule, or classifier) by hand for the named arm of an Experiment. When the arm does not qualify, the Proposal body explicitly says so and names the disqualifying measures.'
       }
     }
   )

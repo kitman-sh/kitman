@@ -52,7 +52,7 @@ function soleStarterMayDecide(input: ProposalActionAuthorityInput, userId: strin
 export const missionDecidedByPerson = 'Only a person decides or applies a mission Proposal.'
 
 export const modelChoiceDecidedByPerson =
-  'Only a person decides, applies, or reverts a model_profile or agent_rule Proposal.'
+  'Only a person decides, applies, or reverts a model_profile, agent_rule, or classifier Proposal.'
 
 /**
  * Only a person decides a mission Proposal, whatever its approval policy: the Vision's owner or a Workspace admin. For
@@ -104,7 +104,7 @@ export function proposalActionAuthority(input: ProposalActionAuthorityInput): Pr
   }
 
   if (
-    (input.targetType === 'model_profile' || input.targetType === 'agent_rule') &&
+    (input.targetType === 'model_profile' || input.targetType === 'agent_rule' || input.targetType === 'classifier') &&
     input.actor.actorType !== 'human'
   ) {
     return {

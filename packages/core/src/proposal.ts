@@ -33,6 +33,7 @@ export const ProposalTargetTypes = [
   'agent_environment_policy',
   'agent_rule',
   'model_profile',
+  'classifier',
   'decision',
   'task',
   'team_context',
@@ -77,6 +78,7 @@ const ProposalRenderedDiffRefKinds = [
   'agent_environment_policy',
   'agent_rule',
   'model_profile',
+  'classifier',
   'experiment',
   'decision',
   'task',
@@ -328,6 +330,20 @@ export const AgentRuleProposalDiff = Schema.Struct({
   )
 )
 
+/** A proposed Classifier revision setting the model stage to `live`, pinned to `baseRevision` (ADR-0145). */
+export const ClassifierProposalDiff = Schema.Struct({
+  owner: ProposalModelChoiceOwner,
+  classifierId: Id,
+  name: ProposalModelProfileName,
+  baseRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  mode: Schema.Literal('live'),
+  /** Optional Experiment provenance that produced this Proposal. */
+  experimentId: Schema.optionalKey(Id),
+  arm: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
+  qualifies: Schema.optionalKey(Schema.Boolean),
+  source: Schema.optionalKey(Schema.Literals(['auto', 'manual']))
+})
+
 export const ProposalPayload = Schema.Struct({
   memory: Schema.optionalKey(ProposalSafeMetadata),
   kit: Schema.optionalKey(ProposalSafeMetadata),
@@ -339,6 +355,7 @@ export const ProposalPayload = Schema.Struct({
   agent_environment_policy: Schema.optionalKey(ProposalSafeMetadata),
   agent_rule: Schema.optionalKey(AgentRuleProposalDiff),
   model_profile: Schema.optionalKey(ModelProfileProposalDiff),
+  classifier: Schema.optionalKey(ClassifierProposalDiff),
   decision: Schema.optionalKey(ProposalSafeMetadata),
   task: Schema.optionalKey(ProposalSafeMetadata),
   team_context: Schema.optionalKey(ProposalSafeMetadata),
@@ -605,6 +622,8 @@ export type ModelProfileProposalFields = (typeof ModelProfileProposalFields)['Ty
 export type ModelProfileProposalDiff = (typeof ModelProfileProposalDiff)['Type']
 
 export type AgentRuleProposalDiff = (typeof AgentRuleProposalDiff)['Type']
+
+export type ClassifierProposalDiff = (typeof ClassifierProposalDiff)['Type']
 
 export type ProposalSafeMetadata = (typeof ProposalSafeMetadata)['Type']
 

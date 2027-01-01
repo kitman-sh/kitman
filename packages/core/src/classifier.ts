@@ -3,6 +3,7 @@ import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import * as SchemaIssue from 'effect/SchemaIssue'
 import { Id, Timestamp } from './common'
+import { DefaultExperimentErrorRate, ExperimentErrorRate, isValidExperimentErrorRate } from './error-rate'
 import {
   createFactCatalogue,
   evaluate,
@@ -205,18 +206,41 @@ export const ClassifierStaticStage = Schema.Struct({
 
 export type ClassifierStaticStage = (typeof ClassifierStaticStage)['Type']
 
+/** Notice shown whenever a model stage is set to `live` without completing a shadow period. */
+export const ClassifierShadowSkippedNotice =
+  'Setting mode to live skips the shadow period and its agreement Experiment.'
+
 /** Model stage: invokes the toolless `classifier` Agent over declared, redacted, budgeted inputs (ADR-0145). */
 export const ClassifierModelStage = Schema.Struct({
   kind: Schema.Literal('model'),
   mode: ClassifierModelMode,
-  inputs: Schema.Array(ClassifierModelInput).check(Schema.isMinLength(1))
+  inputs: Schema.Array(ClassifierModelInput).check(Schema.isMinLength(1)),
+  agreementErrorRate: Schema.optionalKey(ExperimentErrorRate)
 })
 
 export type ClassifierModelStage = (typeof ClassifierModelStage)['Type']
 
+/** Input model stage accepted on create/update: omitting `mode` defaults to `shadow` on add or re-input. */
+export const ClassifierModelStageInput = Schema.Struct({
+  kind: Schema.Literal('model'),
+  mode: Schema.optionalKey(ClassifierModelMode),
+  inputs: Schema.Array(ClassifierModelInput).check(Schema.isMinLength(1)),
+  agreementErrorRate: Schema.optionalKey(ExperimentErrorRate)
+})
+
+export type ClassifierModelStageInput = (typeof ClassifierModelStageInput)['Type']
+
 export const ClassifierStage = Schema.Union([ClassifierHumanStage, ClassifierStaticStage, ClassifierModelStage])
 
 export type ClassifierStage = (typeof ClassifierStage)['Type']
+
+export const ClassifierStageInput = Schema.Union([
+  ClassifierHumanStage,
+  ClassifierStaticStage,
+  ClassifierModelStageInput
+])
+
+export type ClassifierStageInput = (typeof ClassifierStageInput)['Type']
 
 export const defaultClassifierStages = (): readonly ClassifierStage[] => [
   { kind: 'human' },
@@ -273,7 +297,7 @@ export const validateClassifierDefinition = (definition: {
   readonly name?: string
   readonly cardinality: ClassifierCardinality
   readonly tags: readonly ClassifierTag[]
-  readonly stages: readonly ClassifierStage[]
+  readonly stages: readonly (ClassifierStage | ClassifierStageInput)[]
 }): string | undefined => {
   const label = definition.name === undefined ? 'Classifier' : `Classifier "${definition.name}"`
 
@@ -309,6 +333,10 @@ export const validateClassifierDefinition = (definition: {
         if (seenInputs.has(input)) return `${label} model stage declares duplicate input "${input}"`
         seenInputs.add(input)
       }
+
+      if (stage.agreementErrorRate !== undefined && !isValidExperimentErrorRate(stage.agreementErrorRate)) {
+        return `${label} model stage agreementErrorRate must be a finite number strictly between 0 and 1`
+      }
     }
 
     if (stage.kind === 'static') {
@@ -339,7 +367,7 @@ const checkClassifierDefinition = <
     readonly name?: string
     readonly cardinality: ClassifierCardinality
     readonly tags: readonly ClassifierTag[]
-    readonly stages: readonly ClassifierStage[]
+    readonly stages: readonly (ClassifierStage | ClassifierStageInput)[]
   }
 >(
   value: T
@@ -356,7 +384,13 @@ export const Classifier = Schema.Struct({
   stages: Schema.Array(ClassifierStage).check(Schema.isMinLength(1)),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   createdBy: Id,
-  createdAt: Timestamp
+  createdAt: Timestamp,
+  /** Running shadow agreement Experiment id for the current shadow model stage, when present. */
+  agreementExperimentId: Schema.optionalKey(Id),
+  /** True when this save set a model stage to `live` directly, skipping the shadow period. */
+  shadowSkipped: Schema.optionalKey(Schema.Boolean),
+  /** Human-readable note explaining that setting `mode: 'live'` skipped the shadow period. */
+  shadowSkippedNotice: Schema.optionalKey(Schema.String)
 })
 
 export type Classifier = (typeof Classifier)['Type']
@@ -406,7 +440,7 @@ export const ClassifierCreate = Schema.Struct({
   description: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
   cardinality: ClassifierCardinality,
   tags: Schema.Array(ClassifierTag).check(Schema.isMinLength(1)),
-  stages: Schema.Array(ClassifierStage).check(Schema.isMinLength(1))
+  stages: Schema.Array(ClassifierStageInput).check(Schema.isMinLength(1))
 }).check(Schema.makeFilter(checkClassifierDefinition, { expected: 'valid Classifier definition' }))
 
 export type ClassifierCreate = (typeof ClassifierCreate)['Type']
@@ -416,10 +450,113 @@ export const ClassifierUpdate = Schema.Struct({
   description: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000))),
   cardinality: Schema.optionalKey(ClassifierCardinality),
   tags: Schema.optionalKey(Schema.Array(ClassifierTag).check(Schema.isMinLength(1))),
-  stages: Schema.optionalKey(Schema.Array(ClassifierStage).check(Schema.isMinLength(1)))
+  stages: Schema.optionalKey(Schema.Array(ClassifierStageInput).check(Schema.isMinLength(1)))
 })
 
 export type ClassifierUpdate = (typeof ClassifierUpdate)['Type']
+
+export interface ResolvedModelStageTransition {
+  readonly stages: readonly ClassifierStage[]
+  readonly startAgreementExperiment: boolean
+  readonly stopAgreementExperiment: boolean
+  readonly agreementErrorRate: number
+  readonly shadowSkipped: boolean
+}
+
+const sameModelInputs = (left: readonly ClassifierModelInput[], right: readonly ClassifierModelInput[]): boolean => {
+  const sortedLeft = [...new Set(left)].sort()
+  const sortedRight = [...new Set(right)].sort()
+
+  if (sortedLeft.length !== sortedRight.length) return false
+
+  return sortedLeft.every((value, index) => value === sortedRight[index])
+}
+
+/**
+ * Resolves model stage mode transitions and agreement Experiment lifecycle actions for create/update:
+ * - Adding a model stage without `mode` stores it in `shadow` and starts an agreement Experiment.
+ * - Changing a model stage's inputs puts it back in `shadow` and starts a new agreement Experiment
+ *   unless the same edit explicitly sets `mode: 'live'`.
+ * - Explicitly setting `mode: 'live'` on add, re-input, or transition from `shadow` sets `shadowSkipped: true`.
+ */
+export const resolveClassifierModelStageTransition = (input: {
+  readonly previousStages?: readonly ClassifierStage[] | undefined
+  readonly nextStages: readonly (ClassifierStage | ClassifierStageInput)[]
+}): ResolvedModelStageTransition => {
+  const prevModel = input.previousStages?.find((stage): stage is ClassifierModelStage => stage.kind === 'model')
+  const nextModel = input.nextStages.find((stage): stage is ClassifierModelStageInput => stage.kind === 'model')
+
+  if (nextModel === undefined) {
+    return {
+      stages: input.nextStages.map(stage => {
+        if (stage.kind === 'model') throw new Error('unreachable')
+
+        return stage
+      }),
+      startAgreementExperiment: false,
+      stopAgreementExperiment: prevModel !== undefined,
+      agreementErrorRate: DefaultExperimentErrorRate,
+      shadowSkipped: false
+    }
+  }
+
+  const isNewModelStage = prevModel === undefined
+  const inputsChanged = prevModel !== undefined && !sameModelInputs(prevModel.inputs, nextModel.inputs)
+
+  let mode: ClassifierModelMode
+  let startAgreementExperiment = false
+  let stopAgreementExperiment = false
+  let shadowSkipped = false
+
+  if (isNewModelStage || inputsChanged) {
+    mode = nextModel.mode ?? 'shadow'
+    stopAgreementExperiment = prevModel !== undefined
+    startAgreementExperiment = mode === 'shadow'
+    shadowSkipped = nextModel.mode === 'live'
+  } else {
+    // Same inputs on an existing model stage.
+    mode = nextModel.mode ?? prevModel.mode
+
+    if (prevModel.mode === 'shadow' && mode === 'live') {
+      stopAgreementExperiment = true
+      shadowSkipped = true
+    } else if (prevModel.mode === 'live' && mode === 'shadow') {
+      stopAgreementExperiment = true
+      startAgreementExperiment = true
+    } else if (
+      mode === 'shadow' &&
+      nextModel.agreementErrorRate !== undefined &&
+      nextModel.agreementErrorRate !== prevModel.agreementErrorRate
+    ) {
+      stopAgreementExperiment = true
+      startAgreementExperiment = true
+    }
+  }
+
+  const resolvedErrorRate =
+    nextModel.agreementErrorRate ?? (isNewModelStage || inputsChanged ? undefined : prevModel?.agreementErrorRate)
+
+  const experimentErrorRate = resolvedErrorRate ?? DefaultExperimentErrorRate
+
+  const resolvedStages: ClassifierStage[] = input.nextStages.map(stage => {
+    if (stage.kind !== 'model') return stage
+
+    return {
+      kind: 'model',
+      mode,
+      inputs: [...stage.inputs],
+      ...(resolvedErrorRate === undefined ? undefined : { agreementErrorRate: resolvedErrorRate })
+    }
+  })
+
+  return {
+    stages: resolvedStages,
+    startAgreementExperiment,
+    stopAgreementExperiment,
+    agreementErrorRate: experimentErrorRate,
+    shadowSkipped
+  }
+}
 
 export const ClassifierRestore = Schema.Struct({
   teamId: Schema.optionalKey(Id),
