@@ -1100,6 +1100,9 @@ contract('Classifier neighbourExamples Experiment (KIT-891)', () => {
                       ],
                       baseline: 'examples-on',
                       design: spec.design,
+                      ...(spec.design === 'replay'
+                        ? { sample: { since: '2026-01-01T00:00:00.000Z', limit: 1 } }
+                        : undefined),
                       unit: 'task',
                       measure: { signals: ['classifier.agreement'] },
                       userId
@@ -1108,7 +1111,11 @@ contract('Classifier neighbourExamples Experiment (KIT-891)', () => {
 
                   createdIds.push(created.id)
 
-                  yield* startExperiment(db, { workspaceId, teamId }, created.id, { userId, now: startedAt })
+                  yield* startExperiment(db, { workspaceId, teamId }, created.id, {
+                    userId,
+                    now: startedAt,
+                    deferReplayDraw: true
+                  })
 
                   if (spec.stopAt !== undefined) {
                     yield* stopExperiment(db, { workspaceId, teamId }, created.id, { userId, now: spec.stopAt })
@@ -1324,13 +1331,20 @@ contract('Classifier neighbourExamples Experiment (KIT-891)', () => {
                     arms: spec.arms,
                     baseline: spec.baseline,
                     design: spec.design,
+                    ...(spec.design === 'replay'
+                      ? { sample: { since: '2026-01-01T00:00:00.000Z', limit: 1 } }
+                      : undefined),
                     unit: 'task',
                     measure: { signals: ['classifier.agreement'] },
                     userId
                   }
                 )
 
-                return yield* startExperiment(db, { workspaceId, teamId }, created.id, { userId, now })
+                return yield* startExperiment(db, { workspaceId, teamId }, created.id, {
+                  userId,
+                  now,
+                  deferReplayDraw: true
+                })
               })
             )
           )

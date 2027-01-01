@@ -169911,7 +169911,10 @@ null
 ]
 },
 "sample": {
-"type": "object",
+"type": [
+"object",
+"null"
+],
 "properties": {
 "since": {
 "type": "string",

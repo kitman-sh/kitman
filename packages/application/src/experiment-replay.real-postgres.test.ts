@@ -10,10 +10,12 @@ import {
   experimentFindingPairings,
   experimentReplaySkips,
   experimentSideAttempts,
+  experiments,
   kitBundles,
   kits,
   kitVersions,
   members,
+  missions,
   organizations,
   repoBindings,
   reviewFindings,
@@ -21,7 +23,8 @@ import {
   stepAttempts,
   teamMembers,
   teams,
-  users
+  users,
+  visions
 } from '@kitman/db'
 import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { TeamReader } from '@kitman/db/team-reader'
@@ -470,7 +473,7 @@ describe('replay experiments (KIT-839)', () => {
             userId: fx.userId
           })
 
-          const started = yield* startExperiment(db, owner, created.id, { userId: fx.userId })
+          const started = yield* startExperiment(db, owner, created.id, { userId: fx.userId, deferReplayDraw: true })
           const result = yield* drawReplaySample(db, owner, started.id)
 
           expect(result.qualifiedCount).toBe(2)
@@ -529,6 +532,7 @@ describe('replay experiments (KIT-839)', () => {
 
           expect(firstBaseline.side.pinnedCommitSha).toBe(shaA)
           expect(firstBaseline.attempt.baseRevision).toBe(shaA)
+          expect(firstBaseline.attempt.briefJson.stepAttemptId).toBe(firstBaseline.side.stepAttemptId)
           expect(secondBaseline?.side.pinnedCommitSha).toBe(shaB)
           expect(secondBaseline?.attempt.baseRevision).toBe(shaB)
 
@@ -623,7 +627,7 @@ describe('replay experiments (KIT-839)', () => {
             userId: fx.userId
           })
 
-          const started = yield* startExperiment(db, owner, created.id, { userId: fx.userId })
+          const started = yield* startExperiment(db, owner, created.id, { userId: fx.userId, deferReplayDraw: true })
 
           yield* drawReplaySample(db, owner, started.id)
 
@@ -767,7 +771,7 @@ describe('replay experiments (KIT-839)', () => {
             userId: fx.userId
           })
 
-          const started = yield* startExperiment(db, wsOwner, created.id, { userId: fx.userId })
+          const started = yield* startExperiment(db, wsOwner, created.id, { userId: fx.userId, deferReplayDraw: true })
 
           const result = yield* drawReplaySample(db, wsOwner, started.id, {
             isCommitReachable: ({ commitSha }) =>
@@ -901,7 +905,7 @@ describe('replay experiments (KIT-839)', () => {
             userId: fx.userId
           })
 
-          const started = yield* startExperiment(db, owner, created.id, { userId: fx.userId })
+          const started = yield* startExperiment(db, owner, created.id, { userId: fx.userId, deferReplayDraw: true })
 
           yield* drawReplaySample(db, owner, started.id)
 
@@ -945,7 +949,7 @@ describe('replay experiments (KIT-839)', () => {
       )
   )
 
-  it.live('refuses drawing a replay sample when no explicit sample is provided', () =>
+  it.live('refuses starting or drawing a replay sample when no explicit sample is provided', () =>
     run(
       Effect.gen(function* () {
         const db = yield* KitmanDb
@@ -966,11 +970,442 @@ describe('replay experiments (KIT-839)', () => {
           userId: fx.userId
         })
 
+        const startExit = yield* Effect.exit(startExperiment(db, owner, created.id, { userId: fx.userId }))
+
+        expect(startExit._tag).toBe('Failure')
+
+        // Even if a legacy row is already running with sampleJson = null, drawReplaySample still refuses.
+        yield* db.update(experiments).set({ status: 'running', sampleJson: null }).where(eq(experiments.id, created.id))
+
+        const drawExit = yield* Effect.exit(drawReplaySample(db, owner, created.id))
+
+        expect(drawExit._tag).toBe('Failure')
+      })
+    )
+  )
+
+  it.live('skips with no_launch when contextPackId points to a deleted or cross-workspace ContextPack', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const fx = yield* seedFixture()
+        const otherFx = yield* seedFixture()
+        const owner = { workspaceId: fx.workspaceId, teamId: fx.teamId }
+
+        // Missing / deleted ContextPack row.
+        yield* seedRunAndAttempt(fx, { baseRevision: shaA, contextPackId: createId() })
+        // ContextPack belonging to a different Workspace.
+        yield* seedRunAndAttempt(fx, { baseRevision: shaB, contextPackId: otherFx.contextPackId })
+
+        const created = yield* createExperiment(db, owner, {
+          name: 'Missing ContextPack Replay',
+          match: { agent: 'reviewer', role: 'review' },
+          arms: [
+            { name: 'baseline', set: {} },
+            { name: 'challenger', set: { effort: 'xhigh' } }
+          ],
+          baseline: 'baseline',
+          design: 'replay',
+          sample: { since: hoursAgo(4).toISOString(), limit: 5 },
+          unit: 'step',
+          measure: { signals: ['tokens.input'] },
+          userId: fx.userId
+        })
+
+        const started = yield* startExperiment(db, owner, created.id, { userId: fx.userId, deferReplayDraw: true })
+        const result = yield* drawReplaySample(db, owner, started.id)
+
+        expect(result.qualifiedCount).toBe(0)
+        expect(result.createdSideAttemptIds).toEqual([])
+        expect(result.skips).toEqual([{ reason: 'no_launch', count: 2 }])
+      })
+    )
+  )
+
+  it.live('startExperiment automatically draws replay sample after commit unless deferReplayDraw is true', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const fx = yield* seedFixture()
+        const owner = { workspaceId: fx.workspaceId, teamId: fx.teamId }
+
+        yield* seedRunAndAttempt(fx, { baseRevision: shaA })
+
+        const created = yield* createExperiment(db, owner, {
+          name: 'Auto Draw On Start',
+          match: { agent: 'reviewer', role: 'review' },
+          arms: [
+            { name: 'baseline', set: {} },
+            { name: 'challenger', set: { effort: 'xhigh' } }
+          ],
+          baseline: 'baseline',
+          design: 'replay',
+          sample: { since: hoursAgo(4).toISOString(), limit: 5 },
+          unit: 'step',
+          measure: { signals: ['tokens.input'] },
+          userId: fx.userId
+        })
+
         const started = yield* startExperiment(db, owner, created.id, { userId: fx.userId })
 
-        const exit = yield* Effect.exit(drawReplaySample(db, owner, started.id))
+        const sides = yield* db
+          .select()
+          .from(experimentSideAttempts)
+          .where(eq(experimentSideAttempts.experimentId, started.id))
 
-        expect(exit._tag).toBe('Failure')
+        expect(sides).toHaveLength(2)
+      })
+    )
+  )
+
+  it.live(
+    're-running drawReplaySample does not double-count skips or enqueue an arm with an existing enqueue skip',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const fx = yield* seedFixture()
+          const owner = { workspaceId: fx.workspaceId, teamId: fx.teamId }
+
+          // One sample skip (no_launch).
+          yield* seedRunAndAttempt(fx, { baseRevision: shaA, launch: null })
+          // One qualifying attempt where challenger hits an enqueue skip on run #1.
+          const flaky = yield* seedRunAndAttempt(fx, { baseRevision: shaB })
+
+          const created = yield* createExperiment(db, owner, {
+            name: 'Idempotent Retry Replay',
+            match: { agent: 'reviewer', role: 'review' },
+            arms: [
+              { name: 'baseline', set: {} },
+              { name: 'challenger', set: { effort: 'xhigh' } }
+            ],
+            baseline: 'baseline',
+            design: 'replay',
+            sample: { since: hoursAgo(4).toISOString(), limit: 5 },
+            unit: 'step',
+            measure: { signals: ['tokens.input'] },
+            userId: fx.userId
+          })
+
+          const started = yield* startExperiment(db, owner, created.id, { userId: fx.userId, deferReplayDraw: true })
+          let shaBChecks = 0
+
+          const first = yield* drawReplaySample(db, owner, started.id, {
+            isCommitReachable: ({ commitSha }) =>
+              Effect.sync(() => {
+                if (commitSha !== shaB) return true
+                shaBChecks += 1
+
+                // Pass sample check (#1) and baseline enqueue (#2), fail challenger enqueue (#3).
+                return shaBChecks <= 2
+              })
+          })
+
+          expect(first.createdSideAttemptIds).toHaveLength(1)
+          expect(new Map(first.skips.map(entry => [entry.reason, entry.count]))).toEqual(
+            new Map([
+              ['no_launch', 1],
+              ['commit_gone', 1]
+            ])
+          )
+
+          // Retry with all commits reachable: must not double-count skips or enqueue challenger over its skip row.
+          const second = yield* drawReplaySample(db, owner, started.id, {
+            isCommitReachable: () => Effect.succeed(true)
+          })
+
+          expect(second.createdSideAttemptIds).toEqual([])
+          expect(second.skips).toEqual([])
+
+          const challengerSides = yield* db
+            .select()
+            .from(experimentSideAttempts)
+            .where(
+              and(
+                eq(experimentSideAttempts.experimentId, started.id),
+                eq(experimentSideAttempts.pairElementId, flaky.attemptId),
+                eq(experimentSideAttempts.arm, 'challenger')
+              )
+            )
+
+          expect(challengerSides).toEqual([])
+
+          const shown = yield* showExperiment(db, owner, started.id)
+
+          expect(shown.replay?.skips).toEqual(first.skips)
+          expect(shown.replay?.arms).toEqual([
+            { arm: 'baseline', done: 0, total: 1 },
+            { arm: 'challenger', done: 0, total: 0 }
+          ])
+        })
+      )
+  )
+
+  it.live('skips Team-owned Task-less Runs referencing a private Mission or Vision even without TeamReader', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const fx = yield* seedFixture()
+        const owner = { workspaceId: fx.workspaceId, teamId: fx.teamId }
+        const privateMissionId = createId()
+        const privateVisionId = createId()
+
+        yield* db.insert(missions).values({
+          id: privateMissionId,
+          workspaceId: fx.workspaceId,
+          name: 'Secret Mission',
+          status: 'active',
+          visibility: 'private',
+          createdAt: fx.now,
+          updatedAt: fx.now
+        })
+
+        yield* db.insert(visions).values({
+          id: privateVisionId,
+          workspaceId: fx.workspaceId,
+          name: 'Secret Vision',
+          status: 'active',
+          visibility: 'private',
+          createdAt: fx.now,
+          updatedAt: fx.now
+        })
+
+        for (const contextJson of [
+          { mission: { id: privateMissionId, name: 'Secret Mission' } },
+          { vision: { id: privateVisionId, name: 'Secret Vision' } }
+        ]) {
+          const runId = createId()
+          const attemptId = createId()
+
+          yield* db.insert(runs).values({
+            id: runId,
+            workspaceId: fx.workspaceId,
+            teamId: fx.teamId,
+            taskId: null,
+            loopId: 'review-loop',
+            role: 'review',
+            resourceVersion: 1,
+            claimable: false,
+            status: 'completed',
+            // SAFETY: minimal manual trigger payload for test fixtures.
+            triggerJson: {
+              event: 'manual.requested',
+              source: 'manual',
+              receivedAt: hoursAgo(1).toISOString(),
+              metadata: { requestedByUserId: fx.userId }
+            } as never,
+            // SAFETY: minimal contextJson carrying the private Mission/Vision scope.
+            contextJson: contextJson as never,
+            // SAFETY: minimal RunState payload for test fixtures.
+            stateJson: { currentStepIndex: 0, completedSteps: [], artifacts: [] } as never,
+            kitVersionId: fx.kitVersionId,
+            kitPinsJson: [{ name: '@acme/kit', version: '1.0.0', setupDigest: fx.setupDigest, layer: 'team' }],
+            repoBindingId: fx.repoBindingId,
+            createdAt: hoursAgo(1),
+            updatedAt: hoursAgo(1)
+          })
+
+          yield* db.insert(stepAttempts).values({
+            id: attemptId,
+            workspaceId: fx.workspaceId,
+            teamId: fx.teamId,
+            taskId: null,
+            runId,
+            stepKey: `step-${attemptId}`,
+            sequence: 1,
+            required: true,
+            attempt: 1,
+            checkout: 'read',
+            repoBindingId: fx.repoBindingId,
+            baseRevision: shaA,
+            launchJson: {
+              role: 'review',
+              agentId: 'reviewer',
+              harness: 'pi',
+              model: 'claude-sonnet-4-5',
+              prompt: 'Task-less private run.',
+              contextPackId: fx.contextPackId,
+              outputSchema: sampleOutputSchema
+            },
+            choiceRecordJson: reviewerChoiceRecord(),
+            submittedOutputJson: { findings: [] },
+            status: 'completed',
+            inputManifestJson: { manifestVersion: 1, assembledAt: hoursAgo(1).toISOString(), entries: [] },
+            executionJson: { agent: { id: 'reviewer' }, metadata: { role: 'review' } },
+            createdAt: hoursAgo(1),
+            updatedAt: hoursAgo(1),
+            completedAt: hoursAgo(1)
+          })
+        }
+
+        const created = yield* createExperiment(db, owner, {
+          name: 'Team Privacy Replay',
+          match: { agent: 'reviewer', role: 'review' },
+          arms: [
+            { name: 'baseline', set: {} },
+            { name: 'challenger', set: { effort: 'xhigh' } }
+          ],
+          baseline: 'baseline',
+          design: 'replay',
+          sample: { since: hoursAgo(4).toISOString(), limit: 5 },
+          unit: 'step',
+          measure: { signals: ['tokens.input'] },
+          userId: fx.userId
+        })
+
+        const started = yield* startExperiment(db, owner, created.id, { userId: fx.userId, deferReplayDraw: true })
+        // Explicitly run with TeamReader = undefined.
+        const result = yield* drawReplaySample(db, owner, started.id)
+
+        expect(result.qualifiedCount).toBe(0)
+        expect(result.createdSideAttemptIds).toEqual([])
+        expect(result.skips).toEqual([{ reason: 'not_readable', count: 2 }])
+      })
+    )
+  )
+
+  it.live('resolves inherited extends instructions across Workspace and Team Kits without duplication', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const fx = yield* seedFixture()
+        const owner = { workspaceId: fx.workspaceId, teamId: fx.teamId }
+        const wsKitId = createId()
+        const wsKitVersionId = createId()
+        const teamKitId = createId()
+        const teamKitVersionId = createId()
+        const wsDigest = digestSha256(`ws-bundle-${fx.workspaceId}`, 'hex')
+        const teamDigest = digestSha256(`team-bundle-${fx.workspaceId}`, 'hex')
+
+        yield* db.insert(kitBundles).values([
+          { digest: wsDigest, bundle: Buffer.from('ws-kit') },
+          { digest: teamDigest, bundle: Buffer.from('team-kit') }
+        ])
+
+        yield* db.insert(kits).values([
+          {
+            id: wsKitId,
+            workspaceId: fx.workspaceId,
+            teamId: null,
+            name: '@acme/workspace-kit',
+            layer: 'workspace',
+            source: 'deploy',
+            createdAt: fx.now
+          },
+          {
+            id: teamKitId,
+            workspaceId: fx.workspaceId,
+            teamId: fx.teamId,
+            name: '@acme/team-kit',
+            layer: 'team',
+            source: 'deploy',
+            createdAt: fx.now
+          }
+        ])
+
+        yield* db.insert(kitVersions).values([
+          {
+            id: wsKitVersionId,
+            kitId: wsKitId,
+            workspaceId: null,
+            number: 1,
+            bundleDigest: wsDigest,
+            declarationsJson: {
+              agents: {
+                'base-reviewer': {
+                  harness: 'pi',
+                  model: 'claude-sonnet-4-5',
+                  instructions: '## Base\n\nAlways verify authorization.'
+                }
+              }
+            },
+            setupDigests: [],
+            protocolVersion: 1,
+            clean: true,
+            deployedByActorType: 'human',
+            deployedByActorId: fx.userId,
+            deployedAt: fx.now,
+            status: 'current'
+          },
+          {
+            id: teamKitVersionId,
+            kitId: teamKitId,
+            workspaceId: null,
+            number: 1,
+            bundleDigest: teamDigest,
+            declarationsJson: {
+              agents: {
+                'team-reviewer': {
+                  extends: 'base-reviewer',
+                  instructions: '## Team\n\nCheck billing invariants.'
+                }
+              }
+            },
+            setupDigests: [],
+            protocolVersion: 1,
+            clean: true,
+            deployedByActorType: 'human',
+            deployedByActorId: fx.userId,
+            deployedAt: fx.now,
+            status: 'current'
+          }
+        ])
+
+        const mergedInstructions = '## Base\n\nAlways verify authorization.\n\n## Team\n\nCheck billing invariants.'
+        const rawPrompt = 'Inspect the invoice handler.'
+
+        const seeded = yield* seedRunAndAttempt(fx, {
+          agentId: 'team-reviewer',
+          kitVersionId: teamKitVersionId,
+          kitPins: [],
+          baseRevision: shaA,
+          prompt: `${mergedInstructions}\n\n${rawPrompt}`
+        })
+
+        const created = yield* createExperiment(db, owner, {
+          name: 'Extends Layering Replay',
+          match: { agent: 'team-reviewer', role: 'review' },
+          arms: [
+            { name: 'baseline', set: {} },
+            {
+              name: 'stricter-base',
+              set: {
+                instructions: [{ section: '## Base', mode: 'replace', text: 'Require explicit scope checks.' }]
+              }
+            }
+          ],
+          baseline: 'baseline',
+          design: 'replay',
+          sample: { since: hoursAgo(4).toISOString(), limit: 5 },
+          unit: 'step',
+          measure: { signals: ['tokens.input'] },
+          userId: fx.userId
+        })
+
+        const started = yield* startExperiment(db, owner, created.id, { userId: fx.userId, deferReplayDraw: true })
+
+        yield* drawReplaySample(db, owner, started.id)
+
+        const sides = yield* db
+          .select({ side: experimentSideAttempts, attempt: stepAttempts })
+          .from(experimentSideAttempts)
+          .innerJoin(stepAttempts, eq(stepAttempts.id, experimentSideAttempts.stepAttemptId))
+          .where(
+            and(
+              eq(experimentSideAttempts.experimentId, started.id),
+              eq(experimentSideAttempts.pairElementId, seeded.attemptId)
+            )
+          )
+
+        const baseline = sides.find(row => row.side.arm === 'baseline')
+        const stricter = sides.find(row => row.side.arm === 'stricter-base')
+
+        expect(baseline?.attempt.launchJson?.prompt).toBe(`${mergedInstructions}\n\n${rawPrompt}`)
+        expect(baseline?.attempt.launchJson?.prompt.split('## Base')).toHaveLength(2)
+        expect(stricter?.attempt.launchJson?.prompt).toContain('Require explicit scope checks.')
+        expect(stricter?.attempt.launchJson?.prompt).not.toContain('Always verify authorization.')
+        expect(stricter?.attempt.launchJson?.prompt).toContain('Check billing invariants.')
+        expect(stricter?.attempt.launchJson?.prompt.split('## Base')).toHaveLength(2)
       })
     )
   )

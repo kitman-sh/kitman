@@ -761,4 +761,75 @@ contract('ExperimentRoutes against Postgres (KIT-836)', () => {
       expect(privateRes.status).toBe(404)
     })
   )
+
+  it.live('allows clearing sample with null when switching a draft replay Experiment to paired', () =>
+    Effect.gen(function* () {
+      const owner = makeApp(actorOf(ownerUser))
+
+      const createdRes = yield* jsonRequest(
+        owner,
+        'POST',
+        `/workspaces/${workspaceA}/experiments`,
+        baseDraftBody({
+          name: 'Replay to Paired Switch',
+          design: 'replay',
+          sample: { since: '2026-01-01T00:00:00.000Z', limit: 5 }
+        })
+      )
+
+      expect(createdRes.status).toBe(200)
+      const created = yield* decodeExp(yield* readJson(createdRes))
+
+      expect(created.design).toBe('replay')
+      expect(created.sample).toEqual({ since: '2026-01-01T00:00:00.000Z', limit: 5 })
+
+      const withoutClearRes = yield* jsonRequest(
+        owner,
+        'PATCH',
+        `/workspaces/${workspaceA}/experiments/${created.id}`,
+        { design: 'paired' }
+      )
+
+      expect(withoutClearRes.status).toBe(400)
+
+      const switchedRes = yield* jsonRequest(owner, 'PATCH', `/workspaces/${workspaceA}/experiments/${created.id}`, {
+        design: 'paired',
+        sample: null
+      })
+
+      expect(switchedRes.status).toBe(200)
+      const switched = yield* decodeExp(yield* readJson(switchedRes))
+
+      expect(switched.design).toBe('paired')
+      expect(switched.sample).toBeUndefined()
+    })
+  )
+
+  it.live('refuses starting a replay Experiment via API when no explicit sample is configured', () =>
+    Effect.gen(function* () {
+      const owner = makeApp(actorOf(ownerUser))
+
+      const createdRes = yield* jsonRequest(
+        owner,
+        'POST',
+        `/workspaces/${workspaceA}/experiments`,
+        baseDraftBody({
+          name: 'Replay Without Sample',
+          design: 'replay'
+        })
+      )
+
+      expect(createdRes.status).toBe(200)
+      const created = yield* decodeExp(yield* readJson(createdRes))
+
+      const startRes = yield* jsonRequest(
+        owner,
+        'POST',
+        `/workspaces/${workspaceA}/experiments/${created.id}/start`,
+        {}
+      )
+
+      expect(startRes.status).toBe(400)
+    })
+  )
 })

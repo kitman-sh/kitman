@@ -216,6 +216,7 @@ contract('Experiment Layer 4 live Step treatment against Postgres (KIT-836)', ()
                 ],
                 baseline: 'control',
                 design: 'replay',
+                sample: { since: '2026-01-01T00:00:00.000Z', limit: 1 },
                 unit: 'step',
                 measure: { signals: ['latency.ms'] },
                 userId: 'user-1'
@@ -278,6 +279,7 @@ contract('Experiment Layer 4 live Step treatment against Postgres (KIT-836)', ()
                 ],
                 baseline: 'control',
                 design: 'replay',
+                sample: { since: '2026-01-01T00:00:00.000Z', limit: 1 },
                 unit: 'step',
                 measure: { signals: ['latency.ms'] },
                 userId: 'user-1'

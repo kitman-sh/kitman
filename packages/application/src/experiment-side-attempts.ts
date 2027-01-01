@@ -11,6 +11,7 @@ import {
   type ExperimentSideAttempt,
   type ExperimentSideAttemptCheckout,
   type ExperimentSideAttemptGrant,
+  type ResolveWithArmResult,
   type ResolveWithArmStep,
   type StepBrief
 } from '@kitman/core'
@@ -125,6 +126,10 @@ export interface EnqueueExperimentSideAttemptInput {
   readonly brief?: StepBrief | undefined
   readonly outputSchema: JsonValue
   readonly step: ResolveWithArmStep
+  readonly resolvedArm?: {
+    readonly resolved: ResolveWithArmResult
+    readonly choices: readonly AgentChoice[]
+  }
   readonly fallbackChoices?: readonly AgentChoice[] | undefined
   readonly repoBindingId?: string | null | undefined
   readonly tools?: readonly AgentCapability[] | undefined
@@ -271,12 +276,13 @@ export const enqueueExperimentSideAttemptIn = (
     if (input.owner.teamId !== undefined && run.teamId !== input.owner.teamId)
       return yield* new ApplicationNotFoundError(`Run "${input.runId}" not found`)
 
-    const resolved = resolveWithArm(input.step, { id: experiment.id }, arm)
+    const resolved = input.resolvedArm?.resolved ?? resolveWithArm(input.step, { id: experiment.id }, arm)
 
     const choices: readonly AgentChoice[] =
-      resolved.candidates !== undefined && resolved.candidates.length > 0
+      input.resolvedArm?.choices ??
+      (resolved.candidates !== undefined && resolved.candidates.length > 0
         ? resolved.candidates.map(candidate => candidate.choice)
-        : (input.fallbackChoices ?? [])
+        : (input.fallbackChoices ?? []))
 
     if (choices.length === 0)
       return yield* new ApplicationError(
@@ -302,6 +308,8 @@ export const enqueueExperimentSideAttemptIn = (
     const sideAttemptId = createId()
     const stepAttemptId = createId()
     const attemptNumber = 1
+    const effectiveEffort = resolved.effort ?? firstChoice(choices).effort
+    const briefJson = input.brief === undefined ? undefined : { ...input.brief, stepAttemptId }
 
     const launchJson = buildSideLaunch({
       experimentId: experiment.id,
@@ -317,7 +325,7 @@ export const enqueueExperimentSideAttemptIn = (
       ...(input.skill === undefined ? undefined : { skill: input.skill }),
       outputSchema: input.outputSchema,
       choices,
-      effort: resolved.effort,
+      effort: effectiveEffort,
       skills: resolved.skills,
       instructions: resolved.instructions,
       tools: input.tools,
@@ -362,7 +370,7 @@ export const enqueueExperimentSideAttemptIn = (
           }
         },
         launchJson,
-        ...(input.brief === undefined ? undefined : { briefJson: input.brief }),
+        ...(briefJson === undefined ? undefined : { briefJson }),
         createdAt: now,
         updatedAt: now
       },

@@ -4,6 +4,7 @@ import {
   evaluate,
   experimentMatches,
   firstChoice,
+  mergeAgentInstructions,
   programStepContext,
   ReplaySkipReasons,
   resolveAgent,
@@ -32,6 +33,7 @@ import {
   experiments,
   experimentSideAttempts,
   kitBundles,
+  kits,
   kitVersions,
   missions,
   repoBindings,
@@ -43,7 +45,7 @@ import {
 } from '@kitman/db'
 import { experimentSideAttempt } from '@kitman/db/runs-below'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, eq, gte, inArray, isNull, lte, not, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gte, inArray, isNull, lte, ne, not, or, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -129,41 +131,39 @@ export const canExperimentOwnerReadRunIn = (
 
     if (owner.teamId !== undefined) {
       if (run.teamId !== owner.teamId) return false
-    } else {
-      if (run.teamId !== null) {
-        const [team] = yield* tx
-          .select({ visibility: teams.visibility })
-          .from(teams)
-          .where(eq(teams.id, run.teamId))
+    } else if (run.teamId !== null) {
+      const [team] = yield* tx
+        .select({ visibility: teams.visibility })
+        .from(teams)
+        .where(eq(teams.id, run.teamId))
+        .limit(1)
+
+      if (team === undefined || team.visibility === 'private') return false
+    }
+
+    if (run.taskId === null) {
+      const missionId = contextScopeId(run.contextJson, 'mission')
+
+      if (missionId !== undefined) {
+        const [mission] = yield* tx
+          .select({ visibility: missions.visibility })
+          .from(missions)
+          .where(eq(missions.id, missionId))
           .limit(1)
 
-        if (team === undefined || team.visibility === 'private') return false
+        if (mission === undefined || mission.visibility === 'private') return false
       }
 
-      if (run.taskId === null) {
-        const missionId = contextScopeId(run.contextJson, 'mission')
+      const visionId = contextScopeId(run.contextJson, 'vision')
 
-        if (missionId !== undefined) {
-          const [mission] = yield* tx
-            .select({ visibility: missions.visibility })
-            .from(missions)
-            .where(eq(missions.id, missionId))
-            .limit(1)
+      if (visionId !== undefined) {
+        const [vision] = yield* tx
+          .select({ visibility: visions.visibility })
+          .from(visions)
+          .where(eq(visions.id, visionId))
+          .limit(1)
 
-          if (mission === undefined || mission.visibility === 'private') return false
-        }
-
-        const visionId = contextScopeId(run.contextJson, 'vision')
-
-        if (visionId !== undefined) {
-          const [vision] = yield* tx
-            .select({ visibility: visions.visibility })
-            .from(visions)
-            .where(eq(visions.id, visionId))
-            .limit(1)
-
-          if (vision === undefined || vision.visibility === 'private') return false
-        }
+        if (vision === undefined || vision.visibility === 'private') return false
       }
     }
 
@@ -182,29 +182,95 @@ export const canExperimentOwnerReadRunIn = (
     return true
   })
 
+const agentListingFromObject = (id: string, item: JsonObject): AgentListing => ({
+  id,
+  ...(RuntimeType.isString(item.extends) ? { extends: item.extends } : undefined),
+  ...(RuntimeType.isString(item.instructions) ? { instructions: item.instructions } : undefined),
+  ...(RuntimeType.isString(item.harness) ? { harness: item.harness } : undefined),
+  ...(RuntimeType.isString(item.model) ? { model: item.model } : undefined)
+})
+
 const agentListingsFromDeclarations = (declarationsJson: JsonValue | null | undefined): readonly AgentListing[] => {
   if (declarationsJson === null || declarationsJson === undefined || !RuntimeType.isJsonObject(declarationsJson))
     return []
 
   const rawAgents = declarationsJson.agents
 
-  if (!Array.isArray(rawAgents)) return []
+  if (Array.isArray(rawAgents)) {
+    const listings: AgentListing[] = []
 
-  const listings: AgentListing[] = []
+    for (const item of rawAgents) {
+      if (!RuntimeType.isJsonObject(item) || !RuntimeType.isString(item.id) || item.id.length === 0) continue
+      listings.push(agentListingFromObject(item.id, item))
+    }
 
-  for (const item of rawAgents) {
-    if (!RuntimeType.isJsonObject(item) || !RuntimeType.isString(item.id) || item.id.length === 0) continue
-
-    listings.push({
-      id: item.id,
-      ...(RuntimeType.isString(item.extends) ? { extends: item.extends } : undefined),
-      ...(RuntimeType.isString(item.instructions) ? { instructions: item.instructions } : undefined),
-      ...(RuntimeType.isString(item.harness) ? { harness: item.harness } : undefined),
-      ...(RuntimeType.isString(item.model) ? { model: item.model } : undefined)
-    })
+    return listings
   }
 
-  return listings
+  if (RuntimeType.isJsonObject(rawAgents)) {
+    const listings: AgentListing[] = []
+
+    for (const [id, item] of Object.entries(rawAgents)) {
+      if (id.length === 0 || !RuntimeType.isJsonObject(item)) continue
+      listings.push(agentListingFromObject(id, item))
+    }
+
+    return listings
+  }
+
+  return []
+}
+
+type LayeredAgentListings = {
+  readonly team: readonly AgentListing[]
+  readonly workspace: readonly AgentListing[]
+}
+
+const findLayeredAgent = (
+  id: string,
+  layered: LayeredAgentListings,
+  below?: 'team' | 'workspace'
+): { readonly layer: 'team' | 'workspace'; readonly entry: AgentListing } | undefined => {
+  if (below === undefined) {
+    const teamHit = layered.team.find(entry => entry.id === id)
+
+    if (teamHit !== undefined) return { layer: 'team', entry: teamHit }
+  }
+
+  const wsHit = layered.workspace.find(entry => entry.id === id)
+
+  return wsHit === undefined ? undefined : { layer: 'workspace', entry: wsHit }
+}
+
+const resolveAgentInstructionsCycleSafe = (id: string, layered: LayeredAgentListings): string | undefined => {
+  const chain: AgentListing[] = []
+  const seen = new Set<string>()
+  let nextId: string | undefined = id
+  let below: 'team' | 'workspace' | undefined
+
+  while (nextId !== undefined) {
+    const found = findLayeredAgent(nextId, layered, below)
+
+    if (found === undefined) break
+    const key = `${found.layer}:${found.entry.id}`
+
+    if (seen.has(key)) break
+    seen.add(key)
+    chain.push(found.entry)
+    below = found.entry.extends === found.entry.id ? found.layer : undefined
+    nextId = found.entry.extends
+  }
+
+  let merged: string | undefined
+
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const instructions = chain[index]?.instructions
+
+    if (instructions === undefined) continue
+    merged = merged === undefined ? instructions : mergeAgentInstructions(merged, instructions)
+  }
+
+  return merged
 }
 
 const skillFileFromArchives = (archives: readonly SetupArchive[], name: string): string | undefined => {
@@ -229,7 +295,7 @@ type RunKitContext = {
 
 const loadRunKitContextIn = (
   tx: Reader,
-  run: Pick<typeof runs.$inferSelect, 'kitVersionId' | 'kitPinsJson'>,
+  run: Pick<typeof runs.$inferSelect, 'workspaceId' | 'teamId' | 'kitVersionId' | 'kitPinsJson'>,
   agentId: string
 ): Effect.Effect<
   { readonly ok: true; readonly context: RunKitContext } | { readonly ok: false; readonly reason: 'kit_version_gone' },
@@ -239,27 +305,65 @@ const loadRunKitContextIn = (
     let agentInstructions: string | undefined
 
     if (run.kitVersionId !== null) {
-      const [kitVersion] = yield* tx
-        .select({ id: kitVersions.id, declarationsJson: kitVersions.declarationsJson })
+      const [pinnedVersion] = yield* tx
+        .select({
+          id: kitVersions.id,
+          kitId: kitVersions.kitId,
+          declarationsJson: kitVersions.declarationsJson,
+          layer: kits.layer
+        })
         .from(kitVersions)
+        .leftJoin(kits, eq(kits.id, kitVersions.kitId))
         .where(eq(kitVersions.id, run.kitVersionId))
         .limit(1)
 
-      if (kitVersion === undefined) return { ok: false as const, reason: 'kit_version_gone' as const }
+      if (pinnedVersion === undefined) return { ok: false as const, reason: 'kit_version_gone' as const }
 
-      const listings = agentListingsFromDeclarations(kitVersion.declarationsJson)
+      const currentRows = yield* tx
+        .select({
+          kitId: kits.id,
+          layer: kits.layer,
+          declarationsJson: kitVersions.declarationsJson
+        })
+        .from(kits)
+        .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), sql`${kitVersions.status} = 'current'`))
+        .where(
+          and(
+            eq(kits.workspaceId, run.workspaceId),
+            ne(kits.layer, 'personal'),
+            run.teamId === null ? isNull(kits.teamId) : or(isNull(kits.teamId), eq(kits.teamId, run.teamId))
+          )
+        )
+        .orderBy(kits.source, kits.name)
 
-      if (listings.length > 0) {
+      const teamListings: AgentListing[] = []
+      const workspaceListings: AgentListing[] = []
+      const pinnedListings = agentListingsFromDeclarations(pinnedVersion.declarationsJson)
+
+      if (pinnedVersion.layer === 'workspace') workspaceListings.push(...pinnedListings)
+      else teamListings.push(...pinnedListings)
+
+      for (const row of currentRows) {
+        if (pinnedVersion.kitId !== null && row.kitId === pinnedVersion.kitId) continue
+        const entries = agentListingsFromDeclarations(row.declarationsJson)
+
+        if (row.layer === 'workspace') workspaceListings.push(...entries)
+        else if (row.layer === 'team') teamListings.push(...entries)
+      }
+
+      if (teamListings.length > 0 || workspaceListings.length > 0) {
+        const layered: LayeredAgentListings = { team: teamListings, workspace: workspaceListings }
+
         agentInstructions = yield* Effect.try({
-          try: () => resolveAgent(agentId, { workspace: listings, team: [] })?.agent.instructions,
+          try: () => resolveAgent(agentId, layered)?.agent.instructions,
           catch: () => undefined
-        }).pipe(Effect.orElseSucceed(() => listings.find(listing => listing.id === agentId)?.instructions))
+        }).pipe(Effect.orElseSucceed(() => resolveAgentInstructionsCycleSafe(agentId, layered)))
       }
     }
 
     const pins = run.kitPinsJson ?? []
 
-    const kits: StepBrief['kits'] =
+    const briefKits: StepBrief['kits'] =
       pins.length === 0 ? undefined : pins.map(({ name, version, setupDigest }) => ({ name, version, setupDigest }))
 
     const digests = [...new Set(pins.map(pin => pin.setupDigest))]
@@ -268,7 +372,7 @@ const loadRunKitContextIn = (
       return {
         ok: true as const,
         context: {
-          ...(kits === undefined ? undefined : { kits }),
+          ...(briefKits === undefined ? undefined : { kits: briefKits }),
           installedSkills: new Set<string>(),
           archives: [],
           ...(agentInstructions === undefined ? undefined : { agentInstructions })
@@ -303,7 +407,7 @@ const loadRunKitContextIn = (
     return {
       ok: true as const,
       context: {
-        kits,
+        kits: briefKits,
         installedSkills,
         archives,
         ...(agentInstructions === undefined ? undefined : { agentInstructions })
@@ -465,6 +569,7 @@ const recordReplaySkipIn = (
       createdAt: input.now
     })
     .onConflictDoNothing()
+    .returning({ id: experimentReplaySkips.id })
 
 export type ReplayCommitChecker = (input: {
   readonly repoBinding: typeof repoBindings.$inferSelect
@@ -473,6 +578,11 @@ export type ReplayCommitChecker = (input: {
 
 export interface DrawReplaySampleOptions {
   readonly sample?: ReplaySample | undefined
+  /**
+   * Optional forge commit-reachability checker invoked at both sample draw and enqueue.
+   * Left optional so callers without forge access (such as the HTTP start route and DB-only tests)
+   * can still draw replay samples without blocking on forge integration.
+   */
   readonly isCommitReachable?: ReplayCommitChecker | undefined
   readonly now?: Date | undefined
 }
@@ -592,6 +702,39 @@ export const drawReplaySampleIn = (
       )
       .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.id))
 
+    const loadContextPackIn = (workspaceId: string, contextPackId: string) =>
+      Effect.map(
+        tx
+          .select({
+            id: contextPacks.id,
+            mode: contextPacks.mode,
+            contentMarkdown: contextPacks.contentMarkdown
+          })
+          .from(contextPacks)
+          .where(and(eq(contextPacks.id, contextPackId), eq(contextPacks.workspaceId, workspaceId)))
+          .limit(1),
+        ([row]) => row
+      )
+
+    const existingSkips = yield* tx
+      .select({
+        sourceStepAttemptId: experimentReplaySkips.sourceStepAttemptId,
+        arm: experimentReplaySkips.arm,
+        stage: experimentReplaySkips.stage
+      })
+      .from(experimentReplaySkips)
+      .where(and(ownerWhere(experimentReplaySkips, owner), eq(experimentReplaySkips.experimentId, experiment.id)))
+
+    const existingSampleSkipIds = new Set(
+      existingSkips.filter(row => row.stage === 'sample' || row.arm === null).map(row => row.sourceStepAttemptId)
+    )
+
+    const existingEnqueueSkipPairArms = new Set(
+      existingSkips.flatMap(row =>
+        row.stage === 'enqueue' && row.arm !== null ? [`${row.sourceStepAttemptId}\0${row.arm}`] : []
+      )
+    )
+
     const skipCounts = new Map<ReplaySkipReason, number>()
 
     const recordSkip = (
@@ -602,7 +745,7 @@ export const drawReplaySampleIn = (
       reason: ReplaySkipReason
     ) =>
       Effect.gen(function* () {
-        yield* recordReplaySkipIn(tx, {
+        const inserted = yield* recordReplaySkipIn(tx, {
           experimentId: experiment.id,
           workspaceId: experiment.workspaceId,
           teamId: experiment.teamId,
@@ -613,7 +756,8 @@ export const drawReplaySampleIn = (
           reason,
           now
         })
-        skipCounts.set(reason, (skipCounts.get(reason) ?? 0) + 1)
+
+        if (inserted.length > 0) skipCounts.set(reason, (skipCounts.get(reason) ?? 0) + 1)
       })
 
     type QualifyingCandidate = {
@@ -639,6 +783,8 @@ export const drawReplaySampleIn = (
         if (facts === undefined || !evaluate(experiment.matchJson.facts, facts).result) continue
       }
 
+      if (existingSampleSkipIds.has(attempt.id)) continue
+
       if (!(yield* canExperimentOwnerReadRunIn(tx, owner, run.id))) {
         yield* recordSkip(run.id, attempt.id, null, 'sample', 'not_readable')
         continue
@@ -662,6 +808,13 @@ export const drawReplaySampleIn = (
       const contextPackId = launchContextPackIdOf(attempt)
 
       if (contextPackId === undefined) {
+        yield* recordSkip(run.id, attempt.id, null, 'sample', 'no_launch')
+        continue
+      }
+
+      const packRow = yield* loadContextPackIn(run.workspaceId, contextPackId)
+
+      if (packRow === undefined) {
         yield* recordSkip(run.id, attempt.id, null, 'sample', 'no_launch')
         continue
       }
@@ -740,37 +893,36 @@ export const drawReplaySampleIn = (
       const checkout: ExperimentSideAttemptCheckout = attempt.checkout === 'write' ? 'write' : 'read'
       const { candidates: ruleCandidates, fallbackChoices } = baseChoicesOf(attempt, launch)
 
-      const [packRow] = yield* tx
-        .select({
-          id: contextPacks.id,
-          mode: contextPacks.mode,
-          contentMarkdown: contextPacks.contentMarkdown
-        })
-        .from(contextPacks)
-        .where(and(eq(contextPacks.id, contextPackId), eq(contextPacks.workspaceId, run.workspaceId)))
-        .limit(1)
+      const packRow = yield* loadContextPackIn(run.workspaceId, contextPackId)
 
-      const contextMarkdown =
-        packRow === undefined
-          ? undefined
-          : programStepContext({
-              taskContext: packRow.contentMarkdown,
-              runArtifacts: [],
-              earlierArtifacts: [],
-              handoff: []
-            })
+      if (packRow === undefined) {
+        for (const arm of experiment.armsJson) {
+          const pairArmKey = `${attempt.id}\0${arm.name}`
 
-      const briefContextPack: StepBrief['contextPack'] =
-        packRow === undefined
-          ? undefined
-          : {
-              contextPackId: packRow.id,
-              mode: packRow.mode,
-              contentMarkdown: packRow.contentMarkdown
-            }
+          if (existingPairArms.has(pairArmKey) || existingEnqueueSkipPairArms.has(pairArmKey)) continue
+          yield* recordSkip(run.id, attempt.id, arm.name, 'enqueue', 'no_launch')
+        }
+
+        continue
+      }
+
+      const contextMarkdown = programStepContext({
+        taskContext: packRow.contentMarkdown,
+        runArtifacts: [],
+        earlierArtifacts: [],
+        handoff: []
+      })
+
+      const briefContextPack: NonNullable<StepBrief['contextPack']> = {
+        contextPackId: packRow.id,
+        mode: packRow.mode,
+        contentMarkdown: packRow.contentMarkdown
+      }
 
       for (const arm of experiment.armsJson) {
-        if (existingPairArms.has(`${attempt.id}\0${arm.name}`)) continue
+        const pairArmKey = `${attempt.id}\0${arm.name}`
+
+        if (existingPairArms.has(pairArmKey) || existingEnqueueSkipPairArms.has(pairArmKey)) continue
 
         // Re-check authorization and reachability at every side attempt's creation.
         if (!(yield* canExperimentOwnerReadRunIn(tx, owner, run.id))) {
@@ -877,8 +1029,10 @@ export const drawReplaySampleIn = (
           prompt: rebuiltPrompt,
           contextPackId,
           ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
+          brief: provisionalBrief,
           outputSchema: launch.outputSchema,
           step,
+          resolvedArm: { resolved, choices: armChoices },
           fallbackChoices,
           repoBindingId,
           ...(launch.tools === undefined ? undefined : { tools: launch.tools }),
@@ -887,17 +1041,6 @@ export const drawReplaySampleIn = (
           ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
           now
         })
-
-        // Store the rebuilt brief keyed to the newly created side attempt's own stepAttemptId.
-        const finalizedBrief: StepBrief = {
-          ...provisionalBrief,
-          stepAttemptId: enqueued.stepAttemptId
-        }
-
-        yield* tx
-          .update(stepAttempts)
-          .set({ briefJson: finalizedBrief })
-          .where(eq(stepAttempts.id, enqueued.stepAttemptId))
 
         createdSideAttemptIds.push(enqueued.sideAttempt.id)
       }

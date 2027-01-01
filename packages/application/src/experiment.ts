@@ -54,6 +54,7 @@ import {
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import { classifiers, experimentRevisions, experiments, modelProfiles, similarImpressions } from '@kitman/db'
+import { TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
@@ -67,7 +68,7 @@ import {
   similarExperimentCallSiteUnit,
   type SimilarExperimentArmResolution
 } from './experiment-assignment'
-import { replayProgressIn } from './experiment-replay'
+import { drawReplaySample, replayProgressIn, type ReplayCommitChecker } from './experiment-replay'
 import { cancelExperimentSideAttemptsIn } from './experiment-side-attempts'
 import type { Transaction } from './program-journal'
 
@@ -562,7 +563,7 @@ export const updateExperiment = (
     readonly arms?: readonly ExperimentArmInput[] | undefined
     readonly baseline?: string | undefined
     readonly design?: ExperimentDesign | undefined
-    readonly sample?: ReplaySample | undefined
+    readonly sample?: ReplaySample | null | undefined
     readonly unit?: ExperimentUnit | undefined
     readonly measure?: ExperimentMeasure | undefined
     readonly errorRate?: number | undefined
@@ -606,7 +607,7 @@ export const updateExperiment = (
         if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
 
         const design = input.design ?? current.design
-        const sample = input.sample ?? current.sampleJson ?? undefined
+        const sample = input.sample === undefined ? (current.sampleJson ?? undefined) : (input.sample ?? undefined)
         const sampleError = validateReplayExperimentSample(design, sample)
 
         if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
@@ -736,12 +737,18 @@ export const startExperiment = (
   db: KitmanDbValue,
   owner: ExperimentOwner,
   id: string,
-  input: { readonly userId: string; readonly now?: Date }
+  input: {
+    readonly userId: string
+    readonly now?: Date
+    readonly isCommitReachable?: ReplayCommitChecker | undefined
+    readonly reader?: TeamReaderValue | undefined
+    readonly deferReplayDraw?: boolean | undefined
+  }
 ): Effect.Effect<Experiment, Error> =>
   Effect.gen(function* () {
     const now = input.now ?? (yield* currentDate)
 
-    return yield* db.transaction(tx =>
+    const started = yield* db.transaction(tx =>
       Effect.gen(function* () {
         yield* lockExperimentOwner(tx, owner)
 
@@ -768,6 +775,16 @@ export const startExperiment = (
         const unitError = validateSimilarExperimentUnit(current.armsJson, current.unit)
 
         if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
+
+        if (current.design === 'replay' && current.sampleJson === null)
+          return yield* new ApplicationError(
+            'experiment_invalid',
+            `Replay Experiment "${current.name}" requires an explicit sample { since, until?, limit } before starting.`
+          )
+
+        const sampleError = validateReplayExperimentSample(current.design, current.sampleJson ?? undefined)
+
+        if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
 
         const running = yield* tx
           .select({ id: experiments.id, name: experiments.name, matchJson: experiments.matchJson })
@@ -871,6 +888,17 @@ export const startExperiment = (
         return toExperiment(row)
       })
     )
+
+    if (started.design === 'replay' && input.deferReplayDraw !== true) {
+      const drawEffect = drawReplaySample(db, owner, started.id, {
+        ...(input.isCommitReachable === undefined ? undefined : { isCommitReachable: input.isCommitReachable }),
+        ...(input.now === undefined ? undefined : { now: input.now })
+      })
+
+      yield* input.reader === undefined ? drawEffect : drawEffect.pipe(Effect.provideService(TeamReader, input.reader))
+    }
+
+    return started
   })
 
 /** Stops a running Experiment and writes a `stopped` revision. */

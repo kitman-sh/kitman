@@ -855,7 +855,7 @@ export const ExperimentUpdate = Schema.Struct({
   ),
   baseline: Schema.optionalKey(ExperimentArmName),
   design: Schema.optionalKey(ExperimentDesign),
-  sample: Schema.optionalKey(ReplaySample),
+  sample: Schema.optionalKey(Schema.NullOr(ReplaySample)),
   unit: Schema.optionalKey(ExperimentUnit),
   measure: Schema.optionalKey(ExperimentMeasure),
   errorRate: Schema.optionalKey(ExperimentErrorRate),
