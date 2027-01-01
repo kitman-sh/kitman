@@ -2,6 +2,7 @@ import { currentDate } from '@kitman/core/time'
 import {
   AgentRuleProposalDiff,
   auditedThroughAgent,
+  ClassifierProposalDiff,
   createId,
   findForbiddenProposalPayloadPath,
   isKitMarketplaceProposalTargetType,
@@ -44,10 +45,12 @@ import {
 } from '@kitman/db'
 import {
   applyAgentRuleProposalIn,
+  applyClassifierProposalIn,
   applyModelProfileProposalIn,
   catalogMeasuresIn,
   recordMissionAcceptedIn,
   revertAgentRuleProposalIn,
+  revertClassifierProposalIn,
   revertModelProfileProposalIn
 } from '@kitman/application'
 import { readableMission, readableTeam, readableVision } from '@kitman/db/team-reader'
@@ -721,7 +724,7 @@ export const ProposalServiceLive = Layer.effect(
         const deciding =
           row.targetType === 'mission' && action !== 'revert'
             ? yield* personDeciding(actor, decision.personsWords, new BadRequestError(missionDecidedByPerson))
-            : row.targetType === 'model_profile' || row.targetType === 'agent_rule'
+            : row.targetType === 'model_profile' || row.targetType === 'agent_rule' || row.targetType === 'classifier'
               ? yield* personDeciding(
                   actor,
                   decision.personsWords,
@@ -1087,6 +1090,11 @@ export const ProposalServiceLive = Layer.effect(
         Effect.mapError(() => new BadRequestError('An agent_rule Proposal needs a valid agent_rule diff'))
       )
 
+    const decodeClassifierDiff = (value: ProposalPayload['classifier']) =>
+      Schema.decodeUnknownEffect(ClassifierProposalDiff)(value).pipe(
+        Effect.mapError(() => new BadRequestError('A classifier Proposal needs a valid classifier diff'))
+      )
+
     const assertModelChoiceProposalOwnerAndTarget = (
       proposal: {
         readonly workspaceId: string
@@ -1095,7 +1103,8 @@ export const ProposalServiceLive = Layer.effect(
       },
       entry:
         | { readonly kind: 'model_profile'; readonly diff: ModelProfileProposalDiff }
-        | { readonly kind: 'agent_rule'; readonly diff: AgentRuleProposalDiff },
+        | { readonly kind: 'agent_rule'; readonly diff: AgentRuleProposalDiff }
+        | { readonly kind: 'classifier'; readonly diff: ClassifierProposalDiff },
       phase: 'propose' | 'amend' | 'apply' | 'revert',
       options?: {
         readonly explicitTargetId?: string
@@ -1116,6 +1125,14 @@ export const ProposalServiceLive = Layer.effect(
         if (entry.kind === 'model_profile') {
           if (proposal.targetId === null || entry.diff.profileId !== proposal.targetId) {
             return yield* new BadRequestError('Proposal diff profileId must match the Proposal targetId')
+          }
+
+          return
+        }
+
+        if (entry.kind === 'classifier') {
+          if (proposal.targetId === null || entry.diff.classifierId !== proposal.targetId) {
+            return yield* new BadRequestError('Proposal diff classifierId must match the Proposal targetId')
           }
 
           return
@@ -1219,6 +1236,26 @@ export const ProposalServiceLive = Layer.effect(
           return toApplication(application)
         }
 
+        if (proposal.targetType === 'classifier') {
+          const diff = yield* decodeClassifierDiff(revision.payloadJson.classifier)
+
+          yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'classifier', diff }, 'apply')
+
+          const application = yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              const applied = yield* applyClassifierProposalIn(tx, diff, userId, now)
+
+              return yield* recordApplication(tx, actor, proposal, 'applied', input, now, through, {
+                targetId: applied.targetId,
+                targetVersionBefore: applied.versionBefore,
+                targetVersionAfter: applied.versionAfter
+              })
+            })
+          )
+
+          return toApplication(application)
+        }
+
         const diff = yield* decodeAgentRuleDiff(revision.payloadJson.agent_rule)
 
         yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'agent_rule', diff }, 'apply')
@@ -1255,6 +1292,26 @@ export const ProposalServiceLive = Layer.effect(
           const application = yield* db.transaction(tx =>
             Effect.gen(function* () {
               const reverted = yield* revertModelProfileProposalIn(tx, diff, appliedRow.targetVersionAfter, userId, now)
+
+              return yield* recordApplication(tx, actor, proposal, 'reverted', input, now, through, {
+                targetId: reverted.targetId,
+                targetVersionBefore: reverted.versionBefore,
+                targetVersionAfter: reverted.versionAfter
+              })
+            })
+          )
+
+          return toApplication(application)
+        }
+
+        if (proposal.targetType === 'classifier') {
+          const diff = yield* decodeClassifierDiff(revision.payloadJson.classifier)
+
+          yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'classifier', diff }, 'revert')
+
+          const application = yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              const reverted = yield* revertClassifierProposalIn(tx, diff, appliedRow.targetVersionAfter, userId, now)
 
               return yield* recordApplication(tx, actor, proposal, 'reverted', input, now, through, {
                 targetId: reverted.targetId,
@@ -1401,6 +1458,16 @@ export const ProposalServiceLive = Layer.effect(
             )
           }
 
+          if (input.target.type === 'classifier') {
+            const diff = yield* decodeClassifierDiff(input.payload.classifier)
+
+            yield* assertModelChoiceProposalOwnerAndTarget(
+              { workspaceId: input.workspaceId, teamId: input.teamId ?? null, targetId },
+              { kind: 'classifier', diff },
+              'propose'
+            )
+          }
+
           if (input.target.type === 'kit' || isKitMarketplaceProposalTargetType(input.target.type))
             return yield* new BadRequestError("Kits are no longer edited in Kitman; change the Kit's source")
 
@@ -1477,6 +1544,12 @@ export const ProposalServiceLive = Layer.effect(
             const diff = yield* decodeAgentRuleDiff(input.payload.agent_rule)
 
             yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'agent_rule', diff }, 'amend')
+          }
+
+          if (proposal.targetType === 'classifier') {
+            const diff = yield* decodeClassifierDiff(input.payload.classifier)
+
+            yield* assertModelChoiceProposalOwnerAndTarget(proposal, { kind: 'classifier', diff }, 'amend')
           }
 
           const now = yield* currentDate
@@ -1668,7 +1741,9 @@ export const ProposalServiceLive = Layer.effect(
         Effect.flatMap(findProposal(proposalId), proposal =>
           proposal.targetType === 'mission'
             ? applyMission(actor, proposal, input)
-            : proposal.targetType === 'model_profile' || proposal.targetType === 'agent_rule'
+            : proposal.targetType === 'model_profile' ||
+                proposal.targetType === 'agent_rule' ||
+                proposal.targetType === 'classifier'
               ? applyModelChoiceProposal(actor, proposal, input)
               : applyApplicationAction(actor, proposalId, 'applied', input)
         ),
@@ -1758,7 +1833,9 @@ export const ProposalServiceLive = Layer.effect(
         }),
       revert: (actor, proposalId, input) =>
         Effect.flatMap(findProposal(proposalId), proposal =>
-          proposal.targetType === 'model_profile' || proposal.targetType === 'agent_rule'
+          proposal.targetType === 'model_profile' ||
+          proposal.targetType === 'agent_rule' ||
+          proposal.targetType === 'classifier'
             ? revertModelChoiceProposal(actor, proposal, input)
             : applyApplicationAction(actor, proposalId, 'reverted', input)
         )

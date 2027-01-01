@@ -243,7 +243,11 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
           const proposalService = yield* ProposalService
           const detail = yield* proposalService.get(params.proposalId)
 
-          if (detail.proposal.target.type === 'model_profile' || detail.proposal.target.type === 'agent_rule') {
+          if (
+            detail.proposal.target.type === 'model_profile' ||
+            detail.proposal.target.type === 'agent_rule' ||
+            detail.proposal.target.type === 'classifier'
+          ) {
             // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
             return (yield* proposalService.apply(actor, params.proposalId, body)) as never
           }

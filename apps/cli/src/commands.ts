@@ -2637,9 +2637,30 @@ function classifierHistoryRows(history: ClassifierHistory) {
 function formatClassifier(classifier: Classifier) {
   const owner = classifier.owner.teamId === undefined ? 'workspace' : `team:${classifier.owner.teamId}`
   const tags = classifier.tags.map(tag => tag.name).join(', ')
-  const stages = classifier.stages.map(stage => stage.kind).join(' -> ')
 
-  return `${classifier.name} (rev ${classifier.revision}, ${owner}, ${classifier.cardinality}): tags=[${tags}] stages=[${stages}] by ${classifier.createdBy} at ${classifier.createdAt}`
+  const stages = classifier.stages
+    .map(stage => {
+      if (stage.kind !== 'model') return stage.kind
+
+      const rate = stage.agreementErrorRate === undefined ? '' : `, agreementErrorRate=${stage.agreementErrorRate}`
+
+      return `model(${stage.mode}${rate})`
+    })
+    .join(' -> ')
+
+  const lines = [
+    `${classifier.name} (rev ${classifier.revision}, ${owner}, ${classifier.cardinality}): tags=[${tags}] stages=[${stages}] by ${classifier.createdBy} at ${classifier.createdAt}`
+  ]
+
+  if (classifier.agreementExperimentId !== undefined) {
+    lines.push(`  agreementExperiment: ${classifier.agreementExperimentId}`)
+  }
+
+  if (classifier.shadowSkippedNotice !== undefined) {
+    lines.push(`  note: ${classifier.shadowSkippedNotice}`)
+  }
+
+  return lines.join('\n')
 }
 
 function formatClassifierDeleted(deleted: ClassifierDeleted) {

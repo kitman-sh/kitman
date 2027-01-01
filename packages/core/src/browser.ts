@@ -62,10 +62,13 @@ export {
   ClassifierFactCatalogue,
   ClassifierModelInputs,
   ClassifierModelModes,
+  ClassifierShadowSkippedNotice,
   classifierFactDefinition,
   defaultClassifierStages,
   validateClassifierPredicate
 } from './classifier'
+
+export { DefaultExperimentErrorRate, ExperimentErrorRateHelp, isValidExperimentErrorRate } from './error-rate'
 
 export { choiceSourceWords } from './choice-explanation'
 

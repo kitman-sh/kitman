@@ -87,7 +87,8 @@ describe('classifier model stage helpers (KIT-831)', () => {
 
     expect(draft.modelStage).toEqual({
       mode: 'shadow',
-      inputs: ['task.title', 'work.paths']
+      inputs: ['task.title', 'work.paths'],
+      agreementErrorRate: ''
     })
 
     draft.modelStage = { mode: 'live', inputs: ['work.paths', 'task.description'] }
@@ -95,6 +96,26 @@ describe('classifier model stage helpers (KIT-831)', () => {
     expect(toClassifierUpdatePayload(draft).stages).toEqual([
       { kind: 'human' },
       { kind: 'model', mode: 'live', inputs: ['task.description', 'work.paths'] }
+    ])
+  })
+
+  test('validates and serializes agreementErrorRate on shadow model stages (KIT-843)', () => {
+    const draft = emptyClassifierDraft()
+
+    draft.name = 'area'
+    draft.description = 'Product area'
+    draft.tags = [{ key: 't1', name: 'frontend', description: 'Web UI' }]
+    draft.modelStage = { mode: 'shadow', inputs: ['task.title'], agreementErrorRate: '0' }
+    expect(validateClassifierDraft(draft, { requireName: true }).modelStage).toContain('strictly between 0 and 1')
+
+    draft.modelStage.agreementErrorRate = '1'
+    expect(validateClassifierDraft(draft, { requireName: true }).modelStage).toContain('strictly between 0 and 1')
+
+    draft.modelStage.agreementErrorRate = '0.1'
+    expect(validateClassifierDraft(draft, { requireName: true })).toEqual({})
+    expect(toClassifierCreatePayload(draft).stages).toEqual([
+      { kind: 'human' },
+      { kind: 'model', mode: 'shadow', inputs: ['task.title'], agreementErrorRate: 0.1 }
     ])
   })
 

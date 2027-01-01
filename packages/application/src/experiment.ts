@@ -163,11 +163,11 @@ const validateArmSet = (set: ExperimentArmSetInput | ExperimentArmSet): Effect.E
     if (isClassifierArmSet(set)) {
       if (
         set.classifierRevision !== undefined &&
-        (!Number.isInteger(set.classifierRevision) || set.classifierRevision < 1)
+        (!Number.isInteger(set.classifierRevision) || set.classifierRevision < 0)
       )
         return yield* new ApplicationError(
           'experiment_invalid',
-          'classifierRevision must be an integer greater than or equal to 1.'
+          'classifierRevision must be an integer greater than or equal to 0.'
         )
 
       if (set.neighbourExamples !== undefined && set.neighbourExamples !== 'on' && set.neighbourExamples !== 'off')

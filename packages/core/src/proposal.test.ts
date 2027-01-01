@@ -4,6 +4,7 @@ import type { JsonValue } from './runtime-type'
 import { describe, expect, test } from 'vitest'
 import {
   AgentRuleProposalDiff,
+  ClassifierProposalDiff,
   Proposal,
   ProposalApplication,
   ProposalApprovalPolicy,
@@ -107,6 +108,7 @@ describe('Proposal spine contracts', () => {
       'agent_environment_policy',
       'agent_rule',
       'model_profile',
+      'classifier',
       'decision',
       'task',
       'team_context',
@@ -285,5 +287,15 @@ describe('Proposal spine contracts', () => {
     expect(validator({ owner, ruleId: 'rule-1', match, baseRevision: 1, set })).toBe(true)
     expect(validator({ owner, match, baseRevision: 1, set })).toBe(false)
     expect(validator({ owner, match, baseRevision: 2, set })).toBe(false)
+  })
+
+  test('validates ClassifierProposalDiff (KIT-843)', () => {
+    const validator = guard(ClassifierProposalDiff)
+    const owner = { workspaceId: 'ws-1' }
+
+    expect(validator({ owner, classifierId: 'clf-1', name: 'area', baseRevision: 2, mode: 'live' })).toBe(true)
+    expect(validator({ owner, classifierId: 'clf-1', name: 'area', baseRevision: 0, mode: 'live' })).toBe(false)
+    expect(validator({ owner, classifierId: 'clf-1', name: 'area', baseRevision: 2, mode: 'shadow' })).toBe(false)
+    expect(guard(ProposalTargetRef)({ type: 'classifier', id: 'clf-1' })).toBe(true)
   })
 })

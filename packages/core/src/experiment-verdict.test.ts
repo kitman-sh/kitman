@@ -3,6 +3,7 @@ import {
   allExperimentMeasuresDecided,
   bettingConfidenceSequence,
   bettingConfidenceSequenceLooks,
+  classifierAgreementNetScore,
   clusterQualityContrast,
   clusterSignStatistic,
   computeAAFloor,
@@ -409,6 +410,28 @@ describe('experiment-verdict pure sequential math (KIT-841)', () => {
       expect(body).toContain('arm "astra next" vs baseline "sol base"')
       expect(body).toContain('quality check failed')
       expect(guard(ProposalSafeString)(body)).toBe(true)
+    })
+  })
+
+  describe('classifierAgreementNetScore (KIT-843)', () => {
+    it('computes net in [-1, 1] for all combinations of static and model agreement', () => {
+      expect(classifierAgreementNetScore({ staticAgreement: null, modelAgreement: null })).toBeNull()
+      expect(classifierAgreementNetScore({ staticAgreement: null, modelAgreement: true })).toBe(1)
+      expect(classifierAgreementNetScore({ staticAgreement: null, modelAgreement: false })).toBe(-1)
+      expect(classifierAgreementNetScore({ staticAgreement: true, modelAgreement: null })).toBe(0)
+      expect(classifierAgreementNetScore({ staticAgreement: true, modelAgreement: true })).toBe(0)
+      expect(classifierAgreementNetScore({ staticAgreement: true, modelAgreement: false })).toBe(-1)
+      expect(classifierAgreementNetScore({ staticAgreement: false, modelAgreement: null })).toBe(0)
+      expect(classifierAgreementNetScore({ staticAgreement: false, modelAgreement: true })).toBe(0)
+      expect(classifierAgreementNetScore({ staticAgreement: false, modelAgreement: false })).toBe(0)
+    })
+
+    it('treats classifier.agreement as a higher-is-better difference measure', () => {
+      expect(experimentMeasureSpecOf('classifier.agreement')).toEqual({
+        kind: 'difference',
+        direction: 'higher_is_better',
+        intentionToTreat: true
+      })
     })
   })
 })
