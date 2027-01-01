@@ -16,7 +16,7 @@ export const scheduleVersions = pgTable(
     id: text('id').primaryKey(),
     scheduleId: text('schedule_id').notNull(),
     workspaceId: text('workspace_id').notNull(),
-    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    teamId: text('team_id'),
     /** The Loop's id; nullable only for versions created before Loop binding existed. */
     loopId: text('loop_id'),
     version: integer('version').notNull(),
@@ -63,7 +63,7 @@ export const scheduleFireLedger = pgTable(
   {
     id: text('id').primaryKey(),
     workspaceId: text('workspace_id').notNull(),
-    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    teamId: text('team_id'),
     scheduleId: text('schedule_id').notNull(),
     scheduleVersionId: text('schedule_version_id').notNull(),
     bindingId: text('binding_id').notNull(),

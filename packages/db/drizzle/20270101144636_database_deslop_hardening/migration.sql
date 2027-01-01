@@ -1,5 +1,11 @@
+-- This migration's snapshot.json also baselines the 8 existing legacy hand-written tables
+-- (approval_queue_snapshots, approval_queue_snapshot_items, hosted_mcp_approvals,
+-- schedule_versions, schedule_fire_ledger, schedule_cursors, events, event_sequences)
+-- without recreating them.
 ALTER TABLE "mission_updates" DROP CONSTRAINT "mission_updates_author_id_users_id_fkey";--> statement-breakpoint
 ALTER TABLE "change_requests" DROP CONSTRAINT "change_requests_repo_binding_fkey";--> statement-breakpoint
+ALTER TABLE "schedule_versions" DROP CONSTRAINT "schedule_versions_team_id_teams_id_fkey";--> statement-breakpoint
+ALTER TABLE "schedule_fire_ledger" DROP CONSTRAINT "schedule_fire_ledger_team_id_teams_id_fkey";--> statement-breakpoint
 DROP INDEX "task_keys_workspace_key_uidx";--> statement-breakpoint
 DROP INDEX "team_keys_workspace_key_uidx";--> statement-breakpoint
 DROP INDEX "kit_records_key_uidx";--> statement-breakpoint

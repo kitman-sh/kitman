@@ -32,7 +32,11 @@ export default defineConfig({
     './src/schema/classifier.ts',
     './src/schema/similar.ts',
     './src/schema/doc.ts',
-    './src/schema/signal.ts'
+    './src/schema/signal.ts',
+    './src/schema/approval-queue.ts',
+    './src/schema/hosted-mcp.ts',
+    './src/schema/schedule.ts',
+    './src/schema/trigger-dispatch.ts'
   ],
   dialect: 'postgresql',
   dbCredentials: {
