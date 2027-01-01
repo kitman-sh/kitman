@@ -29,7 +29,7 @@ import {
 } from '@kitman/db'
 import type * as RuntimeType from '@kitman/core/runtime-type'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, count, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, count, eq, gt, inArray, isNotNull, isNull, not, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import type { Transaction } from './program-journal'
@@ -40,6 +40,7 @@ import {
   attemptRanAgent,
   classifierAttempt,
   currentRunsBelow,
+  experimentSideAttempt,
   failedCheck,
   inRunsBelow,
   reportsUnsettled,
@@ -297,6 +298,7 @@ export const runsBelow = (db: KitmanDb['Service'], runId: string) =>
         and(
           eq(stepAttempts.runId, runs.id),
           isNotNull(stepAttempts.deferredName),
+          not(experimentSideAttempt),
           eq(stepAttempts.tokensReported, true)
         )
       )
@@ -437,7 +439,8 @@ export const slotWaitsOf = (
             and(
               inArray(stepAttempts.runId, everyId),
               eq(stepAttempts.status, 'running'),
-              isNotNull(stepAttempts.deferredName)
+              isNotNull(stepAttempts.deferredName),
+              not(experimentSideAttempt)
             )
           )
       },
@@ -492,7 +495,9 @@ export const runDisplaysWithSlots = (
               ...classifierAttemptColumns
             })
             .from(stepAttempts)
-            .where(and(inArray(stepAttempts.runId, runIds), isNotNull(stepAttempts.deferredName)))
+            .where(
+              and(inArray(stepAttempts.runId, runIds), isNotNull(stepAttempts.deferredName), not(experimentSideAttempt))
+            )
             .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
           asked: readableQuestions(db, runIds),
           below: questionsBelow(db, runIds),

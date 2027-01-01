@@ -214,7 +214,11 @@ export const liveStepAttempt = (
         sql`${stepAttempts.launchJson}->>'steers' IS DISTINCT FROM 'leave'`,
         or(
           isNull(stepAttempts.deferredName),
-          and(notLike(stepAttempts.deferredName, 'judgement/%'), notLike(stepAttempts.deferredName, 'apply/%'))
+          and(
+            notLike(stepAttempts.deferredName, 'judgement/%'),
+            notLike(stepAttempts.deferredName, 'apply/%'),
+            notLike(stepAttempts.deferredName, 'experiment/%')
+          )
         )
       )
     )

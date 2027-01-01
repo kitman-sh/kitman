@@ -323,6 +323,8 @@ export * from './agent-rule'
 
 export * from './experiment'
 
+export * from './experiment-side-attempts'
+
 export * from './agent-resolve'
 
 export * from './classifier'
