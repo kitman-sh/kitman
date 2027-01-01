@@ -183,7 +183,7 @@ realEngineTests(it => {
         expect(elsewhere).toEqual(['secret://forge/github'])
         expect(new Set(forge.tokens)).toEqual(new Set([first, second]))
         expect(yield* origin.branches).not.toContain('pushed')
-        expect(yield* engine.list({ runnerId, kind: 'agent' })).toEqual([])
+        expect(yield* engine.list({ runnerId, kind: 'agent' })).toMatchObject([{ state: 'running' }])
 
         forge.tokens.length = 0
 

@@ -453,6 +453,52 @@ describe.concurrent('agent Step Transcript', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live('holds Claude Code on the Runner when its subscription login is refused in vm', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+      const revoked = 'OAuth token revoked · Please run /login'
+
+      const outcome = yield* agentStepExecutor({
+        rootDir,
+        home,
+        sandbox: 'vm',
+        heartbeat: () => Effect.succeed({ settled: false }),
+        transcripts: () => Effect.void,
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            const directory = `${session.configDir}/home/.claude/projects/${worktree.replace(/[^a-zA-Z0-9]/g, '-')}`
+            yield* fs.makeDirectory(directory, { recursive: true })
+            yield* fs.writeFileString(
+              `${directory}/${session.id}.jsonl`,
+              `${encodeJsonStringSync({
+                type: 'assistant',
+                message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: revoked }] },
+                error: 'authentication_failed',
+                isApiErrorMessage: true
+              })}\n`
+            )
+
+            return yield* Effect.never
+          })
+      })(
+        work('unused', {
+          checkout: 'none',
+          wayIn: 'subscription',
+          brief: { stepAttemptId: 'attempt-1', harness: 'claude', prompt: 'Draft it', outputSchema: { type: 'object' } }
+        })
+      )
+
+      expect(outcome).toEqual({
+        status: 'failed',
+        failureSummary: revoked,
+        harnessHold: { reason: 'login_refused' },
+        tokens: 'none'
+      })
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   it.live('delivers the Output a Claude Code submitted before its login was revoked', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

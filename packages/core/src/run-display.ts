@@ -23,6 +23,8 @@ export type RunDisplayInput = SlotWait &
     readonly failedChecks: readonly string[]
     /** The judge Steps among `steps` whose latest attempt never ran its agent, so did none of the Run's work. */
     readonly unstartedJudges?: readonly string[]
+    /** The background Classifier Steps among `steps`; their failure resolves to `unknown` rather than leaving the Run partial. */
+    readonly classifierSteps?: readonly string[]
     /** Open Questions of unsettled Runs below it, reached through unsettled Runs, oldest first. */
     readonly questionsBelow?: readonly {
       readonly name: string
@@ -178,7 +180,7 @@ export const stepsOfWork = ({ run, steps }: Pick<RunDisplayInput, 'run' | 'steps
 
 /** What a completed Run left open, which makes it partial. */
 export const missingParts = (input: RunDisplayInput) => {
-  const { run, children, failedChecks, unstartedJudges = [] } = input
+  const { run, children, failedChecks, unstartedJudges = [], classifierSteps = [] } = input
   const shortfall = releaseShortfallOf(run)
 
   return [
@@ -186,7 +188,9 @@ export const missingParts = (input: RunDisplayInput) => {
     ...unsettledItems({ run, children }),
     ...children.filter(child => child.status !== 'completed').map(child => `${child.name} ${child.status}`),
     ...stepsOfWork(input)
-      .filter(step => step.status === 'failed' && !unstartedJudges.includes(step.name))
+      .filter(
+        step => step.status === 'failed' && !unstartedJudges.includes(step.name) && !classifierSteps.includes(step.name)
+      )
       .map(step => `${step.name} failed`),
     ...failedChecks.map(check => `${check} failed`)
   ]

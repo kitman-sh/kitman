@@ -253,4 +253,25 @@ describe('a Runner draining for an update', () => {
       others: '2 other Runs you cannot see'
     })
   })
+
+  test('says a container Runner stops instead of switching and hides "Switch now"', () => {
+    const pod = runner({
+      container: true,
+      version: '1.0.0',
+      latestVersion: '1.1.0',
+      updateDrain: {
+        version: '1.1.0',
+        since: new Date(2026, 10, 28, 15, 13).toISOString(),
+        until: new Date(2026, 10, 28, 15, 43).toISOString(),
+        waitingFor: []
+      }
+    })
+
+    expect(runnerUpdateDrain(pod, { now: new Date(2026, 10, 28, 15, 20) })).toEqual({
+      text: 'build-box is draining to update to kitman 1.1.0. It takes no new work, and stops as soon as its last work stops. A running Verification finishes first; an agent Step still running at Nov 28, 3:43 PM goes back to the queue.',
+      waitingFor: [],
+      switchNow: false
+    })
+    expect(runnerUpdateOffer(pod)).toBeUndefined()
+  })
 })

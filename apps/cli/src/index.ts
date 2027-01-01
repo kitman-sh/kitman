@@ -21,6 +21,12 @@ else if (args[0] === 'srt-step') {
 else if (args[0] === 'opencode-read') {
   const { runOpencodeReader } = await import('@kitman/agent-runtime/opencode-store')
   runOpencodeReader()
+}
+// `kitman opencode-backup <src> <dst>` writes a consistent single-file snapshot of OpenCode's SQLite DB without WAL
+// or auth rows.
+else if (args[0] === 'opencode-backup') {
+  const { runOpencodeBackup } = await import('@kitman/agent-runtime/opencode-store')
+  runOpencodeBackup(args[1], args[2])
 } else {
   const { runCli } = await import('./run-cli')
   runCli(args)

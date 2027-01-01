@@ -34,6 +34,12 @@ description: Short guides first, then every detail.
 - [Agents](/docs/teach/agents): An Agent is a role. Give it house rules, a model, and someone to call when it's out.
 - [Publish a Kit](/docs/teach/publish): Deploy it to your Workspace, or put it on npm for everyone.
 
+## Choose and measure models
+
+- [Override](/docs/choose-and-measure-models/override): Define reusable Model Profiles, validate them against Runner model lists, and apply unconditional Agent Rules.
+- [Route](/docs/choose-and-measure-models/route): Route Agents by typed Facts, planned file paths, diff stats, static Classifiers, and conditional Agent Rules.
+- [See](/docs/choose-and-measure-models/see): Inspect Choice Records, Review finding fates, Agent performance reports, and the Agents pages.
+
 ## Run it
 
 - [Runners](/docs/run/runners): The service on your machine that does the work. Give it as much of the machine as you like.
@@ -60,3 +66,4 @@ description: Short guides first, then every detail.
 - [Loop Operations Guide](/docs/loop-operations): Agent guide for Loop catalog, Run inspection, and forking a Loop.
 - [Kits Guide](/docs/kits): Deploying, installing, publishing and syncing Kits.
 - [Runner Operations Guide](/docs/runner-operations): Operator guide for runner setup, health, leases, capabilities, and recovery.
+- [Finding related work](/docs/finding-related-work): Runner-local embedders, Workspace selection, privacy routes, Private Team opt-out, `similar()`, and duplicate suggestions.

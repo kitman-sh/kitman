@@ -59,6 +59,9 @@ import {
   type LoopScopeOptions,
   type SetLoopScheduleInput,
   type SetScheduleVersionEnabledInput,
+  type ProgramAgentListOptions,
+  type ResolvedAgentOptions,
+  type AgentReportOptions,
   type ReleaseListOptions,
   type DeployListOptions,
   type InputDefaultScopeOptions,
@@ -185,6 +188,37 @@ import type {
   ProjectedRunner,
   RunnerActivityList,
   RunnerSummary,
+  RunnerModelsList,
+  RunnerModelsQuery,
+  ModelProfile,
+  ModelProfileCreate,
+  ModelProfileDeleted,
+  ModelProfileHistory,
+  ModelProfileList,
+  ModelProfileQuery,
+  ModelProfileRestore,
+  ModelProfileSaved,
+  ModelProfileUpdate,
+  AgentRule,
+  AgentRuleCreate,
+  AgentRuleDeleted,
+  AgentRuleHistory,
+  AgentRuleList,
+  AgentRuleQuery,
+  AgentRuleReorder,
+  AgentRuleRestore,
+  AgentRuleUpdate,
+  Classifier,
+  ClassifierCorrectionRequest,
+  ClassifierCorrectionResult,
+  ClassifierCreate,
+  ClassifierDeleted,
+  ClassifierHistory,
+  ClassifierList,
+  ClassifierQuery,
+  ClassifierRestore,
+  ClassifierUpdate,
+  TaskClassifierTagsResponse,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -200,6 +234,7 @@ import type {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerEmbedderStatusList,
   RunnerHarnessHoldClearResult,
   RunnerHarnessHoldList,
   RunnerLogin,
@@ -214,6 +249,9 @@ import type {
   RunnerSettingsHistory,
   RunnerEnvironments,
   RunnerEnvironmentsQuery,
+  RunnerRoom,
+  RunnerRoomQuery,
+  ChoiceExplainResponse,
   RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
@@ -231,6 +269,7 @@ import type {
   DeployList,
   DeployTargets,
   DeployTargetsView,
+  RepoReleaseCommand,
   PersonsDecision,
   MissionReleaseRequest as ProjectReleaseRequest,
   MissionReleaseResult as ProjectReleaseResult,
@@ -295,6 +334,8 @@ import type {
   RunCloseInput,
   RunDrift,
   RunFileList,
+  ReviewFindingList,
+  AgentReport,
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
@@ -310,6 +351,10 @@ import type {
   RunRecoverInput,
   RunConversation,
   RunConversationClaimInput,
+  RunPortsInput,
+  RunPortsResult,
+  RunTerminalOpenInput,
+  RunTerminalOpenResult,
   RunConversationCompleteInput,
   RunConversationEndInput,
   RunConversationLease,
@@ -344,6 +389,9 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
+  AgentResolveRequest,
+  AgentResolveResponse,
+  ResolvedProgramAgent,
   SecretList,
   NetworkHostList,
   NetworkHostSummary,
@@ -427,6 +475,25 @@ import type {
   WorkspaceUpdate,
   WorkspaceAgentFeedback,
   WorkspaceAgentFeedbackSet,
+  TeamEmbedder,
+  TeamEmbedderSet,
+  WorkspaceEmbedder,
+  WorkspaceEmbedderFailed,
+  WorkspaceEmbedderRetryInput,
+  WorkspaceEmbedderRetryResult,
+  WorkspaceEmbedderSet,
+  WorkspaceEmbedderStatus,
+  SimilarClickInput,
+  SimilarClickResult,
+  SimilarInput,
+  SimilarResult,
+  RelationSuggestionAcceptInput,
+  RelationSuggestionAcceptResult,
+  RelationSuggestionDismissInput,
+  RelationSuggestionList,
+  RelationSuggestionRecord,
+  WorkspaceEmbedderUsage,
+  WorkspaceEmbedderUsageQuery,
   WorkspaceList,
   FeedbackBugSend,
   FeedbackPreview,
@@ -496,6 +563,9 @@ export type {
   LoopScopeOptions,
   SetLoopScheduleInput,
   SetScheduleVersionEnabledInput,
+  ProgramAgentListOptions,
+  ResolvedAgentOptions,
+  AgentReportOptions,
   ReleaseListOptions,
   DeployListOptions,
   InputDefaultScopeOptions,
@@ -637,6 +707,7 @@ export class KitmanClient {
   readonly sessions!: KitmanSdkNamespaces['sessions']
   readonly contextPacks!: KitmanSdkNamespaces['contextPacks']
   readonly feedback!: KitmanSdkNamespaces['feedback']
+  readonly similar!: KitmanSdkNamespaces['similar']
 
   constructor(options: KitmanClientOptions) {
     this.effectClient = new KitmanEffectClient(options)
@@ -669,6 +740,52 @@ export class KitmanClient {
 
   setAgentFeedback(workspaceId: string, input: WorkspaceAgentFeedbackSet): Promise<WorkspaceAgentFeedback> {
     return this.run(this.effectClient.setAgentFeedback(workspaceId, input))
+  }
+
+  getWorkspaceEmbedder(workspaceId: string): Promise<WorkspaceEmbedder> {
+    return this.run(this.effectClient.getWorkspaceEmbedder(workspaceId))
+  }
+
+  getWorkspaceEmbedderStatus(workspaceId: string): Promise<WorkspaceEmbedderStatus> {
+    return this.run(this.effectClient.getWorkspaceEmbedderStatus(workspaceId))
+  }
+
+  findSimilar(workspaceId: string, input: SimilarInput): Promise<SimilarResult> {
+    return this.run(this.effectClient.findSimilar(workspaceId, input))
+  }
+
+  recordSimilarClick(workspaceId: string, input: SimilarClickInput): Promise<SimilarClickResult> {
+    return this.run(this.effectClient.recordSimilarClick(workspaceId, input))
+  }
+
+  getWorkspaceEmbedderUsage(
+    workspaceId: string,
+    options?: WorkspaceEmbedderUsageQuery
+  ): Promise<WorkspaceEmbedderUsage> {
+    return this.run(this.effectClient.getWorkspaceEmbedderUsage(workspaceId, options))
+  }
+
+  getWorkspaceEmbedderFailed(workspaceId: string): Promise<WorkspaceEmbedderFailed> {
+    return this.run(this.effectClient.getWorkspaceEmbedderFailed(workspaceId))
+  }
+
+  retryWorkspaceEmbedder(
+    workspaceId: string,
+    input?: WorkspaceEmbedderRetryInput
+  ): Promise<WorkspaceEmbedderRetryResult> {
+    return this.run(this.effectClient.retryWorkspaceEmbedder(workspaceId, input))
+  }
+
+  setWorkspaceEmbedder(workspaceId: string, input: WorkspaceEmbedderSet): Promise<WorkspaceEmbedder> {
+    return this.run(this.effectClient.setWorkspaceEmbedder(workspaceId, input))
+  }
+
+  getTeamEmbedder(workspaceId: string, teamId: string): Promise<TeamEmbedder> {
+    return this.run(this.effectClient.getTeamEmbedder(workspaceId, teamId))
+  }
+
+  setTeamEmbedder(workspaceId: string, teamId: string, input: TeamEmbedderSet): Promise<TeamEmbedder> {
+    return this.run(this.effectClient.setTeamEmbedder(workspaceId, teamId, input))
   }
 
   previewFeedback(workspaceId: string, input: FeedbackPreviewRequest): Promise<FeedbackPreview> {
@@ -1242,6 +1359,32 @@ export class KitmanClient {
     return this.run(this.effectClient.removeTeamTaskRelation(workspaceId, taskId, relationId))
   }
 
+  listTaskRelationSuggestions(
+    workspaceId: string,
+    taskId: string,
+    options?: { readonly limit?: number }
+  ): Promise<RelationSuggestionList> {
+    return this.run(this.effectClient.listTaskRelationSuggestions(workspaceId, taskId, options))
+  }
+
+  acceptTaskRelationSuggestion(
+    workspaceId: string,
+    taskId: string,
+    candidateTaskId: string,
+    input: RelationSuggestionAcceptInput
+  ): Promise<RelationSuggestionAcceptResult> {
+    return this.run(this.effectClient.acceptTaskRelationSuggestion(workspaceId, taskId, candidateTaskId, input))
+  }
+
+  dismissTaskRelationSuggestion(
+    workspaceId: string,
+    taskId: string,
+    candidateTaskId: string,
+    input?: RelationSuggestionDismissInput
+  ): Promise<RelationSuggestionRecord> {
+    return this.run(this.effectClient.dismissTaskRelationSuggestion(workspaceId, taskId, candidateTaskId, input))
+  }
+
   setTeamTriage(workspaceId: string, teamId: string, enabled: boolean): Promise<TeamDetail> {
     return this.run(this.effectClient.setTeamTriage(workspaceId, teamId, enabled))
   }
@@ -1646,6 +1789,10 @@ export class KitmanClient {
     return this.run(this.effectClient.getDeployTargetsView(workspaceId, repoBindingId))
   }
 
+  getRepoReleaseCommand(workspaceId: string, repoBindingId: string): Promise<RepoReleaseCommand> {
+    return this.run(this.effectClient.getRepoReleaseCommand(workspaceId, repoBindingId))
+  }
+
   setDeployTargets(workspaceId: string, repoBindingId: string, targets: readonly string[]): Promise<DeployTargets> {
     return this.run(this.effectClient.setDeployTargets(workspaceId, repoBindingId, targets))
   }
@@ -1766,6 +1913,10 @@ export class KitmanClient {
     return this.run(this.effectClient.listStepAttempts(runId))
   }
 
+  explainChoice(attemptId: string): Promise<ChoiceExplainResponse> {
+    return this.run(this.effectClient.explainChoice(attemptId))
+  }
+
   pauseRun(runId: string): Promise<Run> {
     return this.run(this.effectClient.pauseRun(runId))
   }
@@ -1780,6 +1931,14 @@ export class KitmanClient {
 
   openRunConversation(runId: string): Promise<RunConversation> {
     return this.run(this.effectClient.openRunConversation(runId))
+  }
+
+  authorizeRunPorts(runId: string, input: RunPortsInput): Promise<RunPortsResult> {
+    return this.run(this.effectClient.authorizeRunPorts(runId, input))
+  }
+
+  openRunTerminal(runId: string, input: RunTerminalOpenInput): Promise<RunTerminalOpenResult> {
+    return this.run(this.effectClient.openRunTerminal(runId, input))
   }
 
   claimRunConversation(runId: string, input: RunConversationClaimInput): Promise<RunConversationLease> {
@@ -1826,6 +1985,15 @@ export class KitmanClient {
     return this.run(this.effectClient.listRunFiles(runId, options))
   }
 
+  listFindings(options: {
+    readonly runId?: string
+    readonly changeRequestId?: string
+    readonly cursor?: string
+    readonly limit?: number
+  }): Promise<ReviewFindingList> {
+    return this.run(this.effectClient.listFindings(options))
+  }
+
   runFileUrls(runId: string, request: RunFileUrlsRequest): Promise<RunFileUrls> {
     return this.run(this.effectClient.runFileUrls(runId, request))
   }
@@ -1852,6 +2020,114 @@ export class KitmanClient {
 
   listRunnerActivity(workspaceId: string): Promise<RunnerActivityList> {
     return this.run(this.effectClient.listRunnerActivity(workspaceId))
+  }
+
+  listRunnerModels(workspaceId: string, options: RunnerModelsQuery = {}): Promise<RunnerModelsList> {
+    return this.run(this.effectClient.listRunnerModels(workspaceId, options))
+  }
+
+  listModelProfiles(workspaceId: string, options: ModelProfileQuery = {}): Promise<ModelProfileList> {
+    return this.run(this.effectClient.listModelProfiles(workspaceId, options))
+  }
+
+  showModelProfile(workspaceId: string, name: string, options: ModelProfileQuery = {}): Promise<ModelProfile> {
+    return this.run(this.effectClient.showModelProfile(workspaceId, name, options))
+  }
+
+  createModelProfile(workspaceId: string, input: ModelProfileCreate): Promise<ModelProfileSaved> {
+    return this.run(this.effectClient.createModelProfile(workspaceId, input))
+  }
+
+  updateModelProfile(workspaceId: string, name: string, input: ModelProfileUpdate): Promise<ModelProfileSaved> {
+    return this.run(this.effectClient.updateModelProfile(workspaceId, name, input))
+  }
+
+  deleteModelProfile(workspaceId: string, name: string, options: ModelProfileQuery = {}): Promise<ModelProfileDeleted> {
+    return this.run(this.effectClient.deleteModelProfile(workspaceId, name, options))
+  }
+
+  modelProfileHistory(
+    workspaceId: string,
+    name: string,
+    options: ModelProfileQuery = {}
+  ): Promise<ModelProfileHistory> {
+    return this.run(this.effectClient.modelProfileHistory(workspaceId, name, options))
+  }
+
+  restoreModelProfile(workspaceId: string, name: string, input: ModelProfileRestore): Promise<ModelProfileSaved> {
+    return this.run(this.effectClient.restoreModelProfile(workspaceId, name, input))
+  }
+
+  listAgentRules(workspaceId: string, options: AgentRuleQuery = {}): Promise<AgentRuleList> {
+    return this.run(this.effectClient.listAgentRules(workspaceId, options))
+  }
+
+  showAgentRule(workspaceId: string, id: string, options: AgentRuleQuery = {}): Promise<AgentRule> {
+    return this.run(this.effectClient.showAgentRule(workspaceId, id, options))
+  }
+
+  createAgentRule(workspaceId: string, input: AgentRuleCreate): Promise<AgentRule> {
+    return this.run(this.effectClient.createAgentRule(workspaceId, input))
+  }
+
+  updateAgentRule(workspaceId: string, id: string, input: AgentRuleUpdate): Promise<AgentRule> {
+    return this.run(this.effectClient.updateAgentRule(workspaceId, id, input))
+  }
+
+  deleteAgentRule(workspaceId: string, id: string, options: AgentRuleQuery = {}): Promise<AgentRuleDeleted> {
+    return this.run(this.effectClient.deleteAgentRule(workspaceId, id, options))
+  }
+
+  agentRuleHistory(workspaceId: string, id: string, options: AgentRuleQuery = {}): Promise<AgentRuleHistory> {
+    return this.run(this.effectClient.agentRuleHistory(workspaceId, id, options))
+  }
+
+  restoreAgentRule(workspaceId: string, id: string, input: AgentRuleRestore): Promise<AgentRule> {
+    return this.run(this.effectClient.restoreAgentRule(workspaceId, id, input))
+  }
+
+  reorderAgentRules(workspaceId: string, input: AgentRuleReorder): Promise<AgentRuleList> {
+    return this.run(this.effectClient.reorderAgentRules(workspaceId, input))
+  }
+
+  listClassifiers(workspaceId: string, options: ClassifierQuery = {}): Promise<ClassifierList> {
+    return this.run(this.effectClient.listClassifiers(workspaceId, options))
+  }
+
+  showClassifier(workspaceId: string, name: string, options: ClassifierQuery = {}): Promise<Classifier> {
+    return this.run(this.effectClient.showClassifier(workspaceId, name, options))
+  }
+
+  createClassifier(workspaceId: string, input: ClassifierCreate): Promise<Classifier> {
+    return this.run(this.effectClient.createClassifier(workspaceId, input))
+  }
+
+  updateClassifier(workspaceId: string, name: string, input: ClassifierUpdate): Promise<Classifier> {
+    return this.run(this.effectClient.updateClassifier(workspaceId, name, input))
+  }
+
+  deleteClassifier(workspaceId: string, name: string, options: ClassifierQuery = {}): Promise<ClassifierDeleted> {
+    return this.run(this.effectClient.deleteClassifier(workspaceId, name, options))
+  }
+
+  classifierHistory(workspaceId: string, name: string, options: ClassifierQuery = {}): Promise<ClassifierHistory> {
+    return this.run(this.effectClient.classifierHistory(workspaceId, name, options))
+  }
+
+  restoreClassifier(workspaceId: string, name: string, input: ClassifierRestore): Promise<Classifier> {
+    return this.run(this.effectClient.restoreClassifier(workspaceId, name, input))
+  }
+
+  taskClassifierTags(workspaceId: string, taskId: string): Promise<TaskClassifierTagsResponse> {
+    return this.run(this.effectClient.taskClassifierTags(workspaceId, taskId))
+  }
+
+  correctTaskClassifierTags(
+    workspaceId: string,
+    taskId: string,
+    input: ClassifierCorrectionRequest
+  ): Promise<ClassifierCorrectionResult> {
+    return this.run(this.effectClient.correctTaskClassifierTags(workspaceId, taskId, input))
   }
 
   listForegroundRunners(teamId: string): Promise<RunnerList> {
@@ -1882,6 +2158,10 @@ export class KitmanClient {
     return this.run(this.effectClient.requestRunnerUpdate(runnerId))
   }
 
+  drainRunner(runnerId: string): Promise<RunnerUpdateRequested> {
+    return this.run(this.effectClient.drainRunner(runnerId))
+  }
+
   removeRunner(runnerId: string): Promise<RunnerRemoveResult> {
     return this.run(this.effectClient.removeRunner(runnerId))
   }
@@ -1902,6 +2182,10 @@ export class KitmanClient {
     return this.run(this.effectClient.getRunnerEnvironments(runnerId, options))
   }
 
+  getRunnerRoom(runnerId: string, options: RunnerRoomQuery = {}): Promise<RunnerRoom> {
+    return this.run(this.effectClient.getRunnerRoom(runnerId, options))
+  }
+
   setRunnerDefaultHarness(runnerId: string, input: RunnerDefaultHarnessInput): Promise<Runner> {
     return this.run(this.effectClient.setRunnerDefaultHarness(runnerId, input))
   }
@@ -1916,6 +2200,10 @@ export class KitmanClient {
 
   removeRunnerTeamGrant(runnerId: string, teamId: string): Promise<RunnerTeamGrantDeleteResult> {
     return this.run(this.effectClient.removeRunnerTeamGrant(runnerId, teamId))
+  }
+
+  listRunnerEmbedders(runnerId: string): Promise<RunnerEmbedderStatusList> {
+    return this.run(this.effectClient.listRunnerEmbedders(runnerId))
   }
 
   listRunnerHarnessHolds(runnerId: string): Promise<RunnerHarnessHoldList> {
@@ -2062,8 +2350,20 @@ export class KitmanClient {
     return this.run(this.effectClient.listAutomaticStarts(teamId, options))
   }
 
-  listProgramAgents(workspaceId: string, options: LoopScopeOptions = {}): Promise<ProgramAgentList> {
+  listProgramAgents(workspaceId: string, options: ProgramAgentListOptions = {}): Promise<ProgramAgentList> {
     return this.run(this.effectClient.listProgramAgents(workspaceId, options))
+  }
+
+  resolvedAgent(workspaceId: string, options: ResolvedAgentOptions): Promise<ResolvedProgramAgent> {
+    return this.run(this.effectClient.resolvedAgent(workspaceId, options))
+  }
+
+  resolveAgent(workspaceId: string, input: AgentResolveRequest): Promise<AgentResolveResponse> {
+    return this.run(this.effectClient.resolveAgent(workspaceId, input))
+  }
+
+  reportAgents(workspaceId: string, options: AgentReportOptions): Promise<AgentReport> {
+    return this.run(this.effectClient.reportAgents(workspaceId, options))
   }
 
   showRun(runId: string): Promise<RunShow> {

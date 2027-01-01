@@ -1,6 +1,7 @@
 import { currentDate } from '@kitman/core/time'
 import { createId } from '@kitman/core'
 import { members, organizations, teamMembers, teams, users } from '@kitman/db'
+import { enqueueTeamEmbeddingSourcesIn } from '@kitman/db/embeddings'
 import { hasAttachedRunner, runnerReachChanged } from '@kitman/db/runner-reach'
 import { and, asc, eq, inArray, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -122,11 +123,28 @@ export const TeamDirectoryLive = Layer.effect(
         }).pipe(Effect.orDie),
       setVisibility: (teamId, visibility) =>
         Effect.gen(function* () {
+          const at = yield* now
+
+          const [before] = yield* db
+            .select({ organizationId: teams.organizationId, embeddingOptedOut: teams.embeddingOptedOut })
+            .from(teams)
+            .where(eq(teams.id, teamId))
+            .for('update')
+            .limit(1)
+
           yield* db
             .update(teams)
-            .set({ visibility, updatedAt: yield* now })
+            .set({
+              visibility,
+              ...(visibility === 'workspace' ? { embeddingOptedOut: false } : undefined),
+              updatedAt: at
+            })
             .where(eq(teams.id, teamId))
           yield* readersChanged(teamId)
+
+          if (visibility === 'workspace' && before?.embeddingOptedOut === true) {
+            yield* enqueueTeamEmbeddingSourcesIn(db, before.organizationId, teamId, at)
+          }
         }).pipe(Effect.orDie),
       teamsOf: (workspaceId, userId) =>
         db

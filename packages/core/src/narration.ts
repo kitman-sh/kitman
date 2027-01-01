@@ -386,6 +386,14 @@ const causeSentences: CauseSentences = {
   'feedback-off': agreeing('this Kitman sends no Kitman Feedback', 'this Kitman sends no Kitman Feedback'),
   'question-canceled': agreeing('its question was canceled', 'their questions were canceled'),
   declined: agreeing('a person chose not to', 'a person chose not to'),
+  'no-delivery-grant': agreeing(
+    'no live delivery grant covers tagging it',
+    'no live delivery grant covers tagging them'
+  ),
+  'merge-only-grant': agreeing(
+    "the Mission's delivery grant goes up to merge, not tag",
+    "their Missions' delivery grants go up to merge, not tag"
+  ),
   'host-failed': (cause, { name }) => hostWords(cause, name),
   'host-fixed': ({ runnerId }, { name }) => `a person fixed ${name('runner', runnerId)}'s host`,
   'host-not-fixed': ({ runnerId }, { name }) => `nobody said ${name('runner', runnerId)}'s host is fixed`,

@@ -444,6 +444,33 @@ describe('kitman runner start updates and recovery', () => {
     )
   )
 
+  it.effect('in a container, drains and exits RunnerDrained when a person requests it, stopping its replica', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const kitman = fakeKitman()
+
+        const requestedDrain: RunnerRpcClient['listen'] = (_, onSignal) =>
+          Effect.andThen(onSignal(UpdateAvailable.make({ version: 'v2.0.0', requested: true })), Effect.never)
+
+        const rpc = yield* fakeRunnerRpc(undefined, undefined, undefined, undefined, requestedDrain)
+        yield* storeRunnerCredential
+        yield* writeText(`${home}/.dockerenv`, '')
+
+        const { failure } = yield* runAdvancing(
+          start(kitman.fetch, rpc.open).pipe(
+            Effect.provideService(ContainerMarkers, [`${home}/.dockerenv`]),
+            Effect.provideService(RunningKitmanVersion, 'v1.9.0')
+          )
+        )
+
+        expect(failure).toContain('Drained for kitman v2.0.0')
+        const routes = kitman.calls.map(call => call.route)
+        expect(routes.at(-1)).toBe('POST /v1/runners/runner-1/replicas/replica-1/stop')
+        expect(routes.filter(route => route.startsWith('GET /v1/runner-release'))).toEqual([])
+      })
+    )
+  )
+
   it.effect('gives up on a Runner RPC that never opens within its bound, naming that step', () =>
     cliTest(() =>
       Effect.gen(function* () {

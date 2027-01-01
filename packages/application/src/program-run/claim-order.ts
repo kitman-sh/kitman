@@ -27,7 +27,7 @@ import {
   verificationNeedColumns,
   type WorkNeed
 } from '../runner-fit'
-import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent-steps'
+import { offeredFinishedJudgement, offeredStep, requireStepLease, takesAgain } from './agent-steps'
 import { offeredCapture } from './captures'
 import { type EnvironmentClaim, WorkHeldBack } from './environment-room'
 import { offeredOrchestration } from './lifecycle'
@@ -61,7 +61,7 @@ const overdueRecordBatch = 200
  * A kind of Work Unit, with a completed Run's Judgement apart from the agent Steps that move a Run forward, and a
  * `capture`, which launches no agent, apart from both.
  */
-export type ClaimKind = WorkUnitKind | 'finished_judgement' | 'capture'
+export type ClaimKind = Exclude<WorkUnitKind, 'embedding'> | 'finished_judgement' | 'capture'
 
 type Claimant = TeamReach &
   Omit<EnvironmentClaim, 'freeMemoryMib'> & {
@@ -92,6 +92,8 @@ type Claimant = TeamReach &
     readonly takesCaptures?: boolean
     /** The Runner reads what a change does to the Repository Profile. */
     readonly readsProfileChanges?: boolean
+    /** The Runner reads what a release tag builds. */
+    readonly readsReleaseBuilds?: boolean
     /** The Runner runs a repository's commands. */
     readonly runsCommands?: boolean
     /** The Runner reads the Repository Profile at a Run's base branch head. */
@@ -130,6 +132,7 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
   'surfaces',
   'deploy',
   'measure',
+  'releaseBuild',
   'resolve',
   'versions',
   'command',
@@ -144,6 +147,7 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
   surfaces: claimant.bringsUpSurfaces === true,
   deploy: claimant.deploys === true,
   measure: claimant.measures,
+  releaseBuild: claimant.readsReleaseBuilds === true,
   resolve: claimant.resolves === true,
   versions: claimant.readsVersions === true,
   command: claimant.runsCommands === true,
@@ -158,6 +162,7 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   surfaces: isNotNull(runVerifications.surfacesJson),
   deploy: isNotNull(runVerifications.deployJson),
   measure: isNotNull(runVerifications.measureJson),
+  releaseBuild: isNotNull(runVerifications.releaseBuildJson),
   resolve: isNotNull(runVerifications.resolveJson),
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
@@ -214,7 +219,7 @@ export interface ClaimOrderStore {
    * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
    * slot, and it comes back whatever pool it is in. With `heldOnly` there is no other. With `resolveOnly` the only work
-   * is a `resolveRevisions` Step, with `deployOnly` a deploy to a target that names the Runner, and with
+   * is a `resolveRevisions` or `releaseBuild` Step, with `deployOnly` a deploy to a target that names the Runner, and with
    * `unnamedDeployOnly` one to a target that names none. With `withoutChecks` no verify Step, measure or command but
    * `deploy` and those of `carriesOn` is among it, and with `withoutEnvironments` nothing else that needs an Environment
    * either. With `withoutPrograms` no Run's program is among it, and with `withoutAgents` no agent Step that needs an
@@ -266,7 +271,7 @@ const overdueSinceName = 'claim_overdue_since'
 const units = (q: Pick<Transaction, 'select'>, scope: ClaimScope, now: Date) =>
   q
     .select({
-      kind: workUnits.kind,
+      kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind'),
       claimRank: workUnits.claimRank,
       ships: claimShips,
       urgency: claimUrgency(now),
@@ -339,10 +344,13 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
       const now = input.now ?? (yield* currentDate)
 
       const [held] = yield* db
-        .select({ kind: workUnits.kind, captures: sql<boolean>`${stepAttempts.captureJson} IS NOT NULL` })
+        .select({
+          kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind'),
+          captures: sql<boolean>`${stepAttempts.captureJson} IS NOT NULL`
+        })
         .from(workUnits)
         .leftJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
-        .where(heldByClaim(input, now))
+        .where(and(heldByClaim(input, now), sql`${workUnits.kind} <> 'embedding'`))
         .limit(1)
 
       if (held !== undefined) return { kinds: [held.captures ? 'capture' : held.kind] }
@@ -367,7 +375,15 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
         .map(head => ({ ...head, rank: claimRankOf(head.claimRank, head.ships) }))
         .toSorted((a, b) => compareClaimOrder(a, b, turn))
 
-      const kinds: readonly ClaimKind[] = heads.map(head => head.kind)
+      // Its agent works on in an Environment here, and goes to another Runner unless this one takes it in time.
+      const [takenAgain] =
+        input.carriesOn === undefined || input.carriesOn.length === 0
+          ? []
+          : yield* oldestStep(db, input, now, turn, and(offeredStep(db, input, now), takesAgain(input, now)))
+
+      const kinds: readonly ClaimKind[] = [
+        ...new Set([...(takenAgain === undefined ? [] : [takenAgain]), ...heads].map(head => head.kind))
+      ]
 
       return { kinds: judgement.length > 0 ? [...kinds, 'finished_judgement'] : kinds, turn }
     }),
@@ -381,7 +397,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const unitColumns = {
         id: workUnits.id,
-        runId: workUnits.runId,
+        runId: runs.id,
         workspaceId: workUnits.workspaceId,
         teamId: workUnits.teamId,
         devFor: kitVersions.deployedForUserId,
@@ -410,6 +426,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       compares: true,
                       bringsUpSurfaces: true,
                       readsProfileChanges: true,
+                      readsReleaseBuilds: true,
                       runsCommands: true,
                       readsProfiles: true,
                       isolates: true,

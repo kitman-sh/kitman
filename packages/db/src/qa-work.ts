@@ -220,6 +220,7 @@ export const seedWork = (now: Date) =>
             title,
             acceptanceCriteria: [],
             outOfScope: [],
+            plannedPaths: [],
             typeId,
             stateId: state.id,
             stateCategory: state.category,

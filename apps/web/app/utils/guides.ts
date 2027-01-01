@@ -5,14 +5,26 @@ import { docsGroups } from '../../content/docs-groups'
 
 const root = '../../content/docs/'
 
-const files = import.meta.glob<string>('../../content/docs/**/*.md', { query: '?raw', import: 'default', eager: true })
+const files = import.meta.glob<string>('../../content/docs/**/*.md', { query: '?raw', import: 'default' })
+
+type GuideMeta = {
+  readonly title?: string
+  readonly description: string
+}
+
+const metaFiles = import.meta.glob<GuideMeta>('../../content/docs/**/*.md', {
+  query: '?guide-meta',
+  import: 'default',
+  eager: true
+})
 
 /** A guide by its path, such as `runner-operations` or `loops/build`; `loops/index.md` is the guide `loops`. */
-export const guideAt = (named: string) => {
+export const guideAt = async (named: string) => {
   const path = guidePath(named)
-  const markdown = files[`${root}${path}.md`] ?? files[`${root}${path}/index.md`]
+  const load = files[`${root}${path}.md`] ?? files[`${root}${path}/index.md`]
 
-  if (markdown === undefined) return undefined
+  if (load === undefined) return undefined
+  const markdown = await load()
   const { content, data } = parseFrontmatter(markdown)
 
   return {
@@ -28,8 +40,8 @@ export const guideGroups = () =>
   docsGroups.map(group => ({
     title: group.title,
     guides: group.pages.flatMap(({ path }) => {
-      const guide = guideAt(path)
+      const meta = metaFiles[`${root}${path}.md`] ?? metaFiles[`${root}${path}/index.md`]
 
-      return guide === undefined ? [] : [{ path, title: guide.title, description: guide.description }]
+      return meta === undefined ? [] : [{ path, title: meta.title ?? path, description: meta.description }]
     })
   }))

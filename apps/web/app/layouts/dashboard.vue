@@ -859,6 +859,7 @@ onBeforeUnmount(() => {
       :workspace-label="selectedWorkspaceLabel"
       :search-team-id="globalSearchTeam?.id ?? ''"
       :search-team-key="globalSearchTeam?.key"
+      :scope-team-id="workTeam?.id"
       :return-focus-selector="globalSearchReturnFocusSelector"
       :teams="directory.teams"
       :views="directory.views"

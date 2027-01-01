@@ -1,0 +1,134 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "27ce0bc8-e951-4dd5-9a38-a24718848ee4",
+  "prevIds": [
+    "350a800c-3067-486f-92e7-fbfd03d6f08c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "waiting_for"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.waiting_for",
+        "n|col|public.step_attempts.waiting_for",
+        "e|col|public.step_attempts.waiting_for"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempts",
+        "step_attempts_waiting_for_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempts_waiting_for_idx",
+        "n|idx|public.step_attempts_waiting_for_idx",
+        "e|idx|public.step_attempts_waiting_for_idx",
+        "n|rel|public.step_attempts_waiting_for_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.waiting_for"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempts"
+      ],
+      "writes": [
+        "s|fk|public.step_attempts.step_attempts_waiting_for_fkey",
+        "n|fk|public.step_attempts.step_attempts_waiting_for_fkey",
+        "e|fk|public.step_attempts.step_attempts_waiting_for_fkey",
+        "n|con|public.step_attempts.step_attempts_waiting_for_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.waiting_for",
+        "n|col|public.step_attempts.id",
+        "e|uniqueness|public.step_attempts.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "waiting_for",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_waiting_for_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "waiting_for",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'waiting' AND \"waiting_for\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_waiting_for_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "waiting_for"
+        ],
+        "schemaTo": "public",
+        "tableTo": "step_attempts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

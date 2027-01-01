@@ -22,9 +22,11 @@ import {
   GiB
 } from './environment/engine'
 import { engineFiles } from './environment/engine-files'
+import type { InMemoryCommand } from './environment/in-memory-engine.test-support'
 import { reportsHere } from './environment-reports.test-support'
 import { makeEnvironmentRoom } from './environment-room'
 import { type FollowNetworkHosts, makeNetworkHostWatch } from './network-host-watch'
+import { verificationBudget } from './resource-budget'
 import { afterMergeRunner, type EnvironmentSandbox, verificationExecutor } from './verification-executor'
 
 const image = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
@@ -544,7 +546,9 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
       hosts = [],
       followHosts,
       room,
-      reports
+      reports,
+      runsOutOfMemory,
+      memory
     }: {
       readonly setup?: string
       /** The hosts its repository allows. */
@@ -554,11 +558,13 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
       readonly followHosts?: FollowNetworkHosts
       readonly room?: NonNullable<EnvironmentSandbox['room']>
       readonly reports?: NonNullable<EnvironmentSandbox['reports']>
+      readonly runsOutOfMemory?: (command: InMemoryCommand) => boolean
+      readonly memory?: Parameters<typeof afterMergeRunner>[7]
     } = {}
   ) {
     const fs = yield* FileSystem.FileSystem
     const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-syncing-' })
-    const here = yield* engineRunningHere()
+    const here = yield* engineRunningHere(runsOutOfMemory === undefined ? {} : { runsOutOfMemory })
     const { engine, kinds, privateHosts } = noting(changed(here.engine))
     const notes: string[] = []
 
@@ -586,10 +592,13 @@ describe.skipIf(process.platform !== 'linux')("a base sync's after-merge in an E
         },
         undefined,
         undefined,
+        memory === undefined
+          ? undefined
+          : verificationBudget({ cores: 2, totalMemoryBytes: 8 * 1024 ** 3, computeConcurrency: 2 }),
         undefined,
         undefined,
-        undefined,
-        followHosts
+        followHosts,
+        memory
       )
     })({ ...syncWork(repository), hosts }).pipe(Effect.provide(Compression.layer))
 
@@ -613,6 +622,64 @@ echo more >>left.txt; ${changesFiles}; true`,
       expect(kinds).toEqual(['after_merge'])
       expect(privateHosts).toEqual([[privateHost.host]])
       expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  /** Has `after-merge` run out of memory each time before the `enough`th. */
+  const outOfMemoryBefore = Effect.fnUntraced(function* (enough: number) {
+    const fs = yield* FileSystem.FileSystem
+    const runs = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-memory-' })}/runs`
+    const memories: number[] = []
+
+    return {
+      memories,
+      changed: (engine: EngineValue): EngineValue => ({
+        ...engine,
+        create: spec => {
+          memories.push(spec.memory)
+
+          return engine.create(spec)
+        }
+      }),
+      afterMerge: `${changesFiles}; echo ran >>${runs}; [ "$(wc -l <${runs})" -ge ${enough} ] || exit 9`,
+      runsOutOfMemory: ({ command }: InMemoryCommand) => command.some(word => word.includes(runs))
+    }
+  })
+
+  it.live(
+    'runs again with twice the memory from the same worktree once it ran out of that, and starts at what is expected',
+    () =>
+      Effect.gen(function* () {
+        const { memories, changed, afterMerge, runsOutOfMemory } = yield* outOfMemoryBefore(2)
+
+        const { repository, synced, here, notes } = yield* syncing(afterMerge, changed, {
+          runsOutOfMemory,
+          memory: { expectedMemoryMib: () => Effect.succeed(6 * 1024), machineMemoryBytes: 64 * 1024 ** 3 }
+        })
+
+        expect(yield* synced).toMatchObject({ status: 'completed', cleanSync: 'merged' })
+        expect(memories).toEqual([6, 12])
+        expect(notes).toEqual([])
+        expect(yield* repository.changed('synced')).toEqual(threeChanged)
+        expect(yield* here.engine.list({})).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each([
+    { name: 'a third time', machineGib: 64, ran: [4, 8, 16] },
+    { name: 'with all its machine gives', machineGib: 10, ran: [4, 8] }
+  ])('counts as failed once it ran out of memory $name, which its agent is told', ({ machineGib, ran }) =>
+    Effect.gen(function* () {
+      const { memories, changed, afterMerge, runsOutOfMemory } = yield* outOfMemoryBefore(9)
+
+      const { synced, notes } = yield* syncing(afterMerge, changed, {
+        runsOutOfMemory,
+        memory: { expectedMemoryMib: () => Effect.undefined, machineMemoryBytes: machineGib * 1024 ** 3 }
+      })
+
+      yield* synced
+      expect(memories).toEqual(ran)
+      expect(notes.join('\n')).toContain(`The after merge ran out of memory with ${ran.at(-1)} GiB`)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

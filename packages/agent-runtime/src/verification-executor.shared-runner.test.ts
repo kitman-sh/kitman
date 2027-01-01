@@ -15,7 +15,8 @@ import { dockerCheckDaemon } from './check-docker'
 import type { StartCheckPostgres } from './check-postgres'
 import { freePort, lateDockerDaemon, portOf } from './half-close.test-support'
 import { commandHostProbe, probeSandboxHost } from './sandbox-host'
-import { afterMergeRunner, verificationExecutor } from './verification-executor'
+import { pinnedSrtCommand } from './srt-sandbox'
+import { afterMergeRunner, runLocalChecks, verificationExecutor } from './verification-executor'
 import {
   asRunnerWithTmpdir,
   fakeDaemon,
@@ -94,6 +95,49 @@ describe('verificationExecutor', () => {
       })
 
       return { srtCommand: ['sh', script] as const, settings }
+    })
+
+    /**
+     * The real srt, for two commands: the second plans its mounts while those of the first are there, and mounts them
+     * once the first's srt has ended. Each wait is bounded, so commands kept from overlapping run all the same.
+     */
+    const overlappingSrt = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-overlapping-srt-' })
+
+      const waits = `waits() { n=0; until [ -e "${dir}/$1" ] || [ "$n" -ge 150 ]; do sleep 0.1; n=$((n + 1)); done; }`
+
+      yield* fs.writeFileString(
+        `${dir}/srt`,
+        [
+          waits,
+          `if mkdir ${dir}/first 2>/dev/null; then turn=first; else turn=second; waits mounted; fi`,
+          `SRT_TURN=$turn PATH="${dir}/bin:$PATH" "$@"`,
+          'status=$?',
+          `[ "$turn" = second ] || : > ${dir}/ended`,
+          'exit $status'
+        ].join('\n')
+      )
+      yield* fs.makeDirectory(`${dir}/bin`)
+      yield* fs.writeFileString(
+        `${dir}/bin/bwrap`,
+        [
+          '#!/bin/sh',
+          waits,
+          `bwrap=${Bun.which('bwrap')}`,
+          // srt also asks bwrap for its version and what it can do, with no command after `--`.
+          'case "$*" in *" -- "*) ;; *) exec "$bwrap" "$@" ;; esac',
+          `if [ "$SRT_TURN" = second ]; then : > ${dir}/planned; waits ended; exec "$bwrap" "$@"; fi`,
+          '"$bwrap" "$@"',
+          'status=$?',
+          `: > ${dir}/mounted`,
+          'waits planned',
+          'exit $status'
+        ].join('\n')
+      )
+      yield* fs.chmod(`${dir}/bin/bwrap`, 0o755)
+
+      return ['sh', `${dir}/srt`, ...pinnedSrtCommand()] as const
     })
 
     it.effect('tells a sandboxed check which sandbox it runs in', () =>
@@ -969,6 +1013,77 @@ describe('verificationExecutor', () => {
           expect(steal?.status).toBe('failed')
           expect(steal?.outputTail).not.toContain('runner-secret')
           expect(build).toMatchObject({ status: 'passed', outputTail: 'built\n' })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      120_000
+    )
+
+    it.live(
+      'in real srt, a check starts though another check of its checkout ends while it is starting',
+      ctx =>
+        Effect.gen(function* () {
+          const probed = yield* probeSandboxHost(yield* commandHostProbe)
+
+          if (process.platform !== 'linux' || !probed.backends.includes('srt')) return ctx.skip()
+          const fs = yield* FileSystem.FileSystem
+          const { runner } = yield* runnerState
+          const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-checkout-' })
+          const srtCommand = yield* overlappingSrt
+
+          const verify = (name: string) =>
+            runLocalChecks({
+              checkout,
+              checks: [{ name, command: `echo ${name}` }],
+              setup: undefined,
+              network: { hosts: [], privateHosts: [] },
+              secrets: {},
+              repositoryHost: undefined,
+              sandbox: { backend: 'srt', srtCommand, apiUrl: 'https://kitman.test', runner }
+            })
+
+          const ran = yield* Effect.all([verify('one'), verify('two')], { concurrency: 'unbounded' })
+
+          expect(ran.flat().map(check => [check.name, check.status, check.outputTail])).toEqual([
+            ['one', 'passed', 'one\n'],
+            ['two', 'passed', 'two\n']
+          ])
+          expect(yield* fs.readDirectory(checkout)).toEqual([])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      120_000
+    )
+
+    it.live(
+      'in real srt, two checks of one checkout started and ending together never lose shared placeholders across many runs',
+      ctx =>
+        Effect.gen(function* () {
+          const probed = yield* probeSandboxHost(yield* commandHostProbe)
+
+          if (process.platform !== 'linux' || !probed.backends.includes('srt')) return ctx.skip()
+          const fs = yield* FileSystem.FileSystem
+          const { runner } = yield* runnerState
+          const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-checkout-' })
+
+          const verify = (name: string) =>
+            runLocalChecks({
+              checkout,
+              checks: [{ name, command: `echo ${name}` }],
+              setup: undefined,
+              network: { hosts: [], privateHosts: [] },
+              secrets: {},
+              repositoryHost: undefined,
+              sandbox: { backend: 'srt', apiUrl: 'https://kitman.test', runner }
+            })
+
+          for (let attempt = 0; attempt < 10; attempt += 1) {
+            const ran = yield* Effect.all([verify(`one-${attempt}`), verify(`two-${attempt}`)], {
+              concurrency: 'unbounded'
+            })
+
+            expect(ran.flat().map(check => [check.name, check.status, check.outputTail])).toEqual([
+              [`one-${attempt}`, 'passed', `one-${attempt}\n`],
+              [`two-${attempt}`, 'passed', `two-${attempt}\n`]
+            ])
+            expect(yield* fs.readDirectory(checkout)).toEqual([])
+          }
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
       120_000
     )

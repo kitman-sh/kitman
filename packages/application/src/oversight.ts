@@ -62,8 +62,9 @@ import * as Schema from 'effect/Schema'
 import { KitmanDb } from './db'
 import { ApplicationError } from './errors'
 import { platformJudge } from './judge-agent'
+import { buildChoiceRecord, createAgentStepAttempt } from './program-run/choice-record'
 import { resolveRunStepRouting, routedThatCanRun } from './program-run/model-routing'
-import { resolveProgramAgent, runManifest } from './loop-catalog'
+import { resolveProgramAgentWithProvenance, runManifest } from './loop-catalog'
 import { deliveryOwnerOf, notify } from './notifications'
 import { insertAgentStepUnit, settleWorkUnit, type Transaction } from './program-journal'
 import { agentWorkClaimable } from './runner-eligibility'
@@ -290,11 +291,13 @@ const judgeOf = (tx: Transaction, runId: string) =>
 
     if (run === undefined) return yield* new RunNotFound({ message: 'Run not found' })
 
-    const own = (yield* resolveProgramAgent(tx, {
+    const resolvedOwn = yield* resolveProgramAgentWithProvenance(tx, {
       workspaceId: run.workspaceId,
       teamId: run.teamId ?? undefined,
       agent: 'judge'
-    }))?.agent
+    })
+
+    const own = resolvedOwn?.agent
 
     // A Kit's `judge` layers over the platform's, as an Agent over the one it extends.
     const instructions =
@@ -319,7 +322,7 @@ const judgeOf = (tx: Transaction, runId: string) =>
       needs: JudgementNeeds
     })
 
-    return { run, agent, routed }
+    return { run, agent, resolvedOwn, routed }
   })
 
 const judgementRouting = (routed: RouteModelChoicesResult) =>
@@ -332,7 +335,7 @@ export const judgeLauncherOn = (tx: Transaction) =>
   Layer.succeed(JudgeLauncher)({
     route: runId =>
       Effect.gen(function* () {
-        const { run, agent, routed } = yield* judgeOf(tx, runId)
+        const { run, agent, resolvedOwn, routed } = yield* judgeOf(tx, runId)
         const { choices, provenance } = yield* judgementRouting(routed)
 
         return {
@@ -350,40 +353,49 @@ export const judgeLauncherOn = (tx: Transaction) =>
 
               const stepAttemptId = createId()
 
-              yield* tx.insert(stepAttempts).values({
-                id: stepAttemptId,
-                workspaceId: run.workspaceId,
-                teamId: run.teamId,
-                ...(run.taskId === null ? undefined : { taskId: run.taskId }),
-                runId: run.id,
-                stepKey: `judge:${(judged?.count ?? 0) + 1}`,
-                sequence: 0,
-                required: false,
-                outputRejections: 0,
-                reviewEvidenceJson: [],
-                attempt: 1,
-                status: 'waiting',
-                inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
-                executionJson: { agent: { id: 'judge' }, metadata: { role: 'judge' } },
-                deferredName: `${judgementPrefix}${input.judgementId}`,
-                checkout: 'none',
-                launchJson: {
-                  role: 'judge',
-                  agentId: 'judge',
-                  ...choiceLaunch(firstChoice(choices)),
-                  choices,
-                  domain: provenance.domain,
-                  routing: provenance,
-                  prompt:
-                    agent.instructions === undefined
-                      ? input.instruction
-                      : `${agent.instructions}\n\n${input.instruction}`,
-                  outputSchema: input.outputSchema,
-                  untrustedEvidence: input.untrustedEvidence
+              yield* createAgentStepAttempt(
+                tx,
+                {
+                  id: stepAttemptId,
+                  workspaceId: run.workspaceId,
+                  teamId: run.teamId,
+                  ...(run.taskId === null ? undefined : { taskId: run.taskId }),
+                  runId: run.id,
+                  stepKey: `judge:${(judged?.count ?? 0) + 1}`,
+                  sequence: 0,
+                  required: false,
+                  outputRejections: 0,
+                  reviewEvidenceJson: [],
+                  attempt: 1,
+                  status: 'waiting',
+                  inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
+                  executionJson: { agent: { id: 'judge' }, metadata: { role: 'judge' } },
+                  deferredName: `${judgementPrefix}${input.judgementId}`,
+                  checkout: 'none',
+                  launchJson: {
+                    role: 'judge',
+                    agentId: 'judge',
+                    ...choiceLaunch(firstChoice(choices)),
+                    choices,
+                    domain: provenance.domain,
+                    routing: provenance,
+                    prompt:
+                      agent.instructions === undefined
+                        ? input.instruction
+                        : `${agent.instructions}\n\n${input.instruction}`,
+                    outputSchema: input.outputSchema,
+                    untrustedEvidence: input.untrustedEvidence
+                  },
+                  createdAt: now,
+                  updatedAt: now
                 },
-                createdAt: now,
-                updatedAt: now
-              })
+                buildChoiceRecord({
+                  agentId: 'judge',
+                  resolved: resolvedOwn,
+                  choices,
+                  routing: provenance
+                })
+              )
               yield* insertAgentStepUnit(tx, {
                 id: stepAttemptId,
                 workspaceId: run.workspaceId,

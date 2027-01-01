@@ -127,6 +127,16 @@ export const DeployTargetRunning = Schema.Struct({
 
 export type DeployTargetRunning = typeof DeployTargetRunning.Type
 
+/** A later Release that contains a failed Release's merge revision and deployed to the same Deploy Target. */
+export const DeployedByRelease = Schema.Struct({
+  /** The later Release Run's id; absent only when a forge-discovered release deployed via CI Event with no Run. */
+  runId: Schema.optionalKey(Schema.String),
+  tag: Schema.String,
+  target: Schema.String
+})
+
+export type DeployedByRelease = typeof DeployedByRelease.Type
+
 /** An online Runner that may take a deploy needing its SSH agent, which holds no key (`empty`) or does not answer. */
 export const UnusableSshAgent = Schema.Struct({
   runner: Schema.String,

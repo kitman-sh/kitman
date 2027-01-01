@@ -1,5 +1,6 @@
 import {
   claimCapabilities,
+  ClassifierNeeds,
   defaultWorkspaceModelRoutingPolicy,
   JudgementNeeds,
   type ResolvedAgent,
@@ -24,6 +25,7 @@ import {
   routedThatCanRun,
   type PriorStepAttempt
 } from './model-routing'
+import { stepNeeds } from './quota-wait'
 
 const baseLaunch = (more: Partial<ProgramStepLaunch> = {}): ProgramStepLaunch => ({
   role: 'implementer',
@@ -833,4 +835,64 @@ describe('best-available-in-fleet claiming', () => {
     expect(claims(withGo, [withGo, silent])).toBe(true)
     expect(claims(silent, [withGo, silent])).toBe(false)
   })
+})
+
+describe('stepNeeds and routedThatCanRun for tool-less classifiers', () => {
+  const run = { requestedByUserId: null, subscriptionsBlockedBy: null, sandbox: null }
+
+  test('gates ClassifierNeeds on launch.toolless === true regardless of agentId, keeping untrustedEvidence on JudgementNeeds', () => {
+    expect(stepNeeds({ agentId: 'custom-area-classifier', toolless: true }, null, run)).toMatchObject(ClassifierNeeds)
+    expect(stepNeeds({ agentId: 'classifier', toolless: true }, null, run)).toMatchObject(ClassifierNeeds)
+
+    const judgement = stepNeeds({ agentId: 'judge', untrustedEvidence: 'evidence' }, null, run)
+
+    expect(judgement).toMatchObject(JudgementNeeds)
+    expect(judgement.toollessMode).toBeUndefined()
+    expect(stepNeeds({ agentId: 'implementer' }, null, run)).toEqual({
+      login: { requestedByUserId: null, secrets: [] }
+    })
+  })
+
+  test('routedThatCanRun with ClassifierNeeds filters out codex and antigravity and fails fast when none remain', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const fail = yield* Effect.flip(
+          routedThatCanRun(
+            'custom-area-classifier',
+            {
+              choices: [{ harness: 'codex' }, { harness: 'antigravity' }],
+              provenance: {
+                role: 'general',
+                domain: 'general',
+                domainSource: 'agent',
+                posture: 'balanced',
+                source: 'workspace-override'
+              },
+              leftOut: []
+            },
+            ClassifierNeeds
+          )
+        )
+
+        expect(fail).toBeInstanceOf(NoHarnessForStepError)
+
+        const ok = yield* routedThatCanRun(
+          'custom-area-classifier',
+          {
+            choices: [{ harness: 'codex' }, { harness: 'claude', model: 'haiku' }],
+            provenance: {
+              role: 'general',
+              domain: 'general',
+              domainSource: 'agent',
+              posture: 'balanced',
+              source: 'workspace-override'
+            },
+            leftOut: []
+          },
+          ClassifierNeeds
+        )
+
+        expect(ok.choices).toEqual([{ harness: 'claude', model: 'haiku' }])
+      })
+    ))
 })

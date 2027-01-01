@@ -605,6 +605,7 @@ function createService(
         sendBug: () => Effect.die('not used'),
         intake: () => Effect.die('not used'),
         intakeStatus: () => Effect.die('not used'),
+        taskFeedback: () => Effect.die('not used'),
         block: () => Effect.die('not used'),
         prepareBug: () => Effect.die('not used'),
         confirmQuestion: () => Effect.die('not used'),

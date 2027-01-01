@@ -790,11 +790,11 @@ describe('Conductor in line for its target', () => {
     const fallback = `${inLine}/carLanded/merge-grant-fallback`
     const handed = { riders: [two, three], targetHead, evicted: [] }
 
-    const refusedThen = (answer: 'Merge' | 'Wait') =>
+    const refusedThen = (answer: 'Merge' | 'Wait', reason = 'The grant was revoked') =>
       conducting(two, {
         handed,
         merge: [
-          new StepFailed({ step: 'merge', reason: 'The grant was revoked', code: 'DeliveryGrantRequired' }),
+          new StepFailed({ step: 'merge', reason, code: 'DeliveryGrantRequired' }),
           { status: 'merged', revision: sha('a') }
         ],
         answers: { [fallback]: answer }
@@ -828,7 +828,34 @@ describe('Conductor in line for its target', () => {
 
       expect(run.merges).toHaveLength(1)
       expect(run.visits.map(({ name }) => name)).toContain(`${inLine}/carLanded/targetWatched`)
-      expect(run.output).toMatchObject({ status: 'ready', reason: expect.stringContaining('delivery grant') })
+      expect(run.output).toMatchObject({
+        status: 'ready',
+        reason:
+          "Ready to merge, but the Mission's delivery grant no longer covers the merge; left for a person to merge"
+      })
+    })
+
+    it('explains cross-Mission work instead of claiming the grant lapsed', async () => {
+      const crossMissionWhy =
+        "This merge needs a person's approval or a live delivery grant: it also merges work outside this Mission (Tasks: 1 in another Mission)"
+
+      const run = await refusedThen('Wait', crossMissionWhy)
+
+      expect(run.questions).toEqual([
+        {
+          step: fallback,
+          prompt: expect.stringContaining('this merge brings work outside this Mission'),
+          default: 'Wait',
+          humanOnly: true,
+          evidence: { head: two.head }
+        }
+      ])
+      expect(run.questions[0]?.prompt).toContain(crossMissionWhy)
+      expect(run.questions[0]?.prompt).not.toContain('no longer covers the merge')
+      expect(run.output).toMatchObject({
+        status: 'ready',
+        reason: 'Ready to merge, but this merge brings work outside this Mission; left for a person to merge'
+      })
     })
   })
 
@@ -1278,11 +1305,11 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     const fallback = `${landing}/merge-grant-fallback`
     const again = 'looked#2/mergedOnTurn'
 
-    const refusedThen = (answer: 'Merge' | 'Wait') =>
+    const refusedThen = (answer: 'Merge' | 'Wait', reason = 'The grant was revoked') =>
       conducting(own, {
         hostSteps: {
           [queue]: available,
-          [`${landing}/enqueue`]: scriptedFailure('The grant was revoked', 'DeliveryGrantRequired'),
+          [`${landing}/enqueue`]: scriptedFailure(reason, 'DeliveryGrantRequired'),
           [`${again}/queue`]: available
         },
         events: { [`${again}/queueLanded/queueLooked/moved`]: closed },
@@ -1318,7 +1345,34 @@ describe("Conductor where the target lands through the forge's merge queue", () 
 
       expect(enqueued(run)).toEqual([entry])
       expect(run.visits.map(({ name }) => name)).toContain(`${landing}/targetWatched`)
-      expect(run.output).toMatchObject({ status: 'ready', reason: expect.stringContaining('delivery grant') })
+      expect(run.output).toMatchObject({
+        status: 'ready',
+        reason:
+          "Ready to merge, but the Mission's delivery grant no longer covers the merge; left for a person to merge"
+      })
+    })
+
+    it('explains cross-Mission work instead of claiming the grant lapsed', async () => {
+      const crossMissionWhy =
+        "This merge needs a person's approval or a live delivery grant: it also merges work outside this Mission (Tasks: 1 in another Mission)"
+
+      const run = await refusedThen('Wait', crossMissionWhy)
+
+      expect(run.questions).toEqual([
+        {
+          step: fallback,
+          prompt: expect.stringContaining('this merge brings work outside this Mission'),
+          default: 'Wait',
+          humanOnly: true,
+          evidence: { head: own.head }
+        }
+      ])
+      expect(run.questions[0]?.prompt).toContain(crossMissionWhy)
+      expect(run.questions[0]?.prompt).not.toContain('no longer covers the merge')
+      expect(run.output).toMatchObject({
+        status: 'ready',
+        reason: 'Ready to merge, but this merge brings work outside this Mission; left for a person to merge'
+      })
     })
   })
 

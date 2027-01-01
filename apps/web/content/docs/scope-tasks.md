@@ -25,6 +25,7 @@ Read this before you create a Task or write a plan's ticket.
 
 - **Decisions:** make every design decision yourself, or ask the person. Leave none to the implementer.
 - **Domain:** set `domain` (`frontend`, `design`, `backend`, `devops`, or `performance`) so the right model and skills are chosen from the start.
+- **Paths (optional):** list up to 100 literal repository-relative file paths (`paths`) the ticket expects to change or create. Leave out leading `/`, `..` segments, trailing `/`, and glob characters (`*`, `?`, `[`, `]`, `{`, `}`). Kitman stores them on the Task as `plannedPaths` to populate `work.paths.planned` for [conditional routing](/docs/choose-and-measure-models/route#planned-file-paths-from-plans).
 - **Interfaces:** name the operations, types, settings or pages the Task adds or changes, and how each behaves.
 - **Cases:** list the cases it handles, with the failures, and what happens in each.
 - **Tests:** name what a test must show, and where the tests go. Make each Acceptance Criterion something a reviewer can check against the change.
@@ -51,6 +52,7 @@ await kitman.runs.start({
         body: '…',
         promise: '…',
         domain: 'backend',
+        paths: ['apps/api/src/routes/example.ts'],
         outOfScope: ['…'],
         acceptanceCriteria: ['…'],
         blockedBy: []

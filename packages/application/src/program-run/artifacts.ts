@@ -4,12 +4,24 @@ import {
   liveEventFanoutChannel,
   liveEvents,
   liveEventsCommitLock,
+  reviewFindingTexts,
   runArtifacts,
   runFiles,
   runs,
   taskThreadEntries,
   tasks
 } from '@kitman/db'
+import {
+  enqueueEmbeddingSourceIn,
+  enqueueEmbeddingSourcesIn,
+  extractReviewFindingsFromData,
+  isAllowedRunOutputArtifactKind,
+  lockTeamsForShareIn,
+  REVIEW_FINDING_ARTIFACT_KIND,
+  reviewFindingEnqueueInputs,
+  RUN_ARTIFACT_PARENT_TYPE,
+  RUN_OUTPUT_SOURCE_TYPE
+} from '@kitman/db/embeddings'
 import { readableRun, teamReadByEveryReaderOfRun, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -203,7 +215,17 @@ export const artifactsStore = ({ db, redactorFor }: StoreContext): ArtifactsStor
 
         if (shown.length !== fileIds.length) return yield* new ApplicationNotFoundError('Run File not found')
 
-        yield* tx
+        const shouldCheckEmbedding =
+          isAllowedRunOutputArtifactKind(artifact.kind) || artifact.kind === REVIEW_FINDING_ARTIFACT_KIND
+
+        // Acquire teams FOR SHARE before inserting run_artifacts (which takes FOR KEY SHARE on teams.id)
+        // to avoid lock-upgrade deadlocks against optOutTeamEmbeddingIn (teams FOR UPDATE).
+        const teamOptedOut =
+          shouldCheckEmbedding && run.teamId !== null
+            ? (yield* lockTeamsForShareIn(tx, run.workspaceId, [run.teamId])).has(run.teamId)
+            : false
+
+        const [created] = yield* tx
           .insert(runArtifacts)
           .values({
             id: createId(),
@@ -220,6 +242,56 @@ export const artifactsStore = ({ db, redactorFor }: StoreContext): ArtifactsStor
             fileIds
           })
           .onConflictDoNothing()
+          .returning({
+            id: runArtifacts.id,
+            kind: runArtifacts.kind,
+            dataJson: runArtifacts.dataJson
+          })
+
+        if (created !== undefined) {
+          if (created.kind === REVIEW_FINDING_ARTIFACT_KIND) {
+            const findings = extractReviewFindingsFromData(created.dataJson)
+
+            if (findings.length > 0) {
+              // Always maintain review_finding_texts (even when the Team opts out of embeddings) for lexical similar().
+              yield* tx
+                .insert(reviewFindingTexts)
+                .values(
+                  findings.map((finding, ordinal) => ({
+                    artifactId: created.id,
+                    findingId: finding.id,
+                    ordinal,
+                    detail: finding.detail
+                  }))
+                )
+                .onConflictDoNothing()
+            }
+          }
+
+          if (!teamOptedOut) {
+            if (isAllowedRunOutputArtifactKind(created.kind)) {
+              yield* enqueueEmbeddingSourceIn(tx, {
+                workspaceId: run.workspaceId,
+                sourceType: RUN_OUTPUT_SOURCE_TYPE,
+                sourceId: created.id,
+                parentType: RUN_ARTIFACT_PARENT_TYPE,
+                parentId: created.id,
+                ownerTeamId: run.teamId
+              })
+            } else if (created.kind === REVIEW_FINDING_ARTIFACT_KIND) {
+              const entries = reviewFindingEnqueueInputs({
+                workspaceId: run.workspaceId,
+                artifactId: created.id,
+                ownerTeamId: run.teamId,
+                data: created.dataJson
+              })
+
+              if (entries.length > 0) yield* enqueueEmbeddingSourcesIn(tx, entries)
+            }
+          }
+
+          return { artifactId: created.id }
+        }
 
         const [stored] = yield* tx
           .select({ id: runArtifacts.id })

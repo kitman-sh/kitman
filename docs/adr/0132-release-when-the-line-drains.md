@@ -1,7 +1,8 @@
 # Release when the line drains
 
 - Status: Accepted
-- Date: 2026-12-24
+- Date: 2026-12-24, amended 2026-12-30 (a merged Conductor ships, KIT-1662)
+- Amends: [ADR-0106](0106-ship-merged-work-before-builds.md) (what ships merged work)
 - Task: KIT-1460
 
 ## Context
@@ -15,6 +16,8 @@ A fifth release trigger, `drain`: one Release for the merges that wait, once not
 **A merge that falls under `drain` is recorded as waiting**, in the transaction that records the merge, whoever merged it. It falls under the landing Run's own `releaseTrigger` when that Run was given one, else its Task's Mission's, its Team's or the Workspace's.
 
 **One reader decides when they go**: the worker, every five seconds, over the repositories with waiting merges. It starts the Release when no active Run is landing work on that branch: a Conductor of a ChangeRequest into it, or a Run holding its merge turn. A Build that works on an open ChangeRequest holds nothing until it calls Conductor to land it. Deciding in the transactions instead, as each merge is recorded and each Run settles, lets a merge and the last Run's end miss each other, and the merges would wait out the ceiling for nothing.
+
+**A merged Conductor ships while merges wait.** It has let go of the merge turn, but the Release still waits for its last Steps. So while merges wait for a Release of the default branch, a Conductor whose ChangeRequest merged into it, and its Child Runs, rank as shipping merged work ([ADR-0106](0106-ship-merged-work-before-builds.md)) and take the next free slot ahead of overdue Builds. One that has not merged holds the Release and ranks as any Conductor.
 
 **The wait has a ceiling**, `maxWaitMinutes`, set with the trigger on the same layer and two hours when left out, so a line that never goes quiet still releases. It is fixed for each merge as it lands.
 

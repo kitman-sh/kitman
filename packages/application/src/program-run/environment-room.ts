@@ -8,8 +8,8 @@ import type {
   WorkSize
 } from '@kitman/core'
 import { afterOutOfMemory } from '@kitman/core/runner-size'
-import type { runVerifications } from '@kitman/db'
-import { and, not, or, type SQL } from 'drizzle-orm'
+import { type runVerifications, workUnits } from '@kitman/db'
+import { and, isNull, not, or, type SQL, sql } from 'drizzle-orm'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import { expectedSize } from '../expected-size'
@@ -62,6 +62,25 @@ export const offeredOutsideEnvironments = (
 /** Whether a Runner that gives an Environment at most `mostMib` can give one more than `ranOutAtMib`. */
 export const givesMoreThan = (mostMib: number | undefined, ranOutAtMib: number) =>
   mostMib !== undefined && mostMib > ranOutAtMib
+
+/** The most memory the claim's Runner gives an Environment for `work`; none when it runs that elsewhere, or does not say. */
+export const mostMemoryOf = ({ inEnvironments, environmentMemoryMib }: EnvironmentClaim, work: RunnerVmWork) =>
+  inEnvironments?.includes(work) === true ? (environmentMemoryMib ?? 0) : 0
+
+/**
+ * The Work Units that never ran out of memory, or did with less than the Runner gives an Environment for them:
+ * one for the `work` its settings run there, and for that `inVmRun` holds for.
+ */
+export const unitFitsAfterOutOfMemory = (claim: EnvironmentClaim, work: RunnerVmWork, inVmRun?: SQL) => {
+  const ranOutBelow = (mostMib: number) =>
+    sql`(${workUnits.outOfMemoryJson}->>'memoryMib')::double precision < ${mostMib}`
+
+  return or(
+    isNull(workUnits.outOfMemoryJson),
+    ranOutBelow(mostMemoryOf(claim, work)),
+    inVmRun === undefined ? undefined : and(inVmRun, ranOutBelow(claim.environmentMemoryMib ?? 0))
+  )
+}
 
 /** The first work in line that needs an Environment does not fit: the claim is made again without any that needs one. */
 export class WorkHeldBack extends Data.TaggedError('WorkHeldBack')<{ readonly heldBack: HeldBackWork }> {

@@ -40,7 +40,7 @@ export const recordEnvironmentEnds = (
     for (const reported of input.ends) {
       const runId = runOf.get(reported.workUnitId)
 
-      if (runId === undefined) continue
+      if (runId === undefined || runId === null) continue
       const { environment, workUnitId, backend, carriedOn } = reported
       const ended = { loss: reported.end === 'lost' ? reported.loss : null, reportedAt }
 

@@ -7,12 +7,14 @@ import {
   type BuildPlatform,
   choiceLack,
   claimCapabilities,
+  ClassifierNeeds,
   claudeSubscriptionVariable,
   defaultRunnerSettings,
   deployCommandName,
   environmentWorkOf,
   harnessesThatCanRun,
   harnessRunsInVm,
+  JudgementNeeds,
   projectNeeds,
   projectPlatformsOf,
   runnerOwnershipFromStorage,
@@ -46,6 +48,7 @@ import {
 import {
   members,
   organizations,
+  kitVersions,
   runnerReplicas,
   runnerTeamGrants,
   runners,
@@ -526,6 +529,10 @@ export type WorkNeed = {
         readonly login?: StepNeeds['login']
         /** Set for a Step that subscription logins are blocked for. */
         readonly keyOnly?: StepNeeds['keyOnly']
+        /** Set for a Judgement/tool-less Step (runs with no tools but Kitman's). */
+        readonly toolless?: boolean
+        /** Set for a classifier Step (requires `toollessMode`, a tool-less adapter, and a host-enforcing sandbox). */
+        readonly toollessMode?: boolean
       }
     /** A `capture` Step, which launches no Harness. */
     | { readonly kind: 'capture' }
@@ -547,6 +554,12 @@ export type WorkNeed = {
 export const poolOf = (need: WorkNeed): ResourcePool => need.pool ?? 'io'
 
 const stepSubscriptionsBlockedBy = subscriptionsBlockedBy(stepAttempts.runId, stepAttempts.repoBindingId)
+
+/** The Run's Loop reaches the open network, so a shared Runner runs its orchestration only in docker. */
+export const openNetwork = sql<boolean>`coalesce(jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)), false)`
+
+/** The memory an agent Step or a program last ran out of, or that its Run's earlier program did. */
+export const ranOutAtMib = sql<number | null>`(${workUnits.outOfMemoryJson}->>'memoryMib')::double precision`
 
 /** What `agentStepCapabilities` and `loginNeeds` read of an agent Step. */
 export const agentStepNeedColumns = {
@@ -631,6 +644,7 @@ export const verificationNeedColumns = {
   compare: sql<boolean>`${runVerifications.compareJson} IS NOT NULL`,
   surfaces: sql<boolean>`${runVerifications.surfacesJson} IS NOT NULL`,
   profileChange: sql<boolean>`${runVerifications.profileChangeJson} IS NOT NULL`,
+  releaseBuild: sql<boolean>`${runVerifications.releaseBuildJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   buildPlatform: sql<BuildPlatform | null>`${runVerifications.commandJson}->>'platform'`,
   emulatesBuild: sql<boolean>`${runVerifications.commandJson}->>'emulate' IS NOT DISTINCT FROM 'true'`,
@@ -655,6 +669,7 @@ type VerificationNeeds = {
   readonly compare: boolean
   readonly surfaces: boolean
   readonly profileChange: boolean
+  readonly releaseBuild: boolean
   readonly command: boolean
   readonly buildPlatform: BuildPlatform | null
   readonly emulatesBuild: boolean
@@ -672,7 +687,8 @@ type VerificationNeeds = {
 
 /** Each capability `offeredVerification` requires for the verification. */
 const verificationCapabilities = (verification: VerificationNeeds): readonly RunnerCapability[] => {
-  const { deploy, measure, resolve, versions, compare, surfaces, profileChange, command, profile } = verification
+  const { deploy, measure, resolve, versions, compare, surfaces, profileChange, releaseBuild, command, profile } =
+    verification
 
   const needed: readonly (readonly [RunnerCapability, boolean])[] = [
     ['deploy', deploy],
@@ -682,6 +698,7 @@ const verificationCapabilities = (verification: VerificationNeeds): readonly Run
     ['compare', compare],
     ['surfaces', surfaces],
     ['profileChange', profileChange],
+    ['releaseBuild', releaseBuild],
     ['command', command],
     ['profile', profile || command || deploy || measure],
     ['finishedWork', verification.heldWork],
@@ -761,6 +778,13 @@ const choicesLack = (lacks: readonly ChoiceLack[]): RunnerLack => {
 
   const models = new Set(lacks.flatMap(lack => (lack.kind === 'model' ? [lack.model] : [])))
   const subscriptions = new Set(lacks.flatMap(lack => (lack.kind === 'subscription' ? [lack.harness] : [])))
+  const hasNoToollessMode = lacks.some(lack => lack.kind === 'no_toolless_mode')
+
+  const noToollessMode = [
+    ...new Set(
+      lacks.flatMap(lack => (lack.kind === 'no_toolless_mode' && lack.harness !== undefined ? [lack.harness] : []))
+    )
+  ]
 
   const keyless = new Map(
     lacks.flatMap(lack => (lack.kind === 'api_key' ? [[`${lack.harness}/${lack.provider ?? ''}`, lack] as const] : []))
@@ -774,6 +798,7 @@ const choicesLack = (lacks: readonly ChoiceLack[]): RunnerLack => {
     ...(signIns.size === 0 ? undefined : { signIns: [...signIns.values()] }),
     ...(models.size === 0 ? undefined : { models: [...models] }),
     ...(subscriptions.size === 0 ? undefined : { subscriptions: [...subscriptions] }),
+    ...(hasNoToollessMode ? { noToollessMode } : undefined),
     ...(firstKeyless === undefined
       ? undefined
       : {
@@ -800,7 +825,14 @@ const agentsRunSandboxLack = (
   if ((runner.capabilities.runSandboxes?.agents[sandbox] ?? []).length === 0)
     return { kind: 'run_sandbox', sandbox, work: 'agents' }
 
-  const elsewhere = harnessesThatCanRun(runner.capabilities, projectNeeds(need.projectPlatform ?? null))
+  const toollessNeeds =
+    need.toollessMode === true ? ClassifierNeeds : need.toolless === true ? JudgementNeeds : undefined
+
+  const elsewhere = harnessesThatCanRun(runner.capabilities, {
+    ...toollessNeeds,
+    ...projectNeeds(need.projectPlatform ?? null)
+  })
+
   const kept = choices.filter(choice => choiceLack(elsewhere, choice) === undefined)
 
   const harnesses = new Set(kept.flatMap(({ harness = elsewhere.defaultHarness }) => harness ?? []))
@@ -808,15 +840,39 @@ const agentsRunSandboxLack = (
   return kept.length === 0 ? undefined : { kind: 'run_sandbox', sandbox, work: 'agents', harnesses: [...harnesses] }
 }
 
+const vmWork: Partial<Record<WorkNeed['kind'], RunnerVmWork>> = {
+  orchestration: 'programs',
+  agent_step: 'agents',
+  verification: 'checks'
+}
+
 /**
- * The most memory the Runner gives an Environment for the checks of a Run started in `runSandbox`; undefined for one
- * that runs them elsewhere, or does not say.
+ * The most memory the Runner gives an Environment for such work, as for that of a Run started in `vm`; undefined for one
+ * that runs it elsewhere, or does not say.
  */
-export const environmentMemoryOf = ({ inEnvironments, capabilities }: OnlineRunner, runSandbox?: RunSandbox) =>
-  runSandbox === 'vm' || inEnvironments?.includes('checks') === true ? capabilities.environmentMemoryMib : undefined
+export const environmentMemoryOf = (
+  { inEnvironments, capabilities }: OnlineRunner,
+  { kind, runSandbox }: Pick<WorkNeed, 'kind' | 'runSandbox'>
+) => {
+  const work = vmWork[kind]
+
+  return runSandbox === 'vm' || (work !== undefined && inEnvironments?.includes(work) === true)
+    ? capabilities.environmentMemoryMib
+    : undefined
+}
 
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
+  const lack = lackOfKind(runner, need)
+
+  if (lack !== undefined || need.ranOutAtMib === undefined || !runsInEnvironment(runner, need)) return lack
+
+  return givesMoreThan(environmentMemoryOf(runner, need), need.ranOutAtMib)
+    ? undefined
+    : { kind: 'memory', ranOutAtMib: need.ranOutAtMib }
+}
+
+const lackOfKind = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
   const { capabilities } = runner
   const missing = need.capabilities?.find(capability => capabilities[capability] !== true)
   const projectPlatform = need.projectPlatform ?? null
@@ -838,7 +894,10 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
       if (missing !== undefined) return { kind: 'capability', capability: missing }
 
-      const needs = { ...projectNeeds(projectPlatform), login: need.login, keyOnly: need.keyOnly }
+      const toollessNeeds =
+        need.toollessMode === true ? ClassifierNeeds : need.toolless === true ? JudgementNeeds : undefined
+
+      const needs = { ...toollessNeeds, ...projectNeeds(projectPlatform), login: need.login, keyOnly: need.keyOnly }
 
       const supply = harnessesThatCanRun(capabilities, {
         ...needs,
@@ -882,10 +941,7 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
       if (need.buildsOn !== undefined && (architecture === undefined || !need.buildsOn.includes(architecture)))
         return { kind: 'docker_build', architectures: need.buildsOn }
 
-      return need.ranOutAtMib === undefined ||
-        givesMoreThan(environmentMemoryOf(runner, need.runSandbox), need.ranOutAtMib)
-        ? undefined
-        : { kind: 'memory', ranOutAtMib: need.ranOutAtMib }
+      return undefined
     }
   }
 }
@@ -1007,12 +1063,19 @@ export const heldBackByHostPressure = (
 }
 
 /** Whether the Runner would start an Environment for work that needs `need`. */
-const startsEnvironment = ({ inEnvironments, capabilities }: OnlineRunner, need: WorkNeed) => {
+const startsEnvironment = (runner: OnlineRunner, need: WorkNeed) =>
+  need.environment !== undefined &&
+  (need.runSandbox !== undefined || runner.inEnvironments?.includes(need.environment) === true) &&
+  runsInEnvironment(runner, need)
+
+/**
+ * Whether the work runs in an Environment wherever it runs: that of a Run started in a sandbox does in `vm`, and else an
+ * agent Step does on a Harness that runs in a VM.
+ */
+const runsInEnvironment = ({ capabilities }: OnlineRunner, need: WorkNeed) => {
   if (need.environment === undefined) return false
 
   if (need.runSandbox !== undefined) return need.runSandbox === 'vm'
-
-  if (inEnvironments?.includes(need.environment) !== true) return false
 
   if (need.kind !== 'agent_step') return true
   const { harnesses, defaultHarness } = capabilities
@@ -1048,8 +1111,9 @@ export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
     ? runner.capabilities.deployBesideSlots === true
     : need.unnamedDeploy === true
       ? runner.capabilities.unnamedDeployBesideSlots === true
-      : (['resolve', 'profileChange'] as const).some(capability => need.capabilities?.includes(capability)) &&
-        runner.capabilities.resolveBesideSlots === true)
+      : (['resolve', 'profileChange', 'releaseBuild'] as const).some(capability =>
+          need.capabilities?.includes(capability)
+        ) && runner.capabilities.resolveBesideSlots === true)
 
 /** Whether a claim of the Runner takes work that needs `need` now: one under CPU pressure may take no compute work. */
 export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>
@@ -1111,6 +1175,8 @@ export const acceptingReplicasOf = (
                 .where(
                   and(
                     sql`${workUnits.status} = 'active'`,
+                    sql`${workUnits.kind} <> 'embedding'`,
+                    isNotNull(workUnits.runId),
                     isNotNull(workUnits.leaseId),
                     inArray(
                       workUnits.leaseRunnerReplicaId,
@@ -1127,11 +1193,13 @@ export const acceptingReplicasOf = (
           const held = leases.filter(lease => lease.replicaId === replica.id)
 
           const heldIn = (pool: ResourcePool) =>
-            held.flatMap(lease => (resourcePool(lease.resourceClass) === pool ? [lease.runId] : []))
+            held.flatMap(lease =>
+              lease.runId !== null && resourcePool(lease.resourceClass) === pool ? [lease.runId] : []
+            )
 
           // A report outlives a Step that has ended since, whose checks ended with it.
           const heldByStepChecks = (replica.telemetry.stepChecks ?? []).flatMap(stepId =>
-            held.flatMap(lease => (lease.id === stepId ? [lease.runId] : []))
+            held.flatMap(lease => (lease.runId !== null && lease.id === stepId ? [lease.runId] : []))
           )
 
           const configured = replica.capacity?.computeConcurrency
@@ -1224,6 +1292,7 @@ export const runsHeldBy = (
             and(
               inArray(runnerReplicas.runnerId, [...runnerIds]),
               sql`${workUnits.status} = 'active'`,
+              sql`${workUnits.kind} <> 'embedding'`,
               isNotNull(workUnits.leaseId),
               gt(workUnits.leaseExpiresAt, now)
             )

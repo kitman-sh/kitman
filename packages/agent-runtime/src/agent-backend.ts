@@ -7,6 +7,12 @@ import type * as Effect from 'effect/Effect'
 import type { AgentStepLaunch, AgentWorkspace, HerdrLoopStepExecutionResult, StepSteering } from './agent-step-attempt'
 import type { SecretRefusal } from './secret-proxy'
 
+export type CommandOutOfMemory = {
+  readonly command: string
+  /** What the Environment has. */
+  readonly memoryMib: number
+}
+
 /** One claimed agent StepAttempt to run inside a SandboxBackend. */
 export type AgentBackendRequest = {
   readonly runnerId: string
@@ -16,7 +22,7 @@ export type AgentBackendRequest = {
   readonly resourceClass?: ResourceClass
   /** Leased to `runnerId`. */
   readonly attempt: RunnerStepAttempt
-  readonly workspace: AgentWorkspace
+  readonly workspace: AgentWorkspace & { readonly expectsPostgres?: boolean }
   readonly launch: AgentStepLaunch
   readonly sandbox: { readonly backend: RunnerExecutionBackend; readonly policy: AgentSandboxPolicy }
   /** The platform its project needs, as the base branch's Repository Profile states it. */
@@ -35,6 +41,10 @@ export type AgentBackendRequest = {
   readonly outOfTime?: Effect.Effect<boolean, Error>
   /** Records a request the Step's proxy refused for carrying a reference, such as in its Transcript. */
   readonly recordRefusal?: (refusal: SecretRefusal) => Effect.Effect<void>
+  /** The memory Kitman expects the Step to need, for the size of an Environment made for it. */
+  readonly expectedMemoryMib?: number | undefined
+  /** Records a command of the agent that was ended because its Environment ran out of memory; the Step goes on. */
+  readonly recordOutOfMemory?: (ended: CommandOutOfMemory) => Effect.Effect<void>
   /** Called once the Harness reports its first status. */
   readonly launched?: Effect.Effect<void>
   /** The Step's Secrets deleted or replaced since they were delivered, whose references then stop working. */

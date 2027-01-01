@@ -1,0 +1,1 @@
+ALTER TABLE "work_units" ADD COLUMN "out_of_memory_json" jsonb;

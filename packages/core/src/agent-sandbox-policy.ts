@@ -238,6 +238,20 @@ export const agentNetworkAllowlist = (
   input.agent === 'open' ? 'open' : { hosts: allowlist(PackageRegistryHosts, input.agent?.hosts ?? [], input) }
 
 /**
+ * Where a toolless Step may connect: only Kitman and its Harness's model providers, without any its Workspace or Team
+ * blocks. Excludes package registries, Environment defaults, git hosts, and Workspace/Team/RepoBinding allowlists, and
+ * never opens the network.
+ */
+export const toollessNetworkAllowlist = (input: {
+  readonly apiUrl: string
+  readonly storageOrigin?: string | undefined
+  readonly providerHosts: readonly string[]
+  readonly blocked?: readonly string[]
+}): AgentSandboxNetwork => ({
+  hosts: withoutBlockedHosts([...new Set([...kitmanHosts(input), ...input.providerHosts])], input.blocked ?? [])
+})
+
+/**
  * Where a check in `srt` or `docker` may connect: Kitman, registries, its git host and the hosts its Runner, Workspace,
  * Team and RepoBinding add, without any its Workspace or Team blocks.
  */

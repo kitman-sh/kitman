@@ -75,6 +75,7 @@ contract('TaskService against Postgres', () => {
       acceptanceCriteria: ['SSO users can log in'],
       promise: 'Every SSO user can log in.',
       outOfScope: ['SAML'],
+      plannedPaths: ['apps/api/src/auth/auth.ts', 'packages/core/src/task.ts'],
       labels: ['bug'],
       state: 'In Progress',
       createdAt: toDate(now.getTime() + 2)
@@ -118,8 +119,10 @@ contract('TaskService against Postgres', () => {
         labels: ['bug'],
         acceptanceCriteria: ['SSO users can log in'],
         promise: 'Every SSO user can log in.',
-        outOfScope: ['SAML']
+        outOfScope: ['SAML'],
+        plannedPaths: ['apps/api/src/auth/auth.ts', 'packages/core/src/task.ts']
       })
+      expect(first.items[1]?.plannedPaths).toBeUndefined()
       expect(first.items[1]).not.toHaveProperty('promise')
       expect(first.items[1]).not.toHaveProperty('outOfScope')
       expect(first.items[1]).toMatchObject({ taskKey: 'TSV-2', state: { name: 'Backlog', category: 'backlog' } })

@@ -334,6 +334,12 @@ export const makeInMemoryEngine = (
       Effect.map(held(id), found => {
         found.spec = { ...found.spec, network }
       }),
+    setPorts: (id, ports) =>
+      Effect.map(live(id), found => {
+        const next = ports.map(({ host, guest }) => ({ host, guest }))
+        const { ports: _ignored, ...rest } = found.environment
+        found.environment = next.length === 0 ? rest : { ...rest, ports: next }
+      }),
     setSecrets: (id, given) =>
       Effect.map(held(id), () => {
         secrets.set(id, given)

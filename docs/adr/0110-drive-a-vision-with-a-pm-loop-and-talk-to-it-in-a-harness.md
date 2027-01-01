@@ -2,6 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-06
+- Amended by: [ADR-0144](0144-release-a-missions-backlog-as-runner-slots-allow.md) (a PM releases a Mission's Tasks as Runner slots allow, not all at once)
 
 ## Context
 

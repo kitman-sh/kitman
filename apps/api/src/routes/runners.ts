@@ -20,16 +20,23 @@ import {
   RunnerList,
   RunnerActivityList,
   RunnerSummary,
+  RunnerModelsList,
+  RunnerModelsQuery,
   WorkUnitClaimInput,
   WorkUnitCompletion,
   WorkUnitHeartbeatInput,
   WorkUnitHeartbeatResult,
   WorkUnitReleaseInput,
   WorkUnitClaimResult,
+  EmbeddingClaimInput,
+  EmbeddingClaimResult,
+  EmbeddingCompleteInput,
+  EmbeddingCompleteResult,
   RunnerTeamGrant,
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerEmbedderStatusList,
   RunnerHarnessHoldClearResult,
   RunnerHarnessHoldList,
   RunnerLogin,
@@ -50,6 +57,8 @@ import {
   RunnerSettingsUpdate,
   RunnerEnvironments,
   RunnerEnvironmentsQuery,
+  RunnerRoom,
+  RunnerRoomQuery,
   RunnerSizes,
   RunnerRescope,
   RunnerUpdate,
@@ -123,6 +132,20 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
         {
           params: standard(Schema.Struct({ workspaceId: Schema.String })),
           response: { 200: standardResponse(RunnerActivityList) }
+        }
+      )
+      .get(
+        '/models',
+        ({ params, query, ...context }) => {
+          const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+          const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+          return run(Effect.flatMap(RunnerService, service => service.listModels(actor, params.workspaceId, query)))
+        },
+        {
+          params: standard(Schema.Struct({ workspaceId: Schema.String })),
+          query: standard(RunnerModelsQuery),
+          response: { 200: standardResponse(RunnerModelsList) }
         }
       )
       .post(
@@ -419,6 +442,28 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
       response: { 200: standardResponse(RunnerUpdateRequested) }
     }
   )
+  .post(
+    '/runners/:runnerId/drain',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.drain === undefined)
+            return yield* new InternalError({ message: 'Runner draining is unavailable' })
+
+          return yield* service.drain(actor, params.runnerId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      response: { 200: standardResponse(RunnerUpdateRequested) }
+    }
+  )
   .patch(
     '/runners/:runnerId',
     ({ params, body, ...context }) => {
@@ -576,6 +621,29 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
       response: { 200: standardResponse(RunnerEnvironments) }
     }
   )
+  .get(
+    '/runners/:runnerId/room',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.room === undefined)
+            return yield* new InternalError({ message: 'Runner room comparison is unavailable' })
+
+          return yield* service.room(actor, params.runnerId, query)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      query: standard(RunnerRoomQuery),
+      response: { 200: standardResponse(RunnerRoom) }
+    }
+  )
   .post(
     '/runners/:runnerId/team-grants',
     ({ params, body, ...context }) => {
@@ -641,6 +709,28 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
     {
       params: standard(Schema.Struct({ runnerId: Schema.String, teamId: Schema.String })),
       response: { 200: standardResponse(RunnerTeamGrantDeleteResult) }
+    }
+  )
+  .get(
+    '/runners/:runnerId/embedders',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.listEmbedders === undefined)
+            return yield* new InternalError({ message: 'Runner embedder status is unavailable' })
+
+          return yield* service.listEmbedders(actor, params.runnerId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      response: { 200: standardResponse(RunnerEmbedderStatusList) }
     }
   )
   .get(
@@ -945,6 +1035,56 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
       params: standard(Schema.Struct({ runnerId: Schema.String })),
       body: standard(WorkUnitClaimInput),
       response: { 200: standardResponse(WorkUnitClaimResult) }
+    }
+  )
+  .post(
+    '/runners/:runnerId/embeddings/claim',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        asProtocol(
+          Effect.gen(function* () {
+            const service = yield* RunnerService
+
+            if (service.claimEmbedding === undefined)
+              return yield* new InternalError({ message: 'Embedding claiming is not available' })
+
+            return yield* service.claimEmbedding(actor, params.runnerId, body)
+          })
+        )
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      body: standard(EmbeddingClaimInput),
+      response: { 200: standardResponse(EmbeddingClaimResult) }
+    }
+  )
+  .post(
+    '/runners/:runnerId/embeddings/complete',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        asProtocol(
+          Effect.gen(function* () {
+            const service = yield* RunnerService
+
+            if (service.completeEmbedding === undefined)
+              return yield* new InternalError({ message: 'Embedding completion is not available' })
+
+            return yield* service.completeEmbedding(actor, params.runnerId, body)
+          })
+        )
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      body: standard(EmbeddingCompleteInput),
+      response: { 200: standardResponse(EmbeddingCompleteResult) }
     }
   )
   .post(

@@ -35,6 +35,14 @@ On Linux, a Runner in the background only uses CPU nobody else wants:
 kitman runner settings <runner> --priority background
 ```
 
+## Embedders
+
+To let a Runner compute embeddings for [finding related work](/docs/finding-related-work), configure `KITMAN_RUNNER_EMBEDDERS_FILE` on the Runner and inspect what each replica reports:
+
+```sh
+kitman runner embedders my-runner
+```
+
 ## How much at once
 
 Agents mostly wait for their model. Checks keep the CPU busy. So there are two numbers, and both start at `auto`:

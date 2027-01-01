@@ -48,7 +48,7 @@ import type { EnvironmentSecretRefusal } from './egress/secret-refusals'
 import { claudeKeyVariable, claudeSubscriptionVariable, optionalEnv } from './env'
 import { type HarnessAdapter, providerKeyHosts, referencedLoginSecrets, sandboxedLaunch } from './harness-adapters'
 import { prepareDockerHome } from './docker-home'
-import { lacksHarnessKey, withoutSubscriptionToken } from './harness-keys'
+import { lacksHarnessKey, loginOnlyProvidersIn, vmKeyVariables, withoutSubscriptionToken } from './harness-keys'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
 import {
   dockerExecArgv,
@@ -92,6 +92,7 @@ import {
   verifyQueueUrlVariable,
   type VerificationQueueAccess
 } from './local-verification-queue'
+import type { EndedForMemory } from './environment/memory-watch'
 import { environmentLostOutcome, openStepEnvironment, type StepEnvironments } from './environment/step-environment'
 import { tempDirectoryScoped } from './temp-directory'
 import { parseSecretRefusals, type SecretRefusal, secretRefusalLog, type SecretRegistry } from './secret-proxy'
@@ -108,7 +109,7 @@ import {
 } from './step-secrets'
 import { secretReference } from '@kitman/core/secret'
 import { withStepHerdrCore } from './step-herdr-core'
-import { StepProcesses, stepProcessEnvironment, type StepProcessesValue } from './step-processes'
+import { StepProcesses, stepProcessEnvironment, type StepMemoryWatch, type StepProcessesValue } from './step-processes'
 import { reservedSecretRefusal } from './reserved-secrets'
 import { threadBudgetEnvironment } from './thread-budget'
 
@@ -339,6 +340,13 @@ export const removeRunnerTerminals = (connection: HerdrCoreConnection, runnerId:
 export const removeAttemptTerminals = (connection: HerdrCoreConnection, attemptId: string, teardownDelayMs = 250) =>
   removeLabelledTerminals(connection, { 'kitman.attempt': attemptId }, teardownDelayMs)
 
+/** Whether an agent that was given its brief is still in `terminal`. */
+export const isAtWork = ({ state, status, turn = 0 }: Pick<HerdrCoreTerminal, 'state' | 'status' | 'turn'>) =>
+  state === 'live' &&
+  status !== null &&
+  status !== undefined &&
+  (turn > 0 || status.state === 'working' || status.state === 'blocked')
+
 const until = (seen: SubscriptionRef.SubscriptionRef<Seen>, done: (seen: Seen) => boolean) =>
   SubscriptionRef.changes(seen).pipe(
     Stream.filter(done),
@@ -481,8 +489,9 @@ const aborted = (signal: AbortSignal | undefined) =>
 
 const canceled = { status: 'canceled', reason: 'canceled' } as const
 
-/** Claude Code's error when the API refuses its login, shown just above its prompt and wrapped to the terminal. */
-const loginRefusedError = /(OAuth token revoked|OAuth access token is invalid|Login expired)\W{0,12}Please run \/login/
+/** Claude Code's or Codex's error when the API refuses its login or refresh token, shown in its terminal. */
+const loginRefusedError =
+  /(OAuth token revoked|OAuth access token is invalid|Login expired)\W{0,12}Please run \/login|Your access token could not be refreshed because your refresh token (?:was already used|was revoked|has expired)\.?/i
 
 const setupPromptPoll = '1 second'
 
@@ -822,32 +831,40 @@ const runnerLogin = (
 
 /**
  * What Egress swaps for a Step in an Environment: its own Secrets, the token of its forge, and the Runner's key unless
- * one of the Secrets is a key.
+ * one of the Secrets is a key or the Step uses the owner's subscription login (whose hosts Egress does not decrypt).
  */
 const environmentSecrets = (
+  harness: string,
   secrets: Readonly<Record<string, string>>,
   { references, registry }: ReturnType<typeof secretReferences>,
-  forge: AgentForgeAccess | undefined
+  forge: AgentForgeAccess | undefined,
+  usesSubscription: boolean
 ) =>
   Effect.gen(function* () {
-    const key = claudeKeyVariable in secrets ? undefined : yield* optionalEnv(claudeKeyVariable)
-    const reference = secretReference(runnerSecretOwner, claudeKeyVariable)
+    const extraRegistry: Record<string, { readonly value: string; readonly hosts: readonly string[] }> = {}
+    const variables = new Map(Object.entries(forge?.env ?? {}))
+
+    if (!usesSubscription)
+      for (const keyVariable of vmKeyVariables(harness)) {
+        if (keyVariable in secrets) continue
+        const key = yield* optionalEnv(keyVariable)
+
+        if (key === undefined) continue
+        const reference = secretReference(runnerSecretOwner, keyVariable)
+        extraRegistry[reference] = { value: key, hosts: providerKeyHosts.get(keyVariable) ?? [] }
+        variables.set(keyVariable, reference)
+      }
 
     const held = yield* environmentSecretRegistry(
       {
         ...registry,
         ...(forge === undefined ? undefined : { [forge.reference]: forge.entry }),
-        ...(key === undefined
-          ? undefined
-          : { [reference]: { value: key, hosts: providerKeyHosts.get(claudeKeyVariable) ?? [] } })
+        ...extraRegistry
       },
       references
     )
 
-    return {
-      ...held,
-      variables: { ...forge?.env, ...(key === undefined ? undefined : { [claudeKeyVariable]: reference }) }
-    }
+    return { ...held, variables: Object.fromEntries(variables) }
   })
 
 const openedEnvironment = (
@@ -867,18 +884,30 @@ const openedEnvironment = (
       (yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-harness-' }).pipe(Effect.orDie))
 
     const forge = request.launch.session?.forge
-    const secrets = yield* environmentSecrets(request.launch.secrets ?? {}, referenced, forge)
+    const usesSubscription = request.launch.wayIn === 'subscription'
+
+    const secrets = yield* environmentSecrets(
+      request.launch.brief.harness,
+      request.launch.secrets ?? {},
+      referenced,
+      forge,
+      usesSubscription
+    )
+
     const openedAt = yield* Clock.currentTimeMillis
 
     const environment = yield* openStepEnvironment(environments, {
       runnerId: request.runnerId,
       attemptId: attempt.id,
       runId: attempt.runId,
+      workspaceId: attempt.workspaceId,
       repoBindingId: request.workspace.repoBindingId,
+      ...(request.workspace.expectsPostgres === true ? { expectsPostgres: true } : undefined),
       worktree: request.workspace.path,
       configDir: hostConfigDir,
       policy,
       secrets: secrets.held,
+      expectedMemoryMib: request.expectedMemoryMib,
       launch: { ...request.launch, secrets: referenced.references }
     })
 
@@ -890,13 +919,30 @@ const openedEnvironment = (
       /** The Runner's key for Claude Code, and how its forge is reached, each with the reference it is swapped for. */
       references: secrets.variables,
       registry: secrets,
-      /** One that was parked had its earlier refusals recorded by the attempt that they were of. */
+      /**
+       * One that was parked had its earlier refusals recorded by the attempt that they were of; an agent at work may have
+       * more since then.
+       */
       refusals: environment.secretRefusals.pipe(
-        Effect.map(refusals => refusals.filter(({ lastAt }) => lastAt >= openedAt).map(refusedByEgress)),
+        Effect.map(refusals =>
+          refusals.filter(({ lastAt }) => environment.isWorking || lastAt >= openedAt).map(refusedByEgress)
+        ),
         Effect.orElseSucceed(() => [])
       )
     }
   })
+
+/** Reads a setup token straight from its read-only mount into `CLAUDE_CODE_OAUTH_TOKEN`, with no copy elsewhere. */
+const withSetupTokenFromMount = (file: string, argv: readonly string[]): readonly [string, ...string[]] => [
+  'sh',
+  '-c',
+  `f=$1; shift
+t=$(sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$f") && [ -n "$t" ] || { echo "No setup token in $f" >&2; exit 1; }
+${claudeSubscriptionVariable}=$t exec "$@"`,
+  'sh',
+  file,
+  ...argv
+]
 
 /** The request without a subscription token among its Secrets, while subscription logins are blocked for the Step. */
 const withoutBlockedLogin = (request: AgentBackendRequest): AgentBackendRequest => {
@@ -992,8 +1038,18 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     const environment = opened.success
 
+    /** The process of the Harness, once its terminal runs. */
+    let harnessPid: number | null | undefined
+
+    // The kernel keeps 15 characters of a program's name.
+    const isHarness = ({ pid, name }: EndedForMemory) =>
+      Predicate.isNumber(harnessPid) && pid !== undefined
+        ? pid === harnessPid
+        : name === environment?.harness.split('/').at(-1)?.slice(0, 15)
+
     /** `outcome`, unless the Environment was lost, which is the likelier cause of any failure in it. */
-    const unlessLost = (outcome: AgentBackendOutcome) => Effect.as(environment?.requireRunning ?? Effect.void, outcome)
+    const unlessLost = (outcome: AgentBackendOutcome) =>
+      Effect.as(environment?.requireRunning(isHarness) ?? Effect.void, outcome)
 
     const workspace = environment?.workspace ?? request.workspace.path
     const core = environment?.core ?? options.core
@@ -1006,11 +1062,27 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           : { ...request.launch, secrets: referenced.references }
 
     const pool = resourcePool(request.resourceClass ?? 'io')
+    const call = requester(core, yield* Effect.scope)
+
+    const foundTerminals = yield* Effect.result(
+      environment?.isWorking === true
+        ? call(connection => connection.list({ labels: { 'kitman.attempt': attempt.id }, all: true }))
+        : Effect.succeed([])
+    )
+
+    if (Result.isFailure(foundTerminals)) {
+      yield* Effect.logWarning('agent_not_found_again', { attempt: attempt.id, error: foundTerminals.failure.message })
+
+      return yield* unlessLost({ status: 'unreported', reason: 'herdr_unavailable' })
+    }
+
+    const terminalAtWork = foundTerminals.success.find(isAtWork)
 
     const prepared = yield* Effect.result(
       prepareHarness({
         attempt: request.attempt,
-        agent,
+        // One that is at work has reached Kitman already.
+        agent: terminalAtWork === undefined ? agent : { ...agent, preflight: () => Effect.void },
         workspace,
         sandbox: request.sandbox.backend,
         ...(request.workspace.pathPrefix === undefined ? undefined : { pathPrefix: request.workspace.pathPrefix }),
@@ -1031,7 +1103,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     const launch =
       request.sandbox.backend === 'host'
         ? prepared.success.launch
-        : sandboxedLaunch(prepared.success.launch, request.sandbox.backend)
+        : sandboxedLaunch(prepared.success.launch, request.sandbox.backend, {
+            ...(request.launch.wayIn === undefined ? undefined : { wayIn: request.launch.wayIn })
+          })
 
     const policy = stepSandboxPolicy({
       policy: request.sandbox.policy,
@@ -1039,12 +1113,12 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       workspace,
       configDir,
       environment: { ...environment?.references, ...agent.secrets, ...launch.env, ...mcp.env },
-      hosts: [
-        ...kitMcpHosts(kitSetup),
-        ...(yield* carriedProviderHosts(launch)),
-        ...(yield* carriedLoginHosts(launch))
-      ],
-      launch
+      hosts:
+        request.launch.brief.toolless === true
+          ? [...(yield* carriedProviderHosts(launch))]
+          : [...kitMcpHosts(kitSetup), ...(yield* carriedProviderHosts(launch)), ...(yield* carriedLoginHosts(launch))],
+      launch,
+      ...(request.launch.brief.toolless === true ? { toolless: true } : undefined)
     })
 
     const harnessArgv = withMiseTrust(workspace, [launch.binary, ...launch.args])
@@ -1106,7 +1180,11 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
                   : `${adapter.id} cannot run in srt yet, because its login is in the OS keyring. Run this Step with another Harness, or set the sandbox of a personal Runner to host in its settings.`
             })
 
-          const sessions = worktreeSessionDirectory(adapter, options.home, workspace)
+          const sessions =
+            request.launch.brief.toolless === true
+              ? undefined
+              : worktreeSessionDirectory(adapter, options.home, workspace)
+
           const { keys, subscription } = yield* runnerLogin(adapter, request.launch)
 
           const loginReferences = Object.fromEntries(
@@ -1321,15 +1399,28 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           yield* environment.setHosts(policy.network === 'open' ? [] : policy.network.hosts)
           yield* requireKitCommands(kitSetup, environment.runs)
 
+          if (adapter.id === 'pi' || adapter.id === 'opencode') {
+            const opencodeBinary =
+              adapter.id === 'opencode' ? (options.srtBinaries?.opencode ?? adapter.binary) : undefined
+
+            const leftOut = yield* loginOnlyProvidersIn(adapter.id, options.home, secrets, opencodeBinary)
+
+            if (leftOut.length > 0 && request.launch.session?.loginOnlyProviders !== undefined)
+              yield* request.launch.session.loginOnlyProviders(leftOut)
+          }
+
           const home = dockerHome(environment.hostConfigDir)
 
           yield* Effect.andThen(
             (yield* FileSystem.FileSystem).makeDirectory(home, { recursive: true }),
-            prepareDockerHome({ adapter, home, workspace, configDir, environment: policy.environment })
+            prepareDockerHome({ adapter, home, workspace, configDir, environment: policy.environment, sandbox: 'vm' })
           ).pipe(Effect.mapError(harnessConfigUnwritable))
 
           return {
-            argv: harnessArgv,
+            argv:
+              environment.subscription?.kind === 'setup_token'
+                ? withSetupTokenFromMount(environment.subscription.file, harnessArgv)
+                : harnessArgv,
             env: environment.variables({ ...policy.environment, ...attemptEnvironment }),
             registry: undefined
           }
@@ -1391,7 +1482,11 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
               : Effect.flatMap(loggedRefusals(registry), refusals =>
                   watchSecrets(refusals, registry, request, options.secretRevocationMs)
                 )
-        ).pipe(Effect.andThen(environment?.bringConfig ?? Effect.void))
+        ).pipe(
+          Effect.andThen(
+            (terminalAtWork === undefined ? environment?.bringConfig : environment?.followSessions) ?? Effect.void
+          )
+        )
       )
     )
 
@@ -1425,8 +1520,6 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         )
       }
     }
-
-    const call = requester(core, yield* Effect.scope)
 
     const run =
       (argv: readonly string[]): Request<HerdrCoreTerminal> =>
@@ -1477,7 +1570,50 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         ? Effect.void
         : call(connection => removeAttemptTerminals(connection, attempt.id, options.teardownDelayMs))
 
-    const terminal = yield* Effect.result(Effect.andThen(removeLeftTerminals, launchTerminal))
+    // Once seen, acceptance holds: a later failing check must not lose it.
+    let accepted = false
+
+    const outputSubmitted = Effect.suspend(() =>
+      accepted
+        ? Effect.succeed(true)
+        : request.settled.pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.tap(settled => Effect.sync(() => (accepted ||= settled)))
+          )
+    )
+
+    /** `outcome`, once what the agent did is on this machine. */
+    const finished = (outcome: AgentBackendOutcome, waitForMemory = true) =>
+      Effect.gen(function* () {
+        if (environment === undefined || outcome.status === 'canceled') return outcome
+
+        if (outcome.status === 'settled') {
+          if (waitForMemory) yield* environment.endedForMemoryHandedOn
+        } else yield* environment.requireRunning(isHarness)
+
+        return yield* (outcome.status === 'failed' ? environment.discardAfterFinish : Effect.void).pipe(
+          Effect.andThen(environment.finish),
+          Effect.as(outcome),
+          Effect.catchTag('ChangeNotBroughtBack', error =>
+            outcome.status === 'settled'
+              ? Effect.succeed(failed('change_not_brought_back', error.message))
+              : Effect.succeed(outcome)
+          )
+        )
+      })
+
+    // It submitted its Output and ended while no Runner was there.
+    if (environment?.isWorking === true && terminalAtWork === undefined && (yield* outputSubmitted)) {
+      yield* Effect.ignore(removeLeftTerminals)
+
+      return yield* finished({ status: 'settled' }, false)
+    }
+
+    const terminal = yield* Effect.result(
+      terminalAtWork === undefined
+        ? Effect.andThen(removeLeftTerminals, launchTerminal)
+        : Effect.succeed(terminalAtWork)
+    )
 
     if (Result.isFailure(terminal))
       return yield* Effect.flatMap(
@@ -1489,7 +1625,14 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     const unseen: Seen = { status: null, turn: 0, end: undefined }
     let address = terminal.success.address
-    const seen = yield* SubscriptionRef.make<Seen>(unseen)
+    harnessPid = terminal.success.pid
+
+    const seen = yield* SubscriptionRef.make<Seen>(
+      terminalAtWork === undefined
+        ? unseen
+        : { status: terminalAtWork.status?.state ?? null, turn: terminalAtWork.turn ?? 0, end: undefined }
+    )
+
     let following = yield* Effect.forkScoped(follow(core, attempt.id, address, seen))
 
     // False between a removed pane and its replacement, so the removed one is not stopped twice.
@@ -1507,22 +1650,35 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       yield* stop
       live = false
       yield* SubscriptionRef.set(seen, unseen)
-      address = (yield* launchTerminal).address
+      const started = yield* launchTerminal
+      address = started.address
+      harnessPid = started.pid
       live = true
       following = yield* Effect.forkScoped(follow(core, attempt.id, address, seen))
     })
 
-    // Once seen, acceptance holds: a later failing check must not lose it.
-    let accepted = false
+    const recordEnded = Effect.gen(function* () {
+      if (environment === undefined) return
+      const { memoryMib } = environment
+      let lastEndedAt = Number.NEGATIVE_INFINITY
 
-    const outputSubmitted = Effect.suspend(() =>
-      accepted
-        ? Effect.succeed(true)
-        : request.settled.pipe(
-            Effect.orElseSucceed(() => false),
-            Effect.tap(settled => Effect.sync(() => (accepted ||= settled)))
-          )
-    )
+      return yield* environment.followEndedForMemory(ended =>
+        Effect.gen(function* () {
+          if (isHarness(ended)) return
+          const command = redactCredentials(ended.command)
+          yield* Effect.logWarning('agent_command_out_of_memory', { attempt: attempt.id, command, memoryMib })
+          const now = yield* Clock.currentTimeMillis
+          const goesOn = now - lastEndedAt < options.memoryBurstMs
+          lastEndedAt = now
+
+          // One entry for the many that a command with many processes can lose.
+          if (!goesOn && request.recordOutOfMemory !== undefined)
+            yield* request.recordOutOfMemory({ command, memoryMib })
+        })
+      )
+    })
+
+    yield* Effect.forkScoped(recordEnded)
 
     // The terminal goes with the Step, so this is the only chance to see what stopped it.
     const readScreen = Effect.map(Effect.option(call(connection => connection.read(address))), screen =>
@@ -1567,6 +1723,13 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
             if (last.status === 'error') {
               yield* Effect.logWarning('agent_errored', { attempt: attempt.id, address, screen: shown })
+
+              if (loginRefused(shown))
+                return failed(
+                  'harness_login_lost',
+                  `The Harness's login was refused before it submitted its Output. Its screen ended: ${shown.slice(-blockedScreenChars)}`
+                )
+
               const said = screenEnd(shown, secrets)
 
               return failed(
@@ -1668,17 +1831,53 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       return Result.succeed(ready.value)
     })
 
-    const ending = Effect.gen(function* () {
+    const started = Effect.andThen(environment?.started ?? Effect.void, request.launched ?? Effect.void)
+
+    /** Goes on with the agent that works in the terminal, and gives the turn whose end is the next to count. */
+    const takenAgain = Effect.gen(function* () {
+      yield* started
+      yield* Effect.logInfo('agent_taken_again', { attempt: attempt.id, address })
+      const { turn } = yield* SubscriptionRef.get(seen)
+      // A turn that ended while no Runner was there counts too.
+      let promptTurn = turn - 1
+
+      for (const steer of request.launch.session?.steers ?? [])
+        yield* call(connection => connection.send(address, steer), 'fail').pipe(
+          Effect.retry({ times: 30, schedule: Schedule.spaced('1 second') }),
+          Effect.matchEffect({
+            onSuccess: reply => Effect.sync(() => void (promptTurn = reply.turn)),
+            onFailure: error =>
+              Effect.logWarning('agent_steer_undelivered', { attempt: attempt.id, address, error: error.message })
+          })
+        )
+
+      return Result.succeed(promptTurn)
+    })
+
+    // Stays undefined for an agent taken again: it runs in an Environment, outside this machine's scopes.
+    let memory: StepMemoryWatch | undefined
+
+    /** Launches the agent and gives it its brief, in the turn it returns; how the attempt ended where that failed. */
+    const briefed = Effect.gen(function* () {
       const first = yield* firstStatus
 
-      if (Result.isFailure(first)) return first.failure
+      if (Result.isFailure(first)) return Result.fail(first.failure)
 
       // The Harness's first status, not its terminal, shows it started.
-      if (environment !== undefined) yield* environment.started
+      yield* started
 
-      if (request.launched !== undefined) yield* request.launched
+      const launchForBrief =
+        environment?.environmentNotice === undefined || request.launch.session === undefined
+          ? request.launch
+          : {
+              ...request.launch,
+              session: {
+                ...request.launch.session,
+                notes: [...(request.launch.session.notes ?? []), environment.environmentNotice]
+              }
+            }
 
-      const brief = firstMessage(request.launch, workspace, launch.systemBrief === true)
+      const brief = firstMessage(launchForBrief, workspace, launch.systemBrief === true)
 
       // A pane still starting refuses the brief until its output settles, which takes longer on a loaded host.
       const sendSettled = (readyTurn: number, settleMs: number) =>
@@ -1718,7 +1917,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
       const watchMemory = options.stepProcesses.watchMemory(request.runnerId, attempt.id)
       // Before the brief, so that what runs by then is the Harness.
-      let memory = yield* watchMemory
+      memory = yield* watchMemory
 
       const firstSettleMs = yield* options.paneSettleMs
       const sentFirst = yield* deliver(briefTries, first.success.turn, firstSettleMs)
@@ -1734,18 +1933,20 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         const repaned = yield* Effect.result(repane)
 
         if (Result.isFailure(repaned))
-          return ended('pane_unsettled')(
-            yield* launchFailed(repaned.failure, message =>
-              failed(
-                'terminal_unsettled',
-                `The brief could not be sent: the Harness's pane never settled within ${Math.round(firstSettleMs / 1000)} s, and herdr-core refused to start it in a fresh one (${message}). This was a failure of the Runner's infrastructure, not of the Step's work, so starting it again may well pass.`
+          return Result.fail(
+            ended('pane_unsettled')(
+              yield* launchFailed(repaned.failure, message =>
+                failed(
+                  'terminal_unsettled',
+                  `The brief could not be sent: the Harness's pane never settled within ${Math.round(firstSettleMs / 1000)} s, and herdr-core refused to start it in a fresh one (${message}). This was a failure of the Runner's infrastructure, not of the Step's work, so starting it again may well pass.`
+                )
               )
             )
           )
         else {
           const again = yield* firstStatus
 
-          if (Result.isFailure(again)) return again.failure
+          if (Result.isFailure(again)) return Result.fail(again.failure)
 
           memory = yield* watchMemory
 
@@ -1754,10 +1955,12 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           sent = yield* deliver(briefTries, again.success.turn, settleMs)
 
           if (Result.isFailure(sent) && unsettled(sent))
-            return ended('pane_unsettled')(
-              failed(
-                'terminal_unsettled',
-                `The brief could not be sent: the Harness's pane never settled, in the first pane within ${Math.round(firstSettleMs / 1000)} s nor in a fresh one within ${Math.round(settleMs / 1000)} s (${sent.failure.message}). This was a failure of the Runner's infrastructure, not of the Step's work, so starting it again may well pass.`
+            return Result.fail(
+              ended('pane_unsettled')(
+                failed(
+                  'terminal_unsettled',
+                  `The brief could not be sent: the Harness's pane never settled, in the first pane within ${Math.round(firstSettleMs / 1000)} s nor in a fresh one within ${Math.round(settleMs / 1000)} s (${sent.failure.message}). This was a failure of the Runner's infrastructure, not of the Step's work, so starting it again may well pass.`
+                )
               )
             )
         }
@@ -1767,15 +1970,25 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         const last = yield* SubscriptionRef.get(seen)
 
         if (Predicate.isTagged(sent.failure, 'HerdrCoreConnectionLost'))
-          return ended('connection_lost')(yield* judge({ ...last, end: 'unreachable' }))
+          return Result.fail(ended('connection_lost')(yield* judge({ ...last, end: 'unreachable' })))
 
         if (Predicate.isTagged(sent.failure, 'HerdrCoreRpcError') && sent.failure.kind === 'blocked')
-          return ended('blocked')(yield* judge({ ...last, status: 'blocked' }))
+          return Result.fail(ended('blocked')(yield* judge({ ...last, status: 'blocked' })))
 
-        return ended('prompt_failed')(
-          failed('harness_prompt_failed', `The brief could not be sent: ${sent.failure.message}`)
+        return Result.fail(
+          ended('prompt_failed')(
+            failed('harness_prompt_failed', `The brief could not be sent: ${sent.failure.message}`)
+          )
         )
       }
+
+      return Result.succeed(sent.success.turn)
+    })
+
+    const ending = Effect.gen(function* () {
+      const begun = yield* terminalAtWork === undefined ? briefed : takenAgain
+
+      if (Result.isFailure(begun)) return begun.failure
 
       const steering = request.steering
 
@@ -1849,7 +2062,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
       const stop = lastingStop({
         seen,
-        promptTurn: sent.success.turn,
+        promptTurn: begun.success,
         blockedGraceMs: options.blockedGraceMs,
         idleGraceMs: options.idleGraceMs,
         outputSubmitted,
@@ -1905,19 +2118,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       return outcome
     })
 
-    const outcome = yield* Effect.ensuring(drive, stop)
-
-    if (environment === undefined || outcome.status === 'canceled') return outcome
-
-    if (outcome.status !== 'settled') yield* environment.requireRunning
-
-    return yield* environment.finish.pipe(
-      Effect.as(outcome),
-      Effect.catchTag('ChangeNotBroughtBack', error =>
-        outcome.status === 'settled'
-          ? Effect.succeed(failed('change_not_brought_back', error.message))
-          : Effect.succeed(outcome)
-      )
+    return yield* finished(
+      yield* Effect.onExit(drive, exit => (environment?.isLeft(exit) === true ? Effect.void : stop))
     )
   }).pipe(
     Effect.ensuring(Effect.asVoid(options.stepProcesses.reapAttempt(request.runnerId, request.attempt.attempt.id))),

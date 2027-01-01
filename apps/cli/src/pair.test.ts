@@ -756,6 +756,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('kitman pai
           const output = yield* logged
 
           expect(output).toMatch(/First check: passed in \d+\.\d s/u)
+          expect(output).toContain(`kitman runner login add claude ${runner1}`)
           expect(output).toContain(`systemctl --user edit kitman-runner-${runner1}.service`)
           expect(output).toContain('Environment=ANTHROPIC_API_KEY=<your key>')
           expect(output).toContain('releases.herdr.dev/core/install.sh')
@@ -869,6 +870,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('kitman pai
           expect(api.runners).toEqual([])
           expect(sessionForApi(yield* readAuthStore(), apiUrl)).toBeUndefined()
           expect(steps(api).at(-1)).toBe('ready')
+          expect(yield* logged).not.toContain('kitman runner login add claude')
 
           for (const unit of servicesOf('runner-7')) expect(services.pid(unit)).toBeDefined()
         }),

@@ -8,7 +8,11 @@ export function useRouteTeam(workspaceId: Ref<string>) {
   const route = useRoute()
   const router = useRouter()
   const read = useAtomValue(() => teamsAtom(workspaceId.value))
-  const teams = computed(() => readValue(readView(read.value))?.items ?? [])
+
+  const teams = computed(() =>
+    (readValue(readView(read.value))?.items ?? []).filter(team => team.visibility !== 'private' || team.isMember)
+  )
+
   const team = computed(() => routeTeam({ query: route.query, teams: teams.value }))
 
   return {
