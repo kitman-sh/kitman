@@ -254,7 +254,7 @@ const runStatus = (tx: Transaction, runId: string) =>
     ([row]) => row?.status ?? 'canceled'
   )
 
-export const pmStore = ({ db, noticed, redactorForIn }: StoreContext): PmStore => ({
+export const pmStore = ({ db, noticed, redactorForIn, similarService }: StoreContext): PmStore => ({
   startPm: start =>
     db
       .transaction(tx =>
@@ -300,7 +300,7 @@ export const pmStore = ({ db, noticed, redactorForIn }: StoreContext): PmStore =
               ...scope,
               purpose: 'pm'
             },
-            { redactorForIn }
+            { redactorForIn, similar: similarService }
           )
 
           if ((yield* setPm(tx, subject, run.id)).length === 0)

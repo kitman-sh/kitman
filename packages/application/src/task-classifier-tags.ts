@@ -271,6 +271,49 @@ export const readTaskClassifierTags = (
         .pipe(Effect.tap(allowed => Effect.sync(() => void forgeCache.set(teamId, allowed))))
     }
 
+    const rawSimilar = options.similar
+    const similarPageCache = new Map<string, Effect.Success<ReturnType<SimilarServiceValue['find']>>>()
+
+    const cachedSimilar: SimilarServiceValue | undefined =
+      rawSimilar === undefined
+        ? undefined
+        : {
+            find: findInput =>
+              Effect.gen(function* () {
+                const key = findInput.cursor ?? ''
+                const cached = similarPageCache.get(key)
+
+                if (cached !== undefined) return cached
+
+                const page = yield* rawSimilar.find(findInput)
+
+                similarPageCache.set(key, page)
+
+                return page
+              }),
+            ...(rawSimilar.findIn === undefined
+              ? undefined
+              : {
+                  findIn: (tx, findInput) =>
+                    Effect.gen(function* () {
+                      const key = findInput.cursor ?? ''
+                      const cached = similarPageCache.get(key)
+
+                      if (cached !== undefined) return cached
+
+                      const page =
+                        rawSimilar.findIn !== undefined
+                          ? yield* rawSimilar.findIn(tx, findInput)
+                          : yield* rawSimilar.find(findInput)
+
+                      similarPageCache.set(key, page)
+
+                      return page
+                    })
+                }),
+            recordClick: clickInput => rawSimilar.recordClick(clickInput)
+          }
+
     const items: TaskClassifierTagEntry[] = []
 
     for (const classifier of available) {
@@ -337,7 +380,7 @@ export const readTaskClassifierTags = (
       const neighboursLimit = options.neighboursLimit ?? DefaultUiNeighboursLimit
 
       const neighbours: readonly TaskClassifierNeighbour[] =
-        options.similar === undefined || options.actor === undefined || options.reader === undefined
+        cachedSimilar === undefined || options.actor === undefined || options.reader === undefined
           ? []
           : yield* collectSimilarTaggedTasks({
               db,
@@ -345,7 +388,7 @@ export const readTaskClassifierTags = (
               taskId: task.id,
               taskTeamId: task.teamId,
               classifier,
-              similar: options.similar,
+              similar: cachedSimilar,
               actor: options.actor,
               teamReader: options.reader,
               pageSize: options.examplePageSize,

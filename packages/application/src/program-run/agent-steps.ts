@@ -106,6 +106,7 @@ import { listAgentRules } from '../agent-rule'
 import { classificationInput } from '../classification-input'
 import { listClassifiers } from '../classifier'
 import { triggerRunClassificationsIn } from '../run-classifications'
+import { taskSimilarIn } from '../similar-task'
 import { readLatestTaskCorrections, toClassifyTaskInput } from '../task-classifier-corrections'
 import { isClassifierStep, readRunClassificationForStep } from './classifier-step'
 import { stepFacts } from '../facts'
@@ -1149,7 +1150,7 @@ export const agentStepsStore = ({
 
                       const snapshot = yield* classificationInput(tx, run, classifier, {
                         redact,
-                        ...(similarService === undefined ? undefined : { similar: similarService })
+                        similar: similarService ?? taskSimilarIn(tx)
                       })
 
                       exampleIds = snapshot.exampleIds
@@ -2366,7 +2367,7 @@ export const agentStepsStore = ({
                 now,
                 skipDiffInputs: true,
                 resolveRedact: () => redactorForIn(tx, updatedRun.id),
-                ...(similarService === undefined ? undefined : { similar: similarService })
+                similar: similarService ?? taskSimilarIn(tx)
               })
           }
         })

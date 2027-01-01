@@ -415,7 +415,7 @@ const nonFailedReleaseOutputs = new Set([
   'nothing_to_release'
 ])
 
-export const startedRunsStore = ({ db, noticed, redactorForIn }: StoreContext): StartedRunsStore => ({
+export const startedRunsStore = ({ db, noticed, redactorForIn, similarService }: StoreContext): StartedRunsStore => ({
   startRun: (lease, request) =>
     db
       .transaction(tx =>
@@ -482,7 +482,7 @@ export const startedRunsStore = ({ db, noticed, redactorForIn }: StoreContext): 
               ...(request.purpose === undefined ? undefined : { purpose: request.purpose }),
               startedBy: { runId: caller.id, startKey, granted: caller.grantedCapabilities ?? [] }
             },
-            { redactorForIn }
+            { redactorForIn, similar: similarService }
           )
 
           if (request.steer !== undefined) yield* steerStarted(tx, run.id, caller.id, request.steer)

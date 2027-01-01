@@ -35,6 +35,7 @@ import { settleEnqueuedGrantActOfEventIn } from './mission-delivery-grant'
 import type { Transaction } from './program-journal'
 import { roleOf } from './program-run/admission'
 import { admitIn, namedTask, worksOnRepository } from './program-run.store'
+import { taskSimilarIn } from './similar-task'
 import { Notifications } from '@kitman/tasks/application'
 import { teamWhenClauseSwitches, whenClausesOff } from './when-clause-switches'
 import { whenClauses } from './when-clauses'
@@ -243,17 +244,21 @@ const admitAutomatically = (tx: Transaction, event: Event, candidate: Candidate,
     return yield* Effect.gen(function* () {
       const taskId = yield* namedTask(tx, event.workspaceId, candidate.input)
 
-      return yield* admitIn(tx, {
-        workspaceId: event.workspaceId,
-        ...(teamId === undefined ? undefined : { teamId }),
-        ...(taskId === undefined ? undefined : { taskId }),
-        loop: candidate.loop,
-        input: candidate.input,
-        actor: { actorType: 'human', actorId: starter.actsFor },
-        requestedByUserId: (yield* assigneeOf(tx, taskId)) ?? starter.actsFor,
-        automatic: { event, ...(candidate.when === undefined ? undefined : { when: candidate.when }) },
-        resolved: candidate.resolved
-      })
+      return yield* admitIn(
+        tx,
+        {
+          workspaceId: event.workspaceId,
+          ...(teamId === undefined ? undefined : { teamId }),
+          ...(taskId === undefined ? undefined : { taskId }),
+          loop: candidate.loop,
+          input: candidate.input,
+          actor: { actorType: 'human', actorId: starter.actsFor },
+          requestedByUserId: (yield* assigneeOf(tx, taskId)) ?? starter.actsFor,
+          automatic: { event, ...(candidate.when === undefined ? undefined : { when: candidate.when }) },
+          resolved: candidate.resolved
+        },
+        { similar: taskSimilarIn(tx) }
+      )
     }).pipe(
       Effect.map(run => ({ runId: run.id })),
       Effect.catchIf(

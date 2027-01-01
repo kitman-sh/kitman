@@ -70,6 +70,7 @@ import { insertOrchestration, type Transaction } from '../program-journal'
 import { requireRunnableLoop } from '../kit-compatibility'
 import { resolveCarriedInstalls } from '../kit.store'
 import { triggerRunClassificationsIn } from '../run-classifications'
+import { taskSimilarIn } from '../similar-task'
 import { runFromRow } from '../run.service'
 import { secretsWithoutValue } from '../secret.store'
 import { seedIntentIn } from '../oversight'
@@ -1505,12 +1506,12 @@ export const admitIn = (
       })
 
     const redactorForIn = options?.redactorForIn
-    const similar = options?.similar
+    const similar = options?.similar ?? taskSimilarIn(tx)
 
     yield* insertOrchestration(tx, run, now)
     yield* triggerRunClassificationsIn(tx, run, {
       now,
-      ...(similar === undefined ? undefined : { similar }),
+      similar,
       ...(redactorForIn === undefined ? undefined : { resolveRedact: () => redactorForIn(tx, run.id) })
     })
     yield* notifyIfNoRunner(tx, run, now)

@@ -86,7 +86,7 @@ export const formatClassificationExampleLine = (
   redact?: (value: string) => string
 ): string => {
   const tags = sortUniqueStrings(example.tags)
-  const title = redactText(example.title.replace(/\s+/gu, ' ').trim(), redact)
+  const title = redactText(example.title, redact).replace(/\s+/gu, ' ').trim()
 
   return `- [${example.taskId}] ${title} => ${tags.join(', ')}`
 }

@@ -58,6 +58,7 @@ import * as Layer from 'effect/Layer'
 import { Notifications } from '@kitman/tasks/application'
 import { isUnsynced, shownOf, type BranchSyncRow } from './branch-sync-records'
 import { linked } from './change-request-tasks'
+import { taskSimilarIn } from './similar-task'
 import { doneCategories } from './kept-branches'
 import { KitmanDb } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
@@ -983,17 +984,21 @@ export const releaseMission = (
         const stored = yield* storeEventIn(db, start.event)
 
         const started = yield* refusedAs(
-          admitIn(db, {
-            workspaceId,
-            teamId: start.teamId,
-            loop: start.matching.loop,
-            input: start.own,
-            actor: request.actor,
-            requestedByUserId: request.requestedByUserId,
-            releaseNowByHuman: request.actor.actorType === 'human',
-            automatic: { event: stored, when: start.when },
-            resolved: start.matching.resolved
-          })
+          admitIn(
+            db,
+            {
+              workspaceId,
+              teamId: start.teamId,
+              loop: start.matching.loop,
+              input: start.own,
+              actor: request.actor,
+              requestedByUserId: request.requestedByUserId,
+              releaseNowByHuman: request.actor.actorType === 'human',
+              automatic: { event: stored, when: start.when },
+              resolved: start.matching.resolved
+            },
+            { similar: taskSimilarIn(db) }
+          )
         )
 
         if ('refused' in started) return { ...shown, blocked: started.refused }

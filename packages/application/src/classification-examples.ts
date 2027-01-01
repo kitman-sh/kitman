@@ -171,23 +171,25 @@ export const collectSimilarTaggedTasks = (
     let cursor: string | undefined
 
     while (true) {
-      const page = yield* input.similar
-        .find({
-          workspaceId: input.workspaceId,
-          actor: input.actor,
-          scope: { teamId: input.taskTeamId },
-          to: { kind: 'task', id: input.taskId },
-          kinds: ['task'],
-          limit: pageSize,
-          ...(cursor === undefined ? undefined : { cursor })
-        })
-        .pipe(
-          Effect.provideService(TeamReader, input.teamReader),
-          Effect.catchIf(
-            error => error instanceof ApplicationError && error.code === 'not_found',
-            () => Effect.undefined
-          )
+      const findInput = {
+        workspaceId: input.workspaceId,
+        actor: input.actor,
+        scope: { teamId: input.taskTeamId },
+        to: { kind: 'task' as const, id: input.taskId },
+        kinds: ['task' as const],
+        limit: pageSize,
+        ...(cursor === undefined ? undefined : { cursor })
+      }
+
+      const page = yield* (
+        input.similar.findIn !== undefined ? input.similar.findIn(input.db, findInput) : input.similar.find(findInput)
+      ).pipe(
+        Effect.provideService(TeamReader, input.teamReader),
+        Effect.catchIf(
+          error => error instanceof ApplicationError && error.code === 'not_found',
+          () => Effect.undefined
         )
+      )
 
       if (page === undefined || page.items.length === 0) break
 

@@ -4,21 +4,28 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
+  agentHosts,
+  agents,
   classifierModelCache,
   kitVersions,
   labels,
   members,
   organizations,
   runClassifications,
+  runnerReplicas,
+  runners,
   runs,
+  stepAttempts,
   taskLabels,
   tasks,
   teamMembers,
   teams,
-  users
+  users,
+  workUnits
 } from '@kitman/db'
 import { TeamReader } from '@kitman/db/team-reader'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
+import { Notifications } from '@kitman/tasks/application'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -28,10 +35,11 @@ import { classificationInput, type DiffPatchReaders } from './classification-inp
 import { createClassifier, updateClassifier } from './classifier'
 import { ApplicationNotFoundError } from './errors'
 import { createModelProfile, deleteModelProfile } from './model-profile'
-import { ProgramRunStore } from './program-run.store'
+import { admitIn, ProgramRunStore } from './program-run.store'
 import { contract, createProgramRunHarness, withDb } from './program-run.store.test-support'
 import { triggerRunClassificationsForRun } from './run-classifications'
 import type { SimilarServiceValue } from './similar'
+import { taskSimilarIn } from './similar-task'
 import { correctTaskClassifierTags } from './task-classifier-corrections'
 import { readTaskClassifierTags } from './task-classifier-tags'
 
@@ -963,5 +971,491 @@ contract('classificationInput examples (KIT-890)', () => {
         yield* windowSetup.cleanup()
       }
     })
+  )
+
+  it.effect(
+    'readTaskClassifierTags excludes private-team neighbours for outsiders and memoizes similar() pages across Classifiers',
+    () =>
+      Effect.gen(function* () {
+        const classifierA = yield* createAreaClassifier(`area-tag-a-${createId().slice(0, 6)}`)
+        const classifierB = yield* createAreaClassifier(`area-tag-b-${createId().slice(0, 6)}`)
+
+        const targetTaskId = `task-${createId()}`
+        const privNeighbourId = `task-${createId()}`
+        const openNeighbourId = `task-${createId()}`
+
+        yield* run(
+          withDb(db =>
+            Effect.gen(function* () {
+              yield* seedTask(db, {
+                id: targetTaskId,
+                workspaceId,
+                teamId,
+                key: 'EX',
+                number: 951,
+                title: 'Login session refresh bug'
+              })
+              yield* seedTask(db, {
+                id: privNeighbourId,
+                workspaceId,
+                teamId: privateTeamId,
+                key: 'PRV',
+                number: 952,
+                title: 'Private login session token rotation'
+              })
+              yield* seedTask(db, {
+                id: openNeighbourId,
+                workspaceId,
+                teamId,
+                key: 'EX',
+                number: 953,
+                title: 'Public login session timeout fix'
+              })
+            })
+          )
+        )
+
+        yield* attachTaskLabel(privNeighbourId, `${classifierA.name}:backend`)
+        yield* attachTaskLabel(privNeighbourId, `${classifierB.name}:backend`)
+        yield* attachTaskLabel(openNeighbourId, `${classifierA.name}:frontend`)
+        yield* attachTaskLabel(openNeighbourId, `${classifierB.name}:frontend`)
+
+        let findCalls = 0
+
+        const leakyCountingSimilar = makeSimilarStub(() => {
+          findCalls += 1
+
+          return Effect.succeed({
+            items: [
+              {
+                kind: 'task',
+                id: privNeighbourId,
+                title: 'Private login session token rotation',
+                owner: { kind: 'team', teamId: privateTeamId },
+                link: '/work/tasks/PRV-952',
+                matchedBy: 'lexical',
+                rank: 1
+              },
+              {
+                kind: 'task',
+                id: openNeighbourId,
+                title: 'Public login session timeout fix',
+                owner: { kind: 'team', teamId },
+                link: '/work/tasks/EX-953',
+                matchedBy: 'lexical',
+                rank: 2
+              }
+            ],
+            mode: 'lexical_only',
+            lexicalReason: 'no_embedder',
+            pageInfo: { limit: 20, hasNextPage: false }
+          })
+        })
+
+        const [targetTask] = yield* run(
+          withDb(db => db.select().from(tasks).where(eq(tasks.id, targetTaskId)).limit(1))
+        )
+
+        if (targetTask === undefined) return yield* Effect.die('expected seeded targetTask')
+
+        const outsiderTags = yield* run(
+          withDb(db =>
+            readTaskClassifierTags(
+              db,
+              {
+                id: targetTask.id,
+                workspaceId: targetTask.workspaceId,
+                teamId: targetTask.teamId,
+                typeId: targetTask.typeId,
+                priority: targetTask.priority,
+                missionId: targetTask.missionId,
+                plannedPathsJson: targetTask.plannedPathsJson,
+                repoBindingId: targetTask.repoBindingId
+              },
+              {
+                canCorrect: false,
+                reader: { person: outsiderUserId },
+                actor: { actorType: 'human', actorId: outsiderUserId },
+                similar: leakyCountingSimilar
+              }
+            )
+          )
+        )
+
+        const entryA = outsiderTags.items.find(item => item.classifier.id === classifierA.id)
+        const entryB = outsiderTags.items.find(item => item.classifier.id === classifierB.id)
+
+        const outsiderTagsJson = encodeJsonStringSync(outsiderTags)
+
+        expect(entryA?.neighbours?.map(neighbour => neighbour.taskId)).toEqual([openNeighbourId])
+        expect(entryB?.neighbours?.map(neighbour => neighbour.taskId)).toEqual([openNeighbourId])
+        expect(outsiderTagsJson).not.toContain(privNeighbourId)
+        expect(outsiderTagsJson).not.toContain('Private login session token rotation')
+        // Both Classifiers shared the single memoized similar() page query.
+        expect(findCalls).toBe(1)
+      })
+  )
+
+  it.effect('similar.findIn reads strictly inside the caller transaction (sees uncommitted neighbour)', () =>
+    Effect.gen(function* () {
+      const uniqueToken = `uncommittedtx${createId().slice(0, 8)}`
+      const templateId = `task-${createId()}`
+      const targetId = `task-${createId()}`
+      const neighbourId = `task-${createId()}`
+
+      yield* run(
+        withDb(db =>
+          seedTask(db, {
+            id: templateId,
+            workspaceId,
+            teamId,
+            key: 'EX',
+            number: 960,
+            title: 'Template for tx test'
+          })
+        )
+      )
+
+      const [template] = yield* run(withDb(db => db.select().from(tasks).where(eq(tasks.id, templateId)).limit(1)))
+
+      if (template === undefined) return yield* Effect.die('expected template task')
+
+      const { search: _search, ...templateCols } = template
+
+      class TestRollback {
+        readonly _tag = 'TestRollback' as const
+        constructor(readonly ids: readonly string[]) {}
+      }
+
+      const found = yield* run(
+        withDb(db =>
+          db
+            .transaction(tx =>
+              Effect.gen(function* () {
+                // Insert both Tasks uncommitted inside `tx`; an outer-pool query could NOT see them.
+                yield* tx.insert(tasks).values([
+                  {
+                    ...templateCols,
+                    id: targetId,
+                    taskKey: 'EX-961',
+                    number: 961,
+                    sortKey: '0000000961',
+                    title: `Target ${uniqueToken}`
+                  },
+                  {
+                    ...templateCols,
+                    id: neighbourId,
+                    taskKey: 'EX-962',
+                    number: 962,
+                    sortKey: '0000000962',
+                    title: `Neighbour ${uniqueToken}`
+                  }
+                ])
+
+                const similar = taskSimilarIn(tx)
+
+                if (similar.findIn === undefined) return yield* Effect.die('expected findIn on task similar helper')
+
+                const result = yield* similar
+                  .findIn(tx, {
+                    workspaceId,
+                    actor: { actorType: 'human', actorId: userId },
+                    scope: { teamId },
+                    to: { kind: 'task', id: targetId },
+                    kinds: ['task'],
+                    limit: 5
+                  })
+                  .pipe(Effect.provideService(TeamReader, { person: userId }))
+
+                // Roll back so the test leaves no uncommitted rows behind.
+                return yield* Effect.fail(new TestRollback(result.items.map(item => item.id)))
+              })
+            )
+            .pipe(
+              Effect.catchIf(
+                (error): error is TestRollback => error instanceof TestRollback,
+                error => Effect.succeed(error.ids)
+              )
+            )
+        )
+      )
+
+      expect(found).toContain(neighbourId)
+    })
+  )
+
+  it.effect(
+    'admitIn without explicit similar matches startAgentStep inputHash/baseInputHash with tagged neighbours present',
+    () =>
+      Effect.gen(function* () {
+        const uniqueToken = `hashparity${createId().slice(0, 8)}`
+        const classifier = yield* createAreaClassifier(`area-parity-${createId().slice(0, 6)}`)
+
+        const rule = yield* run(
+          withDb(db =>
+            createAgentRule(
+              db,
+              { workspaceId, teamId },
+              {
+                match: { loop: `${id}-hello`, facts: { fact: `tag.${classifier.name}`, is: 'backend' } },
+                set: { effort: 'low' },
+                userId
+              }
+            )
+          )
+        )
+
+        const windowSetup = yield* withClassifierProfile(100_000)
+
+        try {
+          const targetTaskId = `task-${createId()}`
+          const neighbourTaskId = `task-${createId()}`
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* seedTask(db, {
+                  id: targetTaskId,
+                  workspaceId,
+                  teamId,
+                  key: 'EX',
+                  number: 971,
+                  title: `Build ${uniqueToken} handler`
+                })
+                yield* seedTask(db, {
+                  id: neighbourTaskId,
+                  workspaceId,
+                  teamId,
+                  key: 'EX',
+                  number: 972,
+                  title: `Earlier ${uniqueToken} fix`
+                })
+              })
+            )
+          )
+
+          yield* attachTaskLabel(neighbourTaskId, `${classifier.name}:backend`)
+
+          // Admit via admitIn WITHOUT passing `options.similar` (same as run-launcher, program-events, mission-delivery).
+          const admitted = yield* run(
+            Effect.flatMap(Notifications, notifications =>
+              withDb(db =>
+                db
+                  .transaction(tx =>
+                    admitIn(tx, {
+                      workspaceId,
+                      teamId,
+                      loop: `${id}-hello`,
+                      input: {},
+                      taskId: targetTaskId,
+                      actor: { actorType: 'human', actorId: userId },
+                      requestedByUserId: userId
+                    })
+                  )
+                  .pipe(Effect.provideService(Notifications, notifications))
+              )
+            )
+          )
+
+          yield* declareClassifierAgent(admitted.id)
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                const [row] = yield* db
+                  .select({ kitVersionId: runs.kitVersionId })
+                  .from(runs)
+                  .where(eq(runs.id, admitted.id))
+
+                if (row?.kitVersionId == null) return yield* Effect.die('expected run to pin a kitVersionId')
+
+                const plannerEntry: JsonObject = {
+                  role: 'planner',
+                  harness: 'claude',
+                  model: 'haiku',
+                  effort: 'low'
+                }
+
+                yield* db
+                  .update(kitVersions)
+                  .set({
+                    declarationsJson: sql`jsonb_set(${kitVersions.declarationsJson}, '{agents}', coalesce(${kitVersions.declarationsJson} -> 'agents', '{}'::jsonb) || ${encodeJsonStringSync({ planner: plannerEntry })}::jsonb)`
+                  })
+                  .where(eq(kitVersions.id, row.kitVersionId))
+              })
+            )
+          )
+
+          const [persisted] = yield* run(
+            withDb(db =>
+              db
+                .select()
+                .from(runClassifications)
+                .where(
+                  and(eq(runClassifications.runId, admitted.id), eq(runClassifications.classifierId, classifier.id))
+                )
+                .limit(1)
+            )
+          )
+
+          if (persisted === undefined) return yield* Effect.die('expected run_classifications row at admission')
+
+          // Mark the stored classification row complete so startAgentStep attaches it to ChoiceRecord.
+          yield* run(
+            withDb(db =>
+              db
+                .update(runClassifications)
+                .set({
+                  status: 'tags',
+                  tagsJson: ['backend'],
+                  reason: 'Matches earlier neighbour'
+                })
+                .where(eq(runClassifications.id, persisted.id))
+            )
+          )
+
+          // Verify startAgentStep reads the exact same inputHash/baseInputHash using similarService.
+          const [orchUnit] = yield* run(
+            withDb(db =>
+              db
+                .select()
+                .from(workUnits)
+                .where(and(eq(workUnits.runId, admitted.id), sql`${workUnits.kind} = 'orchestration'`))
+                .limit(1)
+            )
+          )
+
+          if (orchUnit === undefined) return yield* Effect.die('expected orchestration work unit')
+
+          const runnerId = `${id}-parity-runner`
+          const replicaId = `${runnerId}-replica`
+          const hostId = `${runnerId}-host`
+          const agentIdentityId = `${runnerId}-agent`
+          const leaseId = `lease-${createId()}`
+          const fencingToken = `fence-${createId()}`
+          const capacitySlot = `orch-${createId()}`
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* db
+                  .insert(agentHosts)
+                  .values({ id: hostId, name: hostId, userId, status: 'active', createdAt: now, updatedAt: now })
+                  .onConflictDoNothing()
+                yield* db
+                  .insert(agents)
+                  .values({
+                    id: agentIdentityId,
+                    name: runnerId,
+                    hostId,
+                    mode: 'autonomous',
+                    publicKey: '{}',
+                    metadata: encodeJsonStringSync({ workspaceId, runnerId }),
+                    createdAt: now,
+                    updatedAt: now
+                  })
+                  .onConflictDoNothing()
+                yield* db
+                  .insert(runners)
+                  .values({
+                    id: runnerId,
+                    workspaceId,
+                    agentIdentityId,
+                    scopeKind: 'workspace',
+                    teamAccessMode: 'all',
+                    scopeTeamId: null,
+                    ownerUserId: null,
+                    name: runnerId,
+                    status: 'active',
+                    capabilitiesJson: {
+                      harnesses: ['claude'],
+                      configWriters: [],
+                      sandboxBackends: ['srt'],
+                      deliveryTools: [],
+                      bun: { available: true },
+                      secretProviderTypes: [],
+                      resourceLimits: {},
+                      toollessMode: true,
+                      toollessHarnesses: ['claude']
+                    },
+                    lastHeartbeatAt: now,
+                    createdAt: now,
+                    updatedAt: now
+                  })
+                  .onConflictDoNothing()
+                yield* db
+                  .insert(runnerReplicas)
+                  .values({
+                    id: replicaId,
+                    runnerId,
+                    workspaceId,
+                    name: runnerId,
+                    status: 'active',
+                    healthStatus: 'healthy',
+                    drainState: 'accepting',
+                    capacityJson: {},
+                    lastHeartbeatAt: now,
+                    createdAt: now,
+                    updatedAt: now
+                  })
+                  .onConflictDoNothing()
+                yield* db
+                  .update(workUnits)
+                  .set({
+                    status: 'active',
+                    leaseOwnerId: runnerId,
+                    leaseRunnerReplicaId: replicaId,
+                    leaseId,
+                    fencingToken,
+                    capacitySlot,
+                    leaseExpiresAt: toDate(now.getTime() + 60_000),
+                    lastHeartbeatAt: now
+                  })
+                  .where(eq(workUnits.id, orchUnit.id))
+              })
+            )
+          )
+
+          const started = yield* run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.startAgentStep(
+                {
+                  workUnitId: orchUnit.id,
+                  leaseOwnerId: runnerId,
+                  runnerReplicaId: replicaId,
+                  leaseId,
+                  attempt: orchUnit.leaseAttempt,
+                  fencingToken,
+                  capacitySlot
+                },
+                {
+                  step: `plan-${createId().slice(0, 6)}`,
+                  deferredName: `step/plan-${createId().slice(0, 6)}`,
+                  role: 'planner',
+                  agentId: 'planner',
+                  prompt: 'Evaluate.',
+                  outputSchema: { type: 'object' }
+                }
+              )
+            )
+          )
+
+          const [attempt] = yield* run(
+            withDb(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, started.stepAttemptId)).limit(1))
+          )
+
+          const choice = Schema.decodeUnknownOption(ChoiceRecord)(attempt?.choiceRecordJson)
+
+          expect(Option.isSome(choice)).toBe(true)
+
+          const clfEntry = Option.getOrThrow(choice).classifiers?.find(entry => entry.classifierId === classifier.id)
+
+          expect(clfEntry?.stage).toBe('model')
+          expect(clfEntry?.tags).toEqual(['backend'])
+          expect(clfEntry?.exampleIds).toEqual([neighbourTaskId])
+        } finally {
+          yield* run(withDb(db => deleteAgentRule(db, { workspaceId, teamId }, rule.id, { userId })))
+          yield* windowSetup.cleanup()
+        }
+      })
   )
 })

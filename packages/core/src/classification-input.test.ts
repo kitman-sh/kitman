@@ -234,5 +234,21 @@ describe('buildClassificationInput', () => {
     )
     expect(withExamples.promptText).not.toContain('ghp_1234567890abcdefghijKLMNOPQRSTUV')
     expect(withExamples.promptText.indexOf('[t-2]')).toBeLessThan(withExamples.promptText.indexOf('[t-1]'))
+
+    const multiLineSecret = 'line-one   with-spaces\nline-two-secret-value'
+
+    const withMultiLineSecret = buildClassificationInput({
+      inputs: ['task.title'],
+      sources: {
+        taskTitle: 'Fix secret leak',
+        examples: [{ taskId: 't-3', title: `Leak ${multiLineSecret} in title`, tags: ['security'] }]
+      },
+      candidateWindows: [{ harness: 'claude', model: 'haiku', contextWindow: 1_000 }],
+      redact: redactSecretValues([['MULTILINE_SECRET', multiLineSecret]])
+    })
+
+    expect(withMultiLineSecret.promptText).not.toContain('line-one')
+    expect(withMultiLineSecret.promptText).not.toContain('line-two-secret-value')
+    expect(withMultiLineSecret.promptText).toContain('[Secret MULTILINE_SECRET]')
   })
 })

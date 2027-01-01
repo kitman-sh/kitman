@@ -136,6 +136,11 @@ export interface EmbeddingStoreValue {
    * with `owner_team_id` pre-filtering, reordered by exact distance then `(source_type, source_id, slice_id)`.
    */
   readonly nearest: (input: EmbeddingNearestInput) => Effect.Effect<EmbeddingNearestPage, Error>
+  /**
+   * Same as `nearest`, executed strictly inside the caller's transaction (`tx.transaction` savepoint)
+   * so no second connection is acquired from the outer pool.
+   */
+  readonly nearestIn?: (tx: Transaction, input: EmbeddingNearestInput) => Effect.Effect<EmbeddingNearestPage, Error>
 }
 
 export class EmbeddingStore extends Context.Service<EmbeddingStore, EmbeddingStoreValue>()('EmbeddingStore') {}
@@ -205,6 +210,138 @@ export const replaceSlicesIn = (
 export const deleteSourceIn = (tx: Transaction, source: EmbeddingSourceRef, embedderId?: string) =>
   deleteEmbeddingSourceIn(tx, source, embedderId)
 
+/**
+ * Returns up to `limit` nearest slice references for one Embedder inside the caller's transaction
+ * (using a nested savepoint via `tx.transaction` when `tx` is already inside a transaction so no
+ * second connection is acquired from the outer pool).
+ */
+export const nearestIn = (tx: Transaction, input: EmbeddingNearestInput): Effect.Effect<EmbeddingNearestPage, Error> =>
+  Effect.gen(function* () {
+    const validEmbedderId = yield* validateEmbedderId(input.embedderId)
+    const validDimensions = yield* validateEmbedderDimensions(input.dimensions)
+    const vectorLiteral = yield* formatHalfvec(input.vector, validDimensions)
+
+    if (!Number.isInteger(input.limit) || input.limit < 1)
+      return yield* new ApplicationError('invalid_embedding_limit', 'Limit must be a positive integer')
+
+    const sortedKinds = normalizeKinds(input.kinds)
+    const after = yield* readCursor(input.after, validEmbedderId, input.workspaceId, validDimensions, sortedKinds)
+
+    if (sortedKinds.length === 0) return { slices: [], cursor: undefined, exhausted: true }
+
+    const dimsSql = sql.raw(String(validDimensions))
+    const embedderLiteralSql = sql.raw(quoteSqlLiteral(validEmbedderId))
+    const distanceExpr = sql`((embedding::halfvec(${dimsSql})) <=> ${vectorLiteral}::halfvec(${dimsSql}))`
+
+    const teamFilter =
+      input.visibleTeamIds.length === 0
+        ? sql`owner_team_id IS NULL`
+        : sql`(owner_team_id IS NULL OR owner_team_id IN (${sql.join(
+            input.visibleTeamIds.map(id => sql`${id}`),
+            sql`, `
+          )}))`
+
+    const kindsFilter = sql`source_type IN (${sql.join(
+      input.kinds.map(kind => sql`${kind}`),
+      sql`, `
+    )})`
+
+    const predicateFilter = input.sourcePredicate === undefined ? sql`` : sql`AND (${input.sourcePredicate})`
+
+    const afterFilter =
+      after === undefined
+        ? sql``
+        : sql`AND (
+            ${distanceExpr} > ${after.distance}::float8
+            OR (
+              ${distanceExpr} = ${after.distance}::float8
+              AND (source_type, source_id, slice_id) > (${after.sourceType}, ${after.sourceId}, ${after.sliceId})
+            )
+          )`
+
+    const rows = yield* tx.transaction(sp =>
+      Effect.gen(function* () {
+        // KIT-868 specifies `relaxed_order` (matching `strict_order` index plans on pgvector 0.8.7 while
+        // avoiding strict-order recall/latency overhead). Trade-off: `relaxed_order` can emit tuples slightly
+        // out of distance order across iterative batches, which may cause `FETCH FIRST ... WITH TIES` to stop
+        // before a later batch's tied row and `afterFilter` to skip it across pages.
+        yield* sp.execute(sql`SET LOCAL hnsw.iterative_scan = relaxed_order`)
+
+        const result = yield* sp.execute<NearestRow>(sql`
+          WITH relaxed_results AS MATERIALIZED (
+            SELECT
+              source_type,
+              source_id,
+              slice_kind,
+              slice_id,
+              owner_team_id,
+              parent_type,
+              parent_id,
+              content_hash,
+              slicer_version,
+              ${distanceExpr} AS distance
+            FROM context_embeddings
+            WHERE embedder_id = ${embedderLiteralSql}
+              AND workspace_id = ${input.workspaceId}
+              AND ${teamFilter}
+              AND ${kindsFilter}
+              ${predicateFilter}
+              ${afterFilter}
+            ORDER BY ${distanceExpr} ASC
+            FETCH FIRST ${input.limit} ROWS WITH TIES
+          )
+          SELECT
+            source_type,
+            source_id,
+            slice_kind,
+            slice_id,
+            owner_team_id,
+            parent_type,
+            parent_id,
+            content_hash,
+            slicer_version,
+            distance::text AS distance
+          FROM relaxed_results
+          ORDER BY distance + 0 ASC, source_type ASC, source_id ASC, slice_id ASC
+        `)
+
+        return result.rows
+      })
+    )
+
+    const exhausted = rows.length < input.limit
+    const pageRows = rows.slice(0, input.limit)
+    const last = pageRows.at(-1)
+
+    const slices: readonly EmbeddingSliceRef[] = pageRows.map(row => ({
+      sourceType: row.source_type,
+      sourceId: row.source_id,
+      sliceKind: row.slice_kind,
+      sliceId: row.slice_id,
+      ownerTeamId: row.owner_team_id,
+      parentType: row.parent_type,
+      parentId: row.parent_id,
+      contentHash: row.content_hash,
+      slicerVersion: row.slicer_version
+    }))
+
+    const cursor =
+      exhausted || last === undefined
+        ? undefined
+        : makeCursor({
+            embedderId: validEmbedderId,
+            workspaceId: input.workspaceId,
+            dimensions: validDimensions,
+            kinds: sortedKinds,
+            distance: last.distance,
+            sourceType: last.source_type,
+            sourceId: last.source_id,
+            sliceId: last.slice_id
+          })
+
+    return { slices, cursor, exhausted }
+  })
+
 export const EmbeddingStoreLive = Layer.effect(
   EmbeddingStore,
   Effect.gen(function* () {
@@ -217,132 +354,9 @@ export const EmbeddingStoreLive = Layer.effect(
 
       retarget: (source, ownerTeamId) => db.transaction(tx => retargetEmbeddingSourceIn(tx, source, ownerTeamId)),
 
-      nearest: input =>
-        Effect.gen(function* () {
-          const validEmbedderId = yield* validateEmbedderId(input.embedderId)
-          const validDimensions = yield* validateEmbedderDimensions(input.dimensions)
-          const vectorLiteral = yield* formatHalfvec(input.vector, validDimensions)
+      nearest: input => nearestIn(db, input),
 
-          if (!Number.isInteger(input.limit) || input.limit < 1)
-            return yield* new ApplicationError('invalid_embedding_limit', 'Limit must be a positive integer')
-
-          const sortedKinds = normalizeKinds(input.kinds)
-          const after = yield* readCursor(input.after, validEmbedderId, input.workspaceId, validDimensions, sortedKinds)
-
-          if (sortedKinds.length === 0) return { slices: [], cursor: undefined, exhausted: true }
-
-          const dimsSql = sql.raw(String(validDimensions))
-          const embedderLiteralSql = sql.raw(quoteSqlLiteral(validEmbedderId))
-          const distanceExpr = sql`((embedding::halfvec(${dimsSql})) <=> ${vectorLiteral}::halfvec(${dimsSql}))`
-
-          const teamFilter =
-            input.visibleTeamIds.length === 0
-              ? sql`owner_team_id IS NULL`
-              : sql`(owner_team_id IS NULL OR owner_team_id IN (${sql.join(
-                  input.visibleTeamIds.map(id => sql`${id}`),
-                  sql`, `
-                )}))`
-
-          const kindsFilter = sql`source_type IN (${sql.join(
-            input.kinds.map(kind => sql`${kind}`),
-            sql`, `
-          )})`
-
-          const predicateFilter = input.sourcePredicate === undefined ? sql`` : sql`AND (${input.sourcePredicate})`
-
-          const afterFilter =
-            after === undefined
-              ? sql``
-              : sql`AND (
-                  ${distanceExpr} > ${after.distance}::float8
-                  OR (
-                    ${distanceExpr} = ${after.distance}::float8
-                    AND (source_type, source_id, slice_id) > (${after.sourceType}, ${after.sourceId}, ${after.sliceId})
-                  )
-                )`
-
-          const rows = yield* db.transaction(tx =>
-            Effect.gen(function* () {
-              // KIT-868 specifies `relaxed_order` (matching `strict_order` index plans on pgvector 0.8.7 while
-              // avoiding strict-order recall/latency overhead). Trade-off: `relaxed_order` can emit tuples slightly
-              // out of distance order across iterative batches, which may cause `FETCH FIRST ... WITH TIES` to stop
-              // before a later batch's tied row and `afterFilter` to skip it across pages.
-              yield* tx.execute(sql`SET LOCAL hnsw.iterative_scan = relaxed_order`)
-
-              const result = yield* tx.execute<NearestRow>(sql`
-                WITH relaxed_results AS MATERIALIZED (
-                  SELECT
-                    source_type,
-                    source_id,
-                    slice_kind,
-                    slice_id,
-                    owner_team_id,
-                    parent_type,
-                    parent_id,
-                    content_hash,
-                    slicer_version,
-                    ${distanceExpr} AS distance
-                  FROM context_embeddings
-                  WHERE embedder_id = ${embedderLiteralSql}
-                    AND workspace_id = ${input.workspaceId}
-                    AND ${teamFilter}
-                    AND ${kindsFilter}
-                    ${predicateFilter}
-                    ${afterFilter}
-                  ORDER BY ${distanceExpr} ASC
-                  FETCH FIRST ${input.limit} ROWS WITH TIES
-                )
-                SELECT
-                  source_type,
-                  source_id,
-                  slice_kind,
-                  slice_id,
-                  owner_team_id,
-                  parent_type,
-                  parent_id,
-                  content_hash,
-                  slicer_version,
-                  distance::text AS distance
-                FROM relaxed_results
-                ORDER BY distance + 0 ASC, source_type ASC, source_id ASC, slice_id ASC
-              `)
-
-              return result.rows
-            })
-          )
-
-          const exhausted = rows.length < input.limit
-          const pageRows = rows.slice(0, input.limit)
-          const last = pageRows.at(-1)
-
-          const slices: readonly EmbeddingSliceRef[] = pageRows.map(row => ({
-            sourceType: row.source_type,
-            sourceId: row.source_id,
-            sliceKind: row.slice_kind,
-            sliceId: row.slice_id,
-            ownerTeamId: row.owner_team_id,
-            parentType: row.parent_type,
-            parentId: row.parent_id,
-            contentHash: row.content_hash,
-            slicerVersion: row.slicer_version
-          }))
-
-          const cursor =
-            exhausted || last === undefined
-              ? undefined
-              : makeCursor({
-                  embedderId: validEmbedderId,
-                  workspaceId: input.workspaceId,
-                  dimensions: validDimensions,
-                  kinds: sortedKinds,
-                  distance: last.distance,
-                  sourceType: last.source_type,
-                  sourceId: last.source_id,
-                  sliceId: last.slice_id
-                })
-
-          return { slices, cursor, exhausted }
-        })
+      nearestIn: (tx, input) => nearestIn(tx, input)
     })
   })
 )
