@@ -593,7 +593,9 @@ const HostEffectsAppLive = HostEffectsLive.pipe(
 
 const BranchSyncsAppLive = BranchSyncsLive.pipe(Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive)))
 
-const RunDiffStatsAppLive = RunDiffStatsLive.pipe(Layer.provide(Layer.merge(ApplicationDbLive, SecretStoreAppLive)))
+const RunDiffStatsAppLive = RunDiffStatsLive.pipe(
+  Layer.provide(Layer.mergeAll(ApplicationDbLive, SecretStoreAppLive, SimilarServiceAppLive))
+)
 
 const ReleaseRecordsAppLive = ReleaseRecordsLive.pipe(
   Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive, ReleaseHistoriesAppLive))

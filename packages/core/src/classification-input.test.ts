@@ -201,4 +201,54 @@ describe('buildClassificationInput', () => {
     expect(built.excerpt).toBe('included')
     expect(built.promptText).toBe('## Diff Excerpt\n### src/old.ts -> src/new.ts\n@@ -1 +1 @@\n-old\n+new')
   })
+
+  it('renders canonical ## Examples section and leaves output unchanged when examples are empty', () => {
+    const withoutExamples = buildClassificationInput({
+      inputs: ['task.title'],
+      sources: { taskTitle: 'Fix login' },
+      candidateWindows: [{ harness: 'claude', model: 'haiku', contextWindow: 1_000 }]
+    })
+
+    const withEmptyExamples = buildClassificationInput({
+      inputs: ['task.title'],
+      sources: { taskTitle: 'Fix login', examples: [] },
+      candidateWindows: [{ harness: 'claude', model: 'haiku', contextWindow: 1_000 }]
+    })
+
+    expect(withEmptyExamples.promptText).toBe(withoutExamples.promptText)
+
+    const withExamples = buildClassificationInput({
+      inputs: ['task.title'],
+      sources: {
+        taskTitle: 'Fix login',
+        examples: [
+          { taskId: 't-2', title: 'Auth   middleware\nfix', tags: ['security', 'backend'] },
+          { taskId: 't-1', title: 'Button token=ghp_1234567890abcdefghijKLMNOPQRSTUV', tags: ['frontend'] }
+        ]
+      },
+      candidateWindows: [{ harness: 'claude', model: 'haiku', contextWindow: 1_000 }]
+    })
+
+    expect(withExamples.promptText).toContain(
+      '## Examples\n- [t-2] Auth middleware fix => backend, security\n- [t-1] Button'
+    )
+    expect(withExamples.promptText).not.toContain('ghp_1234567890abcdefghijKLMNOPQRSTUV')
+    expect(withExamples.promptText.indexOf('[t-2]')).toBeLessThan(withExamples.promptText.indexOf('[t-1]'))
+
+    const multiLineSecret = 'line-one   with-spaces\nline-two-secret-value'
+
+    const withMultiLineSecret = buildClassificationInput({
+      inputs: ['task.title'],
+      sources: {
+        taskTitle: 'Fix secret leak',
+        examples: [{ taskId: 't-3', title: `Leak ${multiLineSecret} in title`, tags: ['security'] }]
+      },
+      candidateWindows: [{ harness: 'claude', model: 'haiku', contextWindow: 1_000 }],
+      redact: redactSecretValues([['MULTILINE_SECRET', multiLineSecret]])
+    })
+
+    expect(withMultiLineSecret.promptText).not.toContain('line-one')
+    expect(withMultiLineSecret.promptText).not.toContain('line-two-secret-value')
+    expect(withMultiLineSecret.promptText).toContain('[Secret MULTILINE_SECRET]')
+  })
 })

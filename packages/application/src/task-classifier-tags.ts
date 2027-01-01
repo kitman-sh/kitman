@@ -13,6 +13,7 @@ import {
   type TaskClassifierCorrectionEntry,
   type TaskClassifierHumanResult,
   type TaskClassifierModelResult,
+  type TaskClassifierNeighbour,
   type TaskClassifierReason,
   type TaskClassifierTagEntry,
   type TaskClassifierTagsResponse
@@ -22,9 +23,12 @@ import { readableRun, type TeamReaderValue } from '@kitman/db/team-reader'
 import { priorityFromValue } from '@kitman/tasks/domain'
 import { and, desc, eq, ne } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { collectSimilarTaggedTasks, DefaultUiNeighboursLimit } from './classification-examples'
 import { listClassifiers } from './classifier'
 import type { KitmanDbValue } from './db'
 import { readTaskFactInputs } from './facts'
+import type { QueryEmbeddingActor } from './query-embedding'
+import type { SimilarServiceValue } from './similar'
 import { readLatestTaskCorrections, toClassifyTaskInput } from './task-classifier-corrections'
 
 type Reader = KitmanDbValue
@@ -50,6 +54,14 @@ export interface ReadTaskClassifierTagsOptions {
     readonly workspaceId: string
     readonly teamId: string
   }) => Effect.Effect<boolean, Error>
+  /** Optional `similar()` service used to show tagged neighbour Tasks (kNN never sets a tag). */
+  readonly similar?: SimilarServiceValue | undefined
+  /** Caller actor passed to `similar()` alongside `reader`. */
+  readonly actor?: QueryEmbeddingActor | undefined
+  /** Maximum tagged neighbours returned per Classifier (default `DefaultUiNeighboursLimit`). */
+  readonly neighboursLimit?: number | undefined
+  /** Optional page size override for `similar()` cursor paging. */
+  readonly examplePageSize?: number | undefined
 }
 
 const toModelResult = (
@@ -259,6 +271,49 @@ export const readTaskClassifierTags = (
         .pipe(Effect.tap(allowed => Effect.sync(() => void forgeCache.set(teamId, allowed))))
     }
 
+    const rawSimilar = options.similar
+    const similarPageCache = new Map<string, Effect.Success<ReturnType<SimilarServiceValue['find']>>>()
+
+    const cachedSimilar: SimilarServiceValue | undefined =
+      rawSimilar === undefined
+        ? undefined
+        : {
+            find: findInput =>
+              Effect.gen(function* () {
+                const key = findInput.cursor ?? ''
+                const cached = similarPageCache.get(key)
+
+                if (cached !== undefined) return cached
+
+                const page = yield* rawSimilar.find(findInput)
+
+                similarPageCache.set(key, page)
+
+                return page
+              }),
+            ...(rawSimilar.findIn === undefined
+              ? undefined
+              : {
+                  findIn: (tx, findInput) =>
+                    Effect.gen(function* () {
+                      const key = findInput.cursor ?? ''
+                      const cached = similarPageCache.get(key)
+
+                      if (cached !== undefined) return cached
+
+                      const page =
+                        rawSimilar.findIn !== undefined
+                          ? yield* rawSimilar.findIn(tx, findInput)
+                          : yield* rawSimilar.find(findInput)
+
+                      similarPageCache.set(key, page)
+
+                      return page
+                    })
+                }),
+            recordClick: clickInput => rawSimilar.recordClick(clickInput)
+          }
+
     const items: TaskClassifierTagEntry[] = []
 
     for (const classifier of available) {
@@ -322,6 +377,31 @@ export const readTaskClassifierTags = (
           ? [...modelResult.tentativeTags]
           : undefined
 
+      const neighboursLimit = options.neighboursLimit ?? DefaultUiNeighboursLimit
+
+      const neighbours: readonly TaskClassifierNeighbour[] =
+        cachedSimilar === undefined || options.actor === undefined || options.reader === undefined
+          ? []
+          : yield* collectSimilarTaggedTasks({
+              db,
+              workspaceId: task.workspaceId,
+              taskId: task.id,
+              taskTeamId: task.teamId,
+              classifier,
+              similar: cachedSimilar,
+              actor: options.actor,
+              teamReader: options.reader,
+              pageSize: options.examplePageSize,
+              canKeep: collected => collected.length < neighboursLimit
+            }).pipe(
+              Effect.catch(error =>
+                Effect.logWarning('task_classifier_tags.similar_failed', error.message).pipe(
+                  Effect.annotateLogs({ task_id: task.id, classifier_id: classifier.id }),
+                  Effect.as<readonly TaskClassifierNeighbour[]>([])
+                )
+              )
+            )
+
       items.push({
         classifier: {
           id: classifier.id,
@@ -344,7 +424,8 @@ export const readTaskClassifierTags = (
         human,
         ...(correction === undefined ? undefined : { correction }),
         ...(modelResult === undefined ? undefined : { model: modelResult }),
-        ...(tentativeTags === undefined ? undefined : { tentativeTags })
+        ...(tentativeTags === undefined ? undefined : { tentativeTags }),
+        ...(neighbours.length === 0 ? undefined : { neighbours: [...neighbours] })
       })
     }
 

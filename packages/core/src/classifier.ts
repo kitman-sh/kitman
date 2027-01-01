@@ -1253,6 +1253,17 @@ export const TaskClassifierModelResult = Schema.Struct({
 
 export type TaskClassifierModelResult = (typeof TaskClassifierModelResult)['Type']
 
+/** Ranked neighbour Task with human-stage tags for this Classifier revision, shown as a few-shot reference (KIT-890). */
+export const TaskClassifierNeighbour = Schema.Struct({
+  taskId: Id,
+  title: Schema.String,
+  link: Schema.String,
+  tags: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+  rank: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+export type TaskClassifierNeighbour = (typeof TaskClassifierNeighbour)['Type']
+
 export const TaskClassifierTagEntry = Schema.Struct({
   classifier: Schema.Struct({
     id: Id,
@@ -1270,7 +1281,9 @@ export const TaskClassifierTagEntry = Schema.Struct({
   human: TaskClassifierHumanResult,
   correction: Schema.optionalKey(TaskClassifierCorrectionEntry),
   model: Schema.optionalKey(TaskClassifierModelResult),
-  tentativeTags: Schema.optionalKey(Schema.Array(Schema.String))
+  tentativeTags: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Tagged neighbour Tasks surfaced by `similar()` in rank order (never sets a tag). */
+  neighbours: Schema.optionalKey(Schema.Array(TaskClassifierNeighbour))
 })
 
 export type TaskClassifierTagEntry = (typeof TaskClassifierTagEntry)['Type']

@@ -112,6 +112,7 @@ import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } fr
 import { boundaryReachedIn } from '../oversight'
 import { enqueueRunDiffStatIn } from '../run-diff-stat-records'
 import { triggerRunClassificationsIn } from '../run-classifications'
+import { taskSimilarIn } from '../similar-task'
 import { deliveryOwnerOf, deployWaitCause, notify, resolveDeployWait } from '../notifications'
 import { platformAmong, verificationPlatform } from '../project-platform'
 import { claimableRun, existsPerRow, resolvesRevisions, takenBesideSlots, unpausedRun } from '../runner-eligibility'
@@ -870,7 +871,8 @@ export const verificationsStore = ({
   storedFailureSummary,
   redactorFor,
   redactorForIn,
-  deployFiles
+  deployFiles,
+  similarService
 }: StoreContext): VerificationsStore => ({
   readDeployFiles: input => readWaitingDeployFiles({ db, noticed, deployFiles }, input),
   noticeWaitingDeploys: candidateNow =>
@@ -1802,7 +1804,12 @@ export const verificationsStore = ({
             const [updatedRun] = yield* tx.select().from(runs).where(eq(runs.id, verification.runId)).limit(1)
 
             if (updatedRun !== undefined)
-              yield* triggerRunClassificationsIn(tx, updatedRun, { now, redact, skipDiffInputs: true })
+              yield* triggerRunClassificationsIn(tx, updatedRun, {
+                now,
+                redact,
+                skipDiffInputs: true,
+                similar: similarService ?? taskSimilarIn(tx)
+              })
             // Its change reaches Oversight's rules as an agent Step's does.
             yield* noticed(
               boundaryReachedIn(
