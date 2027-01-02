@@ -13,6 +13,14 @@ A Mission has a name, a description, a lead, a status (planned, active, paused, 
 
 Put a Task into a Mission, and into one of its Milestones, from the Task's properties. Its progress is worked out from its Tasks' states: completed Tasks over all Tasks, leaving out canceled and duplicate ones. The Mission shows it overall, per Milestone and per Team, so nobody updates progress by hand.
 
+Every read of a Mission gives its status in `projectedStatus`, with `since`, when it became that, or `null` when Kitman does not know. A planned, paused, completed or canceled Mission reads as that. An active one reads:
+
+- **No Tasks yet** while it holds none.
+- **Ready to complete** once a Mission with a gate Task is done, as completing it checks, or once every Task of one without is closed, each completed Task's changes in a full version. `action` then offers to complete it.
+- **On track**, **At risk** or **Off track** as its latest Update says, otherwise, or **No update** before its first. `reason` counts its Tasks done and those waiting for a Release.
+
+`kitman mission show <mission> --json` and Code Mode's `missions.list`, `missions.get`, `visions.list` and `visions.get` read the same.
+
 Deleting a Milestone or a Mission takes its Tasks out of it; the Tasks stay.
 
 A Mission's name never states a version. A Mission planned for a release keeps its planned version apart from its name, a full semver version such as `0.11.0` that its lead or a Workspace admin sets with `kitman mission update <mission> --planned-version 0.11.0`; Release reads it, as [when a Mission releases](#when-a-mission-releases) describes.
@@ -206,6 +214,7 @@ PM interruptions: 4 asked, 3 rated, 2 of 3 yours
 Per released Task: 617,283 input, 1,000 output, 0 cached (incomplete)
 Actions:
   2026-12-10T10:05:00.000Z  not_released  mission mission-1: PM could not release the Backlog of the Mission Search
+    Open: kitman mission show mission-1
     Details: Its Team has no Ready state
 More: repeat this command with --cursor next-page
 ```
@@ -216,7 +225,7 @@ More: repeat this command with --cursor next-page
 - **Spend** is the tokens of its PM Runs and of the Child Runs driving the Missions you can see. It is incomplete when an agent Step attempt of those Runs ended without reporting its tokens, and says how many.
 - **PM interruptions** counts the Questions its PM Runs and their Child Runs asked a person or handed on to one, how many of those were rated by the person who rates them, and how many that person rated theirs to decide. A Question an agent asks from a Step of one of those Runs counts too, and whoever answered it is the one who rates it; one that took its default at once, asking nobody, does not. Once such a Question is answered, the person who rates it sees **Was this yours to decide?** with **Yes** and **No** in the Inbox item and on the Run page, and can change their answer; `questions.rate` does the same in Code Mode. A Question in a Run you cannot read, or about a Mission you cannot see, is left out.
 - **Per released Task** divides that spend by the Tasks released into those Missions while a PM was on, or says `none yet`.
-- **Actions** are what it did, newest first, from every PM Run it has had and their Child Runs: when, what kind, such as `child_started`, `child_failed`, `child_given_up`, `child_not_started`, `retried`, `handed_on`, `planned_again`, `update_drafted` or `gate_started`, what it acted on, and what happened in a sentence that names the work, with the PM's own words after it when it gave any. A `Details:` line under an action gives each raw text the sentence leaves out, such as why Kitman refused a release, how a Run ended or the recommendation handed to a person. An action recorded before Kitman kept typed facts shows its text as it was written. An action about a Mission you cannot see is left out. `--limit` sets how many, 50 by default, and `--cursor` reads the next page.
+- **Actions** are what it did, newest first, from every PM Run it has had and their Child Runs: when, what kind, such as `child_started`, `child_failed`, `child_given_up`, `child_not_started`, `retried`, `handed_on`, `planned_again`, `update_drafted` or `gate_started`, what it acted on, and what happened in a sentence that names the work, with the PM's own words after it when it gave any. An `Open:` line gives the command that shows each Task, Run, Mission, Vision and Runner the sentence names, which the PM panel links to its page instead; one you cannot see gets neither. A `Details:` line under an action gives each raw text the sentence leaves out, such as why Kitman refused a release, how a Run ended or the recommendation handed to a person. An action recorded before Kitman kept typed facts shows its text as it was written. An action about a Mission you cannot see is left out. `--limit` sets how many, 50 by default, and `--cursor` reads the next page.
 
 ### When a Mission releases
 

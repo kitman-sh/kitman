@@ -1,0 +1,3 @@
+ALTER TABLE "step_attempts" ADD COLUMN "waiting_for" text;--> statement-breakpoint
+CREATE INDEX "step_attempts_waiting_for_idx" ON "step_attempts" ("waiting_for") WHERE "status" = 'waiting' AND "waiting_for" IS NOT NULL;--> statement-breakpoint
+ALTER TABLE "step_attempts" ADD CONSTRAINT "step_attempts_waiting_for_fkey" FOREIGN KEY ("waiting_for") REFERENCES "step_attempts"("id") ON DELETE SET NULL;

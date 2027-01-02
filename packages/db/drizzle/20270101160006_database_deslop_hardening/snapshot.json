@@ -1,0 +1,5680 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "dc784da7-1f0b-408f-a7f5-a62d3340e304",
+  "prevIds": [
+    "68a5f586-ea2f-47a5-8c17-a49bc9d0a934"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_queue_snapshot_items"
+      ],
+      "writes": [
+        "s|tbl|public.approval_queue_snapshot_items",
+        "n|tbl|public.approval_queue_snapshot_items",
+        "e|tbl|public.approval_queue_snapshot_items",
+        "n|rel|public.approval_queue_snapshot_items",
+        "n|type|public.approval_queue_snapshot_items",
+        "n|rel|public.approval_queue_snapshot_items_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_queue_snapshots"
+      ],
+      "writes": [
+        "s|tbl|public.approval_queue_snapshots",
+        "n|tbl|public.approval_queue_snapshots",
+        "e|tbl|public.approval_queue_snapshots",
+        "n|rel|public.approval_queue_snapshots",
+        "n|type|public.approval_queue_snapshots",
+        "n|rel|public.approval_queue_snapshots_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "hosted_mcp_approvals"
+      ],
+      "writes": [
+        "s|tbl|public.hosted_mcp_approvals",
+        "n|tbl|public.hosted_mcp_approvals",
+        "e|tbl|public.hosted_mcp_approvals",
+        "n|rel|public.hosted_mcp_approvals",
+        "n|type|public.hosted_mcp_approvals",
+        "n|rel|public.hosted_mcp_approvals_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "schedule_cursors"
+      ],
+      "writes": [
+        "s|tbl|public.schedule_cursors",
+        "n|tbl|public.schedule_cursors",
+        "e|tbl|public.schedule_cursors",
+        "n|rel|public.schedule_cursors",
+        "n|type|public.schedule_cursors",
+        "n|rel|public.schedule_cursors_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "schedule_fire_ledger"
+      ],
+      "writes": [
+        "s|tbl|public.schedule_fire_ledger",
+        "n|tbl|public.schedule_fire_ledger",
+        "e|tbl|public.schedule_fire_ledger",
+        "n|rel|public.schedule_fire_ledger",
+        "n|type|public.schedule_fire_ledger",
+        "n|rel|public.schedule_fire_ledger_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "schedule_versions"
+      ],
+      "writes": [
+        "s|tbl|public.schedule_versions",
+        "n|tbl|public.schedule_versions",
+        "e|tbl|public.schedule_versions",
+        "n|rel|public.schedule_versions",
+        "n|type|public.schedule_versions",
+        "n|rel|public.schedule_versions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "event_sequences"
+      ],
+      "writes": [
+        "s|tbl|public.event_sequences",
+        "n|tbl|public.event_sequences",
+        "e|tbl|public.event_sequences",
+        "n|rel|public.event_sequences",
+        "n|type|public.event_sequences",
+        "n|rel|public.event_sequences_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "events"
+      ],
+      "writes": [
+        "s|tbl|public.events",
+        "n|tbl|public.events",
+        "e|tbl|public.events",
+        "n|rel|public.events",
+        "n|type|public.events",
+        "n|rel|public.events_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_updates"
+      ],
+      "writes": [
+        "s|fk|public.mission_updates.project_updates_author_id_users_id_fkey",
+        "n|fk|public.mission_updates.project_updates_author_id_users_id_fkey",
+        "e|fk|public.mission_updates.project_updates_author_id_users_id_fkey",
+        "n|con|public.mission_updates.project_updates_author_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mission_updates",
+        "n|sch|public",
+        "e|col|public.mission_updates.author_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_requests"
+      ],
+      "writes": [
+        "s|fk|public.change_requests.change_requests_repo_binding_fkey",
+        "n|fk|public.change_requests.change_requests_repo_binding_fkey",
+        "e|fk|public.change_requests.change_requests_repo_binding_fkey",
+        "n|con|public.change_requests.change_requests_repo_binding_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "e|col|public.change_requests.repo_binding_id"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_keys",
+        "task_keys_workspace_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.task_keys_workspace_key_uidx",
+        "n|idx|public.task_keys_workspace_key_uidx",
+        "e|idx|public.task_keys_workspace_key_uidx",
+        "n|rel|public.task_keys_workspace_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.task_keys",
+        "n|sch|public",
+        "e|col|public.task_keys.workspace_id",
+        "e|col|public.task_keys.key"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.task_keys.key.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "team_keys",
+        "team_keys_workspace_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.team_keys_workspace_key_uidx",
+        "n|idx|public.team_keys_workspace_key_uidx",
+        "e|idx|public.team_keys_workspace_key_uidx",
+        "n|rel|public.team_keys_workspace_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.team_keys",
+        "n|sch|public",
+        "e|col|public.team_keys.workspace_id",
+        "e|col|public.team_keys.key"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.team_keys.key.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_records",
+        "kit_records_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.kit_records_key_uidx",
+        "n|idx|public.kit_records_key_uidx",
+        "e|idx|public.kit_records_key_uidx",
+        "n|rel|public.kit_records_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_records",
+        "n|sch|public",
+        "e|col|public.kit_records.kit_id",
+        "e|col|public.kit_records.kind",
+        "e|col|public.kit_records.key"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.kit_records.key.kind.kit_id"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_diff_stat_jobs",
+        "locked_until"
+      ],
+      "writes": [
+        "s|col|public.run_diff_stat_jobs.locked_until",
+        "n|col|public.run_diff_stat_jobs.locked_until",
+        "e|col|public.run_diff_stat_jobs.locked_until"
+      ],
+      "reads": [
+        "n|tbl|public.run_diff_stat_jobs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_pk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_keys"
+      ],
+      "writes": [
+        "s|pk|public.task_keys",
+        "n|pk|public.task_keys",
+        "e|pk|public.task_keys",
+        "n|con|public.task_keys.task_keys_pkey",
+        "n|rel|public.task_keys_pkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_keys",
+        "n|sch|public",
+        "n|col|public.task_keys.workspace_id",
+        "n|col|public.task_keys.key"
+      ]
+    },
+    {
+      "statementType": "add_pk",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_keys"
+      ],
+      "writes": [
+        "s|pk|public.team_keys",
+        "n|pk|public.team_keys",
+        "e|pk|public.team_keys",
+        "n|con|public.team_keys.team_keys_pkey",
+        "n|rel|public.team_keys_pkey"
+      ],
+      "reads": [
+        "n|tbl|public.team_keys",
+        "n|sch|public",
+        "n|col|public.team_keys.workspace_id",
+        "n|col|public.team_keys.key"
+      ]
+    },
+    {
+      "statementType": "add_pk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_records"
+      ],
+      "writes": [
+        "s|pk|public.kit_records",
+        "n|pk|public.kit_records",
+        "e|pk|public.kit_records",
+        "n|con|public.kit_records.kit_records_pkey",
+        "n|rel|public.kit_records_pkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_records",
+        "n|sch|public",
+        "n|col|public.kit_records.kit_id",
+        "n|col|public.kit_records.kind",
+        "n|col|public.kit_records.key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "feedback_blockers",
+        "feedback_blockers_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.feedback_blockers_workspace_idx",
+        "n|idx|public.feedback_blockers_workspace_idx",
+        "e|idx|public.feedback_blockers_workspace_idx",
+        "n|rel|public.feedback_blockers_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_blockers",
+        "n|sch|public",
+        "n|col|public.feedback_blockers.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "feedback_blockers",
+        "feedback_blockers_mission_idx"
+      ],
+      "writes": [
+        "s|idx|public.feedback_blockers_mission_idx",
+        "n|idx|public.feedback_blockers_mission_idx",
+        "e|idx|public.feedback_blockers_mission_idx",
+        "n|rel|public.feedback_blockers_mission_idx"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_blockers",
+        "n|sch|public",
+        "n|col|public.feedback_blockers.mission_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "mission_delivery_grants",
+        "mission_delivery_grants_mission_idx"
+      ],
+      "writes": [
+        "s|idx|public.mission_delivery_grants_mission_idx",
+        "n|idx|public.mission_delivery_grants_mission_idx",
+        "e|idx|public.mission_delivery_grants_mission_idx",
+        "n|rel|public.mission_delivery_grants_mission_idx"
+      ],
+      "reads": [
+        "n|tbl|public.mission_delivery_grants",
+        "n|sch|public",
+        "n|col|public.mission_delivery_grants.mission_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "mission_pm_post_grants",
+        "mission_pm_post_grants_mission_idx"
+      ],
+      "writes": [
+        "s|idx|public.mission_pm_post_grants_mission_idx",
+        "n|idx|public.mission_pm_post_grants_mission_idx",
+        "e|idx|public.mission_pm_post_grants_mission_idx",
+        "n|rel|public.mission_pm_post_grants_mission_idx"
+      ],
+      "reads": [
+        "n|tbl|public.mission_pm_post_grants",
+        "n|sch|public",
+        "n|col|public.mission_pm_post_grants.mission_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "questions",
+        "questions_step_attempt_idx"
+      ],
+      "writes": [
+        "s|idx|public.questions_step_attempt_idx",
+        "n|idx|public.questions_step_attempt_idx",
+        "e|idx|public.questions_step_attempt_idx",
+        "n|rel|public.questions_step_attempt_idx"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public",
+        "n|col|public.questions.step_attempt_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempt_history",
+        "step_attempt_history_task_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempt_history_task_idx",
+        "n|idx|public.step_attempt_history_task_idx",
+        "e|idx|public.step_attempt_history_task_idx",
+        "n|rel|public.step_attempt_history_task_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_history",
+        "n|sch|public",
+        "n|col|public.step_attempt_history.task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempt_history",
+        "step_attempt_history_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempt_history_run_idx",
+        "n|idx|public.step_attempt_history_run_idx",
+        "e|idx|public.step_attempt_history_run_idx",
+        "n|rel|public.step_attempt_history_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_history",
+        "n|sch|public",
+        "n|col|public.step_attempt_history.run_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempts",
+        "step_attempts_waiting_for_fk_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempts_waiting_for_fk_idx",
+        "n|idx|public.step_attempts_waiting_for_fk_idx",
+        "e|idx|public.step_attempts_waiting_for_fk_idx",
+        "n|rel|public.step_attempts_waiting_for_fk_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.waiting_for"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempts",
+        "step_attempts_retry_of_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempts_retry_of_idx",
+        "n|idx|public.step_attempts_retry_of_idx",
+        "e|idx|public.step_attempts_retry_of_idx",
+        "n|rel|public.step_attempts_retry_of_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.retry_of_attempt_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempts",
+        "step_attempts_session_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempts_session_idx",
+        "n|idx|public.step_attempts_session_idx",
+        "e|idx|public.step_attempts_session_idx",
+        "n|rel|public.step_attempts_session_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.session_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_keys",
+        "task_keys_task_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_keys_task_idx",
+        "n|idx|public.task_keys_task_idx",
+        "e|idx|public.task_keys_task_idx",
+        "n|rel|public.task_keys_task_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_keys",
+        "n|sch|public",
+        "n|col|public.task_keys.task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_releases",
+        "task_releases_task_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_releases_task_idx",
+        "n|idx|public.task_releases_task_idx",
+        "e|idx|public.task_releases_task_idx",
+        "n|rel|public.task_releases_task_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|col|public.task_releases.task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_releases",
+        "task_releases_mission_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_releases_mission_idx",
+        "n|idx|public.task_releases_mission_idx",
+        "e|idx|public.task_releases_mission_idx",
+        "n|rel|public.task_releases_mission_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|col|public.task_releases.mission_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_releases",
+        "task_releases_vision_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_releases_vision_idx",
+        "n|idx|public.task_releases_vision_idx",
+        "e|idx|public.task_releases_vision_idx",
+        "n|rel|public.task_releases_vision_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|col|public.task_releases.vision_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_releases",
+        "task_releases_release_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_releases_release_idx",
+        "n|idx|public.task_releases_release_idx",
+        "e|idx|public.task_releases_release_idx",
+        "n|rel|public.task_releases_release_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|col|public.task_releases.release_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_releases",
+        "task_releases_release_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_releases_release_run_idx",
+        "n|idx|public.task_releases_release_run_idx",
+        "e|idx|public.task_releases_release_run_idx",
+        "n|rel|public.task_releases_release_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|col|public.task_releases.release_run_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_diff_stat_jobs",
+        "run_diff_stat_jobs_running_lease_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_diff_stat_jobs_running_lease_idx",
+        "n|idx|public.run_diff_stat_jobs_running_lease_idx",
+        "e|idx|public.run_diff_stat_jobs_running_lease_idx",
+        "n|rel|public.run_diff_stat_jobs_running_lease_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_diff_stat_jobs",
+        "n|sch|public",
+        "n|col|public.run_diff_stat_jobs.locked_until"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_files",
+        "run_files_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_files_run_idx",
+        "n|idx|public.run_files_run_idx",
+        "e|idx|public.run_files_run_idx",
+        "n|rel|public.run_files_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public",
+        "n|col|public.run_files.run_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_files",
+        "run_files_step_attempt_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_files_step_attempt_idx",
+        "n|idx|public.run_files_step_attempt_idx",
+        "e|idx|public.run_files_step_attempt_idx",
+        "n|rel|public.run_files_step_attempt_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public",
+        "n|col|public.run_files.step_attempt_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_files",
+        "run_files_verification_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_files_verification_idx",
+        "n|idx|public.run_files_verification_idx",
+        "e|idx|public.run_files_verification_idx",
+        "n|rel|public.run_files_verification_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public",
+        "n|col|public.run_files.verification_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_verifications",
+        "run_verifications_repo_binding_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_verifications_repo_binding_idx",
+        "n|idx|public.run_verifications_repo_binding_idx",
+        "e|idx|public.run_verifications_repo_binding_idx",
+        "n|rel|public.run_verifications_repo_binding_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public",
+        "n|col|public.run_verifications.repo_binding_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempt_checkpoints",
+        "step_attempt_checkpoints_repo_binding_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempt_checkpoints_repo_binding_idx",
+        "n|idx|public.step_attempt_checkpoints_repo_binding_idx",
+        "e|idx|public.step_attempt_checkpoints_repo_binding_idx",
+        "n|rel|public.step_attempt_checkpoints_repo_binding_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_checkpoints",
+        "n|sch|public",
+        "n|col|public.step_attempt_checkpoints.repo_binding_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempt_checkpoints",
+        "step_attempt_checkpoints_session_file_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempt_checkpoints_session_file_idx",
+        "n|idx|public.step_attempt_checkpoints_session_file_idx",
+        "e|idx|public.step_attempt_checkpoints_session_file_idx",
+        "n|rel|public.step_attempt_checkpoints_session_file_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_checkpoints",
+        "n|sch|public",
+        "n|col|public.step_attempt_checkpoints.session_file_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_units",
+        "work_units_lease_replica_fk_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_units_lease_replica_fk_idx",
+        "n|idx|public.work_units_lease_replica_fk_idx",
+        "e|idx|public.work_units_lease_replica_fk_idx",
+        "n|rel|public.work_units_lease_replica_fk_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "n|col|public.work_units.lease_runner_replica_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "lifecycle_erasures",
+        "lifecycle_erasures_event_idx"
+      ],
+      "writes": [
+        "s|idx|public.lifecycle_erasures_event_idx",
+        "n|idx|public.lifecycle_erasures_event_idx",
+        "e|idx|public.lifecycle_erasures_event_idx",
+        "n|rel|public.lifecycle_erasures_event_idx"
+      ],
+      "reads": [
+        "n|tbl|public.lifecycle_erasures",
+        "n|sch|public",
+        "n|col|public.lifecycle_erasures.event_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "lifecycle_outbox",
+        "lifecycle_outbox_event_idx"
+      ],
+      "writes": [
+        "s|idx|public.lifecycle_outbox_event_idx",
+        "n|idx|public.lifecycle_outbox_event_idx",
+        "e|idx|public.lifecycle_outbox_event_idx",
+        "n|rel|public.lifecycle_outbox_event_idx"
+      ],
+      "reads": [
+        "n|tbl|public.lifecycle_outbox",
+        "n|sch|public",
+        "n|col|public.lifecycle_outbox.event_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "lifecycle_tombstones",
+        "lifecycle_tombstones_event_ref_idx"
+      ],
+      "writes": [
+        "s|idx|public.lifecycle_tombstones_event_ref_idx",
+        "n|idx|public.lifecycle_tombstones_event_ref_idx",
+        "e|idx|public.lifecycle_tombstones_event_ref_idx",
+        "n|rel|public.lifecycle_tombstones_event_ref_idx"
+      ],
+      "reads": [
+        "n|tbl|public.lifecycle_tombstones",
+        "n|sch|public",
+        "n|col|public.lifecycle_tombstones.event_ref"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "team_keys",
+        "team_keys_team_idx"
+      ],
+      "writes": [
+        "s|idx|public.team_keys_team_idx",
+        "n|idx|public.team_keys_team_idx",
+        "e|idx|public.team_keys_team_idx",
+        "n|rel|public.team_keys_team_idx"
+      ],
+      "reads": [
+        "n|tbl|public.team_keys",
+        "n|sch|public",
+        "n|col|public.team_keys.team_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "secrets",
+        "secrets_team_idx"
+      ],
+      "writes": [
+        "s|idx|public.secrets_team_idx",
+        "n|idx|public.secrets_team_idx",
+        "e|idx|public.secrets_team_idx",
+        "n|rel|public.secrets_team_idx"
+      ],
+      "reads": [
+        "n|tbl|public.secrets",
+        "n|sch|public",
+        "n|col|public.secrets.team_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "secrets",
+        "secrets_deploy_repo_binding_idx"
+      ],
+      "writes": [
+        "s|idx|public.secrets_deploy_repo_binding_idx",
+        "n|idx|public.secrets_deploy_repo_binding_idx",
+        "e|idx|public.secrets_deploy_repo_binding_idx",
+        "n|rel|public.secrets_deploy_repo_binding_idx"
+      ],
+      "reads": [
+        "n|tbl|public.secrets",
+        "n|sch|public",
+        "n|col|public.secrets.deploy_repo_binding_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "marketplace_additions",
+        "marketplace_additions_team_idx"
+      ],
+      "writes": [
+        "s|idx|public.marketplace_additions_team_idx",
+        "n|idx|public.marketplace_additions_team_idx",
+        "e|idx|public.marketplace_additions_team_idx",
+        "n|rel|public.marketplace_additions_team_idx"
+      ],
+      "reads": [
+        "n|tbl|public.marketplace_additions",
+        "n|sch|public",
+        "n|col|public.marketplace_additions.team_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "approval_queue_snapshots",
+        "approval_queue_snapshots_scope_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.approval_queue_snapshots_scope_created_idx",
+        "n|idx|public.approval_queue_snapshots_scope_created_idx",
+        "e|idx|public.approval_queue_snapshots_scope_created_idx",
+        "n|rel|public.approval_queue_snapshots_scope_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.approval_queue_snapshots",
+        "n|sch|public",
+        "n|col|public.approval_queue_snapshots.workspace_id",
+        "n|col|public.approval_queue_snapshots.team_id",
+        "n|col|public.approval_queue_snapshots.actor_digest",
+        "n|col|public.approval_queue_snapshots.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "approval_queue_snapshots",
+        "approval_queue_snapshots_expiry_idx"
+      ],
+      "writes": [
+        "s|idx|public.approval_queue_snapshots_expiry_idx",
+        "n|idx|public.approval_queue_snapshots_expiry_idx",
+        "e|idx|public.approval_queue_snapshots_expiry_idx",
+        "n|rel|public.approval_queue_snapshots_expiry_idx"
+      ],
+      "reads": [
+        "n|tbl|public.approval_queue_snapshots",
+        "n|sch|public",
+        "n|col|public.approval_queue_snapshots.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "hosted_mcp_approvals",
+        "hosted_mcp_approvals_workspace_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.hosted_mcp_approvals_workspace_status_idx",
+        "n|idx|public.hosted_mcp_approvals_workspace_status_idx",
+        "e|idx|public.hosted_mcp_approvals_workspace_status_idx",
+        "n|rel|public.hosted_mcp_approvals_workspace_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.hosted_mcp_approvals",
+        "n|sch|public",
+        "n|col|public.hosted_mcp_approvals.workspace_id",
+        "n|col|public.hosted_mcp_approvals.status",
+        "n|col|public.hosted_mcp_approvals.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "hosted_mcp_approvals",
+        "hosted_mcp_approvals_actor_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.hosted_mcp_approvals_actor_status_idx",
+        "n|idx|public.hosted_mcp_approvals_actor_status_idx",
+        "e|idx|public.hosted_mcp_approvals_actor_status_idx",
+        "n|rel|public.hosted_mcp_approvals_actor_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.hosted_mcp_approvals",
+        "n|sch|public",
+        "n|col|public.hosted_mcp_approvals.approval_actor_key",
+        "n|col|public.hosted_mcp_approvals.status",
+        "n|col|public.hosted_mcp_approvals.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "hosted_mcp_approvals",
+        "hosted_mcp_approvals_expiry_idx"
+      ],
+      "writes": [
+        "s|idx|public.hosted_mcp_approvals_expiry_idx",
+        "n|idx|public.hosted_mcp_approvals_expiry_idx",
+        "e|idx|public.hosted_mcp_approvals_expiry_idx",
+        "n|rel|public.hosted_mcp_approvals_expiry_idx"
+      ],
+      "reads": [
+        "n|tbl|public.hosted_mcp_approvals",
+        "n|sch|public",
+        "n|col|public.hosted_mcp_approvals.status",
+        "n|col|public.hosted_mcp_approvals.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "hosted_mcp_approvals",
+        "hosted_mcp_approvals_safe_search_trgm_idx"
+      ],
+      "writes": [
+        "s|idx|public.hosted_mcp_approvals_safe_search_trgm_idx",
+        "n|idx|public.hosted_mcp_approvals_safe_search_trgm_idx",
+        "e|idx|public.hosted_mcp_approvals_safe_search_trgm_idx",
+        "n|rel|public.hosted_mcp_approvals_safe_search_trgm_idx"
+      ],
+      "reads": [
+        "n|tbl|public.hosted_mcp_approvals",
+        "n|sch|public",
+        "n|col|public.hosted_mcp_approvals.safe_search_text"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "schedule_cursors",
+        "schedule_cursors_schedule_binding_uidx"
+      ],
+      "writes": [
+        "s|idx|public.schedule_cursors_schedule_binding_uidx",
+        "n|idx|public.schedule_cursors_schedule_binding_uidx",
+        "e|idx|public.schedule_cursors_schedule_binding_uidx",
+        "n|rel|public.schedule_cursors_schedule_binding_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_cursors",
+        "n|sch|public",
+        "n|col|public.schedule_cursors.schedule_version_id",
+        "n|col|public.schedule_cursors.binding_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "schedule_cursors",
+        "schedule_cursors_id_workspace_uidx"
+      ],
+      "writes": [
+        "s|idx|public.schedule_cursors_id_workspace_uidx",
+        "n|idx|public.schedule_cursors_id_workspace_uidx",
+        "e|idx|public.schedule_cursors_id_workspace_uidx",
+        "n|rel|public.schedule_cursors_id_workspace_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_cursors",
+        "n|sch|public",
+        "n|col|public.schedule_cursors.id",
+        "n|col|public.schedule_cursors.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "schedule_fire_ledger",
+        "schedule_fire_ledger_fire_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.schedule_fire_ledger_fire_key_uidx",
+        "n|idx|public.schedule_fire_ledger_fire_key_uidx",
+        "e|idx|public.schedule_fire_ledger_fire_key_uidx",
+        "n|rel|public.schedule_fire_ledger_fire_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_fire_ledger",
+        "n|sch|public",
+        "n|col|public.schedule_fire_ledger.workspace_id",
+        "n|col|public.schedule_fire_ledger.fire_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "schedule_fire_ledger",
+        "schedule_fire_ledger_schedule_binding_local_uidx"
+      ],
+      "writes": [
+        "s|idx|public.schedule_fire_ledger_schedule_binding_local_uidx",
+        "n|idx|public.schedule_fire_ledger_schedule_binding_local_uidx",
+        "e|idx|public.schedule_fire_ledger_schedule_binding_local_uidx",
+        "n|rel|public.schedule_fire_ledger_schedule_binding_local_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_fire_ledger",
+        "n|sch|public",
+        "n|col|public.schedule_fire_ledger.schedule_version_id",
+        "n|col|public.schedule_fire_ledger.binding_id",
+        "n|col|public.schedule_fire_ledger.local_date",
+        "n|col|public.schedule_fire_ledger.local_time",
+        "n|col|public.schedule_fire_ledger.fold"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "schedule_versions",
+        "schedule_versions_workspace_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.schedule_versions_workspace_status_idx",
+        "n|idx|public.schedule_versions_workspace_status_idx",
+        "e|idx|public.schedule_versions_workspace_status_idx",
+        "n|rel|public.schedule_versions_workspace_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_versions",
+        "n|sch|public",
+        "n|col|public.schedule_versions.workspace_id",
+        "n|col|public.schedule_versions.status",
+        "n|col|public.schedule_versions.created_at",
+        "n|col|public.schedule_versions.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "schedule_versions",
+        "schedule_versions_loop_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.schedule_versions_loop_status_idx",
+        "n|idx|public.schedule_versions_loop_status_idx",
+        "e|idx|public.schedule_versions_loop_status_idx",
+        "n|rel|public.schedule_versions_loop_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_versions",
+        "n|sch|public",
+        "n|col|public.schedule_versions.loop_id",
+        "n|col|public.schedule_versions.status",
+        "n|col|public.schedule_versions.created_at",
+        "n|col|public.schedule_versions.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "schedule_versions",
+        "schedule_versions_schedule_version_uidx"
+      ],
+      "writes": [
+        "s|idx|public.schedule_versions_schedule_version_uidx",
+        "n|idx|public.schedule_versions_schedule_version_uidx",
+        "e|idx|public.schedule_versions_schedule_version_uidx",
+        "n|rel|public.schedule_versions_schedule_version_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_versions",
+        "n|sch|public",
+        "n|col|public.schedule_versions.schedule_id",
+        "n|col|public.schedule_versions.version"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "schedule_versions",
+        "schedule_versions_schedule_digest_idx"
+      ],
+      "writes": [
+        "s|idx|public.schedule_versions_schedule_digest_idx",
+        "n|idx|public.schedule_versions_schedule_digest_idx",
+        "e|idx|public.schedule_versions_schedule_digest_idx",
+        "n|rel|public.schedule_versions_schedule_digest_idx"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_versions",
+        "n|sch|public",
+        "n|col|public.schedule_versions.schedule_id",
+        "n|col|public.schedule_versions.definition_digest"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "schedule_versions",
+        "schedule_versions_id_workspace_uidx"
+      ],
+      "writes": [
+        "s|idx|public.schedule_versions_id_workspace_uidx",
+        "n|idx|public.schedule_versions_id_workspace_uidx",
+        "e|idx|public.schedule_versions_id_workspace_uidx",
+        "n|rel|public.schedule_versions_id_workspace_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_versions",
+        "n|sch|public",
+        "n|col|public.schedule_versions.id",
+        "n|col|public.schedule_versions.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "schedule_versions",
+        "schedule_versions_id_schedule_uidx"
+      ],
+      "writes": [
+        "s|idx|public.schedule_versions_id_schedule_uidx",
+        "n|idx|public.schedule_versions_id_schedule_uidx",
+        "e|idx|public.schedule_versions_id_schedule_uidx",
+        "n|rel|public.schedule_versions_id_schedule_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_versions",
+        "n|sch|public",
+        "n|col|public.schedule_versions.id",
+        "n|col|public.schedule_versions.schedule_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "events",
+        "events_dedupe_uidx"
+      ],
+      "writes": [
+        "s|idx|public.events_dedupe_uidx",
+        "n|idx|public.events_dedupe_uidx",
+        "e|idx|public.events_dedupe_uidx",
+        "n|rel|public.events_dedupe_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public",
+        "n|col|public.events.workspace_id",
+        "n|col|public.events.dedupe_scope",
+        "n|col|public.events.dedupe_key_digest"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "events",
+        "events_id_workspace_uidx"
+      ],
+      "writes": [
+        "s|idx|public.events_id_workspace_uidx",
+        "n|idx|public.events_id_workspace_uidx",
+        "e|idx|public.events_id_workspace_uidx",
+        "n|rel|public.events_id_workspace_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public",
+        "n|col|public.events.id",
+        "n|col|public.events.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "events",
+        "events_workspace_sequence_uidx"
+      ],
+      "writes": [
+        "s|idx|public.events_workspace_sequence_uidx",
+        "n|idx|public.events_workspace_sequence_uidx",
+        "e|idx|public.events_workspace_sequence_uidx",
+        "n|rel|public.events_workspace_sequence_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public",
+        "n|col|public.events.workspace_id",
+        "n|col|public.events.sequence"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "events",
+        "events_schedule_binding_idx"
+      ],
+      "writes": [
+        "s|idx|public.events_schedule_binding_idx",
+        "n|idx|public.events_schedule_binding_idx",
+        "e|idx|public.events_schedule_binding_idx",
+        "n|rel|public.events_schedule_binding_idx"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public",
+        "n|col|public.events.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "events",
+        "events_change_request_idx"
+      ],
+      "writes": [
+        "s|idx|public.events_change_request_idx",
+        "n|idx|public.events_change_request_idx",
+        "e|idx|public.events_change_request_idx",
+        "n|rel|public.events_change_request_idx"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public",
+        "n|col|public.events.workspace_id",
+        "n|col|public.events.event_type",
+        "n|col|public.events.received_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "events",
+        "events_pipeline_idx"
+      ],
+      "writes": [
+        "s|idx|public.events_pipeline_idx",
+        "n|idx|public.events_pipeline_idx",
+        "e|idx|public.events_pipeline_idx",
+        "n|rel|public.events_pipeline_idx"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public",
+        "n|col|public.events.workspace_id",
+        "n|col|public.events.received_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_updates"
+      ],
+      "writes": [
+        "s|fk|public.mission_updates.mission_updates_author_id_users_id_fkey",
+        "n|fk|public.mission_updates.mission_updates_author_id_users_id_fkey",
+        "e|fk|public.mission_updates.mission_updates_author_id_users_id_fkey",
+        "n|con|public.mission_updates.mission_updates_author_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mission_updates",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.mission_updates.author_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_queue_snapshot_items"
+      ],
+      "writes": [
+        "s|fk|public.approval_queue_snapshot_items.approval_queue_snapshot_items_snapshot_id_fkey",
+        "n|fk|public.approval_queue_snapshot_items.approval_queue_snapshot_items_snapshot_id_fkey",
+        "e|fk|public.approval_queue_snapshot_items.approval_queue_snapshot_items_snapshot_id_fkey",
+        "n|con|public.approval_queue_snapshot_items.approval_queue_snapshot_items_snapshot_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_queue_snapshot_items",
+        "n|sch|public",
+        "n|tbl|public.approval_queue_snapshots",
+        "n|sch|public",
+        "n|col|public.approval_queue_snapshot_items.snapshot_id",
+        "n|col|public.approval_queue_snapshots.id",
+        "e|uniqueness|public.approval_queue_snapshots.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "schedule_cursors"
+      ],
+      "writes": [
+        "s|fk|public.schedule_cursors.schedule_cursors_version_fkey",
+        "n|fk|public.schedule_cursors.schedule_cursors_version_fkey",
+        "e|fk|public.schedule_cursors.schedule_cursors_version_fkey",
+        "n|con|public.schedule_cursors.schedule_cursors_version_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_cursors",
+        "n|sch|public",
+        "n|tbl|public.schedule_versions",
+        "n|sch|public",
+        "n|col|public.schedule_cursors.schedule_version_id",
+        "n|col|public.schedule_cursors.schedule_id",
+        "n|col|public.schedule_versions.id",
+        "n|col|public.schedule_versions.schedule_id",
+        "e|uniqueness|public.schedule_versions.id.schedule_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "schedule_fire_ledger"
+      ],
+      "writes": [
+        "s|fk|public.schedule_fire_ledger.schedule_fire_ledger_team_workspace_fkey",
+        "n|fk|public.schedule_fire_ledger.schedule_fire_ledger_team_workspace_fkey",
+        "e|fk|public.schedule_fire_ledger.schedule_fire_ledger_team_workspace_fkey",
+        "n|con|public.schedule_fire_ledger.schedule_fire_ledger_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_fire_ledger",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.schedule_fire_ledger.team_id",
+        "n|col|public.schedule_fire_ledger.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "schedule_fire_ledger"
+      ],
+      "writes": [
+        "s|fk|public.schedule_fire_ledger.schedule_fire_ledger_version_fkey",
+        "n|fk|public.schedule_fire_ledger.schedule_fire_ledger_version_fkey",
+        "e|fk|public.schedule_fire_ledger.schedule_fire_ledger_version_fkey",
+        "n|con|public.schedule_fire_ledger.schedule_fire_ledger_version_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_fire_ledger",
+        "n|sch|public",
+        "n|tbl|public.schedule_versions",
+        "n|sch|public",
+        "n|col|public.schedule_fire_ledger.schedule_version_id",
+        "n|col|public.schedule_fire_ledger.schedule_id",
+        "n|col|public.schedule_versions.id",
+        "n|col|public.schedule_versions.schedule_id",
+        "e|uniqueness|public.schedule_versions.id.schedule_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "schedule_versions"
+      ],
+      "writes": [
+        "s|fk|public.schedule_versions.schedule_versions_team_workspace_fkey",
+        "n|fk|public.schedule_versions.schedule_versions_team_workspace_fkey",
+        "e|fk|public.schedule_versions.schedule_versions_team_workspace_fkey",
+        "n|con|public.schedule_versions.schedule_versions_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.schedule_versions",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.schedule_versions.team_id",
+        "n|col|public.schedule_versions.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "events"
+      ],
+      "writes": [
+        "s|fk|public.events.events_team_id_teams_id_fkey",
+        "n|fk|public.events.events_team_id_teams_id_fkey",
+        "e|fk|public.events.events_team_id_teams_id_fkey",
+        "n|con|public.events.events_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.events.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "recreate_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_pm_post_grants"
+      ],
+      "writes": [
+        "s|fk|public.mission_pm_post_grants.mission_pm_post_grants_granted_by_user_id_users_id_fkey",
+        "n|fk|public.mission_pm_post_grants.mission_pm_post_grants_granted_by_user_id_users_id_fkey",
+        "e|fk|public.mission_pm_post_grants.mission_pm_post_grants_granted_by_user_id_users_id_fkey",
+        "n|con|public.mission_pm_post_grants.mission_pm_post_grants_granted_by_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mission_pm_post_grants",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.mission_pm_post_grants.granted_by_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ],
+      "sqlHash": "4c908c063ef8cd7a"
+    },
+    {
+      "statementType": "recreate_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_delivery_grants"
+      ],
+      "writes": [
+        "s|fk|public.mission_delivery_grants.mission_delivery_grants_granted_by_user_id_users_id_fkey",
+        "n|fk|public.mission_delivery_grants.mission_delivery_grants_granted_by_user_id_users_id_fkey",
+        "e|fk|public.mission_delivery_grants.mission_delivery_grants_granted_by_user_id_users_id_fkey",
+        "n|con|public.mission_delivery_grants.mission_delivery_grants_granted_by_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mission_delivery_grants",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.mission_delivery_grants.granted_by_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ],
+      "sqlHash": "7cae2760cddb8bd5"
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_requests"
+      ],
+      "writes": [
+        "s|ck|public.change_requests.change_requests_status_check",
+        "n|ck|public.change_requests.change_requests_status_check",
+        "e|ck|public.change_requests.change_requests_status_check",
+        "n|con|public.change_requests.change_requests_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "n|col|public.change_requests.status",
+        "n|col|public.change_requests.draft"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_requests"
+      ],
+      "writes": [
+        "s|ck|public.change_requests.change_requests_merge_revision_counters_check",
+        "n|ck|public.change_requests.change_requests_merge_revision_counters_check",
+        "e|ck|public.change_requests.change_requests_merge_revision_counters_check",
+        "n|con|public.change_requests.change_requests_merge_revision_counters_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "n|col|public.change_requests.merge_revision_lookups",
+        "n|col|public.change_requests.merge_revision_failures"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "decisions"
+      ],
+      "writes": [
+        "s|ck|public.decisions.decisions_status_check",
+        "n|ck|public.decisions.decisions_status_check",
+        "e|ck|public.decisions.decisions_status_check",
+        "n|con|public.decisions.decisions_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.decisions",
+        "n|sch|public",
+        "n|col|public.decisions.status"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposals"
+      ],
+      "writes": [
+        "s|ck|public.proposals.proposals_status_check",
+        "n|ck|public.proposals.proposals_status_check",
+        "e|ck|public.proposals.proposals_status_check",
+        "n|con|public.proposals.proposals_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposals.status"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposals"
+      ],
+      "writes": [
+        "s|ck|public.proposals.proposals_risk_level_check",
+        "n|ck|public.proposals.proposals_risk_level_check",
+        "e|ck|public.proposals.proposals_risk_level_check",
+        "n|con|public.proposals.proposals_risk_level_check"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposals.risk_level"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempts"
+      ],
+      "writes": [
+        "s|ck|public.step_attempts.step_attempts_checkout_check",
+        "n|ck|public.step_attempts.step_attempts_checkout_check",
+        "e|ck|public.step_attempts.step_attempts_checkout_check",
+        "n|con|public.step_attempts.step_attempts_checkout_check"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.checkout"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempts"
+      ],
+      "writes": [
+        "s|ck|public.step_attempts.step_attempts_token_counts_non_negative_check",
+        "n|ck|public.step_attempts.step_attempts_token_counts_non_negative_check",
+        "e|ck|public.step_attempts.step_attempts_token_counts_non_negative_check",
+        "n|con|public.step_attempts.step_attempts_token_counts_non_negative_check"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.input_tokens",
+        "n|col|public.step_attempts.output_tokens",
+        "n|col|public.step_attempts.cached_tokens"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "control_commands"
+      ],
+      "writes": [
+        "s|ck|public.control_commands.control_commands_status_check",
+        "n|ck|public.control_commands.control_commands_status_check",
+        "e|ck|public.control_commands.control_commands_status_check",
+        "n|con|public.control_commands.control_commands_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.control_commands",
+        "n|sch|public",
+        "n|col|public.control_commands.status"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "lifecycle_transitions"
+      ],
+      "writes": [
+        "s|ck|public.lifecycle_transitions.lifecycle_transitions_from_state_check",
+        "n|ck|public.lifecycle_transitions.lifecycle_transitions_from_state_check",
+        "e|ck|public.lifecycle_transitions.lifecycle_transitions_from_state_check",
+        "n|con|public.lifecycle_transitions.lifecycle_transitions_from_state_check"
+      ],
+      "reads": [
+        "n|tbl|public.lifecycle_transitions",
+        "n|sch|public",
+        "n|col|public.lifecycle_transitions.from_state"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "lifecycle_transitions"
+      ],
+      "writes": [
+        "s|ck|public.lifecycle_transitions.lifecycle_transitions_to_state_check",
+        "n|ck|public.lifecycle_transitions.lifecycle_transitions_to_state_check",
+        "e|ck|public.lifecycle_transitions.lifecycle_transitions_to_state_check",
+        "n|con|public.lifecycle_transitions.lifecycle_transitions_to_state_check"
+      ],
+      "reads": [
+        "n|tbl|public.lifecycle_transitions",
+        "n|sch|public",
+        "n|col|public.lifecycle_transitions.to_state"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_diff_stat_jobs"
+      ],
+      "writes": [
+        "s|ck|public.run_diff_stat_jobs.run_diff_stat_jobs_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.run_diff_stat_jobs",
+        "n|sch|public",
+        "n|col|public.run_diff_stat_jobs.status",
+        "e|col|public.run_diff_stat_jobs.status"
+      ],
+      "sqlHash": "56b551d2f1613721"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "approval_queue_snapshot_items",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "approval_queue_snapshots",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "hosted_mcp_approvals",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "schedule_cursors",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "schedule_fire_ledger",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "schedule_versions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "event_sequences",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "events",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_diff_stat_jobs",
+        "name": "locked_until",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshot_items",
+        "name": "snapshot_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshot_items",
+        "name": "ordinal",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshot_items",
+        "name": "item_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "fingerprint",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "actor_digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "completeness_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "actionable_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "actionable_confidence",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "expires_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "execution_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "approval_actor_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "owner_digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "interaction_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "safe_search_text",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "decision_action",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "decided_by_actor_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "decided_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "expires_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "schedule_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "schedule_version_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "last_evaluated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "last_fire_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "resource_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_version_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "fire_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "timezone",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "local_date",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "local_time",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "fold",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "scheduled_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "disposition",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "disposition_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "occurrence_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "dispatch_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "loop_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "timezone",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "rule_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "misfire_policy",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "overlap_policy",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "max_catch_up",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "misfire_grace_seconds",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "input_schema_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "input_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "definition_digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "created_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "created_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "published_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "event_sequences",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "event_sequences",
+        "name": "last",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "source_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "event_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "source_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "auth_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "subject_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "correlation_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "occurred_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "received_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "ordering_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "payload_schema_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "payload_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "payload_digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "dedupe_scope",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "dedupe_key_digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "dedupe_basis",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "sequence",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_mission_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "mission_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_delivery_grants",
+        "name": "mission_delivery_grants_mission_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "mission_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "mission_pm_post_grants_mission_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "mission_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "questions_step_attempt_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "step_attempt_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"step_attempt_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_history",
+        "name": "step_attempt_history_task_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_history",
+        "name": "step_attempt_history_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_waiting_for_fk_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "waiting_for",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"waiting_for\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_retry_of_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "retry_of_attempt_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"retry_of_attempt_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_session_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "session_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"session_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_keys",
+        "name": "task_keys_task_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_task_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_mission_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "mission_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"mission_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_vision_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "vision_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"vision_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_release_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "release_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"release_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_release_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "release_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"release_run_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_diff_stat_jobs",
+        "name": "run_diff_stat_jobs_running_lease_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "locked_until",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'running'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_files",
+        "name": "run_files_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_files",
+        "name": "run_files_step_attempt_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "step_attempt_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"step_attempt_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_files",
+        "name": "run_files_verification_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "verification_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"verification_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "run_verifications_repo_binding_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "step_attempt_checkpoints_repo_binding_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"repo_binding_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "step_attempt_checkpoints_session_file_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "session_file_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"session_file_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "work_units_lease_replica_fk_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "lease_runner_replica_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"lease_runner_replica_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "lifecycle_erasures",
+        "name": "lifecycle_erasures_event_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "event_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"event_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "lifecycle_outbox",
+        "name": "lifecycle_outbox_event_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "event_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "lifecycle_tombstones",
+        "name": "lifecycle_tombstones_event_ref_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "event_ref",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_keys",
+        "name": "team_keys_team_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"team_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "secrets",
+        "name": "secrets_team_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"team_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "secrets",
+        "name": "secrets_deploy_repo_binding_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "deploy_repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deploy_repo_binding_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "marketplace_additions_team_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"team_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "approval_queue_snapshots_scope_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "actor_digest",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "approval_queue_snapshots_expiry_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "hosted_mcp_approvals_workspace_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "hosted_mcp_approvals_actor_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "approval_actor_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "hosted_mcp_approvals_expiry_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "hosted_mcp_approvals_safe_search_trgm_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "safe_search_text",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": {
+              "name": "gin_trgm_ops",
+              "default": false
+            }
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "schedule_cursors_schedule_binding_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "schedule_version_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "schedule_cursors_id_workspace_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_fire_ledger_fire_key_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "fire_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_fire_ledger_schedule_binding_local_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "schedule_version_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "local_date",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "local_time",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "fold",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_workspace_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_loop_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "loop_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_schedule_version_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "schedule_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_schedule_digest_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "schedule_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "definition_digest",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_id_workspace_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_id_schedule_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "schedule_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_dedupe_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "dedupe_scope",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "dedupe_key_digest",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_id_workspace_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_workspace_sequence_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sequence",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_schedule_binding_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "(\"source_json\"->>'scheduleId')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "(\"source_json\"->>'bindingId')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"source_kind\" = 'schedule'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_change_request_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "(\"payload_json\"->>'changeRequestId')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "event_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "received_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_pipeline_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "received_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"event_type\" IN ('branch.pipeline', 'change_request.pipeline')",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_updates",
+        "name": "mission_updates_author_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "author_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshot_items",
+        "name": "approval_queue_snapshot_items_snapshot_id_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "snapshot_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "approval_queue_snapshots",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "schedule_cursors_version_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "schedule_version_id",
+          "schedule_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "schedule_versions",
+        "columnsTo": [
+          "id",
+          "schedule_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_fire_ledger_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_fire_ledger_version_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "schedule_version_id",
+          "schedule_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "schedule_versions",
+        "columnsTo": [
+          "id",
+          "schedule_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_keys",
+        "name": "task_keys_pkey",
+        "columns": [
+          "workspace_id",
+          "key"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_keys",
+        "name": "team_keys_pkey",
+        "columns": [
+          "workspace_id",
+          "key"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_records",
+        "name": "kit_records_pkey",
+        "columns": [
+          "kit_id",
+          "kind",
+          "key"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshot_items",
+        "name": "approval_queue_snapshot_items_pkey",
+        "columns": [
+          "snapshot_id",
+          "ordinal"
+        ],
+        "nameExplicit": true,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "approval_queue_snapshots_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "hosted_mcp_approvals_pkey",
+        "columns": [
+          "execution_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "schedule_cursors_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_fire_ledger_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "event_sequences",
+        "name": "event_sequences_pkey",
+        "columns": [
+          "workspace_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "change_requests_status_check",
+        "value": "\"status\" IN ('draft', 'open', 'closed', 'merged')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "change_requests_merge_revision_counters_check",
+        "value": "\"merge_revision_lookups\" >= 0 AND \"merge_revision_failures\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decisions_status_check",
+        "value": "\"status\" IN ('active', 'superseded', 'deprecated')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_status_check",
+        "value": "\"status\" IN ('proposed', 'in_review', 'approved', 'rejected', 'applied', 'reverted', 'superseded', 'canceled')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_risk_level_check",
+        "value": "\"risk_level\" IN ('low', 'medium', 'high')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_checkout_check",
+        "value": "\"checkout\" IS NULL OR \"checkout\" IN ('none', 'read', 'write')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_token_counts_non_negative_check",
+        "value": "(\"input_tokens\" IS NULL OR \"input_tokens\" >= 0) AND (\"output_tokens\" IS NULL OR \"output_tokens\" >= 0) AND (\"cached_tokens\" IS NULL OR \"cached_tokens\" >= 0)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "control_commands",
+        "name": "control_commands_status_check",
+        "value": "\"status\" IN ('accepted', 'queued', 'applied', 'rejected', 'expired', 'superseded')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "lifecycle_transitions",
+        "name": "lifecycle_transitions_from_state_check",
+        "value": "\"from_state\" IS NULL OR \"from_state\" IN ('active', 'requested', 'draining', 'export_evaluated', 'erased', 'tombstoned', 'blocked_by_hold', 'residue_unknown', 'rejected', 'canceled')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "lifecycle_transitions",
+        "name": "lifecycle_transitions_to_state_check",
+        "value": "\"to_state\" IN ('active', 'requested', 'draining', 'export_evaluated', 'erased', 'tombstoned', 'blocked_by_hold', 'residue_unknown', 'rejected', 'canceled')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshot_items",
+        "name": "approval_queue_snapshot_items_ordinal_check",
+        "value": "\"ordinal\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "approval_queue_snapshots_actionable_count_check",
+        "value": "\"actionable_count\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approval_queue_snapshots",
+        "name": "approval_queue_snapshots_confidence_check",
+        "value": "\"actionable_confidence\" IN ('exact', 'lower_bound')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "hosted_mcp_approvals_status_check",
+        "value": "\"status\" IN ('waiting_for_interaction', 'accepted', 'rejected', 'settled', 'unknown', 'expired')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "hosted_mcp_approvals",
+        "name": "hosted_mcp_approvals_decision_action_check",
+        "value": "\"decision_action\" IS NULL OR \"decision_action\" IN ('accept', 'reject', 'decline', 'cancel')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "schedule_cursors_resource_version_check",
+        "value": "\"resource_version\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_cursors",
+        "name": "schedule_cursors_last_fire_key_check",
+        "value": "\"last_fire_key\" IS NULL OR \"last_fire_key\" ~ '^[a-f0-9]{64}$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_fire_ledger_fire_key_check",
+        "value": "\"fire_key\" ~ '^[a-f0-9]{64}$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_fire_ledger_fold_check",
+        "value": "\"fold\" IN (0,1)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_fire_ledger_local_date_check",
+        "value": "\"local_date\" ~ '^\\d{4}-\\d{2}-\\d{2}$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_fire_ledger_disposition_check",
+        "value": "\"disposition\" IN ('on_time','catch_up','catch_up_bounded','misfire_skipped','dst_gap_skipped','overlap_skipped','overlap_coalesced')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_fire_ledger",
+        "name": "schedule_fire_ledger_scheduled_at_check",
+        "value": "\"disposition\" = 'dst_gap_skipped' OR \"scheduled_at\" IS NOT NULL",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_version_check",
+        "value": "\"version\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_max_catch_up_check",
+        "value": "\"max_catch_up\" BETWEEN 0 AND 200",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_misfire_grace_check",
+        "value": "\"misfire_grace_seconds\" BETWEEN 0 AND 604800",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_digest_check",
+        "value": "\"definition_digest\" ~ '^[a-f0-9]{64}$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_status_check",
+        "value": "\"status\" IN ('draft','published','disabled','archived')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_misfire_policy_check",
+        "value": "\"misfire_policy\" IN ('skip','fire_once','catch_up')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "schedule_versions",
+        "name": "schedule_versions_overlap_policy_check",
+        "value": "\"overlap_policy\" IN ('allow','skip','coalesce')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_payload_digest_chk",
+        "value": "\"payload_digest\" ~ '^[a-f0-9]{64}$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_dedupe_digest_chk",
+        "value": "\"dedupe_key_digest\" ~ '^[a-f0-9]{64}$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_source_kind_chk",
+        "value": "\"source_kind\" IN ('manual','domain','webhook','schedule','message','result','parent','child')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"team_keys_workspace_key_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_keys_workspace_key_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_records_key_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"mission_updates\",\"project_updates_author_id_users_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"change_requests\",\"change_requests_repo_binding_fkey\"]"
+    },
+    {
+      "op": "alter",
+      "key": "fks\u0000[\"public\",\"mission_pm_post_grants\",\"mission_pm_post_grants_granted_by_user_id_users_id_fkey\"]",
+      "set": {
+        "onDelete": "RESTRICT"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "fks\u0000[\"public\",\"mission_delivery_grants\",\"mission_delivery_grants_granted_by_user_id_users_id_fkey\"]",
+      "set": {
+        "onDelete": "RESTRICT"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"run_diff_stat_jobs\",\"run_diff_stat_jobs_status_check\"]",
+      "set": {
+        "value": "\"status\" IN ('pending', 'running', 'done', 'failed')"
+      }
+    }
+  ]
+}

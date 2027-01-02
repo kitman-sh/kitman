@@ -278,6 +278,20 @@ const declaredIntents = {
       'When `status` is `opened`, the Output has `changeRequest` and `landed`.'
     ]
   },
+  'compare-setups': {
+    goal: 'Build past Tasks in today’s setup and in Environments, and report which finished.',
+    doneWhen: [
+      "The Output's `status` is one of `completed`, `paused`, `waiting`, `declined` and `insufficient_tasks`.",
+      "The Output's `verdict` says pass, fail or pending, and `pairs`, `totals` and `cleanup` record the results."
+    ]
+  },
+  dedupe: {
+    goal: 'Suggest duplicate or related Tasks for a Task entering Triage without modifying any Task, relation, or state.',
+    doneWhen: [
+      "The Output's `status` is one of `suggested`, `no_candidates` and `no_team`.",
+      'When `status` is not `suggested`, `suggestions` is empty.'
+    ]
+  },
   deploy: {
     goal: 'Deploy the released tag it was given to its Deploy Target, or say why the target does not run it.',
     doneWhen: [
@@ -437,10 +451,15 @@ const Ending = Schema.Struct({
   left: Schema.optionalKey(Schema.Array(Reasoned)),
   tickets: Schema.optionalKey(Schema.Array(Schema.Struct({ status: Schema.String }))),
   findings: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String }))),
+  suggestions: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   gaps: Schema.optionalKey(Schema.Array(Schema.String)),
   unreached: Schema.optionalKey(Schema.Array(Schema.String)),
   outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
   afterMerge: Schema.optionalKey(Schema.Array(Schema.String)),
+  verdict: Schema.optionalKey(Schema.String),
+  pairs: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  totals: Schema.optionalKey(Schema.Unknown),
+  cleanup: Schema.optionalKey(Schema.Unknown),
   repositories: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -511,6 +530,200 @@ const endings = {
       nothing_to_do: { status: 'nothing_to_do', reason: 'The branch already has it' },
       conflict: { status: 'conflict', reason: 'src/a.ts conflicts' },
       opened: { status: 'opened', reason: 'Opened and merged', changeRequest, landed: conducted }
+    }
+  }),
+  dedupe: endingsOf({
+    conditions: [
+      ['`status` is a value of the schema', statusIn],
+      [
+        '`status` is `suggested`, or `suggestions` is empty',
+        output => output.status === 'suggested' || (output.suggestions ?? []).length === 0
+      ]
+    ],
+    outputs: {
+      suggested: {
+        status: 'suggested',
+        taskId: 'task-1',
+        suggestions: [{ candidateTaskId: 'task-2', verdict: 'duplicate_of', reason: 'Same bug report', state: 'open' }]
+      },
+      no_candidates: { status: 'no_candidates', taskId: 'task-1', suggestions: [] },
+      no_team: { status: 'no_team', taskId: 'task-1', suggestions: [] }
+    }
+  }),
+  'compare-setups': endingsOf({
+    conditions: [
+      ['`status` is a value of the schema', statusIn],
+      [
+        '`verdict`, `pairs`, `totals` and `cleanup` are present',
+        output =>
+          output.verdict !== undefined &&
+          output.pairs !== undefined &&
+          output.totals !== undefined &&
+          output.cleanup !== undefined
+      ]
+    ],
+    outputs: {
+      completed: {
+        status: 'completed',
+        verdict: 'pass',
+        comparisonId: 'cmp-1',
+        allowedGap: 1,
+        selectedTasks: [],
+        pairs: [],
+        remainingTasks: [],
+        totals: {
+          current: {
+            builds: 0,
+            finished: 0,
+            failed: 0,
+            durationMs: 0,
+            tokens: 0,
+            networkHostRefused: [],
+            networkHostsRequested: [],
+            environmentsLost: 0
+          },
+          vm: {
+            builds: 0,
+            finished: 0,
+            failed: 0,
+            durationMs: 0,
+            tokens: 0,
+            networkHostRefused: [],
+            networkHostsRequested: [],
+            environmentsLost: 0
+          }
+        },
+        cleanup: { branchesCreated: 0, branchesDeleted: 0, changeRequestsClosed: 0 }
+      },
+      paused: {
+        status: 'paused',
+        verdict: 'pending',
+        comparisonId: 'cmp-1',
+        allowedGap: 1,
+        selectedTasks: [],
+        pairs: [],
+        remainingTasks: [],
+        totals: {
+          current: {
+            builds: 0,
+            finished: 0,
+            failed: 0,
+            durationMs: 0,
+            tokens: 0,
+            networkHostRefused: [],
+            networkHostsRequested: [],
+            environmentsLost: 0
+          },
+          vm: {
+            builds: 0,
+            finished: 0,
+            failed: 0,
+            durationMs: 0,
+            tokens: 0,
+            networkHostRefused: [],
+            networkHostsRequested: [],
+            environmentsLost: 0
+          }
+        },
+        cleanup: { branchesCreated: 0, branchesDeleted: 0, changeRequestsClosed: 0 }
+      },
+      waiting: {
+        status: 'waiting',
+        verdict: 'pending',
+        comparisonId: 'cmp-1',
+        questionId: 'q-1',
+        allowedGap: 0,
+        selectedTasks: [],
+        pairs: [],
+        remainingTasks: [],
+        totals: {
+          current: {
+            builds: 0,
+            finished: 0,
+            failed: 0,
+            durationMs: 0,
+            tokens: 0,
+            networkHostRefused: [],
+            networkHostsRequested: [],
+            environmentsLost: 0
+          },
+          vm: {
+            builds: 0,
+            finished: 0,
+            failed: 0,
+            durationMs: 0,
+            tokens: 0,
+            networkHostRefused: [],
+            networkHostsRequested: [],
+            environmentsLost: 0
+          }
+        },
+        cleanup: { branchesCreated: 0, branchesDeleted: 0, changeRequestsClosed: 0 }
+      },
+      declined: {
+        status: 'declined',
+        verdict: 'pending',
+        comparisonId: 'cmp-1',
+        allowedGap: 0,
+        selectedTasks: [],
+        pairs: [],
+        remainingTasks: [],
+        totals: {
+          current: {
+            builds: 0,
+            finished: 0,
+            failed: 0,
+            durationMs: 0,
+            tokens: 0,
+            networkHostRefused: [],
+            networkHostsRequested: [],
+            environmentsLost: 0
+          },
+          vm: {
+            builds: 0,
+            finished: 0,
+            failed: 0,
+            durationMs: 0,
+            tokens: 0,
+            networkHostRefused: [],
+            networkHostsRequested: [],
+            environmentsLost: 0
+          }
+        },
+        cleanup: { branchesCreated: 0, branchesDeleted: 0, changeRequestsClosed: 0 }
+      },
+      insufficient_tasks: {
+        status: 'insufficient_tasks',
+        verdict: 'pending',
+        comparisonId: 'cmp-1',
+        allowedGap: 0,
+        selectedTasks: [],
+        pairs: [],
+        remainingTasks: [],
+        totals: {
+          current: {
+            builds: 0,
+            finished: 0,
+            failed: 0,
+            durationMs: 0,
+            tokens: 0,
+            networkHostRefused: [],
+            networkHostsRequested: [],
+            environmentsLost: 0
+          },
+          vm: {
+            builds: 0,
+            finished: 0,
+            failed: 0,
+            durationMs: 0,
+            tokens: 0,
+            networkHostRefused: [],
+            networkHostsRequested: [],
+            environmentsLost: 0
+          }
+        },
+        cleanup: { branchesCreated: 0, branchesDeleted: 0, changeRequestsClosed: 0 }
+      }
     }
   }),
   deploy: endingsOf({

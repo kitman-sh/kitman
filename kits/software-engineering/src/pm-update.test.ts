@@ -105,7 +105,9 @@ const run = (host: ReturnType<typeof missionHost>, script: Script) =>
 
 const updates = (journal: Parameters<typeof actionsOfJournal>[0]) =>
   actionsOfJournal(journal).flatMap(({ entry }) =>
-    entry.kind.startsWith('update_') ? [[entry.kind, entry.reason]] : []
+    entry.kind.startsWith('update_')
+      ? [[entry.kind, entry.fact !== undefined && 'detail' in entry.fact ? entry.fact.detail : undefined]]
+      : []
   )
 
 const drafted = (host: ReturnType<typeof missionHost>): [string, MissionHealth][] =>
@@ -133,6 +135,13 @@ describe('a Mission Update on a change of health', () => {
       ['900:mission.completed', 'at_risk']
     ])
     expect(host.drafts.get('101:mission.lead_changed')?.note).toBe(prose.note)
+    expect(
+      actionsOfJournal(ran.journal.activities).find(({ entry }) => entry.kind === 'update_drafted')?.entry.fact
+    ).toMatchObject({
+      kind: 'update_drafted',
+      missionId,
+      health: 'at_risk'
+    })
     expect(updates(ran.journal.activities)[0]).toEqual([
       'update_drafted',
       'Health moved from on track to at risk: the PM parked KIT-1.'
@@ -176,6 +185,63 @@ describe('a Mission Update on a change of health', () => {
     expect(host.drafts.get('101:mission.lead_changed')?.note).toBe('It is on track: no Task is parked.')
     expect(host.drafts.size).toBe(2)
     expect(updates(ran.journal.activities)[0]?.[1]).toBe('First health reported, on track: no Task is parked.')
+  })
+
+  it('is at risk and names a Task needing a person even when the Mission was already at risk for being parked', async () => {
+    const host = missionHost({
+      reported: { updateId: 'update-0', health: 'at_risk' },
+      parked
+    })
+
+    const nextStanding = {
+      ...host.facts,
+      needingPerson: [{ id: 'task-1', key: 'KIT-1', reason: 'Feedback is not configured on this control plane' }]
+    }
+
+    const ran = await run(host, {
+      recordedEvents: [leadChanged(101), leadChanged(102), completed],
+      activities: {
+        ...host.activities,
+        missionStanding: {
+          run: () => Effect.sync(() => ({ ...nextStanding, reported: { updateId: 'update-0', health: 'at_risk' } }))
+        }
+      }
+    })
+
+    const first = updates(ran.journal.activities)[0]
+
+    expect(first?.[1]).toContain('KIT-1 needs a person: its Kitman Feedback could not be delivered')
+    // Not drafted a second time for the same Task on leadChanged(102).
+    expect([...host.drafts.keys()]).toEqual(['101:mission.lead_changed', '900:mission.completed'])
+  })
+
+  it('names a Task needing a person when the Mission is already off track past its target date', async () => {
+    const host = missionHost({
+      reported: { updateId: 'update-0', health: 'off_track' },
+      targetDate: '2026-12-20',
+      at: '2026-12-24T08:00:00.000Z'
+    })
+
+    const nextStanding = {
+      ...host.facts,
+      needingPerson: [{ id: 'task-1', key: 'KIT-1', reason: 'Feedback is not configured on this control plane' }]
+    }
+
+    const ran = await run(host, {
+      recordedEvents: [leadChanged(101), leadChanged(102), completed],
+      activities: {
+        ...host.activities,
+        missionStanding: {
+          run: () => Effect.sync(() => ({ ...nextStanding, reported: { updateId: 'update-0', health: 'off_track' } }))
+        }
+      }
+    })
+
+    const first = updates(ran.journal.activities)[0]
+
+    expect(first?.[1]).toContain('Health remains off track')
+    expect(first?.[1]).toContain('KIT-1 needs a person: its Kitman Feedback could not be delivered')
+    expect([...host.drafts.keys()]).toEqual(['101:mission.lead_changed', '900:mission.completed'])
   })
 
   it('is tried again at the next Event when Kitman refused it, journaling the refusal once and writing it once', async () => {
@@ -299,10 +365,7 @@ describe('a Mission Update whose Mission cannot be read', () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(updates(ran.journal.activities).slice(0, 2)).toEqual([
-      [
-        'update_not_drafted',
-        'Not drafted: its activity could not be read: Project not found: Health moved from on track to at risk: the PM parked KIT-1.'
-      ],
+      ['update_not_drafted', 'Health moved from on track to at risk: the PM parked KIT-1.'],
       ['update_drafted', 'Health moved from on track to at risk: the PM parked KIT-1.']
     ])
     expect(host.drafts.get('102:mission.lead_changed')?.note).toBe(prose.note)
@@ -366,7 +429,7 @@ describe('a Mission Update whose Mission cannot be read', () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(updates(ran.journal.activities).slice(0, 2)).toEqual([
-      ['update_not_drafted', 'Not drafted: its standing could not be read: Project not found'],
+      ['update_not_drafted', 'its standing could not be read'],
       ['update_drafted', 'Health moved from on track to at risk: the PM parked KIT-1.']
     ])
   })
@@ -394,8 +457,8 @@ describe('a Mission Update whose Mission cannot be read', () => {
     })
 
     expect(updates(ran.journal.activities)).toEqual([
-      ['update_not_drafted', 'Not drafted: its standing could not be read: Project not found'],
-      ['update_not_drafted', 'Not drafted: its standing could not be read: Project not found'],
+      ['update_not_drafted', 'its standing could not be read'],
+      ['update_not_drafted', 'its standing could not be read'],
       ['update_drafted', 'Milestone Beta closed.'],
       ['update_drafted', 'Its Mission completed.']
     ])
@@ -417,8 +480,8 @@ describe('a Mission Update whose Mission cannot be read', () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(updates(ran.journal.activities)).toEqual([
-      ['update_not_drafted', 'Not drafted: its standing could not be read: Project not found'],
-      ['update_not_drafted', 'Not drafted: Nobody can see the Mission: Milestone Beta closed.'],
+      ['update_not_drafted', 'its standing could not be read'],
+      ['update_not_drafted', 'Milestone Beta closed.'],
       ['update_drafted', 'Its Mission completed.']
     ])
   })
@@ -435,7 +498,7 @@ describe('a Mission Update whose Mission cannot be read', () => {
     })
 
     expect(updates(ran.journal.activities)).toEqual([
-      ['update_not_drafted', 'Not drafted: its standing could not be read: Project not found'],
+      ['update_not_drafted', 'its standing could not be read'],
       [
         'update_drafted',
         'Milestone Beta closed; health moved from on track to at risk: the PM parked KIT-1. Whether it has this health could not be read: Project not found'
@@ -453,8 +516,18 @@ describe('a Mission Update whose Mission cannot be read', () => {
     const waits: (string | undefined)[] = []
 
     const nextEvents = {
-      run: ({ after, until }: { readonly after: number; readonly until?: string | undefined }) =>
+      run: ({
+        after,
+        types,
+        until
+      }: {
+        readonly after: number
+        readonly types?: readonly string[]
+        readonly until?: string | undefined
+      }) =>
         Effect.sync(() => {
+          if (types?.length === 1 && types[0] === 'mission.land_merged') return { events: [], cursor: after }
+
           if (after === 0) return { events: [milestoneClosed], cursor: 101 }
           waits.push(until)
 
@@ -492,10 +565,7 @@ describe('a Mission Update whose Mission cannot be read', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(updates(ran.journal.activities)[0]).toEqual([
-      'update_not_drafted',
-      'Not drafted: its standing could not be read: Project not found'
-    ])
+    expect(updates(ran.journal.activities)[0]).toEqual(['update_not_drafted', 'its standing could not be read'])
     expect(ran.steps.filter(step => step.kind === 'move_target_date').map(step => step.name)).toEqual([
       'move_target_date:question-1'
     ])
@@ -595,8 +665,18 @@ describe('a Mission Update when time alone changes health', () => {
     return {
       untils,
       nextEvents: {
-        run: ({ until }: { readonly until?: string | undefined }) =>
+        run: ({
+          after,
+          types,
+          until
+        }: {
+          readonly after: number
+          readonly types?: readonly string[]
+          readonly until?: string | undefined
+        }) =>
           Effect.sync(() => {
+            if (types?.length === 1 && types[0] === 'mission.land_merged') return { events: [], cursor: after }
+
             untils.push(until)
 
             if (untils.length > rounds) return { events: [completed], cursor: completed.sequence }

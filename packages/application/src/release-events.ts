@@ -27,6 +27,7 @@ import { announceTaskDelivery } from '@kitman/tasks/infrastructure'
 import * as Effect from 'effect/Effect'
 import { linked } from './change-request-tasks'
 import { storeEventIn } from './event.service'
+import { closeCompletedMissionGrantIfDoneIn } from './mission-delivery-grant'
 import { pmEventKeys } from './mission-event-names'
 import { missionCorrelation, pmEvent } from './pm-event-envelope'
 import { intakeIn } from './program-events'
@@ -164,15 +165,19 @@ const attributionOf = (tx: Transaction, run: RunRow) =>
         )
       )
 
-    for (const release of cut) {
+    if (cut.length > 0) {
       const contained = yield* tx
         .select({ id: changeRequests.id })
         .from(changeRequests)
         .innerJoin(releaseCommits, eq(releaseCommits.revision, changeRequests.mergeRevision))
+        .innerJoin(releases, eq(releases.id, releaseCommits.releaseId))
         .where(
           and(
-            eq(releaseCommits.releaseId, release.releaseId),
-            eq(changeRequests.repoBindingId, release.repoBindingId),
+            inArray(
+              releaseCommits.releaseId,
+              cut.map(release => release.releaseId)
+            ),
+            eq(changeRequests.repoBindingId, releases.repoBindingId),
             eq(changeRequests.status, 'merged')
           )
         )
@@ -358,9 +363,10 @@ export const releaseFinishedIn = (tx: Transaction, run: RunRow) =>
       })
     }
 
-    if (attributed.length === 0) return yield* record(tx, finished(undefined))
+    if (attributed.length === 0) yield* record(tx, finished(undefined))
+    else for (const mission of attributed) yield* record(tx, finished(mission))
 
-    for (const mission of attributed) yield* record(tx, finished(mission))
+    yield* closeCompletedMissionGrantIfDoneIn(tx, run, at)
   }).pipe(Effect.orDie)
 
 /**

@@ -115,6 +115,7 @@ export type EnvironmentDiskReport = {
 }
 
 const unusedKinds = {
+  paused: ['paused Environment', 'paused Environments'],
   snapshot: ['snapshot', 'snapshots'],
   /** What the Engine unpacked of one. */
   unpacked: ['snapshot copy', 'snapshot copies'],
@@ -170,6 +171,11 @@ export const makeEnvironmentDisk = (options: {
   readonly versionInUse: Effect.Effect<string | undefined>
   /** Deletes the spare Environment, whose disk may build on what is to be deleted, and has none made until the scope closes. */
   readonly withheldSpare: Effect.Effect<void, never, Scope.Scope>
+  /** Paused agent Environments (parked Steps and idle Run Environments) deleted before any snapshot, longest paused first. */
+  readonly paused?: {
+    readonly pausedAt: (environment: string) => number | undefined
+    readonly remove: (environment: string) => Effect.Effect<boolean>
+  }
 }) =>
   Effect.gen(function* () {
     const { files, engine, host } = options
@@ -185,6 +191,8 @@ export const makeEnvironmentDisk = (options: {
     let report: EnvironmentDiskReport = { problem: undefined, hasRoom: true }
     /** What was deleted since there last was room. */
     const deleted = new Map<UnusedKind, number>()
+    /** When each paused Environment without a recorded `pausedAt` was first seen paused. */
+    const firstSeenPaused = new Map<string, number>()
 
     /** It answers at once, or is away: a launch may wait for this. */
     const listed = Effect.timeout(engine.engine.list({}), '5 seconds')
@@ -344,6 +352,32 @@ export const makeEnvironmentDisk = (options: {
         ]
       })
 
+    const pausedEnvironments = (environments: readonly Environment[]) =>
+      Effect.gen(function* () {
+        const paused = options.paused
+
+        if (paused === undefined) return []
+        const now = yield* Clock.currentTimeMillis
+        const candidates = environments.filter(env => env.work.kind === 'agent' && env.state === 'paused')
+        const candidateIds = new Set(candidates.map(({ id }) => id))
+
+        for (const id of firstSeenPaused.keys()) if (!candidateIds.has(id)) firstSeenPaused.delete(id)
+
+        return candidates.map((env): Unused => {
+          const recorded = paused.pausedAt(env.id)
+          const usedAt = recorded ?? firstSeenPaused.get(env.id) ?? now
+
+          if (recorded === undefined && !firstSeenPaused.has(env.id)) firstSeenPaused.set(env.id, now)
+
+          return {
+            kind: 'paused',
+            path: env.id,
+            usedAt,
+            remove: paused.remove(env.id)
+          }
+        })
+      })
+
     /** What to delete next, but for what is in `kept`; fails while the Engine does not say what is in use. */
     const nextUnused = (kept: ReadonlySet<string>) =>
       Effect.gen(function* () {
@@ -357,6 +391,7 @@ export const makeEnvironmentDisk = (options: {
         const noneLives = live.size === 0
 
         for (const group of [
+          pausedEnvironments(environments),
           unusedSnapshots(isLive),
           unusedImages(isLive, noneLives),
           unusedVersions(environments, noneLives)

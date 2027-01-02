@@ -3,6 +3,7 @@ import * as DateTime from 'effect/DateTime'
 import * as Result from 'effect/Result'
 import { describe, expect, test } from 'vitest'
 import {
+  defaultPgAcquireTimeoutMs,
   defaultPgIdleInTransactionSessionTimeoutMs,
   defaultPgLockTimeoutMs,
   defaultPgStatementTimeoutMs,
@@ -11,6 +12,10 @@ import {
 } from './pg'
 
 describe('kitmanPgStartupParameters', () => {
+  test('exports a bounded default pool acquire timeout', () => {
+    expect(defaultPgAcquireTimeoutMs).toBe(5_000)
+  })
+
   test('applies safe production timeout defaults with jit off and allows overrides', () => {
     expect(kitmanPgStartupParameters()).toEqual({
       jit: 'off',

@@ -1,6 +1,6 @@
 import { getProcessTelemetry, layerProcessTelemetryExport } from '@kitman/core'
 import { kitmanConfig } from '@kitman/core/config-provider'
-import { BranchSyncs, ReleaseRecords, type ScheduleHost } from '@kitman/application'
+import { BranchSyncs, type KitmanDb, ReleaseRecords, RunDiffStats, type ScheduleHost } from '@kitman/application'
 import * as BunRuntime from '@effect/platform-bun/BunRuntime'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Cause from 'effect/Cause'
@@ -80,10 +80,12 @@ type ApiRuntimeServices =
   | DeliveryOperationService
   | ScheduleHost
   | BranchSyncs
+  | RunDiffStats
   | ReleaseRecords
   | RepoBindingService
   | ForgeTokens
   | RepoTokens
+  | KitmanDb
 
 /** Telemetry is logs-only in development and opt-out there via KITMAN_API_TELEMETRY. */
 const apiTelemetryEnabled = Effect.gen(function* () {
@@ -172,6 +174,15 @@ const serve = Effect.gen(function* () {
     ),
     Effect.repeat(Schedule.spaced('60 seconds')),
     Effect.provideService(CurrentWork, 'syncing integration branches'),
+    Effect.forkScoped
+  )
+
+  yield* (yield* RunDiffStats).processPending.pipe(
+    Effect.catchCause(cause =>
+      Effect.logError('run_diff_stat.sweep_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
+    ),
+    Effect.repeat(Schedule.spaced('30 seconds')),
+    Effect.provideService(CurrentWork, 'recording Run diff stats'),
     Effect.forkScoped
   )
 

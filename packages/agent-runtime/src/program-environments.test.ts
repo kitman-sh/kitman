@@ -107,6 +107,22 @@ describe('the spare Environment of a shared Runner', () => {
     )
   )
 
+  it.effect('is left for another by a program that is expected to need more than it has', () =>
+    test(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const { made, programs, lists } = yield* keepingSpare()
+        yield* lists('spare running')
+        const bundle = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-bundle-' })}/bundle.js`
+        yield* fs.writeFileString(bundle, 'the Loop')
+
+        expect(yield* programs.forProgram(work('first'), network, bundle, 2048)).toMatchObject({ memoryMib: 2048 })
+        yield* lists('program running', 'spare running')
+        expect(made.map(({ memory }) => memory)).toEqual([1, 2])
+      })
+    )
+  )
+
   it.effect('is passed over once its VM has ended, for one made anew, and no Work Unit lost it', () =>
     test(
       Effect.gen(function* () {

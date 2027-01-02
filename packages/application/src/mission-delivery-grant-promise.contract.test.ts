@@ -188,6 +188,7 @@ const forge = () => {
     contains: () => Effect.succeed(false),
     enqueue: unused,
     changedFiles: unused,
+    diffStat: unused,
     filesAt: unused,
     textAt: unused,
     describe: unused,
@@ -231,7 +232,9 @@ const forge = () => {
 
         return revision === undefined ? null : releaseOf(tag, revision)
       }),
-    tagged: () => Effect.succeed(null)
+    tagged: () => Effect.succeed(null),
+    listTags: () => Effect.sync(() => Object.fromEntries(tagged.entries())),
+    releaseCommand: () => Effect.succeed({ status: 'none' as const })
   }
 
   return {

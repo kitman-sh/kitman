@@ -36,6 +36,14 @@ describe('a docs guide', () => {
     expect(wrapper.find('a[href="/knowledge/docs/loops/build"]').exists()).toBe(true)
   })
 
+  test('renders the Route guide with its heading and content', async () => {
+    const wrapper = await mountSuspended(Guide, { route: '/knowledge/docs/choose-and-measure-models/route' })
+
+    expect(wrapper.get('h1').text()).toBe('Route')
+    expect(wrapper.text()).toContain('kitman agent resolve')
+    expect(wrapper.text()).toContain('Static Classifiers and labels')
+  })
+
   test('keeps the links between guides below the path the app is served at', async () => {
     const app = useRuntimeConfig().app
     const { baseURL } = app

@@ -1,4 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
+import { docsIndex } from '@kitman/mcp/docs'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import * as Config from 'effect/Config'
@@ -11,6 +12,8 @@ import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Redacted from 'effect/Redacted'
 import {
+  EmbedderIndexLive,
+  EmbeddingSourceRegistryLive,
   EventServiceLive,
   FeedbackForwarderFromConfig,
   HeldEventsLive,
@@ -26,6 +29,15 @@ import {
   ScheduleDispatcherLive,
   ScheduleHostLive,
   StorageDisposerLive,
+  decisionEmbeddingSource,
+  feedbackDestinationConfig,
+  makeDocEmbeddingSource,
+  makeKitmanFeedbackEmbeddingSource,
+  memoryEmbeddingSource,
+  reviewFindingEmbeddingSource,
+  runOutputEmbeddingSource,
+  runningKitmanVersionConfig,
+  taskEmbeddingSource,
   TaskEventAdmissionLive,
   MissionEventsLive,
   TaskRunsLive,
@@ -114,11 +126,27 @@ export const WorkerObjectStorageLive = Layer.effect(
   })
 ).pipe(Layer.provide([FetchHttpClient.layer, BunServices.layer]))
 
+const WorkerEmbeddingSourceRegistryLive = Layer.unwrap(
+  Effect.map(Effect.all([feedbackDestinationConfig, runningKitmanVersionConfig]), ([destination, kitmanVersion]) =>
+    EmbeddingSourceRegistryLive([
+      taskEmbeddingSource,
+      memoryEmbeddingSource,
+      decisionEmbeddingSource,
+      runOutputEmbeddingSource,
+      reviewFindingEmbeddingSource,
+      makeKitmanFeedbackEmbeddingSource({ destination: Option.getOrUndefined(destination) }),
+      makeDocEmbeddingSource({ guides: docsIndex, kitmanVersion })
+    ])
+  )
+)
+
 /**
  * The worker fires Schedules and durable clocks, retries refused pickups, prunes Kit bundles, disposes of objects, sends
  * push notifications and forwards Kitman Feedback to the public intake; Runs execute only on Runners.
  */
 export const WorkerServicesLive = Layer.mergeAll(
+  EmbedderIndexLive.pipe(Layer.provide(PgClientLive)),
+  WorkerEmbeddingSourceRegistryLive,
   StorageDisposerLive.pipe(Layer.provide(Layer.merge(WorkerDatabaseLive, WorkerObjectStorageLive))),
   WorkerDatabaseLive,
   KitStoreLive.pipe(Layer.provide(WorkerDatabaseLive)),
@@ -128,6 +156,8 @@ export const WorkerServicesLive = Layer.mergeAll(
   WorkerScheduleHostLive,
   HeldEventsLive.pipe(Layer.provide(WorkerDatabaseLive)),
   PushDispatcherFromConfig.pipe(Layer.provide([WorkerDatabaseLive, FetchHttpClient.layer])),
-  FeedbackForwarderFromConfig.pipe(Layer.provide([WorkerDatabaseLive, FetchHttpClient.layer])),
+  FeedbackForwarderFromConfig.pipe(
+    Layer.provide([WorkerDatabaseLive, FetchHttpClient.layer, NotificationsPgLive.pipe(Layer.provide(PgClientLive))])
+  ),
   NotificationsPgLive.pipe(Layer.provide(PgClientLive))
 )

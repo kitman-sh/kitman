@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { reportedModelName } from './loop'
-import { stepFallbackWords } from './step-fallback'
+import { stepFallbackWords, skippedReasonWords } from './step-fallback'
 
 describe('a Step on a fallback', () => {
   it('names the Harness and model it ran on and why its first choice was passed over', () => {
@@ -11,6 +11,7 @@ describe('a Step on a fallback', () => {
         firstChoice: { harness: 'pi', model: 'gpt-6.2-sol', reason: 'out_of_quota' }
       })
     ).toBe('Fallback: claude · opus. First choice pi · gpt-6.2-sol: out of quota')
+    expect(skippedReasonWords.no_toolless_mode).toBe('does not support tool-less sandboxed mode')
   })
 
   it('tells a model no one reported, a first choice on its Harness’s default, and an effort apart', () => {

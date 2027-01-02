@@ -105,6 +105,7 @@ function changeRequestRow(
     mergeRevisionFailures: 0,
     mergeRevisionAskedAt: null,
     mergedAt: null,
+    mergeQueuedAt: null,
     mergedAfter: null,
     revertedAt: null,
     revertedByRevision: null,
@@ -157,6 +158,8 @@ function repoBindingRow(overrides: Partial<typeof repoBindings.$inferSelect> = {
     runnerFetchTokenRefusedAt: null,
     runnerPushTokenRefusedAt: null,
     deployTargetsJson: [],
+    surfaceOfferJson: null,
+    readinessReadingJson: null,
     deployTargetRunnersJson: {},
     deployNeedsSshAgent: false,
     subscriptionsBlocked: null,
@@ -331,34 +334,37 @@ function createDb(input: {
     selectDistinct: () => dbCore.select(),
     update: <TableType>(table: TableType) => ({
       set: (values: Partial<typeof changeRequests.$inferInsert>) => ({
-        where: () => ({
-          returning: () => {
-            if (table !== changeRequests) return Effect.succeed([])
-            // The merge revision is written as `coalesce(merge_revision, value)`, so the first one known stands.
-            const written: unknown = values.mergeRevision
+        where: () =>
+          Object.assign(Effect.succeed([]), {
+            returning: () => {
+              if (table !== changeRequests) return Effect.succeed([])
+              // The merge revision is written as `coalesce(merge_revision, value)`, so the first one known stands.
+              const written: unknown = values.mergeRevision
 
-            const mergeRevisionOf = (row: FakeSelectRow | undefined) =>
-              written instanceof SQL
-                ? {
-                    mergeRevision:
-                      (row !== undefined && 'mergeRevision' in row ? row.mergeRevision : null) ??
-                      written.queryChunks.find(RuntimeType.isString) ??
-                      null
-                  }
-                : undefined
+              const mergeRevisionOf = (row: FakeSelectRow | undefined) =>
+                written instanceof SQL
+                  ? {
+                      mergeRevision:
+                        (row !== undefined && 'mergeRevision' in row ? row.mergeRevision : null) ??
+                        written.queryChunks.find(RuntimeType.isString) ??
+                        null
+                    }
+                  : undefined
 
-            input.updatedChanges?.push({ ...values, ...mergeRevisionOf(changeRows[0]) })
+              input.updatedChanges?.push({ ...values, ...mergeRevisionOf(changeRows[0]) })
 
-            // New rows, so a row read before the update still shows what it was.
-            const updated = changeRows.map(row =>
-              Object.assign({ ...row }, values, mergeRevisionOf(row), { updatedAt: values.updatedAt ?? row.updatedAt })
-            )
+              // New rows, so a row read before the update still shows what it was.
+              const updated = changeRows.map(row =>
+                Object.assign({ ...row }, values, mergeRevisionOf(row), {
+                  updatedAt: values.updatedAt ?? row.updatedAt
+                })
+              )
 
-            changeRows.splice(0, changeRows.length, ...updated)
+              changeRows.splice(0, changeRows.length, ...updated)
 
-            return Effect.succeed(updated)
-          }
-        })
+              return Effect.succeed(updated)
+            }
+          })
       })
     }),
     insert: <TableType>(table: TableType) => ({
@@ -401,7 +407,7 @@ function createDb(input: {
             return { returning: () => Effect.succeed(known ? [] : [row]) }
           }
 
-          if (table !== changeRequests) return Effect.void
+          if (table !== changeRequests) return Object.assign(Effect.void, { returning: () => Effect.succeed([]) })
           const inserted = changeRequestRow()
           Object.assign(inserted, values)
           changeRows.push(inserted)

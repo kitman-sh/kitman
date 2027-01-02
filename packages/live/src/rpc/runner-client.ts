@@ -82,6 +82,9 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       heartbeat: (input: Parameters<typeof client.Heartbeat>[0]) => authorized(client.Heartbeat(input)),
       complete: (input: Parameters<typeof client.Complete>[0]) => authorized(client.Complete(input)),
       release: (input: Parameters<typeof client.Release>[0]) => authorized(client.Release(input)),
+      claimEmbedding: (input: Parameters<typeof client.ClaimEmbedding>[0]) => authorized(client.ClaimEmbedding(input)),
+      completeEmbedding: (input: Parameters<typeof client.CompleteEmbedding>[0]) =>
+        authorized(client.CompleteEmbedding(input)),
       knownEvidence: (input: Parameters<typeof client.KnownEvidence>[0]) => authorized(client.KnownEvidence(input)),
       resolveChecks: (input: Parameters<typeof client.ResolveChecks>[0]) => authorized(client.ResolveChecks(input)),
       holdConstraints: (input: Parameters<typeof client.HoldConstraints>[0]) =>

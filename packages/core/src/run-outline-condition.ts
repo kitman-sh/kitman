@@ -137,11 +137,23 @@ export type BranchReading = {
   readonly againstNone: boolean
 }
 
+const emptyBranchReadings = new WeakMap<OutlineBranch, BranchReading>()
+
 /** What the winners of the `first`s right before a branch say of its sides. */
 export const readBranch = (branch: OutlineBranch, firsts: readonly FirstBefore[]): BranchReading => {
   const { paths } = branch
 
-  if (firsts.length === 0) return { sure: undefined, against: paths.map(() => false), againstNone: false }
+  if (firsts.length === 0) {
+    const cached = emptyBranchReadings.get(branch)
+
+    if (cached !== undefined) return cached
+    const empty: BranchReading = { sure: undefined, against: paths.map(() => false), againstNone: false }
+
+    emptyBranchReadings.set(branch, empty)
+
+    return empty
+  }
+
   const otherwise = paths.findIndex(path => hasOtherwise([path]))
   const read = paths.map(path => sideHolds(path.label, { firsts, branch }))
 

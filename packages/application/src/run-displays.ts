@@ -32,7 +32,7 @@ import {
 } from '@kitman/db'
 import type * as RuntimeType from '@kitman/core/runtime-type'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, count, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, count, eq, gt, inArray, isNotNull, isNull, not, or, sql } from 'drizzle-orm'
 import { toDate } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
@@ -42,7 +42,9 @@ import { questionFromRow, runFromRow } from './run.service'
 import { firstPassedOver, placedStepChoices } from './program-run/quota-wait'
 import {
   attemptRanAgent,
+  classifierAttempt,
   currentRunsBelow,
+  experimentSideAttempt,
   failedCheck,
   inRunsBelow,
   reportsUnsettled,
@@ -212,12 +214,23 @@ const attemptTokens = (attempt: ShownAttempt): AttemptTokens | undefined =>
 /** Read beside `shownAttemptColumns` for `unstartedJudgesOf`. */
 export const unstartedJudgeColumns = { unstartedJudge }
 
+/** Read beside `shownAttemptColumns` for `classifierStepsOf`. */
+export const classifierAttemptColumns = { classifierAttempt }
+
 /** The judge Steps whose latest of these attempts never ran its agent, as `runDisplay` reads `unstartedJudges`. */
 export const unstartedJudgesOf = (
   attempts: readonly { readonly stepKey: string; readonly unstartedJudge: boolean }[]
 ) =>
   [...new Map(attempts.map(attempt => [attempt.stepKey, attempt.unstartedJudge])).entries()].flatMap(
     ([stepKey, unstarted]) => (unstarted ? [stepKey] : [])
+  )
+
+/** The background Classifier Steps among these attempts, as `runDisplay` reads `classifierSteps`. */
+export const classifierStepsOf = (
+  attempts: readonly { readonly stepKey: string; readonly classifierAttempt: boolean }[]
+) =>
+  [...new Map(attempts.map(attempt => [attempt.stepKey, attempt.classifierAttempt])).entries()].flatMap(
+    ([stepKey, isClassifier]) => (isClassifier ? [stepKey] : [])
   )
 
 export const stepsOf = <Attempt extends ShownAttempt>(
@@ -294,6 +307,7 @@ export const runsBelow = (db: KitmanDb['Service'], runId: string) =>
         and(
           eq(stepAttempts.runId, runs.id),
           isNotNull(stepAttempts.deferredName),
+          not(experimentSideAttempt),
           eq(stepAttempts.tokensReported, true)
         )
       )
@@ -513,7 +527,8 @@ export const slotWaitsOf = (db: KitmanDb['Service'], store: RunWaits, runIds: re
               and(
                 inArray(stepAttempts.runId, [...ids]),
                 eq(stepAttempts.status, 'running'),
-                isNotNull(stepAttempts.deferredName)
+                isNotNull(stepAttempts.deferredName),
+                not(experimentSideAttempt)
               )
             )
         )
@@ -601,9 +616,16 @@ export const runDisplaysWithSlots = (
     } = yield* Effect.all(
       {
         attempts: db
-          .select({ runId: stepAttempts.runId, ...shownAttemptColumns, ...unstartedJudgeColumns })
+          .select({
+            runId: stepAttempts.runId,
+            ...shownAttemptColumns,
+            ...unstartedJudgeColumns,
+            ...classifierAttemptColumns
+          })
           .from(stepAttempts)
-          .where(and(inArray(stepAttempts.runId, runIds), isNotNull(stepAttempts.deferredName)))
+          .where(
+            and(inArray(stepAttempts.runId, runIds), isNotNull(stepAttempts.deferredName), not(experimentSideAttempt))
+          )
           .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
         asked: rowsFor(workingIds, ids => readableQuestions(db, ids)),
         below:
@@ -680,6 +702,7 @@ export const runDisplaysWithSlots = (
         run,
         steps: stepsOf(ofRun),
         unstartedJudges: unstartedJudgesOf(ofRun),
+        classifierSteps: classifierStepsOf(ofRun),
         questions: asked.filter(question => question.runId === run.id),
         children: children.flatMap(child =>
           child.parentRunId === run.id

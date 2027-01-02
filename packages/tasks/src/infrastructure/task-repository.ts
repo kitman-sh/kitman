@@ -17,6 +17,12 @@ import {
 } from '@kitman/db'
 import { cursorInstantOf, isCursorInstant } from '@kitman/db/cursor-instant'
 import { entityRefsOf } from '@kitman/db/entity-refs'
+import {
+  enqueueEmbeddingSourceIn,
+  enqueueParentMovedOutEmbeddingSourcesIn,
+  lockTeamsForShareIn,
+  retargetParentEmbeddingSourcesIn
+} from '@kitman/db/embeddings'
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, lte, ne, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -70,13 +76,15 @@ import {
   statesMatchedSql
 } from './task-query-sql'
 
-type TaskRow = typeof tasks.$inferSelect & { readonly labelIds: readonly string[] }
+type TaskRow = Omit<typeof tasks.$inferSelect, 'search'> & { readonly labelIds: readonly string[] }
 
 const labelIds = sql<
   readonly string[]
 >`coalesce((SELECT jsonb_agg(${taskLabels.labelId} ORDER BY ${taskLabels.createdAt}, ${taskLabels.labelId}) FROM ${taskLabels} WHERE ${taskLabels.taskId} = ${tasks.id}), '[]'::jsonb)`
 
-const taskColumns = { ...getTableColumns(tasks), labelIds }
+const { search: _search, ...baseTaskColumns } = getTableColumns(tasks)
+
+const taskColumns = { ...baseTaskColumns, labelIds }
 
 // Whether the last row is closed, its updated_at to the microsecond, as now() writes it, and its id.
 const MineCursor = Schema.fromJsonString(Schema.Tuple([Schema.Boolean, Schema.String, Schema.String]))
@@ -113,6 +121,7 @@ const changedColumns = (task: Task) =>
     acceptanceCriteriaJson: [...task.acceptanceCriteria],
     promise: task.promise ?? null,
     outOfScopeJson: [...task.outOfScope],
+    plannedPathsJson: [...task.plannedPaths],
     domain: task.domain ?? null,
     typeId: task.typeId,
     stateId: task.stateId,
@@ -148,6 +157,7 @@ export const taskFromRow = (row: TaskRow) =>
     acceptanceCriteria: row.acceptanceCriteriaJson,
     ...(row.promise === null ? undefined : { promise: row.promise }),
     outOfScope: row.outOfScopeJson,
+    plannedPaths: row.plannedPathsJson,
     ...(row.domain === null ? undefined : { domain: row.domain }),
     typeId: TaskTypeId.make(row.typeId),
     stateId: WorkflowStateId.make(row.stateId),
@@ -921,7 +931,13 @@ export const TaskEventSinkLive = Layer.effect(
 
     // Every Mission a transaction's Tasks changed in, settled once after every Task write: a gate that left one is
     // cleared there, in the same transaction.
-    const changedMissions: Gathering<MissionId> = { run: completion.settle }
+    const changedMissions: Gathering<{ readonly missionId: MissionId; readonly at: Date }> = {
+      run: changes =>
+        completion.settle(
+          changes.map(change => change.missionId),
+          { at: changes.map(change => change.at).reduce((last, at) => (at > last ? at : last)) }
+        )
+    }
 
     const missionsOf = (event: TaskEvent): readonly (MissionId | undefined)[] =>
       event._tag === 'TaskPlanned'
@@ -932,8 +948,10 @@ export const TaskEventSinkLive = Layer.effect(
 
     const settleMissions = (events: readonly TaskEvent[]) =>
       Effect.forEach(
-        events.flatMap(event => missionsOf(event).filter(id => id !== undefined)),
-        missionId => gatherBeforeCommit(changedMissions, missionId),
+        events.flatMap(event =>
+          missionsOf(event).flatMap(missionId => (missionId === undefined ? [] : [{ missionId, at: event.at }]))
+        ),
+        change => gatherBeforeCommit(changedMissions, change),
         { discard: true }
       )
 
@@ -962,6 +980,59 @@ export const TaskEventSinkLive = Layer.effect(
               action: `task.${auditVerb(event._tag)}`,
               entity: { type: 'task', id: event.task.id }
             })
+
+            if (event._tag === 'TaskMovedTeam' && event.fromTeamId !== event.task.teamId) {
+              const optedOutTeams = yield* lockTeamsForShareIn(db, event.task.workspaceId, [
+                event.fromTeamId,
+                event.task.teamId
+              ])
+
+              const wasOptedOut = optedOutTeams.has(event.fromTeamId)
+
+              yield* retargetParentEmbeddingSourcesIn(db, {
+                workspaceId: event.task.workspaceId,
+                parentType: 'task',
+                parentId: event.task.id,
+                ownerTeamId: event.task.teamId,
+                now: event.at
+              })
+              yield* enqueueEmbeddingSourceIn(db, {
+                workspaceId: event.task.workspaceId,
+                sourceType: 'task',
+                sourceId: event.task.id,
+                parentType: 'task',
+                parentId: event.task.id,
+                ownerTeamId: event.task.teamId,
+                now: event.at
+              })
+
+              if (wasOptedOut) {
+                yield* enqueueParentMovedOutEmbeddingSourcesIn(db, {
+                  workspaceId: event.task.workspaceId,
+                  parentType: 'task',
+                  parentId: event.task.id,
+                  ownerTeamId: event.task.teamId,
+                  now: event.at
+                })
+              }
+            } else if (
+              event._tag === 'TaskCreated' ||
+              (event._tag === 'TaskEdited' &&
+                (event.title !== undefined ||
+                  event.description !== undefined ||
+                  event.acceptanceCriteria !== undefined ||
+                  event.promise !== undefined))
+            ) {
+              yield* enqueueEmbeddingSourceIn(db, {
+                workspaceId: event.task.workspaceId,
+                sourceType: 'task',
+                sourceId: event.task.id,
+                parentType: 'task',
+                parentId: event.task.id,
+                ownerTeamId: event.task.teamId,
+                now: event.at
+              })
+            }
 
             return { id, event }
           })

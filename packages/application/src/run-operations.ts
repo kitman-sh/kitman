@@ -21,6 +21,7 @@ import {
   runMiniGraph,
   tokensSpent,
   tokenTotal,
+  withStepAttemptFact,
   type ActorType,
   type AgentChoice,
   type Memory,
@@ -62,6 +63,7 @@ import { stepFailureMessage } from '@kitman/core/program-failure'
 import { effectUnconfirmed, JournalStepFailed } from '@kitman/core/run-journal'
 import { unconfirmedStepOf } from '@kitman/core/unconfirmed-clock'
 import { waitingOnFrom } from '@kitman/core/waiting-on'
+import { undeliverableFeedbackKind } from './undeliverable-feedback-questions'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
@@ -135,7 +137,10 @@ import {
 import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
+import { isExperimentSideAttempt } from './experiment-side-attempts'
+import { isClassifierStep } from './program-run/classifier-step'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
+import { createAgentStepAttempt, freshChoiceRecord } from './program-run/choice-record'
 import { withFullBudget } from './program-run/step-budget'
 import {
   ancestryOf,
@@ -169,7 +174,9 @@ import {
   slotWaitsOf,
   stepFallback,
   stepsOf,
-  unsettledBelow
+  unsettledBelow,
+  classifierAttemptColumns,
+  unstartedJudgeColumns
 } from './run-displays'
 import { activitySucceeded, readRunGraph, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { listRuns, type RunListInput } from './run-list'
@@ -183,8 +190,15 @@ import { questionFromRow, runFromRow } from './run.service'
 import { sendOption } from './feedback-confirm-questions'
 import { sendSteer, steersOf, wakeSteeredWaits } from './steering'
 import { reviewRecipient, type ReviewRecipient } from './review-recipient'
-import { Notifications, TaskCommands, TaskKeys, TeamDirectory, type TaskCreate } from '@kitman/tasks/application'
-import { buildLoopId, TaskTypeId, TeamId, UserId, type Task, type TaskNotFound } from '@kitman/tasks/domain'
+import {
+  Notifications,
+  TaskCommands,
+  TaskKeys,
+  TaskQueries,
+  TeamDirectory,
+  type TaskCreate
+} from '@kitman/tasks/application'
+import { buildLoopId, TaskId, TaskTypeId, TeamId, UserId, type Task, type TaskNotFound } from '@kitman/tasks/domain'
 import { notifyIfNoRunner, resolveRun } from './notifications'
 
 type RunStatus = (typeof RunStatuses)[number]
@@ -986,22 +1000,32 @@ const resumeRunIn = (
       if (
         (attempt.status !== 'failed' && attempt.status !== 'canceled') ||
         !unfinished(attempt.deferredName) ||
-        isJudgement(attempt)
+        isJudgement(attempt) ||
+        isClassifierStep(attempt) ||
+        isExperimentSideAttempt(attempt)
       )
         continue
       retried.push(attempt.deferredName)
 
       const freshBudget = refusedRounds.has(attempt.deferredName)
+      const retryAttempt = attempt.attempt + 1
 
-      const [retry] = yield* tx
-        .insert(stepAttempts)
-        .values({
+      const baseRetryLaunch = freshBudget
+        ? withFullBudget(retryLaunch(attempt.launchJson), now)
+        : retryLaunch(attempt.launchJson)
+
+      const retryLaunchJson =
+        baseRetryLaunch === null || baseRetryLaunch.facts === undefined
+          ? baseRetryLaunch
+          : { ...baseRetryLaunch, facts: withStepAttemptFact(baseRetryLaunch.facts, retryAttempt) }
+
+      const [retry] = yield* createAgentStepAttempt(
+        tx,
+        {
           ...attempt,
           id: createId(),
-          attempt: attempt.attempt + 1,
-          launchJson: freshBudget
-            ? withFullBudget(retryLaunch(attempt.launchJson), now)
-            : retryLaunch(attempt.launchJson),
+          attempt: retryAttempt,
+          launchJson: retryLaunchJson,
           ...nothingSpent,
           retryOfAttemptId: attempt.id,
           status: 'waiting',
@@ -1017,8 +1041,9 @@ const resumeRunIn = (
           completedAt: null,
           createdAt: now,
           updatedAt: now
-        })
-        .returning()
+        },
+        freshChoiceRecord(attempt.choiceRecordJson)
+      )
 
       if (retry !== undefined) yield* insertAgentStepUnit(tx, retry, { fencingToken })
     }
@@ -1087,6 +1112,7 @@ const resumeRunIn = (
           eq(questions.status, 'cancelled'),
           isNotNull(questions.deferredName),
           isNull(questions.networkHost),
+          ne(questions.stepKey, undeliverableFeedbackKind),
           or(isNull(questions.heldVerificationId), inArray(questions.heldVerificationId, offeredAgain)),
           stopped.size === 0 ? undefined : notInArray(questions.deferredName, [...stopped])
         )
@@ -1213,7 +1239,7 @@ const resumeRunIn = (
 
     if (resumed === undefined) return yield* new ApplicationNotFoundError('Run not found')
     yield* buildResumedIn(tx, resumed, now)
-    yield* insertOrchestration(tx, resumed, now)
+    yield* insertOrchestration(tx, resumed, now, { retried: true })
     // A parent whose own resume continues this Child Run records itself once it is running again.
     yield* recordRunDisplays(tx, below || run.parentRunId === null ? [runId] : [run.parentRunId, runId], now)
     yield* resolveRun(runId, ['run_failed'])
@@ -1732,6 +1758,7 @@ export const RunOperationsLive = Layer.effect(
     const store = yield* ProgramRunStore
     const taskCommands = yield* TaskCommands
     const taskKeys = yield* TaskKeys
+    const taskQueries = yield* TaskQueries
     const teams = yield* TeamDirectory
     const noticed = Effect.provideService(Notifications, yield* Notifications)
     const runChanges = yield* RunChangeSignal
@@ -2622,7 +2649,12 @@ export const RunOperationsLive = Layer.effect(
           } = yield* Effect.all(
             {
               attempts: db
-                .select({ ...launchedColumns, ...launchedAttemptColumns })
+                .select({
+                  ...launchedColumns,
+                  ...launchedAttemptColumns,
+                  ...unstartedJudgeColumns,
+                  ...classifierAttemptColumns
+                })
                 .from(stepAttempts)
                 .where(and(eq(stepAttempts.runId, runId), isNotNull(stepAttempts.deferredName)))
                 .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
@@ -2991,7 +3023,7 @@ export const RunOperationsLive = Layer.effect(
         Effect.gen(function* () {
           const teamIds = yield* teams.teamsOf(input.workspaceId, UserId.make(input.userId))
 
-          return yield* readReviewQueue(db, {
+          return yield* readReviewQueue(db, store, {
             workspaceId: input.workspaceId,
             userId: input.userId,
             teamIds,
@@ -3002,7 +3034,12 @@ export const RunOperationsLive = Layer.effect(
               teams.peopleAmong(
                 input.workspaceId,
                 userIds.map(userId => UserId.make(userId))
-              )
+              ),
+            taskStatuses: taskIds =>
+              taskQueries.projectedStatuses({
+                workspaceId: input.workspaceId,
+                taskIds: taskIds.map(taskId => TaskId.make(taskId))
+              })
           })
         }),
       action: input =>

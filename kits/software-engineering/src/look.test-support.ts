@@ -133,7 +133,11 @@ export const built = (given: Given = {}) =>
         'rallied/fixed/fix': fixed(),
         ...more.outputs
       },
-      verifications: { 'rallied/reviewed/verify': passing(head), 'rallied/reviewed#2/verify': passing(secondHead) },
+      verifications: {
+        'rallied/reviewed/verify': passing(head),
+        'rallied/reviewed#2/verify': passing(secondHead),
+        ...more.verifications
+      },
       children: {
         'rallied/reviewed/review': reviewed(),
         'rallied/reviewed#2/review': reviewed(),

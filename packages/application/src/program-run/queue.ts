@@ -1,4 +1,5 @@
 import {
+  ClassifierNeeds,
   firstHoldToEnd,
   harnessesThatCanRun,
   loginNeeds,
@@ -86,6 +87,8 @@ import {
   poolOf,
   drainWaits,
   onlineRunnersIn,
+  openNetwork,
+  ranOutAtMib,
   runsHeldBy,
   takesBesideSlots,
   takesNeed,
@@ -120,9 +123,6 @@ export const launchable = sql<readonly AgentChoice[]>`CASE
   ELSE coalesce(${stepAttempts.launchJson}->'choices', ${launchedChoice})
 END`
 
-/** The Run's Loop reaches the open network, so a shared Runner runs its orchestration only in docker. */
-const openNetwork = sql<boolean>`coalesce(jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)), false)`
-
 /** The title the Run's Kit version declares for its Loop, else the Loop's id. */
 const loopTitle = sql<string>`coalesce(jsonb_path_query_first(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop)', jsonb_build_object('loop', ${runs.loopId}::text)) ->> 'title', ${runs.loopId})`
 
@@ -139,11 +139,12 @@ const stepLaunch = (row: {
 const needsOf = (
   row: Parameters<typeof loginNeeds>[0] & {
     readonly toolless: boolean | null
+    readonly isClassifier: boolean | null
     readonly stepPlatform: ProjectPlatform | null
     readonly runSandbox: RunSandbox | null
   }
 ): StepNeeds => ({
-  ...(row.toolless === true ? JudgementNeeds : undefined),
+  ...(row.toolless === true ? (row.isClassifier === true ? ClassifierNeeds : JudgementNeeds) : undefined),
   ...projectNeeds(row.stepPlatform),
   ...(row.runSandbox === null || row.finishedWork ? undefined : { sandbox: row.runSandbox }),
   ...loginNeeds(row)
@@ -160,8 +161,10 @@ const heldUnder = ({
 
 const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
-    readonly kind: WorkUnitKind
+    readonly kind: Exclude<WorkUnitKind, 'embedding'>
     readonly sandbox: string | null
+    readonly toolless: boolean | null
+    readonly isClassifier: boolean | null
     readonly appliesChange: boolean
     readonly usesSurfaces: boolean
     readonly finishedWork: boolean
@@ -180,6 +183,7 @@ const workNeed = (
     readonly compare: boolean
     readonly surfaces: boolean
     readonly profileChange: boolean
+    readonly releaseBuild: boolean
     readonly command: boolean
     readonly profile: boolean
     readonly heldWork: boolean
@@ -193,25 +197,35 @@ const workNeed = (
     readonly emulatesBuild: boolean
     readonly namedDeploy: Parameters<typeof verificationNeed>[0]['namedDeploy']
     readonly outOfMemory: Parameters<typeof verificationNeed>[0]['outOfMemory']
+    readonly ranOutAtMib: number | null
   }
 ): WorkNeed => {
+  const ranOut = row.ranOutAtMib === null ? undefined : { ranOutAtMib: row.ranOutAtMib }
+
   switch (row.kind) {
     case 'orchestration':
-      return { kind: 'orchestration', openNetwork: row.openNetwork, environment: 'programs' }
-    case 'agent_step':
-      return row.captures
-        ? captureNeed
-        : {
-            kind: 'agent_step',
-            pool: resourcePool(row.resourceClass),
-            choices: openChoices(stepLaunch(row)),
-            sandbox: row.sandbox,
-            capabilities: agentStepCapabilities(row),
-            projectPlatform: row.stepPlatform,
-            ...agentStepEnvironment(row),
-            ...agentStepRunSandbox(row),
-            ...loginNeeds(row)
-          }
+      return { kind: 'orchestration', openNetwork: row.openNetwork, environment: 'programs', ...ranOut }
+    case 'agent_step': {
+      if (row.captures) return captureNeed
+
+      const environment = agentStepEnvironment(row)
+
+      return {
+        kind: 'agent_step',
+        pool: resourcePool(row.resourceClass),
+        choices: openChoices(stepLaunch(row)),
+        sandbox: row.sandbox,
+        capabilities: agentStepCapabilities(row),
+        projectPlatform: row.stepPlatform,
+        ...(row.toolless === true ? { toolless: true } : undefined),
+        ...(row.isClassifier === true ? { toollessMode: true } : undefined),
+        ...(environment.environment === undefined ? undefined : ranOut),
+        ...environment,
+        ...agentStepRunSandbox(row),
+        ...loginNeeds(row)
+      }
+    }
+
     case 'verification':
       return verificationNeed(row)
   }
@@ -273,13 +287,13 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       db
         .select({
           id: workUnits.id,
-          runId: workUnits.runId,
+          runId: runs.id,
           workspaceId: workUnits.workspaceId,
           teamId: workUnits.teamId,
           devFor: kitVersions.deployedForUserId,
           devIn: kitVersions.workspaceId,
           devStatus: kitVersions.status,
-          kind: workUnits.kind,
+          kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind'),
           claims: workUnits.leaseAttempt,
           claimRank: workUnits.claimRank,
           ships: claimShips,
@@ -305,8 +319,12 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
           ...agentStepNeedColumns,
           captures: sql<boolean>`${stepAttempts.captureJson} IS NOT NULL`,
-          toolless: sql<boolean | null>`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`,
+          toolless: sql<
+            boolean | null
+          >`(${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL OR (${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`,
+          isClassifier: sql<boolean | null>`((${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`,
           openNetwork,
+          ranOutAtMib,
           readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,
           readerIsMember,
           ...verificationNeedColumns
@@ -328,6 +346,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
               and(
                 eq(stepAttempts.status, 'waiting'),
                 isNotNull(stepAttempts.deferredName),
+                isNull(stepAttempts.waitingFor),
                 notExists(parkedOnQuestion(db))
               )
             ),

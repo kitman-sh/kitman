@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { toDate } from '@kitman/core/time'
-import { stepFallback, stepsOf, unstartedJudgesOf } from './run-displays'
+import { classifierStepsOf, stepFallback, stepsOf, unstartedJudgesOf } from './run-displays'
 
 const attempt = (
   stepKey: string,
@@ -38,6 +38,18 @@ describe('a Run’s Steps', () => {
         { stepKey: 'judge:4', unstartedJudge: true }
       ])
     ).toEqual(['judge:2', 'judge:4'])
+  })
+
+  it('name the background Classifier Steps among a Run’s attempts', () => {
+    expect(
+      classifierStepsOf([
+        { stepKey: 'build', classifierAttempt: false },
+        { stepKey: 'classify:risk:r1:abcd', classifierAttempt: true },
+        { stepKey: 'classify:risk:r1:abcd', classifierAttempt: true },
+        { stepKey: 'review', classifierAttempt: false },
+        { stepKey: 'classify:scope:r2:ef01', classifierAttempt: true }
+      ])
+    ).toEqual(['classify:risk:r1:abcd', 'classify:scope:r2:ef01'])
   })
 
   it('give each attempt’s tokens and add up each Step’s', () => {

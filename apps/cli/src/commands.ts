@@ -36,11 +36,44 @@ import type {
   RunClosureKind,
   ProjectedRunner,
   Runner,
+  RunnerEmbedderReport,
+  RunnerHarnessModelReport,
+  RunnerModelsList,
+  RunnerReplicaEmbedders,
+  TeamEmbedder,
+  WorkspaceEmbedder,
+  WorkspaceEmbedderInstanceStatus,
+  WorkspaceEmbedderStatus,
+  WorkspaceEmbedderFailed,
+  WorkspaceEmbedderRetryResult,
+  WorkspaceEmbedderUsage,
+  ModelProfile,
+  ModelProfileDeleted,
+  ModelProfileHistory,
+  ModelProfileList,
+  ModelProfileSaved,
+  Classifier,
+  ClassifierDeleted,
+  ClassifierCorrectionResult,
+  ClassifierHistory,
+  TaskClassifierTagsResponse,
+  ClassifierList,
+  Experiment,
+  ExperimentDeleted,
+  ExperimentHistory,
+  ExperimentList,
+  ExperimentShow,
+  AgentResolveResponse,
+  AgentRule,
+  AgentRuleList,
+  AgentRuleMatch,
+  AgentEffort,
   RunnerRole,
   RunnerOwnership,
   RunnerRescope,
   RunnerReplica,
   RunnerHarnessHoldEntry,
+  RunnerHarnessUsageEntry,
   RunnerCapabilities,
   ContextPackMode,
   FixFlowRecoveryAction,
@@ -70,6 +103,7 @@ import type {
   InboxFilter,
   InboxItem,
   Question,
+  RunProjectedStatus,
   RunShow,
   TokenUsage,
   RunGraphColumn,
@@ -79,9 +113,16 @@ import type {
   GraphlessRunListItem,
   RunListItem,
   KitPlanResult,
+  ChoiceExplainResponse,
   KitList,
   KitSummary,
+  AgentReport,
+  AgentReportDimension,
+  SignalGroupDimension,
+  SignalName,
+  SignalQueryResult,
   ProgramAgent,
+  ProgramAgentScopedRule,
   ProgramLoop,
   LoopDetail,
   MyTeams,
@@ -129,13 +170,31 @@ import {
 import {
   alignCheckLogColumns,
   baseBranchLayerWords,
+  AgentEfforts,
+  AgentRuleFactPredicate,
+  choiceSourceWords,
+  ClassifierCreate,
+  createFactCatalogue,
+  WorkFactCatalogue,
+  canonicalAgentRuleMatch,
+  describeEmbedderRoute,
+  isValidEmbedderUsageDay,
+  EmbedderQueryDisclosure,
+  ExperimentCreate,
+  ExperimentErrorRateHelp,
+  ExperimentUpdate,
+  formatExperimentVerdictLines,
+  formatAgentRuleFlags,
+  formatAgentRuleMatch,
   isBranchName,
   isRunFileRefusalReason,
-  listedSummary,
   maxRunFileTextBytes,
   inputSourceWords,
   loopInputFields,
+  commandOutOfMemoryLine,
+  loginOnlyProvidersIgnoredLine,
   loginRemovedLine,
+  terminalOpenedLine,
   noWebSearchLine,
   openNetworkIgnoredLine,
   privateHostsIgnoredLine,
@@ -213,6 +272,7 @@ import {
 import { cliSessionChecker, cliSessionExpired } from './cli-session'
 import { createSdkClient, refreshSession, shouldRefresh } from './client'
 import { formatWorkspaceModelRouting, parseRoutingArgs } from './routing-command'
+import { formatSimilarResult, parseSimilarArgs, type SimilarTarget } from './similar-command'
 import { commandHelp, Usage } from './command-help'
 import {
   createHerdrRunnerClient,
@@ -271,7 +331,7 @@ import {
 import { noVmForImageBuild, type VmHold } from './image-build-vm'
 import { runRunnerSupervisor } from './runner-supervisor'
 import { takeWorkerEnvironment, type WorkerHeld } from './runner-supervisor-ipc'
-import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
+import { holdsUpdateDrain, RequiredRetryAfter, RunnerDrained, type RunnerUpdated, runnerUpdater } from './runner-update'
 
 import {
   acceptedDeploys,
@@ -345,13 +405,15 @@ import {
 } from './runner-engine'
 import { joinedUpdateFailures, servicesUpdater } from './services-update'
 import { environmentsRow, unclaimedEnvironmentsRow } from './runner-environments'
+import { formatRunnerRoom } from './runner-room'
 import { sizeRows } from './runner-sizes'
 import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime/docker-build-probe'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
-import { claudeKeyVariable } from '@kitman/agent-runtime/env'
+import type { EnvironmentRoom } from '@kitman/agent-runtime/environment-room'
+import { claudeKeyVariable, codexKeyVariable, piKeyVariables } from '@kitman/agent-runtime/env'
 import { harnessKeysIn } from '@kitman/agent-runtime/harness-keys'
-import { runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
+import { hasRunnerLogin, runnerLoginFile, runnerLoginTexts, runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
 import type { EnvironmentSnapshots } from '@kitman/agent-runtime/environment-snapshots'
 import {
@@ -364,7 +426,6 @@ import { reservedSecretRefusal } from '@kitman/agent-runtime/reserved-secrets'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
 import type { KitWorkUnit, ProgramSandbox } from '@kitman/agent-runtime/program-process'
 import type { LocalVerificationQueueServer } from '@kitman/agent-runtime/local-verification-queue'
-import { runnerLoginTexts } from '@kitman/agent-runtime/runner-logins'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
 import { scaffoldKit } from './scaffold'
@@ -419,6 +480,14 @@ import { validateCommand } from './validate'
 import { visionCommand } from './vision-commands'
 import { pmCommand } from './pm-commands'
 import { attachConversation, endConversation } from './converse-attach'
+import { openRunTerminalCommand } from './run-terminal'
+import {
+  closeRunPortCommand,
+  listRunPortsCommand,
+  openPortsFile,
+  openRunPortCommand,
+  reconcileOpenPorts
+} from './run-ports'
 import type * as TuiModule from './tui/index'
 
 export type CommandFlags = {
@@ -532,10 +601,35 @@ export type CommandFlags = {
   me?: boolean
   plan?: boolean
   harness?: string
+  model?: string
+  effort?: string
+  contextWindow?: number
+  revision?: number
+  file?: string
+  errorRate?: number
+  arm?: string
   foreground?: boolean
   teamAccess?: 'all' | 'selected'
   /** `runner register`: what the Runner is for, when not any work. */
   role?: RunnerRole
+  /** `agent set`/`agent unset`: the Loop's own name for the Agent (the Step's role). */
+  agentRole?: string
+  /** `agent resolve`: repeatable `--fact <name>=<value>` overrides. */
+  facts?: string[]
+  /** `agent set`/`agent unset`: match every Agent in every Loop (omit `match.agent`). */
+  allAgents?: boolean
+  /** `agent set`: fields to remove from an existing rule (`candidates`, `effort`, `skills`, `instructions`). */
+  clearFields?: string[]
+  /** `agent set`: skill names to add to the rule's `skills.add`. */
+  addSkills?: string[]
+  /** `agent set`: skill names to add to the rule's `skills.remove`. */
+  removeSkills?: string[]
+  /** `agent set`: `## Heading` section name for `--instructions-file`. */
+  instructionsSection?: string
+  /** `agent set`: file path holding the instruction section body for `--instructions-section`. */
+  instructionsFile?: string
+  /** `agent set`: merge mode for `--instructions-section` (`append` or `replace`). */
+  instructionsMode?: 'append' | 'replace'
   /** `release targets`: the Runners a Deploy Target names from now on; empty for `none`. */
   runners?: string[]
   /** `runner deploys accept`: what each `--allow` names. */
@@ -571,6 +665,7 @@ export type CommandFlags = {
   out?: string
   once?: boolean
   drain?: boolean
+  noWait?: boolean
   force?: boolean
   allowReadinessRepair?: boolean
   fixFlowAction?: FixFlowRecoveryAction
@@ -586,6 +681,9 @@ export type CommandFlags = {
   harnessVersions?: HarnessVersionChoices
   since?: string
   timeUntil?: string
+  days?: number
+  exact?: boolean
+  by?: readonly string[]
   withoutPrereleases?: boolean
   regex?: boolean
   caseSensitive?: boolean
@@ -595,6 +693,7 @@ export type CommandFlags = {
   check?: string
   test?: string
   cursor?: string
+  changeRequestId?: string
 }
 
 export type ParsedCommand = { group: string; action: string; args: string[]; flags: CommandFlags }
@@ -665,6 +764,18 @@ export function runEffect(args: readonly string[]) {
 
     if (command === 'routing') return yield* routingCommand(rest)
 
+    if (command === 'similar') return yield* similarCommand(rest)
+
+    if (command === 'signals') return yield* signalsCommand(rest)
+
+    if (command === 'profile') return yield* profileCommand(args)
+
+    if (command === 'classifier') return yield* classifierCommand(args)
+
+    if (command === 'experiment') return yield* experimentCommand(args)
+
+    if (command === 'embedder') return yield* embedderCommand(args)
+
     if (command === 'feedback') return yield* feedbackCommand(args)
 
     if (command === 'team') return yield* teamCommand(args)
@@ -722,6 +833,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'claim') return yield* claimCommand(args)
 
     if (command === 'cr') return yield* changeRequestCommand(args)
+
+    if (command === 'finding') return yield* findingCommand(args)
 
     if (command === 'deploy')
       return yield* rest[0] === 'bind' || rest[0] === 'bindings' || rest[0] === 'unbind'
@@ -804,6 +917,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--include-descendants') flags.includeDescendants = true
     else if (arg === '--once') flags.once = true
     else if (arg === '--drain') flags.drain = true
+    else if (group === 'runner' && action === 'drain' && arg === '--no-wait') flags.noWait = true
     else if (group === 'runner' && action === 'remove' && arg === '--force') flags.force = true
     else if (arg === '--allow-readiness-repair') flags.allowReadinessRepair = true
     else if (arg === '--yes' || arg === '-y') flags.yes = true
@@ -823,9 +937,28 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--since requires a tag')
       flags.since = value
+    } else if (group === 'embedder' && action === 'usage' && arg === '--since') {
+      const value = args[++index]
+
+      if (!value || value.startsWith('-')) throw new Error('--since requires a YYYY-MM-DD date')
+      flags.since = value
+    } else if (arg === '--exact' && group === 'agent' && action === 'report') flags.exact = true
+    else if (arg === '--by' && group === 'agent' && action === 'report') {
+      const value = args[++index]
+
+      if (value === undefined) throw new Error('--by requires a comma-separated list of agent, harness, model, effort')
+      flags.by = value === '' ? [] : value.split(',').map(part => part.trim())
+    } else if (group === 'runner' && action === 'room' && arg === '--days') {
+      const value = args[++index]
+      const parsed = value === undefined ? Number.NaN : Number(value)
+
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 30)
+        throw new Error('--days requires an integer from 1 to 30')
+      flags.days = parsed
     } else if (
       ((group === 'run' && (action === 'file' || action === 'test-failures')) ||
-        (group === 'runner' && action === 'show')) &&
+        (group === 'runner' && action === 'show') ||
+        (group === 'agent' && action === 'report')) &&
       arg === '--since'
     ) {
       const value = args[++index]
@@ -833,7 +966,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (Number.isNaN(parsed)) throw new Error('--since requires an ISO timestamp, such as 2026-12-18T00:00:00Z')
       flags.since = toIso(parsed)
-    } else if (group === 'run' && (action === 'file' || action === 'test-failures') && arg === '--until') {
+    } else if (
+      ((group === 'run' && (action === 'file' || action === 'test-failures')) ||
+        (group === 'agent' && action === 'report')) &&
+      arg === '--until'
+    ) {
       const value = args[++index]
       const parsed = value === undefined ? Number.NaN : Date.parse(value)
 
@@ -853,6 +990,62 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     } else if (group === 'loop' && action === 'input' && (arg === '--clear' || arg === '--off' || arg === '--on')) {
       if (arg === '--clear') flags.clear = true
       else flags.whenOff = arg === '--off'
+    } else if (group === 'agent' && action === 'set' && arg === '--clear') {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--'))
+        throw new Error('--clear requires candidates, effort, skills, or instructions')
+
+      const fields = value
+        .split(',')
+        .map(part => part.trim())
+        .filter(part => part !== '')
+
+      if (fields.length === 0) throw new Error('--clear requires candidates, effort, skills, or instructions')
+      flags.clearFields = [...(flags.clearFields ?? []), ...fields]
+    } else if (group === 'agent' && action === 'set' && (arg === '--add-skill' || arg === '--remove-skill')) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a skill name`)
+
+      const names = value
+        .split(',')
+        .map(part => part.trim())
+        .filter(part => part !== '')
+
+      if (names.length === 0) throw new Error(`${arg} requires a skill name`)
+
+      if (arg === '--add-skill') flags.addSkills = [...(flags.addSkills ?? []), ...names]
+      else flags.removeSkills = [...(flags.removeSkills ?? []), ...names]
+    } else if (
+      group === 'agent' &&
+      action === 'set' &&
+      (arg === '--instructions-section' || arg === '--instructions-file')
+    ) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--instructions-section') flags.instructionsSection = value
+      else flags.instructionsFile = value
+    } else if (group === 'agent' && (action === 'set' || action === 'unset') && arg === '--all-agents') {
+      flags.allAgents = true
+    } else if (group === 'agent' && action === 'resolve' && arg === '--fact') {
+      const value = args[++index]
+
+      if (value === undefined || value === '') throw new Error('--fact requires <name>=<value>')
+      flags.facts = [...(flags.facts ?? []), value]
+    } else if (group === 'agent' && (action === 'set' || action === 'unset') && arg === '--when') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--when requires a JSON predicate or @file')
+      flags.when = value
+    } else if (group === 'agent' && action === 'set' && (arg === '--append' || arg === '--replace')) {
+      const mode = arg === '--append' ? 'append' : 'replace'
+
+      if (flags.instructionsMode !== undefined && flags.instructionsMode !== mode)
+        throw new Error('Cannot pass both --append and --replace')
+      flags.instructionsMode = mode
     } else if (
       group === missionNoun.command &&
       action === 'release' &&
@@ -1052,6 +1245,49 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--harness requires a value')
       flags.harness = value
+    } else if (arg === '--model' && group === 'profile') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--model requires a value')
+      flags.model = value
+    } else if (arg === '--effort' && (group === 'profile' || (group === 'agent' && action === 'set'))) {
+      const value = args[++index]
+
+      if (!value) throw new Error('--effort requires a value')
+      flags.effort = value
+    } else if (arg === '--context-window' && group === 'profile') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--context-window requires a value')
+      flags.contextWindow = parsePositiveIntegerFlag('--context-window', value)
+    } else if (group === 'classifier' && action === 'correct' && arg === '--clear') {
+      flags.clear = true
+    } else if (arg === '--revision' && (group === 'profile' || group === 'classifier')) {
+      const value = args[++index]
+
+      if (!value) throw new Error('--revision requires a value')
+      flags.revision = parsePositiveIntegerFlag('--revision', value)
+    } else if (arg === '--file' && (group === 'classifier' || group === 'experiment')) {
+      const value = args[++index]
+
+      if (!value) throw new Error('--file requires a value')
+      flags.file = value
+    } else if (arg === '--error-rate' && group === 'experiment') {
+      const value = args[++index]
+
+      if (!value) throw new Error(`--error-rate requires a number strictly between 0 and 1. ${ExperimentErrorRateHelp}`)
+      const parsed = Number(value)
+
+      if (!Number.isFinite(parsed) || parsed <= 0 || parsed >= 1)
+        throw new Error(
+          `Invalid --error-rate "${value}": must be a finite number strictly between 0 and 1. ${ExperimentErrorRateHelp}`
+        )
+      flags.errorRate = parsed
+    } else if (arg === '--arm' && group === 'experiment') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--arm requires a value')
+      flags.arm = value
     } else if (arg === '--api-url') {
       const apiUrl = args[++index]
 
@@ -1131,9 +1367,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       arg === '--cascade' ||
       arg === '--run' ||
       arg === '--run-id' ||
+      arg === '--change-request' ||
       arg === '--out' ||
       arg === '--replica' ||
       arg === '--work-unit-kind' ||
+      arg === '--kind' ||
       arg === '--host' ||
       arg === '--owner' ||
       arg === '--repository-url' ||
@@ -1179,8 +1417,12 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
         if (value !== 'all' && value !== 'selected') throw new Error('--team-access must be all or selected')
         flags.teamAccess = value
       } else if (arg === '--role') {
-        if (value !== 'deploy') throw new Error('--role must be deploy')
-        flags.role = value
+        if (group === 'agent' && (action === 'set' || action === 'unset' || action === 'resolve'))
+          flags.agentRole = value
+        else {
+          if (value !== 'deploy') throw new Error('--role must be deploy')
+          flags.role = value
+        }
       } else if (arg === '--runners') {
         flags.runners = value === 'none' ? [] : namedRunners(value)
       } else if (arg === '--provider') flags.provider = validateRepoBindingProvider(value)
@@ -1197,9 +1439,10 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       else if (arg === '--cascade') flags.cascade = value
       else if (arg === '--run') flags.runId = value
       else if (arg === '--run-id') flags.runId = value
+      else if (arg === '--change-request') flags.changeRequestId = value
       else if (arg === '--out') flags.out = value
       else if (arg === '--replica') flags.replicaId = value
-      else if (arg === '--work-unit-kind') flags.kindValue = value
+      else if (arg === '--work-unit-kind' || arg === '--kind') flags.kindValue = value
       else if (arg === '--host') {
         flags.host = value
         flags.hosts = [...(flags.hosts ?? []), value]
@@ -1695,6 +1938,1455 @@ function routingCommand(args: readonly string[]) {
   })
 }
 
+function resolveSimilarTarget(client: KitmanEffectClient, flags: CommandFlags, target: SimilarTarget) {
+  return Effect.gen(function* () {
+    if (target.kind === 'text') return { text: target.text }
+
+    if (target.kind === 'source') return { kind: target.sourceKind, id: target.id }
+
+    const task = yield* teamTaskIn(client, flags, target.key)
+
+    if (task === undefined) return yield* new CliError({ message: `Task not found: ${target.key}` })
+
+    return { kind: 'task' as const, id: task.id }
+  })
+}
+
+const formatSignalsLines = (result: SignalQueryResult): readonly string[] => {
+  if (result.groups.length === 0) return ['No signals matched.']
+
+  const lines: string[] = []
+
+  for (const group of result.groups) {
+    const keyParts = result.by.map(dimension => `${dimension}=${group.key[dimension] ?? 'unknown'}`)
+    const header = keyParts.length === 0 ? group.signal : `${group.signal} (${keyParts.join(', ')})`
+    const stats: string[] = [`count=${group.count}`]
+
+    if (group.sum !== undefined) stats.push(`sum=${group.sum}`)
+
+    if (group.mean !== undefined) stats.push(`mean=${group.mean}`)
+
+    if (group.median !== undefined) stats.push(`median=${group.median}`)
+
+    if (group.p90 !== undefined) stats.push(`p90=${group.p90}`)
+
+    if (group.unknown > 0) stats.push(`unknown=${group.unknown}`)
+
+    if (group.counts !== undefined) stats.push(`counts=${formatAgentReportCounts(group.counts)}`)
+
+    lines.push(`${header}: ${stats.join(' ')}`)
+  }
+
+  return lines
+}
+
+function signalsCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const signalNames: string[] = []
+    let agent: string | undefined
+    let exact: boolean | undefined
+    let loop: string | undefined
+    let teamRef: string | undefined
+    let since: string | undefined
+    let until: string | undefined
+    let by: string[] | undefined
+    let json = false
+    let apiUrlFlag: string | undefined
+    let workspace: string | undefined
+
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]
+
+      if (arg === undefined) continue
+
+      if (arg === '--json') json = true
+      else if (arg === '--exact') exact = true
+      else if (arg === '--agent') {
+        const value = args[++index]
+
+        if (!value) return yield* new CliError({ message: '--agent requires an Agent id' })
+        agent = value
+      } else if (arg === '--loop') {
+        const value = args[++index]
+
+        if (!value) return yield* new CliError({ message: '--loop requires a Loop id' })
+        loop = value
+      } else if (arg === '--team') {
+        const value = args[++index]
+
+        if (!value) return yield* new CliError({ message: '--team requires a Team' })
+        teamRef = value
+      } else if (arg === '--since') {
+        const value = args[++index]
+        const parsed = value === undefined ? Number.NaN : Date.parse(value)
+
+        if (Number.isNaN(parsed))
+          return yield* new CliError({ message: '--since requires an ISO timestamp, such as 2026-12-18T00:00:00Z' })
+        since = toIso(parsed)
+      } else if (arg === '--until') {
+        const value = args[++index]
+        const parsed = value === undefined ? Number.NaN : Date.parse(value)
+
+        if (Number.isNaN(parsed))
+          return yield* new CliError({ message: '--until requires an ISO timestamp, such as 2026-12-18T23:59:59Z' })
+        until = toIso(parsed)
+      } else if (arg === '--by') {
+        const value = args[++index]
+
+        if (value === undefined)
+          return yield* new CliError({
+            message: '--by requires a comma-separated list of harness, model, effort, profile, agent, arm, loop'
+          })
+        by =
+          value === ''
+            ? []
+            : value
+                .split(',')
+                .map(part => part.trim())
+                .filter(part => part.length > 0)
+      } else if (arg === '--api-url') {
+        const value = args[++index]
+
+        if (!value) return yield* new CliError({ message: '--api-url requires a URL' })
+        apiUrlFlag = value
+      } else if (arg === '--workspace') {
+        const value = args[++index]
+
+        if (!value) return yield* new CliError({ message: '--workspace requires a Workspace' })
+        workspace = value
+      } else if (arg.startsWith('-'))
+        return yield* new CliError({ message: `Unknown option for kitman signals: ${arg}` })
+      else signalNames.push(arg)
+    }
+
+    if (signalNames.length === 0)
+      return yield* new CliError({
+        message:
+          'kitman signals requires at least one signal name. Usage: kitman signals <signal>... [--agent <agent>] [--loop <loop>] --since <time> [--by <dim,...>] [--json]'
+      })
+
+    if (since === undefined) return yield* new CliError({ message: 'kitman signals requires --since <time>' })
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const flags: CommandFlags = {
+      ...(apiUrlFlag === undefined ? undefined : { apiUrl: apiUrlFlag }),
+      ...(workspace === undefined ? undefined : { workspace })
+    }
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(flags)
+
+    const result = yield* client
+      .signalsQuery(workspaceId, {
+        // SAFETY: validated server-side against the closed SignalNames set.
+        signal: signalNames as readonly SignalName[],
+        since,
+        ...(until === undefined ? undefined : { until }),
+        ...(teamRef === undefined ? undefined : { teamId: teamRef }),
+        ...(agent === undefined ? undefined : { agent }),
+        ...(exact === undefined ? undefined : { exact }),
+        ...(loop === undefined ? undefined : { loop }),
+        // SAFETY: validated server-side against SignalGroupDimensions and run/task refusal rules.
+        ...(by === undefined ? undefined : { by: by as readonly SignalGroupDimension[] })
+      })
+      .pipe(
+        Effect.catchIf(
+          error => teamRef !== undefined && error.status === 404,
+          () => Effect.fail(new CliError({ message: `No Team ${teamRef} in the Workspace` }))
+        )
+      )
+
+    if (json) return yield* printJson(result)
+
+    return yield* Effect.forEach(formatSignalsLines(result), line => Console.log(line), { discard: true })
+  })
+}
+
+function similarCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const parsed = parseSimilarArgs(args)
+
+    if (!parsed.ok) return yield* new CliError({ message: parsed.message })
+
+    const { target, kinds, team: teamRef, limit, json, apiUrl: apiUrlFlag, workspace } = parsed.options
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const flags: CommandFlags = {
+      ...(apiUrlFlag === undefined ? undefined : { apiUrl: apiUrlFlag }),
+      ...(workspace === undefined ? undefined : { workspace })
+    }
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(flags)
+    const to = yield* resolveSimilarTarget(client, flags, target)
+
+    const team = teamRef === undefined ? undefined : yield* teamNamed(client, workspaceId, teamRef)
+    const scope = team === undefined ? ('workspace' as const) : { teamId: team.id }
+    const teamKeys = team === undefined ? undefined : new Map([[team.id, team.key]])
+
+    const result = yield* client.findSimilar(workspaceId, {
+      scope,
+      to,
+      kinds,
+      ...(limit === undefined ? undefined : { limit })
+    })
+
+    if (json) return yield* printJson(result)
+
+    return yield* Console.log(formatSimilarResult(result, teamKeys))
+  })
+}
+
+const embedderSpaceKeyPattern = /^[a-f0-9]{64}$/u
+
+function formatEmbedderRoute(route: { readonly kind: 'runner_host' | 'network'; readonly host: string }) {
+  return describeEmbedderRoute(route)
+}
+
+function formatWorkspaceEmbedder(result: WorkspaceEmbedder): string {
+  const lines: string[] = []
+
+  if (result.selected === null) {
+    lines.push('Selected: none')
+  } else {
+    const { selected } = result
+
+    const availability =
+      selected.onlineRunnerCount === 0
+        ? 'no Runner online'
+        : `${selected.onlineRunnerCount} Runner${selected.onlineRunnerCount === 1 ? '' : 's'} online`
+
+    lines.push(
+      `Selected: ${selected.model} (${selected.revision}, ${selected.dimensions} dimensions) [${selected.state}] · ${availability}`
+    )
+    lines.push(`  spaceKey: ${selected.spaceKey}`)
+  }
+
+  lines.push('')
+  lines.push('Disclosure:')
+  lines.push(
+    `  Source kinds: ${result.disclosure.sourceKinds.length === 0 ? 'none' : result.disclosure.sourceKinds.join(', ')}`
+  )
+  lines.push(
+    `  Search queries: ${result.disclosure.searchQueriesSent ? EmbedderQueryDisclosure : 'Not sent while no Embedder space is selected.'}`
+  )
+
+  if (result.selected !== null) {
+    if (result.disclosure.runners.length === 0) {
+      lines.push('  Routes: no Runners currently report the selected space.')
+    } else {
+      lines.push('  Routes:')
+
+      for (const runner of result.disclosure.runners) {
+        const runnerRoutes = runner.routes.map(formatEmbedderRoute).join(', ')
+        lines.push(
+          `    - ${runner.runnerName} (${runner.online ? 'online' : 'offline'})${runnerRoutes ? ` · ${runnerRoutes}` : ''}`
+        )
+      }
+    }
+  }
+
+  lines.push(`  ${result.disclosure.optOutNote}`)
+
+  if (result.optedOutPrivateTeams.length > 0) {
+    lines.push('')
+    lines.push('Opted-out Private Teams:')
+
+    for (const team of result.optedOutPrivateTeams) {
+      lines.push(`  - ${team.teamKey === undefined ? team.teamName : `${team.teamName} (${team.teamKey})`}`)
+    }
+  }
+
+  lines.push('')
+
+  if (result.spaces.length === 0) {
+    lines.push('Catalogue: no Embedder spaces reported by attached Runners.')
+
+    return lines.join('\n')
+  }
+
+  lines.push('Catalogue:')
+
+  for (const space of result.spaces) {
+    const availability =
+      space.onlineRunnerCount === 0
+        ? 'no Runner online'
+        : `${space.onlineRunnerCount} of ${space.runnerCount} Runner${space.runnerCount === 1 ? '' : 's'} online`
+
+    const routes = space.routes.map(formatEmbedderRoute).join(', ')
+    const marker = result.selected?.spaceKey === space.spaceKey ? '* ' : '  '
+
+    lines.push(
+      `${marker}${space.model} (${space.revision}, ${space.dimensions} dimensions) · ${availability}${routes ? ` · routes: ${routes}` : ''}`
+    )
+    lines.push(`    spaceKey: ${space.spaceKey}`)
+
+    for (const runner of space.runners) {
+      const runnerRoutes = runner.routes.map(formatEmbedderRoute).join(', ')
+      lines.push(
+        `    - ${runner.runnerName} (${runner.online ? 'online' : 'offline'})${runnerRoutes ? ` · ${runnerRoutes}` : ''}`
+      )
+    }
+  }
+
+  return lines.join('\n')
+}
+
+function formatEmbedderInstanceStatus(label: string, status: WorkspaceEmbedderInstanceStatus): string[] {
+  const availability =
+    status.onlineRunnerCount === 0
+      ? 'no Runner online'
+      : `${status.onlineRunnerCount} Runner${status.onlineRunnerCount === 1 ? '' : 's'} online`
+
+  const lines = [
+    `${label}: ${status.model} (${status.revision}, ${status.dimensions} dimensions) [${status.state}] · ${availability}`,
+    `  spaceKey: ${status.spaceKey}`,
+    `  Counts: total=${status.counts.total} pending=${status.counts.pending} active=${status.counts.active} stale=${status.counts.stale} failed=${status.counts.failed}`
+  ]
+
+  if (status.byKind.length === 0) {
+    lines.push('  By kind: none')
+  } else {
+    lines.push('  By kind:')
+
+    for (const row of status.byKind) {
+      lines.push(
+        `    - ${row.sourceType}: total=${row.total} pending=${row.pending} active=${row.active} stale=${row.stale} failed=${row.failed}`
+      )
+    }
+  }
+
+  if (status.enumerations.length === 0) {
+    lines.push('  Enumeration: none recorded')
+  } else {
+    lines.push('  Enumeration:')
+
+    for (const row of status.enumerations) {
+      const done = row.completedAt === null ? '' : ` (${row.completedAt})`
+      lines.push(`    - ${row.kind}: ${row.status}${done}`)
+    }
+  }
+
+  return lines
+}
+
+function formatWorkspaceEmbedderStatus(status: WorkspaceEmbedderStatus): string {
+  const lines: string[] = []
+
+  const availability = status.runnerOnline
+    ? `${status.onlineRunnerCount} Runner${status.onlineRunnerCount === 1 ? '' : 's'} online`
+    : 'no Runner online'
+
+  lines.push(`Runner status: ${availability}`)
+
+  if (status.active === null && status.backfilling === null) {
+    lines.push('Active: none')
+    lines.push('Backfilling: none')
+
+    return lines.join('\n')
+  }
+
+  if (status.active === null) {
+    lines.push('Active: none')
+  } else {
+    lines.push('')
+    lines.push(...formatEmbedderInstanceStatus('Active', status.active))
+  }
+
+  if (status.backfilling !== null) {
+    lines.push('')
+    lines.push(...formatEmbedderInstanceStatus('Backfilling', status.backfilling))
+  }
+
+  return lines.join('\n')
+}
+
+function formatWorkspaceEmbedderUsage(usage: WorkspaceEmbedderUsage): string {
+  const lines: string[] = []
+
+  if (usage.since !== null) lines.push(`Since: ${usage.since}`)
+
+  if (usage.rows.length === 0) {
+    lines.push('No embedding usage recorded.')
+    lines.push(
+      `Totals: tokens=${usage.totals.inputTokens} requests=${usage.totals.requests} unreported=${usage.totals.unreportedRequests} cost=${usage.totals.cost}`
+    )
+
+    return lines.join('\n')
+  }
+
+  for (const row of usage.rows) {
+    lines.push(
+      `${row.day}  ${row.purpose}  tokens=${row.inputTokens}  requests=${row.requests}  unreported=${row.unreportedRequests}  cost=${row.cost}`
+    )
+  }
+
+  lines.push(
+    `Totals: tokens=${usage.totals.inputTokens} requests=${usage.totals.requests} unreported=${usage.totals.unreportedRequests} cost=${usage.totals.cost}`
+  )
+
+  return lines.join('\n')
+}
+
+function formatWorkspaceEmbedderFailed(failed: WorkspaceEmbedderFailed): string {
+  if (failed.byKind.length === 0) return 'No failed embedding sources.'
+
+  const lines: string[] = []
+
+  for (const group of failed.byKind) {
+    lines.push(`${group.kind} (${group.sources.length}):`)
+
+    for (const source of group.sources) {
+      const errorText = source.error === null ? 'unknown error' : source.error
+      lines.push(
+        `  ${source.sourceType}:${source.sourceId}  [${source.embedderState}]  gen=${source.generation}  ${source.title}  — ${errorText}`
+      )
+    }
+  }
+
+  lines.push(`Total: ${failed.total}`)
+
+  return lines.join('\n')
+}
+
+function formatWorkspaceEmbedderRetryResult(result: WorkspaceEmbedderRetryResult): string {
+  const parts = [`Re-queued: ${result.requeued}`, `Removed: ${result.removed}`]
+
+  if (result.skipped > 0) parts.push(`Skipped: ${result.skipped}`)
+
+  return parts.join('  ')
+}
+
+function parseEmbedderSourceTarget(
+  value: string
+): { readonly sourceType: string; readonly sourceId: string } | undefined {
+  const separator = value.indexOf(':')
+
+  if (separator <= 0 || separator === value.length - 1) return undefined
+
+  const sourceType = value.slice(0, separator).trim()
+  const sourceId = value.slice(separator + 1).trim()
+
+  if (sourceType.length === 0 || sourceId.length === 0) return undefined
+
+  return { sourceType, sourceId }
+}
+
+function formatTeamEmbedder(teamKey: string, result: TeamEmbedder): string {
+  const lines: string[] = []
+  const state = result.optedOut ? 'off (opted out)' : 'on'
+
+  lines.push(`Team ${teamKey} embedding: ${state}`)
+
+  if (result.selected === null) {
+    lines.push('Selected: none')
+  } else {
+    const { selected } = result
+
+    const availability =
+      selected.onlineRunnerCount === 0
+        ? 'no Runner online'
+        : `${selected.onlineRunnerCount} Runner${selected.onlineRunnerCount === 1 ? '' : 's'} online`
+
+    lines.push(
+      `Selected: ${selected.model} (${selected.revision}, ${selected.dimensions} dimensions) [${selected.state}] · ${availability}`
+    )
+  }
+
+  lines.push(
+    `Source kinds: ${result.disclosure.sourceKinds.length === 0 ? 'none' : result.disclosure.sourceKinds.join(', ')}`
+  )
+  lines.push(
+    `Search queries: ${
+      result.optedOut
+        ? 'Not sent (this Team is opted out).'
+        : result.disclosure.searchQueriesSent
+          ? EmbedderQueryDisclosure
+          : 'Not sent while no Embedder space is selected.'
+    }`
+  )
+
+  if (result.disclosure.runners.length === 0) {
+    lines.push('Eligible Runner routes: none')
+  } else {
+    lines.push('Eligible Runner routes:')
+
+    for (const runner of result.disclosure.runners) {
+      const runnerRoutes = runner.routes.map(formatEmbedderRoute).join(', ')
+      lines.push(
+        `  - ${runner.runnerName} (${runner.online ? 'online' : 'offline'})${runnerRoutes ? ` · ${runnerRoutes}` : ''}`
+      )
+    }
+  }
+
+  lines.push(result.disclosure.optOutNote)
+
+  return lines.join('\n')
+}
+
+function printModelProfileSaved(saved: ModelProfileSaved) {
+  return Effect.gen(function* () {
+    const p = saved.profile
+    const owner = p.owner.teamId === undefined ? 'workspace' : `team ${p.owner.teamId}`
+    const effort = p.effort === undefined ? '' : ` effort=${p.effort}`
+    const ctx = p.contextWindow === undefined ? '' : ` contextWindow=${p.contextWindow}`
+
+    yield* Console.log(`${p.name} (rev ${p.revision}, ${owner}): ${p.harness}/${p.model}${effort}${ctx}`)
+
+    for (const warning of saved.warnings) yield* Console.error(`Warning: ${warning.message}`)
+  })
+}
+
+function profileListRows(list: ModelProfileList) {
+  return list.items.map(item => ({
+    name: item.name,
+    owner: item.owner.teamId === undefined ? 'workspace' : `team:${item.owner.teamId}`,
+    harness: item.harness,
+    model: item.model,
+    effort: item.effort ?? '',
+    contextWindow: item.contextWindow === undefined ? '' : String(item.contextWindow),
+    revision: String(item.revision),
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
+}
+
+function profileHistoryRows(history: ModelProfileHistory) {
+  return history.items.map(item => ({
+    revision: String(item.revision),
+    action: item.action,
+    harness: item.harness,
+    model: item.model,
+    effort: item.effort ?? '',
+    contextWindow: item.contextWindow === undefined ? '' : String(item.contextWindow),
+    restoredFrom: item.restoredFromRevision === undefined ? '' : String(item.restoredFromRevision),
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
+}
+
+function formatModelProfile(profile: ModelProfile) {
+  const owner = profile.owner.teamId === undefined ? 'workspace' : `team:${profile.owner.teamId}`
+  const effort = profile.effort === undefined ? '' : ` effort=${profile.effort}`
+  const ctx = profile.contextWindow === undefined ? '' : ` contextWindow=${profile.contextWindow}`
+
+  return `${profile.name} (rev ${profile.revision}, ${owner}): ${profile.harness}/${profile.model}${effort}${ctx} by ${profile.createdBy} at ${profile.createdAt}`
+}
+
+function formatModelProfileDeleted(deleted: ModelProfileDeleted) {
+  const owner = deleted.owner.teamId === undefined ? 'workspace' : `team:${deleted.owner.teamId}`
+  const base = `Deleted ${deleted.name} (rev ${deleted.revision}, ${owner}) by ${deleted.createdBy} at ${deleted.createdAt}`
+
+  if (deleted.shadowedRules === undefined || deleted.shadowedRules.length === 0) return base
+
+  const rules = deleted.shadowedRules.map(rule => `${rule.id} (${rule.summary})`).join(', ')
+
+  return `${base}\nNote: These Team rules now resolve to the Workspace Profile "${deleted.name}": ${rules}`
+}
+
+const parseAgentEffort = (value: string): AgentEffort | undefined => AgentEfforts.find(candidate => candidate === value)
+
+function profileCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const { apiUrl: apiUrlFlag, team, json, harness, model, effort, contextWindow, revision } = command.flags
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
+    const query = teamId === undefined ? {} : { teamId }
+
+    if (command.action === 'list') {
+      const list = yield* client.listModelProfiles(workspaceId, query)
+
+      if (json) return yield* printJson(list)
+
+      const rows = profileListRows(list)
+
+      if (rows.length === 0) return yield* Console.log('No Model Profiles configured.')
+
+      return yield* printRows(rows, false)
+    }
+
+    const name = command.args[0]
+
+    if (name === undefined)
+      return yield* new CliError({
+        message:
+          'Usage: kitman profile <list|show <name>|set <name> --harness <h> --model <m> [--effort <e>] [--context-window <n>]|delete <name>|history <name>|restore <name> --revision <n>> [--team <team>] [--json]'
+      })
+
+    if (command.action === 'show') {
+      const profile = yield* client.showModelProfile(workspaceId, name, query)
+
+      if (json) return yield* printJson(profile)
+
+      return yield* Console.log(formatModelProfile(profile))
+    }
+
+    if (command.action === 'set') {
+      if (harness === undefined || model === undefined)
+        return yield* new CliError({
+          message:
+            'Usage: kitman profile set <name> --harness <h> --model <m> [--effort <e>] [--context-window <n>] [--team <team>] [--json]'
+        })
+
+      const typedEffort = effort === undefined ? undefined : parseAgentEffort(effort)
+
+      if (effort !== undefined && typedEffort === undefined)
+        return yield* new CliError({ message: `Invalid --effort "${effort}". Expected low, medium, high, or xhigh.` })
+
+      const saved = yield* client
+        .createModelProfile(workspaceId, {
+          ...query,
+          name,
+          harness,
+          model,
+          ...(typedEffort === undefined ? undefined : { effort: typedEffort }),
+          ...(contextWindow === undefined ? undefined : { contextWindow })
+        })
+        .pipe(
+          Effect.catchIf(
+            error => error instanceof KitmanClientError && error.code === 'model_profile_name_taken',
+            () =>
+              client.updateModelProfile(workspaceId, name, {
+                ...query,
+                harness,
+                model,
+                effort: typedEffort ?? null,
+                contextWindow: contextWindow ?? null
+              })
+          )
+        )
+
+      if (json) return yield* printJson(saved)
+
+      return yield* printModelProfileSaved(saved)
+    }
+
+    if (command.action === 'delete') {
+      const deleted = yield* client.deleteModelProfile(workspaceId, name, query)
+
+      if (json) return yield* printJson(deleted)
+
+      return yield* Console.log(formatModelProfileDeleted(deleted))
+    }
+
+    if (command.action === 'history') {
+      const history = yield* client.modelProfileHistory(workspaceId, name, query)
+
+      if (json) return yield* printJson(history)
+
+      const rows = profileHistoryRows(history)
+
+      if (rows.length === 0) return yield* Console.log(`No revisions for Model Profile "${name}".`)
+
+      return yield* printRows(rows, false)
+    }
+
+    if (command.action === 'restore') {
+      if (revision === undefined)
+        return yield* new CliError({
+          message: 'Usage: kitman profile restore <name> --revision <n> [--team <team>] [--json]'
+        })
+
+      const saved = yield* client.restoreModelProfile(workspaceId, name, { ...query, revision })
+
+      if (json) return yield* printJson(saved)
+
+      return yield* printModelProfileSaved(saved)
+    }
+
+    return yield* new CliError({
+      message: `Unknown profile action "${command.action}". Expected list, show, set, delete, history, or restore.`
+    })
+  })
+}
+
+function classifierListRows(list: ClassifierList) {
+  return list.items.map(item => ({
+    name: item.name,
+    owner: item.owner.teamId === undefined ? 'workspace' : `team:${item.owner.teamId}`,
+    cardinality: item.cardinality,
+    tags: item.tags.map(tag => tag.name).join(','),
+    stages: item.stages.map(stage => stage.kind).join(','),
+    revision: String(item.revision),
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
+}
+
+function classifierHistoryRows(history: ClassifierHistory) {
+  return history.items.map(item => ({
+    revision: String(item.revision),
+    action: item.action,
+    cardinality: item.cardinality,
+    tags: item.tags.map(tag => tag.name).join(','),
+    stages: item.stages.map(stage => stage.kind).join(','),
+    restoredFrom: item.restoredFromRevision === undefined ? '' : String(item.restoredFromRevision),
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
+}
+
+function formatClassifier(classifier: Classifier) {
+  const owner = classifier.owner.teamId === undefined ? 'workspace' : `team:${classifier.owner.teamId}`
+  const tags = classifier.tags.map(tag => tag.name).join(', ')
+
+  const stages = classifier.stages
+    .map(stage => {
+      if (stage.kind !== 'model') return stage.kind
+
+      const rate = stage.agreementErrorRate === undefined ? '' : `, agreementErrorRate=${stage.agreementErrorRate}`
+
+      return `model(${stage.mode}${rate})`
+    })
+    .join(' -> ')
+
+  const lines = [
+    `${classifier.name} (rev ${classifier.revision}, ${owner}, ${classifier.cardinality}): tags=[${tags}] stages=[${stages}] by ${classifier.createdBy} at ${classifier.createdAt}`
+  ]
+
+  if (classifier.agreementExperimentId !== undefined) {
+    lines.push(`  agreementExperiment: ${classifier.agreementExperimentId}`)
+  }
+
+  if (classifier.shadowSkippedNotice !== undefined) {
+    lines.push(`  note: ${classifier.shadowSkippedNotice}`)
+  }
+
+  return lines.join('\n')
+}
+
+function formatClassifierDeleted(deleted: ClassifierDeleted) {
+  const owner = deleted.owner.teamId === undefined ? 'workspace' : `team:${deleted.owner.teamId}`
+  const base = `Deleted ${deleted.name} (rev ${deleted.revision}, ${owner}) by ${deleted.createdBy} at ${deleted.createdAt}`
+
+  if (deleted.shadowedRules === undefined || deleted.shadowedRules.length === 0) return base
+
+  const rules = deleted.shadowedRules
+    .map(
+      ref =>
+        `rule ${ref.id} (${ref.owner.teamId === undefined ? 'workspace' : `team ${ref.owner.teamId}`}, ${ref.summary})`
+    )
+    .join('; ')
+
+  return `${base}\nNow reading Workspace Classifier: ${rules}`
+}
+
+const ClassifierFileSchema = Schema.fromJsonString(
+  Schema.Struct({
+    name: Schema.optionalKey(Schema.String),
+    description: Schema.Unknown,
+    cardinality: Schema.Unknown,
+    tags: Schema.Unknown,
+    stages: Schema.Unknown
+  })
+)
+
+function readClassifierFile(filePath: string, name: string) {
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    const raw = yield* fs.readFileString(filePath).pipe(
+      Effect.mapError(
+        error =>
+          new CliError({
+            message: `Could not read Classifier file "${filePath}": ${error instanceof Error ? error.message : String(error)}`
+          })
+      )
+    )
+
+    const parsed = yield* Schema.decodeEffect(ClassifierFileSchema)(raw).pipe(
+      Effect.mapError(
+        error =>
+          new CliError({
+            message: `Classifier file "${filePath}" is not valid JSON object: ${error.message}`
+          })
+      )
+    )
+
+    if (parsed.name !== undefined && parsed.name !== name)
+      return yield* new CliError({
+        message: `Classifier file "${filePath}" names "${parsed.name}", which does not match "${name}".`
+      })
+
+    const candidate = {
+      name,
+      description: parsed.description,
+      cardinality: parsed.cardinality,
+      tags: parsed.tags,
+      stages: parsed.stages
+    }
+
+    return yield* Schema.decodeUnknownEffect(ClassifierCreate)(candidate).pipe(
+      Effect.mapError(
+        error =>
+          new CliError({
+            message: `Invalid Classifier definition in "${filePath}": ${error.message}`
+          })
+      )
+    )
+  })
+}
+
+function formatTaskClassifierTags(response: TaskClassifierTagsResponse): string {
+  if (response.items.length === 0) return 'No Classifiers apply to this Task.'
+
+  const lines: string[] = []
+
+  for (const item of response.items) {
+    const tagText = item.tags === 'unknown' ? 'unknown' : item.tags.length === 0 ? '(none)' : item.tags.join(', ')
+    const stageText = item.stage === undefined ? 'undecided' : item.stage
+    const marks: string[] = []
+
+    if (item.correction?.outdated === true) marks.push('outdated')
+
+    if (item.model?.stale === true) marks.push('stale')
+
+    if (item.model?.mode === 'shadow') marks.push('shadow')
+
+    if (item.model?.redacted === true) marks.push('redacted')
+
+    if (item.tentativeTags !== undefined && item.tentativeTags.length > 0)
+      marks.push(`tentative=${item.tentativeTags.join(',')}`)
+
+    const markText = marks.length === 0 ? '' : ` [${marks.join(', ')}]`
+
+    lines.push(`${item.classifier.name} (rev ${item.classifier.revision}): ${tagText} via ${stageText}${markText}`)
+
+    if (item.correction !== undefined) {
+      const state = item.correction.outdated ? ' outdated' : ''
+
+      lines.push(
+        `  correction${state}: ${item.correction.tags.join(', ')} (rev ${item.correction.revision}, classifier rev ${item.correction.classifierRevision}) by ${item.correction.by} at ${item.correction.at}`
+      )
+    }
+
+    if (item.model !== undefined) {
+      const head = item.model.headSha === undefined ? '' : ` head=${item.model.headSha}`
+      const stale = item.model.stale ? ' stale' : ''
+
+      const modelTags =
+        item.model.tags !== undefined && item.model.tags.length > 0 ? item.model.tags.join(', ') : item.model.status
+
+      const redacted = item.model.redacted ? ' (excerpt fields redacted)' : ''
+
+      lines.push(
+        `  model${stale}: ${modelTags} run=${item.model.runId}${head} classifier rev ${item.model.classifierRevision} at ${item.model.at}${redacted}`
+      )
+    }
+  }
+
+  return lines.join('\n')
+}
+
+function formatClassifierCorrection(result: ClassifierCorrectionResult): string {
+  if (result.tags === null) {
+    return `Cleared ${result.classifierName} correction on ${result.taskId} (rev ${result.revision}, classifier rev ${result.classifierRevision}) by ${result.by} at ${result.at}`
+  }
+
+  return `Corrected ${result.classifierName}=${result.tags.join(',')} on ${result.taskId} (rev ${result.revision}, classifier rev ${result.classifierRevision}) by ${result.by} at ${result.at}`
+}
+
+function parseClassifierCorrectionSpec(
+  rawSpec: string,
+  clear: boolean
+): { readonly classifier: string; readonly tags: string[] | null } | { readonly error: string } {
+  const equals = rawSpec.indexOf('=')
+
+  if (clear) {
+    const classifier = equals === -1 ? rawSpec.trim() : rawSpec.slice(0, equals).trim()
+
+    if (classifier.length === 0) return { error: 'Expected <classifier> name with --clear.' }
+
+    if (equals !== -1) return { error: 'Do not pass =<tags> together with --clear.' }
+
+    return { classifier, tags: null }
+  }
+
+  if (equals === -1) {
+    return {
+      error: `Expected <classifier>=<tag>[,<tag>] or <classifier> --clear, got "${rawSpec}".`
+    }
+  }
+
+  const classifier = rawSpec.slice(0, equals).trim()
+  const rawTags = rawSpec.slice(equals + 1).trim()
+
+  if (classifier.length === 0) return { error: `Missing classifier name in "${rawSpec}".` }
+
+  const rawSegments = rawTags.split(',').map(tag => tag.trim())
+
+  if (rawSegments.length === 1 && rawSegments[0] === '') {
+    return { error: `No tags provided in "${rawSpec}". Use --clear to clear a correction.` }
+  }
+
+  if (rawSegments.some(tag => tag.length === 0)) {
+    return { error: `Empty tag segment in "${rawSpec}".` }
+  }
+
+  return { classifier, tags: rawSegments }
+}
+
+function classifierCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const { apiUrl: apiUrlFlag, team, json, file, revision, clear } = command.flags
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.action === 'tags') {
+      const taskRef = command.args[0]
+
+      if (taskRef === undefined || command.args.length > 1)
+        return yield* new CliError({
+          message: 'Usage: kitman classifier tags <task> [--json]'
+        })
+
+      const result = yield* client.taskClassifierTags(workspaceId, taskRef)
+
+      if (json) return yield* printJson(result)
+
+      return yield* Console.log(formatTaskClassifierTags(result))
+    }
+
+    if (command.action === 'correct') {
+      const taskRef = command.args[0]
+      const rawSpec = command.args[1]
+
+      if (taskRef === undefined || rawSpec === undefined || command.args.length > 2)
+        return yield* new CliError({
+          message: 'Usage: kitman classifier correct <task> <classifier>=<tag>[,<tag>] | <classifier> --clear [--json]'
+        })
+
+      const parsed = parseClassifierCorrectionSpec(rawSpec, clear === true)
+
+      if ('error' in parsed) return yield* new CliError({ message: parsed.error })
+
+      const saved = yield* client.correctTaskClassifierTags(workspaceId, taskRef, {
+        classifier: parsed.classifier,
+        tags: parsed.tags
+      })
+
+      if (json) return yield* printJson(saved)
+
+      return yield* Console.log(formatClassifierCorrection(saved))
+    }
+
+    const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
+    const query = teamId === undefined ? {} : { teamId }
+
+    if (command.action === 'list') {
+      const list = yield* client.listClassifiers(workspaceId, query)
+
+      if (json) return yield* printJson(list)
+
+      const rows = classifierListRows(list)
+
+      if (rows.length === 0) return yield* Console.log('No Classifiers configured.')
+
+      return yield* printRows(rows, false)
+    }
+
+    const name = command.args[0]
+
+    if (name === undefined)
+      return yield* new CliError({
+        message:
+          'Usage: kitman classifier <list|show <name>|set <name> --file <json>|delete <name>|history <name>|restore <name> --revision <n>> [--team <team>] [--json]'
+      })
+
+    if (command.action === 'show') {
+      const classifier = yield* client.showClassifier(workspaceId, name, query)
+
+      if (json) return yield* printJson(classifier)
+
+      return yield* Console.log(formatClassifier(classifier))
+    }
+
+    if (command.action === 'set') {
+      if (file === undefined)
+        return yield* new CliError({
+          message: 'Usage: kitman classifier set <name> --file <json> [--team <team>] [--json]'
+        })
+
+      const definition = yield* readClassifierFile(file, name)
+
+      const saved = yield* client
+        .createClassifier(workspaceId, {
+          ...query,
+          name: definition.name,
+          description: definition.description,
+          cardinality: definition.cardinality,
+          tags: definition.tags,
+          stages: definition.stages
+        })
+        .pipe(
+          Effect.catchIf(
+            error => error instanceof KitmanClientError && error.code === 'classifier_name_taken',
+            () =>
+              client.updateClassifier(workspaceId, name, {
+                ...query,
+                description: definition.description,
+                cardinality: definition.cardinality,
+                tags: definition.tags,
+                stages: definition.stages
+              })
+          )
+        )
+
+      if (json) return yield* printJson(saved)
+
+      return yield* Console.log(formatClassifier(saved))
+    }
+
+    if (command.action === 'delete') {
+      const deleted = yield* client.deleteClassifier(workspaceId, name, query)
+
+      if (json) return yield* printJson(deleted)
+
+      return yield* Console.log(formatClassifierDeleted(deleted))
+    }
+
+    if (command.action === 'history') {
+      const history = yield* client.classifierHistory(workspaceId, name, query)
+
+      if (json) return yield* printJson(history)
+
+      const rows = classifierHistoryRows(history)
+
+      if (rows.length === 0) return yield* Console.log(`No revisions for Classifier "${name}".`)
+
+      return yield* printRows(rows, false)
+    }
+
+    if (command.action === 'restore') {
+      if (revision === undefined)
+        return yield* new CliError({
+          message: 'Usage: kitman classifier restore <name> --revision <n> [--team <team>] [--json]'
+        })
+
+      const saved = yield* client.restoreClassifier(workspaceId, name, { ...query, revision })
+
+      if (json) return yield* printJson(saved)
+
+      return yield* Console.log(formatClassifier(saved))
+    }
+
+    return yield* new CliError({
+      message: `Unknown classifier action "${command.action}". Expected list, show, set, delete, history, restore, tags, or correct.`
+    })
+  })
+}
+
+const ExperimentJsonObjectSchema = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))
+
+function readExperimentJsonFile(filePath: string) {
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    const raw = yield* fs.readFileString(filePath).pipe(
+      Effect.mapError(
+        error =>
+          new CliError({
+            message: `Could not read Experiment file "${filePath}": ${error instanceof Error ? error.message : String(error)}`
+          })
+      )
+    )
+
+    return yield* Schema.decodeEffect(ExperimentJsonObjectSchema)(raw).pipe(
+      Effect.mapError(
+        error =>
+          new CliError({
+            message: `Experiment file "${filePath}" is not a valid JSON object: ${error.message}`
+          })
+      )
+    )
+  })
+}
+
+function experimentListRows(list: ExperimentList) {
+  return list.items.map(item => ({
+    id: item.id,
+    name: item.name,
+    status: item.status,
+    design: item.design,
+    unit: item.unit,
+    errorRate: String(item.errorRate),
+    revision: String(item.revision),
+    owner: item.owner.teamId === undefined ? 'workspace' : `team:${item.owner.teamId}`
+  }))
+}
+
+function experimentHistoryRows(history: ExperimentHistory) {
+  return history.items.map(item => ({
+    revision: String(item.revision),
+    action: item.action,
+    status: item.status,
+    errorRate: String(item.errorRate),
+    by: item.createdBy,
+    at: item.createdAt
+  }))
+}
+
+function formatExperiment(experiment: Experiment | ExperimentShow): string {
+  const owner = experiment.owner.teamId === undefined ? 'workspace' : `team:${experiment.owner.teamId}`
+
+  const perIntervalText =
+    'perInterval' in experiment
+      ? ` perInterval=${experiment.perInterval === null ? 'n/a' : String(experiment.perInterval)}`
+      : ''
+
+  const sharesText = experiment.shares === undefined ? '' : ` shares=${JSON.stringify(experiment.shares)}`
+
+  const stepsText =
+    experiment.steps === undefined
+      ? ''
+      : ` step=${(experiment.currentStepIndex ?? 0) + 1}/${experiment.steps.length} (${experiment.steps[experiment.currentStepIndex ?? 0]}%) steps=${JSON.stringify(experiment.steps)}`
+
+  const vetoText =
+    experiment.veto === undefined
+      ? ''
+      : ` veto=${experiment.veto.signal}(margin=${experiment.veto.margin}, interval=[${experiment.veto.interval.low.toFixed(4)}, ${experiment.veto.interval.high.toFixed(4)}])`
+
+  const header = `${experiment.id} "${experiment.name}" (${experiment.status}, rev ${experiment.revision}, ${owner}): design=${experiment.design} unit=${experiment.unit} baseline=${experiment.baseline} arms=${experiment.arms.map(arm => arm.name).join(',')}${sharesText}${stepsText}${vetoText} errorRate=${experiment.errorRate}${perIntervalText} match=${JSON.stringify(experiment.match)}`
+
+  if ('verdicts' in experiment && experiment.verdicts !== undefined) {
+    const verdictLines = formatExperimentVerdictLines(experiment.verdicts)
+
+    if (verdictLines.length > 0) return [header, ...verdictLines].join('\n')
+  }
+
+  return header
+}
+
+function formatExperimentDeleted(deleted: ExperimentDeleted): string {
+  const owner = deleted.owner.teamId === undefined ? 'workspace' : `team:${deleted.owner.teamId}`
+
+  return `Deleted Experiment ${deleted.id} (rev ${deleted.revision}, ${owner}) by ${deleted.createdBy} at ${deleted.createdAt}`
+}
+
+function experimentCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const { apiUrl: apiUrlFlag, team, json, file, errorRate, arm } = command.flags
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
+    const query = teamId === undefined ? {} : { teamId }
+
+    if (command.action === 'list') {
+      const list = yield* client.listExperiments(workspaceId, query)
+
+      if (json) return yield* printJson(list)
+
+      const rows = experimentListRows(list)
+
+      if (rows.length === 0) return yield* Console.log('No Experiments configured.')
+
+      return yield* printRows(rows, false)
+    }
+
+    if (command.action === 'create') {
+      if (file === undefined)
+        return yield* new CliError({
+          message: `Usage: kitman experiment create --file <json> [--error-rate <r>] [--team <team>] [--json]\n  --error-rate <r>: ${ExperimentErrorRateHelp}`
+        })
+
+      const raw = yield* readExperimentJsonFile(file)
+
+      const merged = {
+        ...raw,
+        ...(errorRate === undefined ? undefined : { errorRate }),
+        ...(teamId === undefined ? undefined : { teamId })
+      }
+
+      const input = yield* Schema.decodeUnknownEffect(ExperimentCreate)(merged).pipe(
+        Effect.mapError(
+          error =>
+            new CliError({
+              message: `Invalid Experiment definition in "${file}": ${error.message}`
+            })
+        )
+      )
+
+      const created = yield* client.createExperiment(workspaceId, input)
+
+      if (json) return yield* printJson(created)
+
+      return yield* Console.log(formatExperiment(created))
+    }
+
+    const id = command.args[0]
+
+    if (id === undefined)
+      return yield* new CliError({
+        message: `Usage: kitman experiment <list|show <e>|create --file <json> [--error-rate <r>]|update <e> [--file <json>] [--error-rate <r>]|delete <e>|history <e>|start <e>|advance <e>|stop <e>|propose <e> --arm <arm>> [--team <team>] [--json]\n  --error-rate <r>: ${ExperimentErrorRateHelp}`
+      })
+
+    if (command.action === 'show') {
+      const experiment = yield* client.showExperiment(workspaceId, id, query)
+
+      if (json) return yield* printJson(experiment)
+
+      return yield* Console.log(formatExperiment(experiment))
+    }
+
+    if (command.action === 'update') {
+      if (file === undefined && errorRate === undefined)
+        return yield* new CliError({
+          message: `Usage: kitman experiment update <e> [--file <json>] [--error-rate <r>] [--team <team>] [--json]\n  --error-rate <r>: ${ExperimentErrorRateHelp}`
+        })
+
+      const raw = file === undefined ? {} : yield* readExperimentJsonFile(file)
+
+      const merged = {
+        ...raw,
+        ...(errorRate === undefined ? undefined : { errorRate }),
+        ...(teamId === undefined ? undefined : { teamId })
+      }
+
+      const input = yield* Schema.decodeEffect(ExperimentUpdate)(merged).pipe(
+        Effect.mapError(
+          error =>
+            new CliError({
+              message: `Invalid Experiment update: ${error.message}`
+            })
+        )
+      )
+
+      const updated = yield* client.updateExperiment(workspaceId, id, input)
+
+      if (json) return yield* printJson(updated)
+
+      return yield* Console.log(formatExperiment(updated))
+    }
+
+    if (command.action === 'delete') {
+      const deleted = yield* client.deleteExperiment(workspaceId, id, query)
+
+      if (json) return yield* printJson(deleted)
+
+      return yield* Console.log(formatExperimentDeleted(deleted))
+    }
+
+    if (command.action === 'history') {
+      const history = yield* client.experimentHistory(workspaceId, id, query)
+
+      if (json) return yield* printJson(history)
+
+      const rows = experimentHistoryRows(history)
+
+      if (rows.length === 0) return yield* Console.log(`No revisions for Experiment "${id}".`)
+
+      return yield* printRows(rows, false)
+    }
+
+    if (command.action === 'start') {
+      const started = yield* client.startExperiment(workspaceId, id, query)
+
+      if (json) return yield* printJson(started)
+
+      return yield* Console.log(formatExperiment(started))
+    }
+
+    if (command.action === 'advance') {
+      const advanced = yield* client.advanceExperiment(workspaceId, id, query)
+
+      if (json) return yield* printJson(advanced)
+
+      return yield* Console.log(formatExperiment(advanced))
+    }
+
+    if (command.action === 'stop') {
+      const stopped = yield* client.stopExperiment(workspaceId, id, query)
+
+      if (json) return yield* printJson(stopped)
+
+      return yield* Console.log(formatExperiment(stopped))
+    }
+
+    if (command.action === 'propose') {
+      if (arm === undefined)
+        return yield* new CliError({
+          message: 'Usage: kitman experiment propose <e> --arm <arm> [--team <team>] [--json]'
+        })
+
+      const proposal = yield* client.proposeExperiment(workspaceId, id, {
+        arm,
+        ...(teamId === undefined ? undefined : { teamId })
+      })
+
+      if (json) return yield* printJson(proposal)
+
+      const targetRef =
+        proposal.target.id === undefined ? proposal.target.type : `${proposal.target.type}:${proposal.target.id}`
+
+      return yield* Console.log([`${proposal.id} (${targetRef}): ${proposal.title}`, proposal.summary].join('\n'))
+    }
+
+    return yield* new CliError({
+      message: `Unknown experiment action "${command.action}". Expected list, show, create, update, delete, history, start, advance, stop, or propose.`
+    })
+  })
+}
+
+const embedderOptions = new Set(['--workspace', '--api-url', '--json'])
+
+const embedderUsageOptions = new Set(['--workspace', '--api-url', '--json', '--since'])
+
+function embedderCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+
+    if (
+      command.action !== 'show' &&
+      command.action !== 'set' &&
+      command.action !== 'status' &&
+      command.action !== 'usage' &&
+      command.action !== 'failed' &&
+      command.action !== 'retry'
+    )
+      return yield* new CliError({
+        message:
+          'Usage: kitman embedder show | set <space-key>|none | status | usage [--since <YYYY-MM-DD>] | failed | retry [<kind>:<id>] [--workspace <id>] [--json]'
+      })
+
+    const allowedOptions = command.action === 'usage' ? embedderUsageOptions : embedderOptions
+    const options = args.slice(2).filter(arg => arg.startsWith('-'))
+    const unsupported = options.find(option => !allowedOptions.has(option))
+    const repeated = options.find((option, index) => options.indexOf(option) !== index)
+
+    if (unsupported !== undefined)
+      return yield* new CliError({ message: `kitman embedder ${command.action} does not take ${unsupported}` })
+
+    if (repeated !== undefined)
+      return yield* new CliError({ message: `kitman embedder ${command.action} takes ${repeated} once` })
+
+    const { workspace, apiUrl: apiUrlFlag, json, since } = command.flags
+
+    if (workspace?.startsWith('-')) return yield* new CliError({ message: '--workspace requires a value' })
+
+    if (apiUrlFlag?.startsWith('-')) return yield* new CliError({ message: '--api-url requires a value' })
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    if (since !== undefined && (since.startsWith('-') || !isValidEmbedderUsageDay(since)))
+      return yield* new CliError({ message: `--since expects a valid YYYY-MM-DD date, not ${since}` })
+
+    if (command.action === 'show' && command.args.length > 0)
+      return yield* new CliError({ message: 'Usage: kitman embedder show [--workspace <id>] [--json]' })
+
+    if (command.action === 'status' && command.args.length > 0)
+      return yield* new CliError({ message: 'Usage: kitman embedder status [--workspace <id>] [--json]' })
+
+    if (command.action === 'usage' && command.args.length > 0)
+      return yield* new CliError({
+        message: 'Usage: kitman embedder usage [--since <YYYY-MM-DD>] [--workspace <id>] [--json]'
+      })
+
+    if (command.action === 'failed' && command.args.length > 0)
+      return yield* new CliError({ message: 'Usage: kitman embedder failed [--workspace <id>] [--json]' })
+
+    if (command.action === 'retry' && command.args.length > 1)
+      return yield* new CliError({ message: 'Usage: kitman embedder retry [<kind>:<id>] [--workspace <id>] [--json]' })
+
+    const retryTargetArg = command.action === 'retry' ? command.args[0] : undefined
+    const retryTarget = retryTargetArg === undefined ? undefined : parseEmbedderSourceTarget(retryTargetArg)
+
+    if (retryTargetArg !== undefined && retryTarget === undefined)
+      return yield* new CliError({
+        message: `Expected <kind>:<id>, not ${retryTargetArg}`
+      })
+
+    const target = command.action === 'set' ? command.args[0] : undefined
+
+    if (command.action === 'set' && (command.args.length !== 1 || target === undefined))
+      return yield* new CliError({ message: 'Usage: kitman embedder set <space-key>|none [--workspace <id>] [--json]' })
+
+    if (target !== undefined && target !== 'none' && !embedderSpaceKeyPattern.test(target))
+      return yield* new CliError({
+        message: `Expected a 64-character hex Embedder space key or "none", not ${target}`
+      })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.action === 'status') {
+      const status = yield* client.getWorkspaceEmbedderStatus(workspaceId)
+
+      if (json) return yield* printJson(status)
+
+      return yield* Console.log(formatWorkspaceEmbedderStatus(status))
+    }
+
+    if (command.action === 'usage') {
+      const usage = yield* client.getWorkspaceEmbedderUsage(workspaceId, since === undefined ? undefined : { since })
+
+      if (json) return yield* printJson(usage)
+
+      return yield* Console.log(formatWorkspaceEmbedderUsage(usage))
+    }
+
+    if (command.action === 'failed') {
+      const failed = yield* client.getWorkspaceEmbedderFailed(workspaceId)
+
+      if (json) return yield* printJson(failed)
+
+      return yield* Console.log(formatWorkspaceEmbedderFailed(failed))
+    }
+
+    if (command.action === 'retry') {
+      const retried = yield* client.retryWorkspaceEmbedder(
+        workspaceId,
+        retryTarget === undefined ? {} : { source: retryTarget }
+      )
+
+      if (json) return yield* printJson(retried)
+
+      return yield* Console.log(formatWorkspaceEmbedderRetryResult(retried))
+    }
+
+    const result =
+      command.action === 'show'
+        ? yield* client.getWorkspaceEmbedder(workspaceId)
+        : yield* client.setWorkspaceEmbedder(workspaceId, { spaceKey: target === 'none' ? null : (target ?? null) })
+
+    if (json) return yield* printJson(result)
+
+    return yield* Console.log(formatWorkspaceEmbedder(result))
+  })
+}
+
 function workspaceCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
@@ -1909,6 +3601,23 @@ function teamCommand(args: readonly string[]) {
     }
 
     if (command.action === 'milestones') return yield* teamMilestonesCommand(client, workspaceId, command)
+
+    if (command.action === 'embedder') {
+      const team = yield* teamNamed(client, workspaceId, requiredArg(command, 'team'))
+      const setting = command.args[1]
+
+      if (setting !== undefined && setting !== 'show' && setting !== 'on' && setting !== 'off')
+        return yield* new CliError({ message: 'team embedder requires <team> [on|off]' })
+
+      const result =
+        setting === undefined || setting === 'show'
+          ? yield* client.getTeamEmbedder(workspaceId, team.id)
+          : yield* client.setTeamEmbedder(workspaceId, team.id, { optedOut: setting === 'off' })
+
+      if (command.flags.json) return yield* printJson(result)
+
+      return yield* Console.log(formatTeamEmbedder(team.key, result))
+    }
 
     if (command.action === 'scope') {
       const team = yield* teamNamed(client, workspaceId, requiredArg(command, 'team'))
@@ -3026,6 +4735,61 @@ function runnerCommand(args: readonly string[]) {
       return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
     }
 
+    if (command.action === 'drain') {
+      const runner = yield* resolveRunnerForCommand(
+        client,
+        workspaceId,
+        command.flags.runnerId ?? requiredArg(command, 'Runner')
+      )
+
+      const before = yield* client.listRunnerReplicas(runner.id)
+
+      const liveReplicaIds = before.items
+        .filter(replica => replica.status === 'active' || replica.status === 'draining')
+        .map(replica => replica.id)
+
+      const drained = yield* client.drainRunner(runner.id)
+
+      if (command.flags.noWait === true || (liveReplicaIds.length === 0 && runner.state.kind === 'offline')) {
+        const status = liveReplicaIds.length === 0 && runner.state.kind === 'offline' ? 'offline' : 'draining'
+
+        if (command.flags.json)
+          return yield* printJson({ id: runner.id, name: runner.name, version: drained.version, status })
+
+        return yield* Console.log(
+          status === 'offline'
+            ? `${runner.name} is already offline; delete its pod to replace it.`
+            : `Draining ${runner.name} (to ${drained.version}). It takes no new work and stops once its work in flight ends.`
+        )
+      }
+
+      if (!command.flags.json)
+        yield* Console.log(
+          `Draining ${runner.name} (to ${drained.version}). Waiting for its work in flight to finish...`
+        )
+
+      const liveSet = new Set(liveReplicaIds)
+
+      while (true) {
+        const [current, replicas] = yield* Effect.all([
+          client.getRunner(runner.id),
+          client.listRunnerReplicas(runner.id)
+        ])
+
+        const stillLive = replicas.items.some(
+          replica => liveSet.has(replica.id) && (replica.status === 'active' || replica.status === 'draining')
+        )
+
+        if (!stillLive || current.state.kind === 'offline') break
+        yield* Effect.sleep('2 seconds')
+      }
+
+      if (command.flags.json)
+        return yield* printJson({ id: runner.id, name: runner.name, version: drained.version, status: 'drained' })
+
+      return yield* Console.log(`${runner.name} has drained and stopped.`)
+    }
+
     if (command.action === 'list') {
       const response = yield* client.listRunners(workspaceId)
 
@@ -3054,8 +4818,14 @@ function runnerCommand(args: readonly string[]) {
         )
       )
 
-      const row = {
-        ...runnerRow(shown),
+      const holdsAndUsage = yield* client.listRunnerHarnessHolds(runner.id).pipe(
+        Effect.catchIf(
+          error => error.status === 403 || error.status === 404,
+          () => Effect.undefined
+        )
+      )
+
+      const extra = {
         ...room,
         ...(environments === undefined ? undefined : environmentsRow(environments)),
         ...(shown.unclaimedEnvironments === undefined
@@ -3063,9 +4833,49 @@ function runnerCommand(args: readonly string[]) {
           : unclaimedEnvironmentsRow(shown.unclaimedEnvironments))
       }
 
-      yield* command.flags.json === true
-        ? printJson({ items: [{ ...row, projectedStatus: shown.projectedStatus }] })
-        : printRows([row])
+      if (command.flags.json)
+        yield* printJson({
+          items: [
+            {
+              ...runnerRow(shown),
+              ...extra,
+              projectedStatus: shown.projectedStatus,
+              ...(holdsAndUsage === undefined
+                ? undefined
+                : {
+                    harnessHolds: holdsAndUsage.items.map(harnessHoldRow),
+                    harnessUsage: (holdsAndUsage.usage ?? []).map(harnessUsageRow)
+                  })
+            }
+          ]
+        })
+      else {
+        const holdsSummary =
+          holdsAndUsage === undefined
+            ? undefined
+            : {
+                harnessHolds: holdsAndUsage.items
+                  .map(
+                    hold =>
+                      `${hold.harness}${hold.model === '' ? '' : `/${hold.model}`}(${hold.wayIn ?? 'both'}):${hold.reason}`
+                  )
+                  .join(', '),
+                harnessUsage: (holdsAndUsage.usage ?? [])
+                  .map(entry => {
+                    const windows = entry.windows
+                      .map(
+                        window =>
+                          `${window.windowMinutes}m:${window.usedPercent}%${window.resetsAt === undefined ? '' : `@${window.resetsAt}`}`
+                      )
+                      .join(',')
+
+                    return `${entry.harness}${entry.model === '' ? '' : `/${entry.model}`}(${entry.wayIn})[${windows}]`
+                  })
+                  .join('; ')
+              }
+
+        yield* printRows([{ ...projectedRunnerRow(shown), ...extra, ...holdsSummary }], false)
+      }
 
       return yield* room === undefined ? Effect.void : Console.error(roomStartsNothing)
     }
@@ -3126,6 +4936,21 @@ function runnerCommand(args: readonly string[]) {
       const sizes = yield* client.listRunnerSizes(runner.id)
 
       return yield* command.flags.json ? printJson(sizes) : printRows(sizeRows(sizes))
+    }
+
+    if (command.action === 'room') {
+      const runner = yield* resolveRunnerForCommand(
+        client,
+        workspaceId,
+        command.flags.runnerId ?? requiredArg(command, 'Runner')
+      )
+
+      const room = yield* client.getRunnerRoom(
+        runner.id,
+        command.flags.days === undefined ? {} : { days: command.flags.days }
+      )
+
+      return yield* command.flags.json ? printJson(room) : Console.log(formatRunnerRoom(room).join('\n'))
     }
 
     if (command.action === 'rescope') {
@@ -3197,6 +5022,74 @@ function runnerCommand(args: readonly string[]) {
       }
 
       return yield* new CliError({ message: `Unknown runner grant action: ${grantAction}` })
+    }
+
+    if (command.action === 'embedders') {
+      const runnerRef = command.flags.runnerId ?? command.args[0]
+
+      if (!runnerRef)
+        return yield* new CliError({
+          message: 'runner embedders requires a Runner: kitman runner embedders <runner>'
+        })
+      const runner = yield* resolveRunnerForCommand(client, workspaceId, runnerRef)
+      const response = yield* client.listRunnerEmbedders(runner.id)
+
+      if (command.flags.json) return yield* printJson(response)
+
+      const rows = response.replicas.flatMap(embedderReplicaRows)
+
+      if (rows.length === 0)
+        return yield* printRows(
+          [
+            {
+              replica: response.replicas.length === 0 ? 'none' : response.replicas.map(r => r.replicaName).join(', '),
+              online: response.replicas.some(r => r.online),
+              status: 'none_reported',
+              model: '',
+              revision: '',
+              dimensions: '',
+              route: '',
+              reason:
+                response.replicas.length === 0
+                  ? 'No replicas registered'
+                  : response.replicas.some(r => r.online)
+                    ? 'No embedders reported'
+                    : 'No replicas online'
+            }
+          ],
+          false
+        )
+
+      return yield* printRows(rows, false)
+    }
+
+    if (command.action === 'models') {
+      const teamId =
+        command.flags.team === undefined ? undefined : (yield* teamNamed(client, workspaceId, command.flags.team)).id
+
+      const response = yield* client.listRunnerModels(workspaceId, teamId === undefined ? {} : { teamId })
+      const harnessFilter = command.flags.harness
+
+      const filtered: RunnerModelsList = {
+        ...response,
+        harnesses:
+          harnessFilter === undefined
+            ? response.harnesses
+            : response.harnesses.filter(entry => entry.harness === harnessFilter)
+      }
+
+      if (command.flags.json) return yield* printJson(filtered)
+
+      const rows = runnerModelRows(filtered)
+
+      if (rows.length === 0)
+        return yield* Console.log(
+          harnessFilter === undefined
+            ? 'No models reported by online Runners.'
+            : `No models reported for Harness "${harnessFilter}" by online Runners.`
+        )
+
+      return yield* printRows(rows, false)
     }
 
     if (command.action === 'holds') {
@@ -3771,7 +5664,14 @@ function startCanonicalHerdrRunnerCommand(input: {
       dockerContainerRunnerIn,
       HerdrCore,
       herdrCoreAgentBackendLayer,
+      detectEmbeddersWithEntries,
       detectHarnesses,
+      createHarnessModelsCache,
+      probeHarnessModels,
+      embeddingConcurrencyFromEnv,
+      makeEmbeddingLaneState,
+      sanitizeEmbeddingReason,
+      superviseEmbeddingLane,
       dockerCheckDaemon,
       dockerCheckPostgres,
       liveReplicaIds,
@@ -3808,6 +5708,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       cpuShares,
       verificationBudget,
       environmentBudget,
+      stepEnvironmentBudget,
       mostEnvironmentMemoryMib,
       readBytes,
       runnerSlicePlacement,
@@ -4072,6 +5973,10 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const environments = runnerEngine === undefined ? undefined : yield* runnerEnvironments(input.runnerId)
 
+    // Restore any loopback ports opened before the Runner restarted, and prune ones whose Environment ended.
+    if (runnerEngine !== undefined && environments !== undefined)
+      yield* reconcileOpenPorts(runnerEngine, openPortsFile(environments.files.directory), input.runnerId)
+
     /** The VM each start tries: `owed` while Egress was down for it. */
     const vmTestAfter = (problem: RunnerProblemReport | undefined): 'passed' | 'owed' | 'none' => {
       if (problem === undefined) return 'passed'
@@ -4091,12 +5996,41 @@ function startCanonicalHerdrRunnerCommand(input: {
     }
 
     const holdsClaudeKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
+    const holdsCodexKey = (yield* optionalEnv(codexKeyVariable)) !== undefined
+
+    const holdsPiOrOpenCodeKey =
+      (yield* Effect.filter(piKeyVariables, name => Effect.map(optionalEnv(name), value => value !== undefined)))
+        .length > 0
+
+    const loginDataDir = yield* herdrRunnerRootDir
+    const claudeLoginFile = runnerLoginFile({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'claude' })
+    const codexLoginFile = runnerLoginFile({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'codex' })
+
+    const holdsClaudeLogin =
+      personal &&
+      (yield* hasRunnerLogin({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'claude' }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.orElseSucceed(() => false)
+      ))
+
+    const holdsCodexLogin =
+      personal &&
+      (yield* hasRunnerLogin({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'codex' }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.orElseSucceed(() => false)
+      ))
+
+    const vmKeyNames = [...new Set([claudeKeyVariable, codexKeyVariable, ...piKeyVariables])].join(', ')
 
     /** What agents need of this Runner to run in VMs, beside what its checks need too. */
     const agentsLackForVm = [
-      ...(holdsClaudeKey
+      ...(holdsClaudeKey || holdsClaudeLogin || holdsCodexKey || holdsCodexLogin || holdsPiOrOpenCodeKey
         ? []
-        : [`the Runner's environment has no ${claudeKeyVariable}, the only login Claude Code has in vm`]),
+        : [
+            personal
+              ? `the Runner has no ${vmKeyNames} and no Claude or Codex login (\`kitman runner login add claude ${input.runnerId}\` or \`codex\`)`
+              : `the Runner's environment has no ${vmKeyNames}`
+          ]),
       ...(new URL(input.apiUrl).protocol === 'https:' ? [] : ['its Kitman is not served over HTTPS'])
     ]
 
@@ -4312,13 +6246,16 @@ function startCanonicalHerdrRunnerCommand(input: {
       yield* startupStep('stop what a crashed Runner left', '30 seconds', reapLeftWork)
     }
 
+    let environmentRoom: EnvironmentRoom | undefined
+
     const checkEnvironments =
       runnerEngine === undefined
         ? undefined
         : makeCheckEnvironments({
             engine: runnerEngine,
             runnerId: input.runnerId,
-            noteKey: runnerNoteKey(credential)
+            noteKey: runnerNoteKey(credential),
+            reserve: work => (environmentRoom === undefined ? Effect.void : environmentRoom.reserve(work))
           })
 
     if (!personal && runnerEngine !== undefined && checkEnvironments !== undefined && environments !== undefined)
@@ -4474,8 +6411,9 @@ function startCanonicalHerdrRunnerCommand(input: {
     let heardProgramsInVms = false
 
     /**
-     * The Work Units whose checks run on here, or whose agent Step is parked here: their claim makes no Environment. While
-     * work waits for VMs it claims these only for an update or the disk that waits for them to end.
+     * The Work Units whose checks run on here, or whose agent works on or is parked here: their claim makes no
+     * Environment. While work waits for VMs it claims these only for an update or the disk that waits for them to end.
+     * Undefined while it cannot say, as Kitman takes an agent it is not told of to be lost.
      */
     const workToCarryOn = Effect.suspend(() => {
       const goOn =
@@ -4484,10 +6422,10 @@ function startCanonicalHerdrRunnerCommand(input: {
         (environmentDiskProblem() !== undefined && !vmsWaitForEgress() && services?.claiming() !== false)
 
       return checkEnvironments === undefined || !goOn
-        ? Effect.succeed([])
+        ? Effect.undefined
         : checkEnvironments.left.pipe(
             Effect.timeout('5 seconds'),
-            Effect.orElseSucceed((): readonly string[] => [])
+            Effect.orElseSucceed(() => undefined)
           )
     })
 
@@ -4504,6 +6442,9 @@ function startCanonicalHerdrRunnerCommand(input: {
         fullAccessAllowed: hostSettings.fullAccessAllowed
       })
     }
+
+    /** Whether it starts Environments for any work, by its settings or for a Run a person started in `vm`. */
+    const worksInEnvironments = () => agentsInVms() || checksNow().sandbox === 'vm' || programsInVms() || startsVmRuns()
 
     /** Where it can run the agents and checks of a Run whatever its settings say; on the host only where they say so. */
     const runSandboxesNow = () => {
@@ -4588,6 +6529,27 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* readHarnessKeys
 
+    const embeddingHttpClient = yield* Effect.provide(Effect.service(HttpClient.HttpClient), FetchHttpClient.layer)
+    const embeddingConcurrency = yield* embeddingConcurrencyFromEnv
+    const embeddingState = makeEmbeddingLaneState({ httpClient: embeddingHttpClient })
+    let embedders: readonly RunnerEmbedderReport[] | undefined
+
+    let harnessModels: readonly RunnerHarnessModelReport[] | undefined
+
+    const readEmbedders = detectEmbeddersWithEntries().pipe(
+      Effect.tap(({ errors }) =>
+        Effect.forEach(errors, message => Effect.logWarning('runner_embedder_config_rejected', message), {
+          discard: true
+        })
+      ),
+      Effect.map(({ configured, entries }) => {
+        embedders = configured ? embeddingState.updateFromDetection(entries) : undefined
+      }),
+      Effect.provideService(FileSystem.FileSystem, fs)
+    )
+
+    yield* readEmbedders
+
     let sshAgent: SshAgentState = 'not_set'
 
     const checkSshAgent = Effect.map(readSshAgent(sshAuthSock), state => void (sshAgent = state))
@@ -4665,9 +6627,11 @@ function startCanonicalHerdrRunnerCommand(input: {
 
       return {
         ...advertised,
-        ...(!deploysOnly && (checksNow().sandbox === 'vm' || startsVmRuns())
+        ...(!deploysOnly && worksInEnvironments()
           ? { environmentMemoryMib: mostEnvironmentMemoryMib(hostResources().totalMemoryBytes) }
           : undefined),
+        ...(embedders === undefined ? undefined : { embedders: embeddingState.overlayReports(embedders) }),
+        ...(harnessModels === undefined ? undefined : { harnessModels }),
         resourceLimits: { ...advertised.resourceLimits, ...reportedCapacity(poolsOf(live.settings)) }
       }
     }
@@ -4865,10 +6829,22 @@ function startCanonicalHerdrRunnerCommand(input: {
               environments.files,
               Effect.sync(() => live.settings.previousHarnesses)
             ),
-            budget: Effect.sync(stepBudget),
+            budget: expectedMemoryMib =>
+              Effect.sync(() =>
+                stepEnvironmentBudget(stepBudget(), {
+                  expectedMemoryMib,
+                  machineMemoryBytes: hostResources().totalMemoryBytes
+                })
+              ),
             ...(environments.image === undefined ? undefined : { image: environments.image }),
             snapshots: owner =>
-              environmentSnapshots === undefined ? undefined : stepOfferedSnapshots(environmentSnapshots, owner)
+              environmentSnapshots === undefined ? undefined : stepOfferedSnapshots(environmentSnapshots, owner),
+            ...(personal
+              ? {
+                  login: { directory: path.dirname(claudeLoginFile), file: path.basename(claudeLoginFile) },
+                  codexLogin: { directory: path.dirname(codexLoginFile), file: path.basename(codexLoginFile) }
+                }
+              : undefined)
           }
 
     const root = herdrCoreAgentBackendLayer({
@@ -4931,7 +6907,26 @@ function startCanonicalHerdrRunnerCommand(input: {
       const agentBackend = yield* AgentBackend
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
+      const harnessModelsCache = createHarnessModelsCache({
+        harnesses: () => harnessesNow().harnesses,
+        probe: harnesses =>
+          probeHarnessModels(harnesses, {
+            ...(live.sandbox === 'srt' && live.inSrt !== undefined ? { binaries: live.inSrt.binaries } : undefined)
+          }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+        onUpdate: reports => void (harnessModels = reports)
+      })
+
+      const refreshHarnessModelsNow = deploysOnly
+        ? Effect.void
+        : harnessModelsCache.refreshNow.pipe(Effect.orElseSucceed(() => undefined))
+
+      const readHarnessModels = deploysOnly
+        ? Effect.void
+        : harnessModelsCache.refreshIfStale.pipe(Effect.orElseSucceed(() => undefined))
+
       yield* applyPriority
+
+      yield* refreshHarnessModelsNow
 
       yield* startupStep(
         'heartbeat',
@@ -4940,17 +6935,26 @@ function startCanonicalHerdrRunnerCommand(input: {
           Effect.flatMap(
             Effect.tap(initialDiskProblems, () => measureOthers),
             disk =>
-              heartbeatReporting(
-                ({ programsInVm }) =>
-                  controlPlane.client.heartbeatRunner(input.runnerId, {
+              heartbeatReporting(({ programsInVm }) => {
+                const capabilities = capabilitiesNow()
+
+                return controlPlane.client
+                  .heartbeatRunner(input.runnerId, {
                     ...reported,
+                    runnerReplicaId: replica.id,
                     problems: [...problemsNow(), ...disk],
-                    capabilities: capabilitiesNow(),
+                    capabilities,
                     labels: runner.labels,
                     ...appliedSettingsReport(programsInVm)
-                  }),
-                Effect.void
-              )
+                  })
+                  .pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        if (capabilities.embedders !== undefined) embeddingState.confirmReported(capabilities.embedders)
+                      })
+                    )
+                  )
+              }, Effect.void)
           ).pipe(
             Effect.tap(followUpdateSettings),
             Effect.andThen(
@@ -5022,8 +7026,13 @@ function startCanonicalHerdrRunnerCommand(input: {
             yield* Effect.suspend(() =>
               aloneHere()
                 ? Effect.andThen(
-                    checkEnvironments.sweep(rpc.workUnitHolds),
-                    programEnvironments?.removeLeftBundles ?? Effect.void
+                    checkEnvironments.sweep(rpc.workUnitHolds, rpc.settledRuns),
+                    Effect.andThen(
+                      programEnvironments?.removeLeftBundles ?? Effect.void,
+                      runnerEngine === undefined || environments === undefined
+                        ? Effect.void
+                        : reconcileOpenPorts(runnerEngine, openPortsFile(environments.files.directory), input.runnerId)
+                    )
                   )
                 : Effect.void
             ).pipe(
@@ -5047,8 +7056,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                   pressure: pressureMonitor.current,
                   expectedSize: rpc.expectedSize,
                   claimAgain: signals.push(WorkAvailable.make({})),
+                  ...(checkEnvironments === undefined ? undefined : { pauseIdle: checkEnvironments.pauseNextIdle }),
                   ...(programEnvironments === undefined ? undefined : { withdrawSpare: programEnvironments.withdraw })
                 })
+
+          environmentRoom = room
+          yield* Effect.addFinalizer(() => Effect.sync(() => (environmentRoom = undefined)))
 
           const networkHosts = makeNetworkHostWatch(rpcNetworkHosts(rpc))
           const heartbeat = networkHosts.heartbeating(rpc.heartbeat)
@@ -5175,7 +7188,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
           >()
 
-          const updated = yield* Deferred.make<never, RunnerUpdated | RunnerStopped>()
+          const updated = yield* Deferred.make<never, RunnerUpdated | RunnerStopped | RunnerDrained>()
           const scope = yield* Effect.scope
 
           const runningWork = new Map<string, RunningWork>()
@@ -5343,7 +7356,15 @@ function startCanonicalHerdrRunnerCommand(input: {
               }),
               mayDelete: () => aloneHere() && services?.switching() !== true,
               versionInUse,
-              withheldSpare
+              withheldSpare,
+              ...(checkEnvironments === undefined
+                ? undefined
+                : {
+                    paused: {
+                      pausedAt: checkEnvironments.pausedAt,
+                      remove: checkEnvironments.removePaused
+                    }
+                  })
             })
           }
 
@@ -5376,7 +7397,15 @@ function startCanonicalHerdrRunnerCommand(input: {
             sweepEvery: '5 minutes',
             reconnectAfter: '2 seconds',
             update: (version, options) =>
-              container ? updater.cannotUpdate(version) : startUpdate(updater.update(version, options))
+              container
+                ? options.requested
+                  ? updater.drainAndStop(version, new RunnerDrained({ version })).pipe(
+                      Effect.catch(drained => Deferred.fail(updated, drained)),
+                      Effect.forkIn(scope),
+                      Effect.asVoid
+                    )
+                  : updater.cannotUpdate(version)
+                : startUpdate(updater.update(version, options))
           }).pipe(Effect.forkScoped)
 
           // Where a shared Runner runs what it does not run in vm: in docker or srt.
@@ -5654,11 +7683,11 @@ function startCanonicalHerdrRunnerCommand(input: {
           const agentSandboxes = (runSandbox: RunSandbox | undefined) => {
             switch (runSandbox) {
               case 'vm':
-                return { inVm: agentsInVmRuns(), otherwise: 'vm' as const }
+                return { inVm: agentsInVmRuns(), otherwise: 'vm' as const, vmHarnesses: waysInVm }
               case 'current':
-                return { inVm: false, otherwise: live.sandbox }
+                return { inVm: false, otherwise: live.sandbox, vmHarnesses: waysInVm }
               case undefined:
-                return { inVm: agentsInVms(), otherwise: live.sandbox }
+                return { inVm: agentsInVms(), otherwise: live.sandbox, vmHarnesses: waysInVm }
             }
           }
 
@@ -5680,13 +7709,21 @@ function startCanonicalHerdrRunnerCommand(input: {
               : { status: 'failed' as const, failureSummary: refusal, harnessStarted: false as const }
           }
 
-          const programSandbox = (): ProgramSandbox | undefined =>
+          const programSandbox = (work: KitWorkUnit): ProgramSandbox | undefined =>
             programEnvironments !== undefined && programsInVms()
-              ? { runner: runnerState, backend: 'vm', environments: programEnvironments }
+              ? {
+                  runner: runnerState,
+                  backend: 'vm',
+                  environments: programEnvironments,
+                  memoryMib: Math.min(
+                    expectedMemoryMib.get(work.lease.leaseId) ?? 0,
+                    mostEnvironmentMemoryMib(hostResources().totalMemoryBytes)
+                  )
+                }
               : sharedSandbox
 
           const runKitProgram = (work: KitWorkUnit) => {
-            const sandbox = programSandbox()
+            const sandbox = programSandbox(work)
 
             const execution = programProcessExecutor({
               bundles,
@@ -5764,7 +7801,10 @@ function startCanonicalHerdrRunnerCommand(input: {
             sandbox: work => sandboxNow(work) ?? 'vm',
             ...(stepEnvironments === undefined
               ? undefined
-              : { parkedStep: attemptId => parkedStep(stepEnvironments, attemptId) }),
+              : {
+                  parkedStep: attemptId => parkedStep(stepEnvironments, attemptId),
+                  leftAtWork: stepEnvironments.environments.isLeftAtWork
+                }),
             heartbeat: heartbeatOf,
             harnessStarted: (work, ranIn) =>
               Effect.asVoid(
@@ -5773,8 +7813,17 @@ function startCanonicalHerdrRunnerCommand(input: {
                   lease: leaseOf(work),
                   harnessStarted: true,
                   ranIn,
-                  // An Environment takes no subscription login yet, whichever way in the claim chose.
-                  ...(ranIn === 'vm' ? { wayIn: 'api_key' as const } : undefined)
+                  ...(ranIn === 'vm'
+                    ? { wayIn: work.wayIn === 'subscription' ? ('subscription' as const) : ('api_key' as const) }
+                    : undefined)
+                })
+              ),
+            reportUsage: (work, usageReading) =>
+              Effect.asVoid(
+                heartbeat({
+                  workUnitId: work.id,
+                  lease: leaseOf(work),
+                  usageReading
                 })
               ),
             forgeAccess: rpcForgeAccess(rpc),
@@ -5805,9 +7854,14 @@ function startCanonicalHerdrRunnerCommand(input: {
                 currentVerificationBudget(),
                 verificationSystemdScope,
                 workProcesses,
-                networkHosts.follow
+                networkHosts.follow,
+                {
+                  expectedMemoryMib: repoBindingId =>
+                    room?.expectedMemoryMib({ kind: 'after_merge' }, repoBindingId) ?? Effect.undefined,
+                  machineMemoryBytes: hostResources().totalMemoryBytes
+                }
               )(work, repositoryNetwork, worktree, command, args, setup),
-            runAgent: (work, worktree, session, steered, refused, launched) =>
+            runAgent: (work, worktree, session, steered, refused, launched, outOfMemory) =>
               Effect.flatMap(
                 Effect.andThen(
                   openWorkspacePackageCache(layout.cache, work.workspaceId).pipe(
@@ -5837,9 +7891,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...(work.secretDestinations === undefined
                           ? undefined
                           : { secretDestinations: work.secretDestinations }),
-                        ...(work.policies === undefined ? undefined : { policies: work.policies })
+                        ...(work.policies === undefined ? undefined : { policies: work.policies }),
+                        ...(work.wayIn === undefined ? undefined : { wayIn: work.wayIn })
                       },
                       recordRefusal: refused,
+                      recordOutOfMemory: outOfMemory,
+                      expectedMemoryMib: expectedMemoryMib.get(work.lease.leaseId),
                       launched,
                       revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
                       ...(work.projectPlatform === undefined ? undefined : { projectPlatform: work.projectPlatform }),
@@ -6009,9 +8066,6 @@ function startCanonicalHerdrRunnerCommand(input: {
           const mayStartEnvironment = ({ resolveOnly, deployOnly, unnamedDeployOnly }: ClaimOptions) =>
             resolveOnly !== true && deployOnly !== true && unnamedDeployOnly !== true
 
-          const worksInEnvironments = () =>
-            agentsInVms() || checksNow().sandbox === 'vm' || programsInVms() || startsVmRuns()
-
           if (programEnvironments !== undefined && room !== undefined)
             yield* Effect.forkScoped(
               programEnvironments.keepSpare({
@@ -6066,7 +8120,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                           ...(withoutAgents ? { withoutAgents: true } : undefined),
                           ...(withoutPrograms ? { withoutPrograms: true } : undefined),
                           ...(withoutVmRuns ? { withoutVmRuns: true } : undefined),
-                          ...(carriesOn.length === 0
+                          ...(carriesOn === undefined
                             ? undefined
                             : { carriesOn: carriesOn.slice(0, MaxCarriedOnWorkUnits) }),
                           ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
@@ -6130,30 +8184,44 @@ function startCanonicalHerdrRunnerCommand(input: {
                         room?.problems ?? Effect.succeed([]),
                         refreshImageBuildHeld,
                         readWaysInVm,
-                        readHarnessKeys
+                        readHarnessKeys,
+                        readEmbedders,
+                        readHarnessModels
                       ]),
                       ([unreaped, disk, stalled, , , , short]) =>
                         heartbeatReporting(
-                          ({ programsInVm, ...servicesUpdate }) =>
-                            controlPlane.client.heartbeatRunner(input.runnerId, {
-                              ...reported,
-                              runnerReplicaId: replica.id,
-                              problems: joinedUpdateFailures([
-                                ...problemsNow(),
-                                ...updater.problems(),
-                                ...(services?.problems() ?? []),
-                                ...unreaped,
-                                ...joinedProblems(environmentDiskProblem(), disk[0]),
-                                ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
-                                ...hostPressureProblems(pressureMonitor.current(), currentPools().compute),
-                                ...short.map(problem => ({ ...problem, runnerReplicaId: replica.id }))
-                              ]),
-                              capabilities: capabilitiesNow(),
-                              labels: runner.labels,
-                              ...appliedSettingsReport(programsInVm),
-                              ...updateDrainReport(updater.updateDrain()),
-                              ...servicesUpdate
-                            }),
+                          ({ programsInVm, ...servicesUpdate }) => {
+                            const capabilities = capabilitiesNow()
+
+                            return controlPlane.client
+                              .heartbeatRunner(input.runnerId, {
+                                ...reported,
+                                runnerReplicaId: replica.id,
+                                problems: joinedUpdateFailures([
+                                  ...problemsNow(),
+                                  ...updater.problems(),
+                                  ...(services?.problems() ?? []),
+                                  ...unreaped,
+                                  ...joinedProblems(environmentDiskProblem(), disk[0]),
+                                  ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
+                                  ...hostPressureProblems(pressureMonitor.current(), currentPools().compute),
+                                  ...short.map(problem => ({ ...problem, runnerReplicaId: replica.id }))
+                                ]),
+                                capabilities,
+                                labels: runner.labels,
+                                ...appliedSettingsReport(programsInVm),
+                                ...updateDrainReport(updater.updateDrain()),
+                                ...servicesUpdate
+                              })
+                              .pipe(
+                                Effect.tap(() =>
+                                  Effect.sync(() => {
+                                    if (capabilities.embedders !== undefined)
+                                      embeddingState.confirmReported(capabilities.embedders)
+                                  })
+                                )
+                              )
+                          },
                           signals.push(WorkAvailable.make({}))
                         )
                     ).pipe(
@@ -6202,6 +8270,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     ...(ranModel === undefined ? undefined : { ranModel })
                   })
                 ),
+              leave: (workUnitId, lease) => rpc.release({ workUnitId, lease, left: true }),
               releaseUnstarted: (workUnitId, lease, crashed) =>
                 rpc.release({
                   workUnitId,
@@ -6320,6 +8389,25 @@ function startCanonicalHerdrRunnerCommand(input: {
               })
           })
 
+          // The embedding lane runs beside the Run lanes with its own concurrency and never acquires a Run capacity slot.
+          if (embedders !== undefined)
+            yield* superviseEmbeddingLane({
+              runnerReplicaId: replica.id,
+              control: {
+                claimEmbedding: rpc.claimEmbedding,
+                completeEmbedding: rpc.completeEmbedding
+              },
+              state: embeddingState,
+              concurrency: embeddingConcurrency,
+              signals,
+              claiming: () => updater.claiming() && !siblings.draining() && !isBeingRemoved()
+            }).pipe(
+              Effect.catch(error =>
+                Effect.logError('runner_embedding_lane_stopped', sanitizeEmbeddingReason(error.message))
+              ),
+              Effect.forkScoped
+            )
+
           const supervised = superviseReplica({
             concurrency: deploysOnly
               ? Effect.succeed({ io: 0, compute: 0 })
@@ -6371,6 +8459,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   return spend
                 }),
               leave: workUnitId => checkEnvironments?.leave(workUnitId) ?? Effect.void,
+              leftAtWork: workUnitId => checkEnvironments?.isLeftAtWork(workUnitId) === true,
               reap: work =>
                 work.kind === 'orchestration'
                   ? Effect.void
@@ -6397,7 +8486,11 @@ function startCanonicalHerdrRunnerCommand(input: {
         })
       )
     }).pipe(
-      Effect.ensuring(Effect.ignore(controlPlane.client.stopRunnerReplica(input.runnerId, replica.id))),
+      Effect.ensuring(
+        Effect.ignore(
+          controlPlane.client.stopRunnerReplica(input.runnerId, replica.id).pipe(Effect.timeout('10 seconds'))
+        )
+      ),
       Effect.provide(root)
     )
   }).pipe(Effect.scoped)
@@ -6805,7 +8898,34 @@ function taskCommand(args: readonly string[]) {
       const task = yield* client.getTask(teamTask?.id ?? taskRef)
       const { waitingOn } = teamTask ?? (yield* client.getTeamTask(task.workspaceId, task.id))
 
-      return yield* printTasks([{ ...task, waitingOn }], command.flags.json)
+      const row = {
+        ...taskRow(task),
+        ...(waitingOn === undefined ? undefined : { waitingOn: waitingOnWords(waitingOn) })
+      }
+
+      if (command.flags.json)
+        return yield* printJson({
+          items: [
+            {
+              ...row,
+              projectedStatus: task.projectedStatus,
+              ...(task.plannedPaths === undefined || task.plannedPaths.length === 0
+                ? undefined
+                : { plannedPaths: task.plannedPaths })
+            }
+          ]
+        })
+
+      yield* printRows([row], false)
+
+      if (task.plannedPaths !== undefined && task.plannedPaths.length > 0) {
+        yield* Console.log('')
+        yield* Console.log('Planned paths:')
+
+        for (const path of task.plannedPaths) yield* Console.log(`  - ${terminalText(path)}`)
+      }
+
+      return
     }
 
     if (command.action === 'thread') {
@@ -6861,6 +8981,76 @@ function taskCommand(args: readonly string[]) {
       if (command.flags.json) return yield* printJson(response)
 
       return yield* printRows(response.items.map(taskDependencyRow), false)
+    }
+
+    if (command.action === 'suggestions') {
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const taskRef = requiredArg(command, 'task')
+
+      const response = yield* client.listTaskRelationSuggestions(
+        workspaceId,
+        taskRef,
+        command.flags.limit === undefined ? {} : { limit: command.flags.limit }
+      )
+
+      if (command.flags.json) return yield* printJson(response)
+
+      if (response.items.length === 0) return yield* Console.log('No suggested duplicates or related Tasks.')
+
+      return yield* printRows(
+        response.items.map(item => ({
+          key: item.candidate.key,
+          title: item.candidate.title,
+          team: item.candidate.team.key,
+          state: item.candidate.stateName,
+          source: item.source,
+          verdict: item.verdict ?? '',
+          reason: item.reason ?? ''
+        })),
+        false
+      )
+    }
+
+    if (command.action === 'suggestion') {
+      const subAction = command.args[0]
+
+      if (subAction !== 'accept' && subAction !== 'dismiss')
+        return yield* new CliError({
+          message: 'Usage: kitman task suggestion accept|dismiss <task> <candidate> [--kind duplicate|related] [--json]'
+        })
+
+      const taskRef = command.args[1]
+      const candidateRef = command.args[2]
+
+      if (!taskRef || !candidateRef)
+        return yield* new CliError({
+          message: `Usage: kitman task suggestion ${subAction} <task> <candidate>${subAction === 'accept' ? ' --kind duplicate|related' : ''} [--json]`
+        })
+
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+
+      if (subAction === 'accept') {
+        const kind = command.flags.kindValue
+
+        if (kind !== 'duplicate' && kind !== 'related')
+          return yield* new CliError({
+            message: 'task suggestion accept requires --kind duplicate or --kind related'
+          })
+
+        const result = yield* client.acceptTaskRelationSuggestion(workspaceId, taskRef, candidateRef, { kind })
+
+        if (command.flags.json) return yield* printJson(result)
+
+        return yield* Console.log(
+          `Accepted suggestion: marked ${taskRef} ${kind === 'duplicate' ? 'duplicate of' : 'related to'} ${candidateRef}`
+        )
+      }
+
+      const result = yield* client.dismissTaskRelationSuggestion(workspaceId, taskRef, candidateRef)
+
+      if (command.flags.json) return yield* printJson(result)
+
+      return yield* Console.log(`Dismissed suggestion ${candidateRef} for ${taskRef}`)
     }
 
     if (command.action === 'assets') {
@@ -7388,7 +9578,428 @@ function docsCommand(args: readonly string[]): CliEffect {
   })
 }
 
-const agentListOptions = new Set(['--team', '--json', '--api-url', '--workspace'])
+const agentListOptions = new Set(['--team', '--loop', '--json', '--api-url', '--workspace'])
+
+const agentRulesOptions = new Set(['--team', '--json', '--api-url', '--workspace'])
+
+const agentSetOptions = new Set([
+  '--all-agents',
+  '--when',
+  '--profile',
+  '--effort',
+  '--add-skill',
+  '--remove-skill',
+  '--instructions-section',
+  '--instructions-file',
+  '--append',
+  '--replace',
+  '--loop',
+  '--role',
+  '--clear',
+  '--team',
+  '--json',
+  '--api-url',
+  '--workspace'
+])
+
+const agentResolveOptions = new Set([
+  '--team',
+  '--loop',
+  '--role',
+  '--task',
+  '--fact',
+  '--json',
+  '--api-url',
+  '--workspace'
+])
+
+const agentUnsetOptions = new Set([
+  '--all-agents',
+  '--when',
+  '--loop',
+  '--role',
+  '--team',
+  '--json',
+  '--api-url',
+  '--workspace'
+])
+
+const parseAgentResolveFacts = (
+  entries: readonly string[]
+): Effect.Effect<Record<string, JsonValue> | undefined, CliError> =>
+  Effect.gen(function* () {
+    if (entries.length === 0) return undefined
+
+    const catalogue = createFactCatalogue(WorkFactCatalogue)
+    const parsed: Record<string, JsonValue> = {}
+
+    for (const entry of entries) {
+      const separator = entry.indexOf('=')
+
+      if (separator <= 0)
+        return yield* new CliError({
+          message: `Invalid --fact "${entry}"; expected <name>=<value>.`
+        })
+
+      const name = entry.slice(0, separator).trim()
+      const rawValue = entry.slice(separator + 1)
+
+      if (name === '')
+        return yield* new CliError({
+          message: `Invalid --fact "${entry}"; expected <name>=<value>.`
+        })
+
+      if (rawValue.startsWith('[')) {
+        const decoded = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))(rawValue).pipe(
+          Effect.mapError(
+            () =>
+              new CliError({
+                message: `Invalid value for Fact "${name}": expected a JSON array of strings, got ${rawValue}`
+              })
+          )
+        )
+
+        parsed[name] = [...decoded]
+        continue
+      }
+
+      const definition = Object.hasOwn(catalogue, name) ? catalogue[name] : undefined
+
+      if (definition !== undefined) {
+        switch (definition.type) {
+          case 'int': {
+            const num = Number(rawValue)
+
+            if (rawValue.trim() === '' || !Number.isInteger(num) || !Number.isSafeInteger(num))
+              return yield* new CliError({
+                message: `Invalid value for Fact "${name}": expected an integer, got "${rawValue}".`
+              })
+
+            parsed[name] = num
+            break
+          }
+
+          case 'number': {
+            const num = Number(rawValue)
+
+            if (rawValue.trim() === '' || !Number.isFinite(num))
+              return yield* new CliError({
+                message: `Invalid value for Fact "${name}": expected a finite number, got "${rawValue}".`
+              })
+
+            parsed[name] = num
+            break
+          }
+
+          case 'string_set':
+          case 'path_set': {
+            const items = rawValue === '' ? [] : rawValue.split(',')
+            const existing = parsed[name]
+
+            parsed[name] = Array.isArray(existing) ? [...existing, ...items] : items
+            break
+          }
+
+          case 'string':
+          case 'id':
+          case 'enum':
+          case 'path':
+            parsed[name] = rawValue
+            break
+        }
+
+        continue
+      }
+
+      if (name.startsWith('tag.')) {
+        const existing = parsed[name]
+
+        if (rawValue.includes(',')) {
+          const items = rawValue === '' ? [] : rawValue.split(',')
+
+          parsed[name] = Array.isArray(existing)
+            ? [...existing, ...items]
+            : RuntimeType.isString(existing)
+              ? [existing, ...items]
+              : items
+        } else if (Array.isArray(existing)) {
+          parsed[name] = [...existing, rawValue]
+        } else if (RuntimeType.isString(existing)) {
+          parsed[name] = [existing, rawValue]
+        } else {
+          parsed[name] = rawValue
+        }
+
+        continue
+      }
+
+      parsed[name] = rawValue
+    }
+
+    return parsed
+  })
+
+const formatAgentResolveOutput = (result: AgentResolveResponse): string => {
+  const owner = result.owner.teamId === undefined ? 'workspace' : `team:${result.owner.teamId}`
+
+  const headerParts = [
+    `owner ${owner}`,
+    ...(result.agent.loop === undefined ? [] : [`loop ${result.agent.loop}`]),
+    ...(result.agent.role === undefined ? [] : [`role ${result.agent.role}`]),
+    ...(result.task === undefined ? [] : [`task ${result.task.key}`])
+  ]
+
+  const lines: string[] = [
+    `Resolved Agent ${result.agent.id} (${headerParts.join(', ')})`,
+    `  layer: ${result.agent.layer}  kit: ${result.agent.kit}`,
+    `  harness: ${result.agent.harness ?? '(unset)'}  model: ${result.agent.model ?? '(unset)'}  effort: ${result.agent.effort ?? '(unset)'}`
+  ]
+
+  if (result.agent.skills !== undefined && result.agent.skills.length > 0)
+    lines.push(`  skills: ${result.agent.skills.join(', ')}`)
+
+  lines.push('Candidates:')
+
+  if (result.candidates.length === 0) {
+    lines.push('  (none)')
+  } else {
+    for (const [index, candidate] of result.candidates.entries()) {
+      const summary = [
+        candidate.harness ?? 'default Harness',
+        candidate.model ?? 'default model',
+        ...(candidate.effort === undefined ? [] : [`${candidate.effort} effort`])
+      ].join(' · ')
+
+      lines.push(`  ${index + 1}. ${summary}  (${choiceSourceWords(candidate.source)})`)
+    }
+  }
+
+  lines.push('Rules:')
+
+  if (result.rules.length === 0) {
+    lines.push('  (none)')
+  } else {
+    for (const rule of result.rules) {
+      const ruleOwner = rule.owner.teamId === undefined ? 'workspace' : `team:${rule.owner.teamId}`
+      const status = rule.matched ? 'matched' : 'no match'
+      const kind = rule.conditional ? 'conditional' : 'unconditional'
+      const fields = rule.fields.length === 0 ? '' : ` set [${rule.fields.join(', ')}]`
+
+      const skipped =
+        rule.skippedSkills === undefined || rule.skippedSkills.length === 0
+          ? ''
+          : ` (skipped skills: ${rule.skippedSkills.join(', ')})`
+
+      lines.push(
+        `  [${status}] ${rule.ruleId} (rev ${rule.revision}, ${ruleOwner}, ${kind}): ${formatAgentRuleMatch(rule.match)}${fields}${skipped}`
+      )
+    }
+  }
+
+  lines.push('Classifiers:')
+
+  if (result.classifiers.length === 0) {
+    lines.push('  (none)')
+  } else {
+    for (const classifier of result.classifiers) {
+      const tagText =
+        classifier.tags === 'unknown' ? 'unknown' : classifier.tags.length === 0 ? '(none)' : classifier.tags.join(', ')
+
+      const stageText = classifier.stage === undefined ? '' : ` via ${classifier.stage}`
+
+      lines.push(`  ${classifier.name} (rev ${classifier.revision}, ${classifier.cardinality}): ${tagText}${stageText}`)
+    }
+  }
+
+  lines.push('Facts:')
+
+  if (result.facts.length === 0) {
+    lines.push('  (none)')
+  } else {
+    for (const fact of result.facts) {
+      const valueText =
+        fact.value.status === 'unknown'
+          ? 'unknown'
+          : fact.value.status === 'redacted'
+            ? `${fact.value.count} (paths hidden)`
+            : Array.isArray(fact.value.value)
+              ? fact.value.value.length === 0
+                ? '(none)'
+                : fact.value.value.join(', ')
+              : String(fact.value.value)
+
+      lines.push(`  ${fact.name} = ${valueText}  [${fact.origin}]`)
+    }
+  }
+
+  return lines.join('\n')
+}
+
+const decodeAgentRuleWhen = Schema.decodeUnknownEffect(Schema.fromJsonString(AgentRuleFactPredicate))
+
+const readAgentRuleWhenFlag = (raw: string | undefined) =>
+  Effect.gen(function* () {
+    if (raw === undefined) return undefined
+
+    const jsonText = raw.startsWith('@')
+      ? yield* (yield* FileSystem.FileSystem).readFileString(raw.slice(1)).pipe(
+          Effect.mapError(
+            error =>
+              new CliError({
+                message: `Cannot read --when file "${raw.slice(1)}": ${error.message}`
+              })
+          )
+        )
+      : raw
+
+    return yield* decodeAgentRuleWhen(jsonText).pipe(
+      Effect.mapError(
+        error =>
+          new CliError({
+            message: `Invalid --when predicate: ${error.message}`
+          })
+      )
+    )
+  })
+
+const agentReportOptions = new Set([
+  '--exact',
+  '--loop',
+  '--team',
+  '--since',
+  '--until',
+  '--by',
+  '--json',
+  '--api-url',
+  '--workspace'
+])
+
+const formatAgentRuleSet = (set: AgentRule['set']): string => {
+  const parts: string[] = []
+
+  if (set.candidates !== undefined) {
+    const candidates = set.candidates.map(candidate =>
+      RuntimeType.isString(candidate)
+        ? candidate
+        : [candidate.harness, candidate.model, candidate.effort].filter(part => part !== undefined).join('/')
+    )
+
+    parts.push(`candidates=${candidates.join(',')}`)
+  }
+
+  if (set.effort !== undefined) parts.push(`effort=${set.effort}`)
+
+  if (set.skills !== undefined) {
+    const skillParts = [
+      ...(set.skills.add ?? []).map(name => `+${name}`),
+      ...(set.skills.remove ?? []).map(name => `-${name}`)
+    ]
+
+    if (skillParts.length > 0) parts.push(`skills=${skillParts.join(',')}`)
+  }
+
+  if (set.instructions !== undefined && set.instructions.length > 0)
+    parts.push(`instructions=${set.instructions.map(patch => `${patch.section} (${patch.mode})`).join(', ')}`)
+
+  return parts.length === 0 ? '(none)' : parts.join(' ')
+}
+
+const formatAgentRule = (rule: AgentRule): string => {
+  const owner = rule.owner.teamId === undefined ? 'workspace' : `team:${rule.owner.teamId}`
+  const flagSuffix = rule.flags.length === 0 ? '' : ` [FLAGGED: ${formatAgentRuleFlags(rule.flags)}]`
+
+  return `#${rule.position} ${rule.id} (rev ${rule.revision}, ${owner}): match [${formatAgentRuleMatch(rule.match)}] set [${formatAgentRuleSet(rule.set)}]${flagSuffix}`
+}
+
+const agentRuleListRows = (list: AgentRuleList) =>
+  list.items.map(item => ({
+    position: String(item.position),
+    id: item.id,
+    match: formatAgentRuleMatch(item.match),
+    set: formatAgentRuleSet(item.set),
+    flags: item.flags.length === 0 ? '' : `FLAGGED: ${formatAgentRuleFlags(item.flags)}`,
+    revision: String(item.revision),
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
+
+const agentReportDimensionSet = new Set<string>(['agent', 'harness', 'model', 'effort'])
+
+const formatAgentReportCounts = (counts: Readonly<Record<string, number>>) =>
+  Object.entries(counts)
+    .map(([key, value]) => `${key}=${value}`)
+    .join(',')
+
+const formatAgentReportKey = (by: readonly string[], key: Readonly<Record<string, string | undefined>>) =>
+  by.length === 0 ? 'all' : by.map(dimension => `${dimension}=${key[dimension] ?? 'unknown'}`).join(' ')
+
+const agentReportLines = (report: AgentReport): readonly string[] => {
+  const header = `Agent report since ${report.since}${report.until === undefined ? '' : ` until ${report.until}`} (by ${report.by.join(', ') || 'all'})`
+
+  if (report.groups.length === 0 && report.steps.length === 0)
+    return [header, 'No attempts with Choice Records matched']
+
+  const groupLines = report.groups.map(group => {
+    const failedSuffix =
+      Object.keys(group.failedByReason).length === 0 ? '' : ` (${formatAgentReportCounts(group.failedByReason)})`
+
+    const tokensText =
+      group.tokens.reported === 0
+        ? 'tokens unknown'
+        : `tokens in=${group.tokens.input} out=${group.tokens.output} cached=${group.tokens.cached}${group.tokens.unknown > 0 ? ` (${group.tokens.unknown} unknown)` : ''}`
+
+    const latencyText =
+      group.latency.reported === 0
+        ? 'latency unknown'
+        : `latency p50=${group.latency.medianMs}ms p90=${group.latency.p90Ms}ms${group.latency.unknown > 0 ? ` (${group.latency.unknown} unknown)` : ''}`
+
+    return [
+      formatAgentReportKey(report.by, group.key),
+      `attempts ${group.attempts}`,
+      `served ${group.served}`,
+      `failed ${group.failed}${failedSuffix}`,
+      tokensText,
+      latencyText,
+      ...(group.reportedModels.length === 0 ? [] : [`reported ${group.reportedModels.join(',')}`]),
+      ...(Object.keys(group.findingFates).length === 0
+        ? []
+        : [`findings ${formatAgentReportCounts(group.findingFates)}`])
+    ].join('  ')
+  })
+
+  const stepLines =
+    report.steps.length === 0
+      ? []
+      : [
+          'Steps:',
+          ...report.steps.map(step => {
+            const knownFallback = step.servedSteps - step.fallbackUnknownSteps
+
+            const fallbackText =
+              step.fallbackRate === undefined
+                ? 'fallback unknown'
+                : `fallback ${Math.round(step.fallbackRate * 100)}% (${step.fallenBackSteps}/${knownFallback})`
+
+            const atsText =
+              step.attemptsToServe.reported === 0
+                ? 'attemptsToServe unknown'
+                : `attemptsToServe p50=${step.attemptsToServe.median} p90=${step.attemptsToServe.p90}`
+
+            return [
+              formatAgentReportKey(report.by, step.key),
+              `steps ${step.steps}`,
+              `served ${step.servedSteps}`,
+              fallbackText,
+              atsText,
+              ...(Object.keys(step.skipsByReason).length === 0
+                ? []
+                : [`skips ${formatAgentReportCounts(step.skipsByReason)}`])
+            ].join('  ')
+          })
+        ]
+
+  return [header, ...groupLines, ...stepLines]
+}
 
 function agentCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
@@ -7425,6 +10036,7 @@ function agentCommand(args: readonly string[]): CliEffect {
 
     const agentLine = (agent: ProgramAgent) =>
       [
+        ...(agent.role === undefined ? [] : [agent.role]),
         agent.id,
         agent.layer,
         `kit ${agent.kit}`,
@@ -7435,13 +10047,26 @@ function agentCommand(args: readonly string[]): CliEffect {
         fallbacksField(agent),
         listField(agent, 'tools'),
         listField(agent, 'skills'),
-        agent.webSearch === undefined ? '' : `web search ${agent.webSearch}`
+        agent.webSearch === undefined ? '' : `web search ${agent.webSearch}`,
+        agent.rules === undefined || agent.rules.length === 0
+          ? ''
+          : `rules ${agent.rules.map(rule => `${rule.ruleId}@r${rule.revision}`).join(', ')}`,
+        agent.profiles === undefined || agent.profiles.length === 0
+          ? ''
+          : `profiles ${agent.profiles.map(profile => `${profile.name}@r${profile.revision}`).join(', ')}`
       ]
         .filter(field => field !== '')
         .join('  ')
 
+    const scopedRuleLines = (agent: ProgramAgent): readonly string[] =>
+      (agent.scopedRules ?? []).map((rule: ProgramAgentScopedRule) => {
+        const scope = `${rule.loop ?? '*'}/${rule.role ?? '*'}`
+
+        return `  also in ${scope} (rule ${rule.ruleId} rev ${rule.revision}, set ${rule.fields.join(', ')})`
+      })
+
     if (command.action === 'list') {
-      const takes = 'it takes --team <team> and --json'
+      const takes = 'it takes --team <team>, --loop <loop> and --json'
       const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentListOptions.has(arg))
 
       if (refusedOption !== undefined)
@@ -7452,13 +10077,27 @@ function agentCommand(args: readonly string[]): CliEffect {
 
       const workspaceId = yield* activeWorkspaceId(command.flags)
       const teamRef = command.flags.team ?? (yield* optionalActiveTeamId(command.flags))
+      const loopRef = command.flags.loop
 
       const listed = yield* client
-        .listProgramAgents(workspaceId, teamRef === undefined ? {} : { teamId: teamRef })
+        .listProgramAgents(workspaceId, {
+          ...(teamRef === undefined ? undefined : { teamId: teamRef }),
+          ...(loopRef === undefined ? undefined : { loop: loopRef })
+        })
         .pipe(
           Effect.catchIf(
-            error => teamRef !== undefined && error.status === 404,
-            () => Effect.fail(new CliError({ message: `No Team ${teamRef} in the Workspace` }))
+            error => (teamRef !== undefined || loopRef !== undefined) && error.status === 404,
+            error =>
+              Effect.fail(
+                new CliError({
+                  message:
+                    loopRef !== undefined && /loop/i.test(error.message)
+                      ? `No Loop ${loopRef} in the Workspace`
+                      : teamRef !== undefined
+                        ? `No Team ${teamRef} in the Workspace`
+                        : error.message
+                })
+              )
           )
         )
 
@@ -7467,16 +10106,433 @@ function agentCommand(args: readonly string[]): CliEffect {
       const team = teamRef === undefined ? undefined : yield* teamNamed(client, workspaceId, teamRef)
 
       const heading =
-        team === undefined
-          ? "Agents as the Workspace resolves them, the workspace layer only; --team <team> adds a Team's layer:"
-          : `Agents as ${command.flags.team === undefined ? 'the active ' : ''}Team ${team.key}'s Runs resolve them, each field with the layer it came from:`
+        loopRef !== undefined
+          ? team === undefined
+            ? `Agents in Loop ${loopRef} as the Workspace resolves them, with matching Agent Rules:`
+            : `Agents in Loop ${loopRef} as ${command.flags.team === undefined ? 'the active ' : ''}Team ${team.key}'s Runs resolve them, with matching Agent Rules:`
+          : team === undefined
+            ? "Agents as the Workspace resolves them, the workspace layer only; --team <team> adds a Team's layer:"
+            : `Agents as ${command.flags.team === undefined ? 'the active ' : ''}Team ${team.key}'s Runs resolve them, each field with the layer it came from:`
 
-      return yield* Effect.forEach([heading, ...listed.items.map(agentLine)], line => Console.log(line), {
+      const lines = listed.items.flatMap(agent => [agentLine(agent), ...scopedRuleLines(agent)])
+
+      return yield* Effect.forEach([heading, ...lines], line => Console.log(line), {
         discard: true
       })
     }
 
-    return yield* new CliError({ message: `Unknown agent command: ${command.action}. Use kitman agent list.` })
+    if (command.action === 'report') {
+      const takes =
+        'it takes [<agent>] [--exact] [--loop <loop>] [--team <team>] --since <time> [--until <time>] [--by agent,harness,model,effort] [--json]'
+
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentReportOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent report does not take ${refusedOption}; ${takes}` })
+
+      if (command.args.length > 1)
+        return yield* new CliError({ message: `kitman agent report takes at most one Agent id; ${takes}` })
+
+      if (command.flags.since === undefined)
+        return yield* new CliError({ message: `kitman agent report requires --since <time>; ${takes}` })
+
+      const by = command.flags.by
+
+      if (by !== undefined) {
+        const unknown = by.find(dimension => !agentReportDimensionSet.has(dimension))
+
+        if (unknown !== undefined)
+          return yield* new CliError({
+            message: `Unknown --by dimension "${unknown}". Use agent, harness, model, effort.`
+          })
+      }
+
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team
+      const agent = command.args[0]
+
+      const report = yield* client
+        .reportAgents(workspaceId, {
+          ...(teamRef === undefined ? undefined : { teamId: teamRef }),
+          ...(agent === undefined ? undefined : { agent }),
+          ...(command.flags.exact === undefined ? undefined : { exact: command.flags.exact }),
+          ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop }),
+          since: command.flags.since,
+          ...(command.flags.timeUntil === undefined ? undefined : { until: command.flags.timeUntil }),
+          // SAFETY: every element was validated against `agentReportDimensionSet` above.
+          ...(by === undefined ? undefined : { by: by as readonly AgentReportDimension[] })
+        })
+        .pipe(
+          Effect.catchIf(
+            error => teamRef !== undefined && error.status === 404,
+            () => Effect.fail(new CliError({ message: `No Team ${teamRef} in the Workspace` }))
+          )
+        )
+
+      if (command.flags.json) return yield* printJson(report)
+
+      return yield* Effect.forEach(agentReportLines(report), line => Console.log(line), { discard: true })
+    }
+
+    if (command.action === 'rules') {
+      const takes = 'it takes [--team <team>] [--json]'
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentRulesOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent rules does not take ${refusedOption}; ${takes}` })
+
+      if (command.args.length > 0)
+        return yield* new CliError({ message: `kitman agent rules takes no arguments; ${takes}` })
+
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team
+      const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+      const session = yield* requiredSessionForApi(apiUrl)
+      const authed = yield* clientFor(apiUrl, session)
+      const teamId = teamRef === undefined ? undefined : (yield* teamNamed(authed, workspaceId, teamRef)).id
+      const query = teamId === undefined ? {} : { teamId }
+      const list = yield* authed.listAgentRules(workspaceId, query)
+
+      if (command.flags.json) return yield* printJson(list)
+
+      const rows = agentRuleListRows(list)
+
+      if (rows.length === 0) return yield* Console.log('No Agent Rules configured.')
+
+      return yield* printRows(rows, false)
+    }
+
+    if (command.action === 'set') {
+      const takes =
+        'it takes <agent[,<agent>...]|--all-agents> [--when <predicate JSON or @file>] [--profile <p>[,<p>...]] [--effort <e>] [--add-skill <s>] [--remove-skill <s>] [--instructions-section "<heading>" --instructions-file <path> [--append|--replace]] [--loop <loop>] [--role <role>] [--clear candidates|effort|skills|instructions] [--team <team>] [--json]'
+
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentSetOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent set does not take ${refusedOption}; ${takes}` })
+
+      const allAgents = command.flags.allAgents === true
+      const agentArg = command.args[0]
+
+      if (allAgents && command.args.length > 0)
+        return yield* new CliError({ message: 'Cannot pass both an Agent id and --all-agents.' })
+
+      if ((!allAgents && agentArg === undefined) || command.args.length > 1)
+        return yield* new CliError({ message: `Usage: kitman agent set ${takes.slice('it takes '.length)}` })
+
+      const agentIds = allAgents
+        ? []
+        : (agentArg ?? '')
+            .split(',')
+            .map(part => part.trim())
+            .filter(part => part !== '')
+
+      const firstAgent = agentIds[0]
+
+      if (!allAgents && firstAgent === undefined)
+        return yield* new CliError({
+          message: `kitman agent set requires at least one Agent id or --all-agents; ${takes}`
+        })
+
+      const whenPredicate = yield* readAgentRuleWhenFlag(command.flags.when)
+
+      const profiles =
+        command.flags.profile === undefined
+          ? undefined
+          : command.flags.profile
+              .split(',')
+              .map(part => part.trim())
+              .filter(part => part !== '')
+
+      if (profiles !== undefined && profiles.length === 0)
+        return yield* new CliError({ message: '--profile requires at least one Model Profile name.' })
+
+      const typedEffort = command.flags.effort === undefined ? undefined : parseAgentEffort(command.flags.effort)
+
+      if (command.flags.effort !== undefined && typedEffort === undefined)
+        return yield* new CliError({
+          message: `Invalid --effort "${command.flags.effort}". Expected low, medium, high, or xhigh.`
+        })
+
+      const addSkills = command.flags.addSkills
+      const removeSkills = command.flags.removeSkills
+      const hasSkillPatch = addSkills !== undefined || removeSkills !== undefined
+      const instructionsSection = command.flags.instructionsSection?.trim()
+      const instructionsFile = command.flags.instructionsFile
+      const instructionsMode = command.flags.instructionsMode
+
+      if ((instructionsSection === undefined) !== (instructionsFile === undefined))
+        return yield* new CliError({
+          message: '--instructions-section and --instructions-file must be passed together.'
+        })
+
+      if (instructionsMode !== undefined && instructionsSection === undefined)
+        return yield* new CliError({
+          message: '--append and --replace require --instructions-section and --instructions-file.'
+        })
+
+      if (instructionsSection !== undefined && !/^## \S[^\r\n]*$/u.test(instructionsSection))
+        return yield* new CliError({
+          message: `Invalid --instructions-section "${instructionsSection}". Expected a "## Heading".`
+        })
+
+      const clearSet = new Set<string>()
+
+      for (const field of command.flags.clearFields ?? []) {
+        if (field !== 'candidates' && field !== 'effort' && field !== 'skills' && field !== 'instructions')
+          return yield* new CliError({
+            message: `Invalid --clear field "${field}". Expected candidates, effort, skills, or instructions.`
+          })
+        clearSet.add(field)
+      }
+
+      if (profiles !== undefined && clearSet.has('candidates'))
+        return yield* new CliError({ message: 'Cannot pass both --profile and --clear candidates.' })
+
+      if (typedEffort !== undefined && clearSet.has('effort'))
+        return yield* new CliError({ message: 'Cannot pass both --effort and --clear effort.' })
+
+      if (hasSkillPatch && clearSet.has('skills'))
+        return yield* new CliError({ message: 'Cannot pass --add-skill/--remove-skill with --clear skills.' })
+
+      if (instructionsSection !== undefined && clearSet.has('instructions'))
+        return yield* new CliError({
+          message: 'Cannot pass --instructions-section/--instructions-file with --clear instructions.'
+        })
+
+      const instructionText =
+        instructionsFile === undefined
+          ? undefined
+          : yield* (yield* FileSystem.FileSystem).readFileString(instructionsFile).pipe(
+              Effect.mapError(
+                error =>
+                  new CliError({
+                    message: `Cannot read --instructions-file "${instructionsFile}": ${error.message}`
+                  })
+              )
+            )
+
+      const targetMatch: AgentRuleMatch = {
+        ...(allAgents || firstAgent === undefined
+          ? undefined
+          : { agent: agentIds.length === 1 ? firstAgent : agentIds }),
+        ...(command.flags.agentRole === undefined ? undefined : { role: command.flags.agentRole }),
+        ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop }),
+        ...(whenPredicate === undefined ? undefined : { facts: whenPredicate })
+      }
+
+      const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+      const session = yield* requiredSessionForApi(apiUrl)
+      const authed = yield* clientFor(apiUrl, session)
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team
+      const teamId = teamRef === undefined ? undefined : (yield* teamNamed(authed, workspaceId, teamRef)).id
+      const query = teamId === undefined ? {} : { teamId }
+      const list = yield* authed.listAgentRules(workspaceId, query)
+      const canonical = canonicalAgentRuleMatch(targetMatch)
+      const existing = list.items.findLast(rule => canonicalAgentRuleMatch(rule.match) === canonical)
+
+      const nextSkills = !hasSkillPatch
+        ? undefined
+        : (() => {
+            const add = [...(existing?.set.skills?.add ?? [])]
+            const remove = [...(existing?.set.skills?.remove ?? [])]
+
+            const removeFrom = (target: string[], name: string) => {
+              const at = target.indexOf(name)
+
+              if (at !== -1) target.splice(at, 1)
+            }
+
+            for (const name of addSkills ?? []) {
+              removeFrom(remove, name)
+
+              if (!add.includes(name)) add.push(name)
+            }
+
+            for (const name of removeSkills ?? []) {
+              removeFrom(add, name)
+
+              if (!remove.includes(name)) remove.push(name)
+            }
+
+            return {
+              ...(add.length === 0 ? undefined : { add }),
+              ...(remove.length === 0 ? undefined : { remove })
+            }
+          })()
+
+      const nextInstructions =
+        instructionsSection === undefined || instructionText === undefined
+          ? undefined
+          : (() => {
+              const incoming = {
+                section: instructionsSection,
+                mode: instructionsMode ?? ('append' as const),
+                text: instructionText
+              }
+
+              const current = existing?.set.instructions ?? []
+              const at = current.findIndex(entry => entry.section.trim() === instructionsSection)
+
+              if (at === -1) return [...current, incoming]
+
+              return current.flatMap((entry, index) => {
+                if (index === at) return [incoming]
+
+                return entry.section.trim() === instructionsSection ? [] : [entry]
+              })
+            })()
+
+      const saved =
+        existing === undefined
+          ? yield* authed.createAgentRule(workspaceId, {
+              ...query,
+              match: targetMatch,
+              set: {
+                ...(profiles === undefined ? undefined : { candidates: profiles }),
+                ...(typedEffort === undefined ? undefined : { effort: typedEffort }),
+                ...(nextSkills === undefined ? undefined : { skills: nextSkills }),
+                ...(nextInstructions === undefined ? undefined : { instructions: nextInstructions })
+              }
+            })
+          : yield* authed.updateAgentRule(workspaceId, existing.id, {
+              ...query,
+              set: {
+                ...(clearSet.has('candidates')
+                  ? { candidates: null }
+                  : profiles === undefined
+                    ? undefined
+                    : { candidates: profiles }),
+                ...(clearSet.has('effort')
+                  ? { effort: null }
+                  : typedEffort === undefined
+                    ? undefined
+                    : { effort: typedEffort }),
+                ...(clearSet.has('skills')
+                  ? { skills: null }
+                  : nextSkills === undefined
+                    ? undefined
+                    : { skills: nextSkills }),
+                ...(clearSet.has('instructions')
+                  ? { instructions: null }
+                  : nextInstructions === undefined
+                    ? undefined
+                    : { instructions: nextInstructions })
+              }
+            })
+
+      if (command.flags.json) return yield* printJson(saved)
+
+      return yield* Console.log(formatAgentRule(saved))
+    }
+
+    if (command.action === 'unset') {
+      const takes =
+        'it takes <agent[,<agent>...]|--all-agents> [--when <predicate JSON or @file>] [--loop <loop>] [--role <role>] [--team <team>] [--json]'
+
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentUnsetOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent unset does not take ${refusedOption}; ${takes}` })
+
+      const allAgents = command.flags.allAgents === true
+      const agentArg = command.args[0]
+
+      if (allAgents && command.args.length > 0)
+        return yield* new CliError({ message: 'Cannot pass both an Agent id and --all-agents.' })
+
+      if ((!allAgents && agentArg === undefined) || command.args.length > 1)
+        return yield* new CliError({ message: `Usage: kitman agent unset ${takes.slice('it takes '.length)}` })
+
+      const agentIds = allAgents
+        ? []
+        : (agentArg ?? '')
+            .split(',')
+            .map(part => part.trim())
+            .filter(part => part !== '')
+
+      const firstAgent = agentIds[0]
+
+      if (!allAgents && firstAgent === undefined)
+        return yield* new CliError({
+          message: `kitman agent unset requires at least one Agent id or --all-agents; ${takes}`
+        })
+
+      const whenPredicate = yield* readAgentRuleWhenFlag(command.flags.when)
+
+      const targetMatch: AgentRuleMatch = {
+        ...(allAgents || firstAgent === undefined
+          ? undefined
+          : { agent: agentIds.length === 1 ? firstAgent : agentIds }),
+        ...(command.flags.agentRole === undefined ? undefined : { role: command.flags.agentRole }),
+        ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop }),
+        ...(whenPredicate === undefined ? undefined : { facts: whenPredicate })
+      }
+
+      const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+      const session = yield* requiredSessionForApi(apiUrl)
+      const authed = yield* clientFor(apiUrl, session)
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team
+      const teamId = teamRef === undefined ? undefined : (yield* teamNamed(authed, workspaceId, teamRef)).id
+      const query = teamId === undefined ? {} : { teamId }
+      const list = yield* authed.listAgentRules(workspaceId, query)
+      const canonical = canonicalAgentRuleMatch(targetMatch)
+      const existing = list.items.findLast(rule => canonicalAgentRuleMatch(rule.match) === canonical)
+
+      if (existing === undefined)
+        return yield* new CliError({
+          message: `No Agent Rule matches ${formatAgentRuleMatch(targetMatch)}.`
+        })
+
+      const deleted = yield* authed.deleteAgentRule(workspaceId, existing.id, query)
+
+      if (command.flags.json) return yield* printJson(deleted)
+
+      const owner = deleted.owner.teamId === undefined ? 'workspace' : `team:${deleted.owner.teamId}`
+
+      return yield* Console.log(
+        `Deleted Agent Rule ${deleted.id} (${formatAgentRuleMatch(targetMatch)}, rev ${deleted.revision}, ${owner})`
+      )
+    }
+
+    if (command.action === 'resolve') {
+      const takes =
+        'it takes <agent> [--team <team>] [--loop <loop>] [--role <role>] [--task <task>] [--fact <name>=<value>]... [--json]'
+
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentResolveOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent resolve does not take ${refusedOption}; ${takes}` })
+
+      const agentArg = command.args[0]
+
+      if (agentArg === undefined || command.args.length > 1)
+        return yield* new CliError({ message: `Usage: kitman agent resolve ${takes.slice('it takes '.length)}` })
+
+      const facts = yield* parseAgentResolveFacts(command.flags.facts ?? [])
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team ?? (yield* optionalActiveTeamId(command.flags))
+      const teamId = teamRef === undefined ? undefined : (yield* teamNamed(client, workspaceId, teamRef)).id
+
+      const resolved = yield* client.resolveAgent(workspaceId, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        agent: agentArg,
+        ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop }),
+        ...(command.flags.agentRole === undefined ? undefined : { role: command.flags.agentRole }),
+        ...(command.flags.taskId === undefined ? undefined : { taskId: command.flags.taskId }),
+        ...(facts === undefined ? undefined : { facts })
+      })
+
+      if (command.flags.json) return yield* printJson(resolved)
+
+      return yield* Console.log(formatAgentResolveOutput(resolved))
+    }
+
+    return yield* new CliError({
+      message: `Unknown agent command: ${command.action}. Use kitman agent list, report, resolve, rules, set, or unset.`
+    })
   })
 }
 
@@ -7808,12 +10864,21 @@ const displayGlyphs: Record<RunDisplayState, string> = {
   partial: '◑'
 }
 
+/** A Run's word and reason, then the retries its reason does not already name. */
+const runStatusWords = ({ word, reason, facts: { retries } }: RunProjectedStatus) => {
+  const retried = retries === 0 ? undefined : `${retries} ${retries === 1 ? 'retry' : 'retries'}`
+
+  return [word, reason, reason === retried ? undefined : retried]
+    .flatMap(part => (part === undefined ? [] : [terminalText(part)]))
+    .join(' · ')
+}
+
 const runListLine = (item: RunListItem | GraphlessRunListItem) =>
   [
-    `${runDisplayLabels[item.display.state]}${item.display.retried ? ' · Retried' : ''}`,
+    runStatusWords(item.projectedStatus),
     'miniGraph' in item ? item.miniGraph.map(state => displayGlyphs[state]).join('') : '',
     item.task === undefined ? item.loop.title : `${item.task.key} ${item.task.title}`,
-    item.display.summary === undefined ? '' : listedSummary(item.display.summary),
+    'stepTitle' in item && item.stepTitle !== undefined ? terminalText(item.stepTitle) : '',
     item.run.id
   ]
     .filter(part => part !== '')
@@ -7849,8 +10914,10 @@ const ranInLines = (graph: RunShow['graph']) => {
 }
 
 const runShowLines = (shown: RunShow) => [
-  `Run ${shown.run.id}: ${runDisplayLabels[shown.display.state]}${shown.display.retried ? ' · Retried' : ''}`,
-  ...(shown.display.summary === undefined ? [] : [`Now: ${shown.display.summary}`]),
+  `Run ${shown.run.id}: ${runStatusWords(shown.projectedStatus)}`,
+  ...(shown.display.summary === undefined || shown.display.summary === shown.projectedStatus.reason
+    ? []
+    : [`Now: ${shown.display.summary}`]),
   ...(shown.graph.outline === undefined
     ? runGraphLayout(shown.graph).map((column, index) => `${index + 1}. ${graphColumnText(column)}`)
     : [
@@ -7934,7 +11001,7 @@ const myTeamsCardLine = (card: MyTeams['needsYou'][number]) => {
     ...card.questions.map(question => `asks: ${question.prompt}`),
     ...card.changeRequests.map(changeRequest => `review ${changeRequest.url}`),
     ...card.proposals.map(proposal => `decide: ${proposal.title}`),
-    ...(latest === undefined ? [] : [runDisplayLabels[latest.display.state]])
+    ...(latest === undefined ? [] : [latest.projectedStatus.word])
   ].join(' · ')
 }
 
@@ -7967,7 +11034,8 @@ const inboxSubjectKinds = [
   'mission_update',
   'runner',
   'mission',
-  'forge_connection'
+  'forge_connection',
+  'agent_rule'
 ] as const
 
 const inboxSubjectOf = (ref: string) => {
@@ -8087,6 +11155,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return `${event.kind}: ${event.text}`
     case 'secret_refused':
       return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
+    case 'command_out_of_memory':
+      return commandOutOfMemoryLine(event)
     case 'network_host_refused':
       return refusedNetworkHostText(event)
     case 'no_web_search':
@@ -8097,6 +11167,10 @@ const transcriptEventLine = (event: AgentEvent) => {
       return openNetworkIgnoredLine(event)
     case 'login_removed':
       return loginRemovedLine
+    case 'login_only_providers_ignored':
+      return loginOnlyProvidersIgnoredLine(event)
+    case 'terminal_opened':
+      return terminalOpenedLine(event)
     case 'harness_error':
       return `harness error: ${event.text}`
     case 'lifecycle':
@@ -8247,6 +11321,27 @@ export const firstWait = (client: KitmanEffectClient, runId: string) =>
     return 'pending' as const
   })
 
+/** Renders server-provided explanation sections generically without inspecting `section.kind`. */
+export const choiceExplanationLines = (
+  attempts: readonly { readonly attempt: number; readonly response: ChoiceExplainResponse }[]
+): readonly string[] => {
+  const lines: string[] = []
+
+  for (const { attempt, response } of attempts) {
+    if (lines.length > 0) lines.push('')
+    lines.push(`Step ${response.stepKey} attempt ${attempt} (${response.attemptId})`)
+
+    for (const section of response.explanation.sections) {
+      lines.push(`  ${section.title}`)
+
+      for (const item of section.items)
+        lines.push(item.detail === undefined ? `    - ${item.label}` : `    - ${item.label} — ${item.detail}`)
+    }
+  }
+
+  return lines
+}
+
 function runCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args)
@@ -8319,6 +11414,79 @@ function runCommand(args: readonly string[]): CliEffect {
       return
     }
 
+    if (command.action === 'terminal') {
+      const runId = requiredArg(command, 'a Run')
+
+      yield* openRunTerminalCommand({
+        client,
+        runId,
+        mode: 'shell',
+        ...(command.flags.runnerId === undefined ? undefined : { runnerId: command.flags.runnerId })
+      })
+
+      return
+    }
+
+    if (command.action === 'ports') {
+      const [runId, subcommand, portArg] = command.args
+
+      if (runId === undefined || runId.length === 0)
+        return yield* new CliError({
+          message: 'Usage: kitman run ports <run> [open <port>|close <port>] [--runner <runner>] [--json]'
+        })
+
+      const runnerFlag = command.flags.runnerId === undefined ? undefined : { runnerId: command.flags.runnerId }
+
+      if (subcommand === undefined) {
+        const listed = yield* listRunPortsCommand({ client, runId, ...runnerFlag })
+
+        return yield* print(listed, value =>
+          value.ports.length === 0
+            ? [`No listening TCP ports in Environment ${value.environmentId}`]
+            : value.ports.map(entry => {
+                const open = entry.url === undefined ? '' : ` -> ${entry.url}`
+
+                const note =
+                  entry.address === 'unknown'
+                    ? ' (not listening)'
+                    : entry.loopbackOnly
+                      ? ` (${entry.address}, loopback only)`
+                      : ` (${entry.address})`
+
+                return `${entry.port}${note}${open}`
+              })
+        )
+      }
+
+      if (subcommand === 'open') {
+        const opened = yield* openRunPortCommand({ client, runId, portArg, ...runnerFlag })
+
+        return yield* print(opened, value => [
+          value.url,
+          ...(value.alreadyOpen ? [`Port ${value.guest} was already open on ${value.url}`] : []),
+          ...(value.loopbackOnly
+            ? [
+                `Warning: port ${value.guest} listens only on loopback inside the Environment; bind the server to 0.0.0.0 or :: to reach it.`
+              ]
+            : !value.listening
+              ? [`Note: nothing is listening on port ${value.guest} yet; connections will be refused until it listens.`]
+              : [])
+        ])
+      }
+
+      if (subcommand === 'close') {
+        const closed = yield* closeRunPortCommand({ client, runId, portArg, ...runnerFlag })
+
+        return yield* print(closed, value => [
+          value.closed ? `Closed port ${value.guest}` : `Port ${value.guest} was not open`
+        ])
+      }
+
+      return yield* new CliError({
+        message: 'Usage: kitman run ports <run> [open <port>|close <port>] [--runner <runner>] [--json]'
+      })
+    }
+
     if (command.action === 'attach') {
       const runId = requiredArg(command, 'a Run')
 
@@ -8335,7 +11503,20 @@ function runCommand(args: readonly string[]): CliEffect {
         workspaceId: yield* activeWorkspaceId(command.flags),
         runId,
         takeOver: command.flags.takeOver === true
-      })
+      }).pipe(
+        Effect.catchIf(
+          error => command.flags.takeOver !== true && 'code' in error && error.code === 'no_open_conversation',
+          () =>
+            Effect.asVoid(
+              openRunTerminalCommand({
+                client,
+                runId,
+                mode: 'attach',
+                ...(command.flags.runnerId === undefined ? undefined : { runnerId: command.flags.runnerId })
+              })
+            )
+        )
+      )
     }
 
     if (command.action === 'list') {
@@ -8501,6 +11682,28 @@ function runCommand(args: readonly string[]): CliEffect {
           yield* client.listRunFiles(runId, command.flags.stepKey === undefined ? {} : { step: command.flags.stepKey }),
           runFileLines
         )
+
+      case 'explain': {
+        const step = command.flags.stepKey
+
+        const matching = (yield* client.listStepAttempts(runId)).items
+          .filter(candidate => step === undefined || candidate.stepKey === step)
+          .sort((left, right) => left.sequence - right.sequence || left.attempt - right.attempt)
+
+        if (matching.length === 0)
+          return yield* new CliError({
+            message: `Run ${runId} has no ${step === undefined ? 'Step attempts' : `attempt of ${step}`}`
+          })
+
+        const explained = yield* Effect.forEach(matching, attempt =>
+          Effect.map(client.explainChoice(attempt.id), response => ({ attempt: attempt.attempt, response }))
+        )
+
+        if (command.flags.json) return yield* printJson(explained.map(item => item.response))
+
+        return yield* Effect.forEach(choiceExplanationLines(explained), line => Console.log(line), { discard: true })
+      }
+
       case 'show': {
         const shown = {
           ...(yield* client.showRun(runId)),
@@ -9205,6 +12408,43 @@ const claimLine = (claim: ResourceClaimList['items'][number]) =>
         ]),
     ...(claim.waiting.length === 0 ? [] : [`${claim.waiting.length} waiting`])
   ].join('  ')
+
+function findingCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+
+    if (command.action !== 'list') return yield* new CliError({ message: `Unknown finding command: ${command.action}` })
+
+    const { runId, changeRequestId, cursor, limit, json } = command.flags
+    const hasRun = runId !== undefined
+    const hasCr = changeRequestId !== undefined
+
+    if (hasRun === hasCr)
+      return yield* new CliError({ message: 'Usage: kitman finding list --run <run> | --change-request <cr> [--json]' })
+
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+
+    const listed = yield* client.listFindings({
+      ...(runId === undefined ? undefined : { runId }),
+      ...(changeRequestId === undefined ? undefined : { changeRequestId }),
+      ...(cursor === undefined ? undefined : { cursor }),
+      ...(limit === undefined ? undefined : { limit })
+    })
+
+    if (json) return yield* printJson(listed)
+
+    if (listed.items.length === 0) return yield* Console.log('No findings')
+
+    yield* Effect.forEach(
+      listed.items,
+      finding =>
+        Console.log(
+          `${finding.findingId}  ${finding.fate}  ${finding.severity}  raised-by: ${finding.raisedBy.length === 0 ? 'none' : finding.raisedBy.join(',')}  seats: ${finding.seats.length === 0 ? 'none' : finding.seats.join(',')}`
+        ),
+      { discard: true }
+    )
+  })
+}
 
 function claimCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
@@ -10343,9 +13583,21 @@ function repoBindingCredentialRefLabel(ref: RepoBindingCredentialRef) {
 const printRunners = (runners: readonly ProjectedRunner[], json?: boolean) =>
   json
     ? printJson({ items: runners.map(runner => ({ ...runnerRow(runner), projectedStatus: runner.projectedStatus })) })
-    : printRows(runners.map(runnerRow))
+    : printRows(runners.map(projectedRunnerRow))
 
-function runnerRow(runner: Runner) {
+const projectedRunnerRow = (runner: ProjectedRunner) => {
+  const { word, reason, facts } = runner.projectedStatus
+
+  // A table takes its columns from its first row, so every row has a reason.
+  return runnerRow(runner, { state: word, reason: reason ?? '', openProblems: facts.openProblems })
+}
+
+function runnerRow(
+  runner: Runner,
+  state: { readonly state: string; readonly reason?: string; readonly openProblems?: number } = {
+    state: runner.state.kind
+  }
+) {
   const ownership = runner.ownership
   let effectiveTeamAccess: string
 
@@ -10358,7 +13610,7 @@ function runnerRow(runner: Runner) {
     name: runner.name,
     role: runner.role,
     status: runner.status,
-    state: runner.state.kind,
+    ...state,
     credentialStatus: runner.credentialStatus,
     agentIdentityId: runner.agentIdentityId,
     harnesses: runner.capabilities.harnesses.join(','),
@@ -10429,14 +13681,68 @@ function servicesUpdateRow(update: Runner['servicesUpdate']) {
       }
 }
 
+function runnerModelRows(list: RunnerModelsList) {
+  return list.harnesses.flatMap(entry => [
+    ...entry.models.map(model => ({
+      harness: entry.harness,
+      model: model.id,
+      label: model.label ?? '',
+      contextWindow: model.contextWindow === undefined ? '' : String(model.contextWindow),
+      status: 'available',
+      runners: model.runners.map(runner => runner.name).join(', '),
+      why: ''
+    })),
+    ...entry.unknownOn.map(unknown => ({
+      harness: entry.harness,
+      model: 'unknown',
+      label: '',
+      contextWindow: '',
+      status: 'unknown',
+      runners: unknown.name,
+      why: unknown.why ?? ''
+    }))
+  ])
+}
+
+function embedderReplicaRows(replica: RunnerReplicaEmbedders) {
+  return replica.embedders.map(embedder => ({
+    replica: replica.replicaName,
+    online: replica.online,
+    model: embedder.model,
+    revision: embedder.revision,
+    dimensions: embedder.dimensions,
+    maxInputs: embedder.maxInputs,
+    route: `${embedder.route.kind}:${embedder.route.host}`,
+    status: embedder.status,
+    reason: embedder.reason ?? '',
+    spaceKey: embedder.spaceKey,
+    reportedAt: embedder.reportedAt
+  }))
+}
+
 function harnessHoldRow(hold: RunnerHarnessHoldEntry) {
   return {
     harness: hold.harness,
     model: hold.model === '' ? 'default' : hold.model,
+    wayIn: hold.wayIn ?? 'both',
     reason: hold.reason,
     until: hold.until,
     resets: hold.quotaResetsAt === undefined ? 'backoff' : 'as its provider said',
     since: hold.since
+  }
+}
+
+function harnessUsageRow(entry: RunnerHarnessUsageEntry) {
+  return {
+    harness: entry.harness,
+    model: entry.model === '' ? 'default' : entry.model,
+    wayIn: entry.wayIn,
+    windows: entry.windows.map(window => ({
+      usedPercent: window.usedPercent,
+      windowMinutes: window.windowMinutes,
+      ...(window.resetsAt === undefined ? undefined : { resetsAt: window.resetsAt })
+    })),
+    readAt: entry.readAt
   }
 }
 
@@ -11236,9 +14542,16 @@ const failedToStart = (reason: string | undefined) =>
   reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'
 
 /** Gives work back whose Environment did not open or was lost; only one an agent worked in counts as lost to its Step. */
-export const deferredWithoutEnvironment = ({ message, opened }: CheckEnvironmentLost) => ({
+export const deferredWithoutEnvironment = ({ message, opened, outOfMemoryMib }: CheckEnvironmentLost) => ({
   status: 'deferred' as const,
-  crashed: { reason: message.slice(0, 500), ...(opened === true ? { environmentLost: true as const } : undefined) }
+  crashed: {
+    reason: message.slice(0, 500),
+    // Also for a Step that ran out of memory: a Kitman that knows no `outOfMemory` goes on with it as with a lost one.
+    ...(opened === true ? { environmentLost: true as const } : undefined),
+    ...(outOfMemoryMib === undefined
+      ? undefined
+      : { outOfMemory: { work: { kind: 'agent' as const }, memoryMib: outOfMemoryMib } })
+  }
 })
 
 /** Gives back a verification whose repository could not be fetched as never started, so Kitman offers it again. */

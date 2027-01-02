@@ -62,9 +62,7 @@ describe('the shipped Loops read for their outlines', () => {
       return calls.filter(({ at }) => !steps.has(at)).map(({ place }) => `${id}: ${place}`)
     })
 
-    // The reader does not follow a helper given to `pipe` that returns the function taking the Effect. Once it does, this
-    // is empty.
-    expect(missed).toEqual(['conductor: src/conductor.ts endedOn handedBack'])
+    expect(missed).toEqual([])
   })
 
   it('is held to a second reading that finds the Steps itself', async () => {
@@ -552,16 +550,22 @@ describe("a Run's journal laid over the shipped Loops", () => {
       'stopAsked',
       'looked',
       'failureRechecked',
+      'handedBack',
       'stopLeftToPerson',
       'roundAllowed',
       'handedBack',
       'headFixed',
+      'handedBack',
       'ciFixAimed',
       'ciFixed',
       'ciFixOverran',
+      'handedBack',
       'queueFailureCleared',
+      'handedBack',
       'waitedOut',
+      'handedBack',
       'reran',
+      'handedBack',
       'backported',
       'epicLanded',
       'released'
@@ -577,6 +581,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
       new Set([
         'stopLeftToPerson',
         'pushShown',
+        'handedBack',
         'outOfQueue',
         'pushSeen',
         'reviewReused',
@@ -598,12 +603,28 @@ describe("a Run's journal laid over the shipped Loops", () => {
       ])
     )
 
-    // Each way the Run ends: every status a look stops with, a merge that goes no further, or its Release's.
+    // Each way the Run ends: an error `endedOn` re-fails, every status a look stops with, a merge that goes no further,
+    // or its Release's.
     expect(
       nodesIn(outline, { intoSteps: false }).flatMap(node =>
-        node.kind === 'end' ? [node.runtime === true ? 'run time' : node.statuses?.join(' | ')] : []
+        node.kind === 'end'
+          ? [node.fails === true ? 'fails' : node.runtime === true ? 'run time' : node.statuses?.join(' | ')]
+          : []
       )
-    ).toEqual(['handed_back | ready | merged | needs_you', 'merged', 'merged', 'merged', 'merged', 'run time'])
+    ).toEqual([
+      'fails',
+      'fails',
+      'fails',
+      'fails',
+      'fails',
+      'fails',
+      'handed_back | ready | merged | needs_you',
+      'merged',
+      'merged',
+      'merged',
+      'merged',
+      'run time'
+    ])
   })
 
   it('draws the ci-fix a Run took, and the head-fix and hand-back it did not', async () => {
@@ -631,8 +652,9 @@ describe("a Run's journal laid over the shipped Loops", () => {
 
     expect(statesOf(drawn, 'ciFixed')).toEqual(['succeeded'])
 
-    for (const untaken of ['headFixed', 'handedBack'])
-      expect(new Set(statesOf(drawn, untaken))).toEqual(new Set(['not_taken']))
+    expect(new Set(statesOf(drawn, 'headFixed'))).toEqual(new Set(['not_taken']))
+    // The hand-backs inside `endedOn` wrapping `ciFixed` and the Steps after it remain upcoming while the Run runs.
+    expect(new Set(statesOf(drawn, 'handedBack'))).toEqual(new Set(['not_taken', 'upcoming']))
   })
 
   it('goes on from a Plan Step that failed into the handler that releases its Tasks', async () => {

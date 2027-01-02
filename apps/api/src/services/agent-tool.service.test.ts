@@ -605,6 +605,7 @@ function createService(
         sendBug: () => Effect.die('not used'),
         intake: () => Effect.die('not used'),
         intakeStatus: () => Effect.die('not used'),
+        taskFeedback: () => Effect.die('not used'),
         block: () => Effect.die('not used'),
         prepareBug: () => Effect.die('not used'),
         confirmQuestion: () => Effect.die('not used'),
@@ -806,6 +807,8 @@ function createService(
         updateTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
         resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
         remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
         webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
         listServed: () => Effect.fail(new TestFailure({ message: 'not used' })),
         listActive: workspaceId =>

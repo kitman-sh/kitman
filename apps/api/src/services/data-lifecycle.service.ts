@@ -1852,9 +1852,39 @@ export const DataLifecycleServiceLive = Layer.effect(
 
           if (
             !RuntimeType.isString(reason) ||
-            !['authorization', 'redaction', 'retention', 'legal_hold', 'raw_local', 'provider_owned'].includes(reason)
+            ![
+              'authorization',
+              'redaction',
+              'retention',
+              'legal_hold',
+              'raw_local',
+              'provider_owned',
+              'derived'
+            ].includes(reason)
           )
             return yield* new BadRequestError('Lifecycle export omission reason is invalid')
+        }
+
+        // Vectors are recomputed from their sources and omitted from every export.
+        const recordedOmissions: Record<string, string>[] = []
+        let hasEmbeddingsDerivedOmission = false
+
+        for (const omission of input.omissions) {
+          const category = omission.category ?? 'omitted'
+
+          if (category === 'embeddings' && omission.reason === 'derived') {
+            if (hasEmbeddingsDerivedOmission) continue
+            hasEmbeddingsDerivedOmission = true
+          }
+
+          recordedOmissions.push(omission)
+        }
+
+        if (!hasEmbeddingsDerivedOmission) {
+          if (recordedOmissions.length >= 1_000)
+            return yield* new BadRequestError('Lifecycle export cannot exceed 1,000 omissions')
+
+          recordedOmissions.push({ category: 'embeddings', reason: 'derived' })
         }
 
         const initial = yield* findCase(input.caseId)
@@ -1925,7 +1955,7 @@ export const DataLifecycleServiceLive = Layer.effect(
               workspaceId: row.workspaceId,
               policyDigest: row.policyDigest,
               memberDigests: input.memberDigests,
-              omissions: input.omissions
+              omissions: recordedOmissions
             })
 
             const [manifest] = yield* tx
@@ -1938,7 +1968,7 @@ export const DataLifecycleServiceLive = Layer.effect(
                 workspaceId: row.workspaceId,
                 policyDigest: row.policyDigest,
                 memberDigestsJson: input.memberDigests,
-                omissionsJson: input.omissions,
+                omissionsJson: recordedOmissions,
                 manifestDigest,
                 idempotencyKey: input.idempotencyKey,
                 requestDigest,
@@ -2292,27 +2322,22 @@ export const DataLifecycleServiceLive = Layer.effect(
             if (!isDataLifecycleSecurityContained(row.state))
               return yield* new BadRequestError('Residue can only be recorded after a case enters containment')
 
-            for (const resource of input.resources) {
+            const residueByKey = new Map<string, (typeof input.resources)[number]>()
+
+            for (const resource of input.resources)
+              residueByKey.set(`${resource.resourceKind}\0${resource.resourceRef}`, resource)
+
+            const dedupedResources = [...residueByKey.values()]
+
+            if (dedupedResources.length > 0)
               yield* tx
                 .insert(lifecycleResidue)
-                .values({
-                  id: createId(),
-                  caseId: row.id,
-                  resourceKind: resource.resourceKind,
-                  resourceRef: resource.resourceRef,
-                  disposition: resource.disposition,
-                  retainedUntil: resource.retainedUntil === undefined ? null : toDate(resource.retainedUntil),
-                  ownerRef: resource.ownerRef ?? null,
-                  policyDigest: resource.policyDigest,
-                  nextCheckAt: resource.nextCheckAt === undefined ? null : toDate(resource.nextCheckAt),
-                  receiptDigest: resource.receiptDigest ?? null,
-                  requestIdempotencyKey: input.idempotencyKey,
-                  requestDigest,
-                  createdAt: now
-                })
-                .onConflictDoUpdate({
-                  target: [lifecycleResidue.caseId, lifecycleResidue.resourceKind, lifecycleResidue.resourceRef],
-                  set: {
+                .values(
+                  dedupedResources.map(resource => ({
+                    id: createId(),
+                    caseId: row.id,
+                    resourceKind: resource.resourceKind,
+                    resourceRef: resource.resourceRef,
                     disposition: resource.disposition,
                     retainedUntil: resource.retainedUntil === undefined ? null : toDate(resource.retainedUntil),
                     ownerRef: resource.ownerRef ?? null,
@@ -2320,10 +2345,23 @@ export const DataLifecycleServiceLive = Layer.effect(
                     nextCheckAt: resource.nextCheckAt === undefined ? null : toDate(resource.nextCheckAt),
                     receiptDigest: resource.receiptDigest ?? null,
                     requestIdempotencyKey: input.idempotencyKey,
-                    requestDigest
+                    requestDigest,
+                    createdAt: now
+                  }))
+                )
+                .onConflictDoUpdate({
+                  target: [lifecycleResidue.caseId, lifecycleResidue.resourceKind, lifecycleResidue.resourceRef],
+                  set: {
+                    disposition: sql`excluded.disposition`,
+                    retainedUntil: sql`excluded.retained_until`,
+                    ownerRef: sql`excluded.owner_ref`,
+                    policyDigest: sql`excluded.policy_digest`,
+                    nextCheckAt: sql`excluded.next_check_at`,
+                    receiptDigest: sql`excluded.receipt_digest`,
+                    requestIdempotencyKey: sql`excluded.request_idempotency_key`,
+                    requestDigest: sql`excluded.request_digest`
                   }
                 })
-            }
 
             const [unresolved] = yield* tx
               .select({ id: lifecycleResidue.id })

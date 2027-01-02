@@ -1,0 +1,643 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3c7abeca-59b5-4c1e-8073-5b8d12ad7d0f",
+  "prevIds": [
+    "1d848059-739a-43f4-9a1c-32a01ac1388b"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiment_assignments",
+        "step_index"
+      ],
+      "writes": [
+        "s|col|public.experiment_assignments.step_index",
+        "n|col|public.experiment_assignments.step_index",
+        "e|col|public.experiment_assignments.step_index"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_assignments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiment_assignments",
+        "vetoed_at"
+      ],
+      "writes": [
+        "s|col|public.experiment_assignments.vetoed_at",
+        "n|col|public.experiment_assignments.vetoed_at",
+        "e|col|public.experiment_assignments.vetoed_at"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_assignments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiment_revisions",
+        "shares_json"
+      ],
+      "writes": [
+        "s|col|public.experiment_revisions.shares_json",
+        "n|col|public.experiment_revisions.shares_json",
+        "e|col|public.experiment_revisions.shares_json"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_revisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiment_revisions",
+        "steps_json"
+      ],
+      "writes": [
+        "s|col|public.experiment_revisions.steps_json",
+        "n|col|public.experiment_revisions.steps_json",
+        "e|col|public.experiment_revisions.steps_json"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_revisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiment_revisions",
+        "current_step_index"
+      ],
+      "writes": [
+        "s|col|public.experiment_revisions.current_step_index",
+        "n|col|public.experiment_revisions.current_step_index",
+        "e|col|public.experiment_revisions.current_step_index"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_revisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiment_revisions",
+        "guardrails_json"
+      ],
+      "writes": [
+        "s|col|public.experiment_revisions.guardrails_json",
+        "n|col|public.experiment_revisions.guardrails_json",
+        "e|col|public.experiment_revisions.guardrails_json"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_revisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiment_revisions",
+        "veto_json"
+      ],
+      "writes": [
+        "s|col|public.experiment_revisions.veto_json",
+        "n|col|public.experiment_revisions.veto_json",
+        "e|col|public.experiment_revisions.veto_json"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_revisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiments",
+        "shares_json"
+      ],
+      "writes": [
+        "s|col|public.experiments.shares_json",
+        "n|col|public.experiments.shares_json",
+        "e|col|public.experiments.shares_json"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiments",
+        "steps_json"
+      ],
+      "writes": [
+        "s|col|public.experiments.steps_json",
+        "n|col|public.experiments.steps_json",
+        "e|col|public.experiments.steps_json"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiments",
+        "current_step_index"
+      ],
+      "writes": [
+        "s|col|public.experiments.current_step_index",
+        "n|col|public.experiments.current_step_index",
+        "e|col|public.experiments.current_step_index"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiments",
+        "guardrails_json"
+      ],
+      "writes": [
+        "s|col|public.experiments.guardrails_json",
+        "n|col|public.experiments.guardrails_json",
+        "e|col|public.experiments.guardrails_json"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiments",
+        "veto_json"
+      ],
+      "writes": [
+        "s|col|public.experiments.veto_json",
+        "n|col|public.experiments.veto_json",
+        "e|col|public.experiments.veto_json"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "experiment_assignments",
+        "experiment_assignments_experiment_step_idx"
+      ],
+      "writes": [
+        "s|idx|public.experiment_assignments_experiment_step_idx",
+        "n|idx|public.experiment_assignments_experiment_step_idx",
+        "e|idx|public.experiment_assignments_experiment_step_idx",
+        "n|rel|public.experiment_assignments_experiment_step_idx"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_assignments",
+        "n|sch|public",
+        "n|col|public.experiment_assignments.experiment_id",
+        "n|col|public.experiment_assignments.step_index"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_assignments"
+      ],
+      "writes": [
+        "s|ck|public.experiment_assignments.experiment_assignments_step_index_check",
+        "n|ck|public.experiment_assignments.experiment_assignments_step_index_check",
+        "e|ck|public.experiment_assignments.experiment_assignments_step_index_check",
+        "n|con|public.experiment_assignments.experiment_assignments_step_index_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_assignments",
+        "n|sch|public",
+        "n|col|public.experiment_assignments.step_index"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_revisions"
+      ],
+      "writes": [
+        "s|ck|public.experiment_revisions.experiment_revisions_current_step_index_check",
+        "n|ck|public.experiment_revisions.experiment_revisions_current_step_index_check",
+        "e|ck|public.experiment_revisions.experiment_revisions_current_step_index_check",
+        "n|con|public.experiment_revisions.experiment_revisions_current_step_index_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_revisions",
+        "n|sch|public",
+        "n|col|public.experiment_revisions.current_step_index"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiments"
+      ],
+      "writes": [
+        "s|ck|public.experiments.experiments_current_step_index_check",
+        "n|ck|public.experiments.experiments_current_step_index_check",
+        "e|ck|public.experiments.experiments_current_step_index_check",
+        "n|con|public.experiments.experiments_current_step_index_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public",
+        "n|col|public.experiments.current_step_index"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiments"
+      ],
+      "writes": [
+        "s|ck|public.experiments.experiments_guardrails_array_check",
+        "n|ck|public.experiments.experiments_guardrails_array_check",
+        "e|ck|public.experiments.experiments_guardrails_array_check",
+        "n|con|public.experiments.experiments_guardrails_array_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public",
+        "n|col|public.experiments.guardrails_json"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiments"
+      ],
+      "writes": [
+        "s|ck|public.experiments.experiments_steps_array_check",
+        "n|ck|public.experiments.experiments_steps_array_check",
+        "e|ck|public.experiments.experiments_steps_array_check",
+        "n|con|public.experiments.experiments_steps_array_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public",
+        "n|col|public.experiments.steps_json"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_revisions"
+      ],
+      "writes": [
+        "s|ck|public.experiment_revisions.experiment_revisions_action_check"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_revisions",
+        "n|sch|public",
+        "n|col|public.experiment_revisions.action",
+        "e|col|public.experiment_revisions.action"
+      ],
+      "sqlHash": "70dc90890a147925"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_assignments",
+        "name": "step_index",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_assignments",
+        "name": "vetoed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_revisions",
+        "name": "shares_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_revisions",
+        "name": "steps_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_revisions",
+        "name": "current_step_index",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_revisions",
+        "name": "guardrails_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_revisions",
+        "name": "veto_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "shares_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "steps_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "current_step_index",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "guardrails_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "veto_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_assignments",
+        "name": "experiment_assignments_experiment_step_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "experiment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "step_index",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_assignments",
+        "name": "experiment_assignments_step_index_check",
+        "value": "\"step_index\" IS NULL OR \"step_index\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_revisions",
+        "name": "experiment_revisions_current_step_index_check",
+        "value": "\"current_step_index\" IS NULL OR \"current_step_index\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "experiments_current_step_index_check",
+        "value": "\"current_step_index\" IS NULL OR \"current_step_index\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "experiments_guardrails_array_check",
+        "value": "\"guardrails_json\" IS NULL OR (jsonb_typeof(\"guardrails_json\") = 'array' AND jsonb_array_length(\"guardrails_json\") >= 1)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "experiments_steps_array_check",
+        "value": "\"steps_json\" IS NULL OR (jsonb_typeof(\"steps_json\") = 'array' AND jsonb_array_length(\"steps_json\") >= 1)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"experiment_revisions\",\"experiment_revisions_action_check\"]",
+      "set": {
+        "value": "\"action\" IN ('created', 'updated', 'started', 'advanced', 'vetoed', 'stopped', 'concluded', 'deleted')"
+      }
+    }
+  ]
+}

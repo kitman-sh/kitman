@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@effect/vitest'
-import { environmentBudget, mostEnvironmentMemoryMib } from './environment-memory'
+import { environmentBudget, mostEnvironmentMemoryMib, stepEnvironmentBudget } from './environment-memory'
 import { verificationBudget } from './resource-budget'
 
 const gib = 1024 ** 3
@@ -27,6 +27,17 @@ describe('the memory of an Environment', () => {
       nodeMaxOldSpaceMb: 13_056,
       containerMemoryBytes: 20 * gib
     })
+  })
+
+  test('of an agent Step is the larger of its budget and the expected memory too', () => {
+    const step = { nanoCpus: 2e9, memoryBytes: 6.4 * gib }
+    expect(stepEnvironmentBudget(step, { expectedMemoryMib: undefined, machineMemoryBytes })).toEqual(step)
+    expect(stepEnvironmentBudget(step, { expectedMemoryMib: 5 * 1024, machineMemoryBytes })).toEqual(step)
+    expect(stepEnvironmentBudget(step, { expectedMemoryMib: 16 * 1024, machineMemoryBytes })).toEqual({
+      nanoCpus: 2e9,
+      memoryBytes: 16 * gib
+    })
+    expect(stepEnvironmentBudget(step, { expectedMemoryMib: 64 * 1024, machineMemoryBytes }).memoryBytes).toBe(28 * gib)
   })
 
   test("is never more than the machine's memory less what is kept free of it", () => {

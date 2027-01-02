@@ -4,12 +4,25 @@ import {
   liveEventFanoutChannel,
   liveEvents,
   liveEventsCommitLock,
+  reviewFindingTexts,
   runArtifacts,
   runFiles,
   runs,
   taskThreadEntries,
   tasks
 } from '@kitman/db'
+import {
+  enqueueEmbeddingSourceIn,
+  enqueueEmbeddingSourcesIn,
+  extractReviewFindingsFromData,
+  isAllowedRunOutputArtifactKind,
+  lockTeamsForShareIn,
+  REVIEW_FINDING_ARTIFACT_KIND,
+  reviewFindingEnqueueInputs,
+  RUN_ARTIFACT_PARENT_TYPE,
+  RUN_OUTPUT_SOURCE_TYPE
+} from '@kitman/db/embeddings'
+import { beforeCommit } from '@kitman/db/pg'
 import { readableRun, teamReadByEveryReaderOfRun, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -123,38 +136,42 @@ export const postRunNote = (
 
     if (entry === undefined) return yield* new ApplicationNotFoundError('Thread entry not stored')
 
-    yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${liveEventsCommitLock}, 0))`)
+    yield* beforeCommit(
+      Effect.gen(function* () {
+        yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${liveEventsCommitLock}, 0))`)
 
-    const announced = tx
-      .insert(liveEvents)
-      .values({
-        id: createId(),
-        workspaceId: run.workspaceId,
-        teamId: task.teamId,
-        taskId: task.id,
-        type: LiveEventTypes.TaskThreadEntryCreated,
-        source: `/workspaces/${run.workspaceId}/tasks/${task.id}/thread-entries/${entry.id}`,
-        subject: entry.id,
-        dataJson: {
-          kind: 'task_detail',
-          operation: 'created',
-          workspaceId: run.workspaceId,
-          teamId: task.teamId,
-          taskId: task.id,
-          detailKind: 'thread_entry',
-          detailId: entry.id,
-          detailOperation: 'created'
-        } satisfies LiveEventPayload,
-        invalidationKeys: [`task:${task.id}`, `task:${task.id}:timeline`],
-        ...actor,
-        createdAt: entry.createdAt
-      })
-      .returning({ id: liveEvents.id })
+        const announced = tx
+          .insert(liveEvents)
+          .values({
+            id: createId(),
+            workspaceId: run.workspaceId,
+            teamId: task.teamId,
+            taskId: task.id,
+            type: LiveEventTypes.TaskThreadEntryCreated,
+            source: `/workspaces/${run.workspaceId}/tasks/${task.id}/thread-entries/${entry.id}`,
+            subject: entry.id,
+            dataJson: {
+              kind: 'task_detail',
+              operation: 'created',
+              workspaceId: run.workspaceId,
+              teamId: task.teamId,
+              taskId: task.id,
+              detailKind: 'thread_entry',
+              detailId: entry.id,
+              detailOperation: 'created'
+            } satisfies LiveEventPayload,
+            invalidationKeys: [`task:${task.id}`, `task:${task.id}:timeline`],
+            ...actor,
+            createdAt: entry.createdAt
+          })
+          .returning({ id: liveEvents.id })
 
-    yield* tx.execute(
-      sql`with announced as ${announced}
-          select pg_notify(${liveEventFanoutChannel}, json_build_object('eventId', announced.id, 'workspaceId', ${run.workspaceId}::text)::text)
-          from announced`
+        yield* tx.execute(
+          sql`with announced as ${announced}
+              select pg_notify(${liveEventFanoutChannel}, json_build_object('eventId', announced.id, 'workspaceId', ${run.workspaceId}::text)::text)
+              from announced`
+        )
+      }).pipe(Effect.orDie)
     )
   })
 
@@ -203,7 +220,17 @@ export const artifactsStore = ({ db, redactorFor }: StoreContext): ArtifactsStor
 
         if (shown.length !== fileIds.length) return yield* new ApplicationNotFoundError('Run File not found')
 
-        yield* tx
+        const shouldCheckEmbedding =
+          isAllowedRunOutputArtifactKind(artifact.kind) || artifact.kind === REVIEW_FINDING_ARTIFACT_KIND
+
+        // Acquire teams FOR SHARE before inserting run_artifacts (which takes FOR KEY SHARE on teams.id)
+        // to avoid lock-upgrade deadlocks against optOutTeamEmbeddingIn (teams FOR UPDATE).
+        const teamOptedOut =
+          shouldCheckEmbedding && run.teamId !== null
+            ? (yield* lockTeamsForShareIn(tx, run.workspaceId, [run.teamId])).has(run.teamId)
+            : false
+
+        const [created] = yield* tx
           .insert(runArtifacts)
           .values({
             id: createId(),
@@ -220,6 +247,56 @@ export const artifactsStore = ({ db, redactorFor }: StoreContext): ArtifactsStor
             fileIds
           })
           .onConflictDoNothing()
+          .returning({
+            id: runArtifacts.id,
+            kind: runArtifacts.kind,
+            dataJson: runArtifacts.dataJson
+          })
+
+        if (created !== undefined) {
+          if (created.kind === REVIEW_FINDING_ARTIFACT_KIND) {
+            const findings = extractReviewFindingsFromData(created.dataJson)
+
+            if (findings.length > 0) {
+              // Always maintain review_finding_texts (even when the Team opts out of embeddings) for lexical similar().
+              yield* tx
+                .insert(reviewFindingTexts)
+                .values(
+                  findings.map((finding, ordinal) => ({
+                    artifactId: created.id,
+                    findingId: finding.id,
+                    ordinal,
+                    detail: finding.detail
+                  }))
+                )
+                .onConflictDoNothing()
+            }
+          }
+
+          if (!teamOptedOut) {
+            if (isAllowedRunOutputArtifactKind(created.kind)) {
+              yield* enqueueEmbeddingSourceIn(tx, {
+                workspaceId: run.workspaceId,
+                sourceType: RUN_OUTPUT_SOURCE_TYPE,
+                sourceId: created.id,
+                parentType: RUN_ARTIFACT_PARENT_TYPE,
+                parentId: created.id,
+                ownerTeamId: run.teamId
+              })
+            } else if (created.kind === REVIEW_FINDING_ARTIFACT_KIND) {
+              const entries = reviewFindingEnqueueInputs({
+                workspaceId: run.workspaceId,
+                artifactId: created.id,
+                ownerTeamId: run.teamId,
+                data: created.dataJson
+              })
+
+              if (entries.length > 0) yield* enqueueEmbeddingSourcesIn(tx, entries)
+            }
+          }
+
+          return { artifactId: created.id }
+        }
 
         const [stored] = yield* tx
           .select({ id: runArtifacts.id })

@@ -43,6 +43,16 @@ export const docsGroups: readonly DocsGroup[] = [
     ]
   },
   {
+    title: 'Choose and measure models',
+    pages: [
+      { path: 'choose-and-measure-models/override', text: 'Override' },
+      { path: 'choose-and-measure-models/route', text: 'Route' },
+      { path: 'choose-and-measure-models/dynamic-tags', text: 'Dynamic tags' },
+      { path: 'choose-and-measure-models/see', text: 'See' },
+      { path: 'choose-and-measure-models/compare', text: 'Compare' }
+    ]
+  },
+  {
     title: 'Run it',
     pages: [
       { path: 'run/runners', text: 'Runners' },
@@ -72,7 +82,8 @@ export const docsGroups: readonly DocsGroup[] = [
       { path: 'release-flows', text: 'Release flows' },
       { path: 'loop-operations', text: 'Loops' },
       { path: 'kits', text: 'Kits' },
-      { path: 'runner-operations', text: 'Runners' }
+      { path: 'runner-operations', text: 'Runners' },
+      { path: 'finding-related-work', text: 'Finding related work' }
     ]
   }
 ]

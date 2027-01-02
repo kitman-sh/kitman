@@ -1,9 +1,9 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
 import { NotificationProjectSubject, NotificationProjectUpdateSubject } from './mission-persisted-values'
-import { RunProjectedStatus } from './projected-status'
 import { repoTokenSetCommand } from './repo-binding'
 import type { WorkspaceNotificationPreferences } from './workspace'
+import { RowSubject } from './row-subject'
 import { cannotStartWords } from './start-needs'
 import { TaskStateCategories } from './task'
 
@@ -30,7 +30,9 @@ export const NotificationKinds = [
   'idea_drafted',
   'gate_ready',
   'forge_tokens_needed',
-  'question_rating'
+  'question_rating',
+  'agent_rule_flagged',
+  'experiment_vetoed'
 ] as const
 
 export type NotificationKind = (typeof NotificationKinds)[number]
@@ -164,7 +166,9 @@ export const NotificationSubject = Schema.Struct({
     NotificationProjectUpdateSubject,
     Schema.Literal('runner'),
     NotificationProjectSubject,
-    Schema.Literal('forge_connection')
+    Schema.Literal('forge_connection'),
+    Schema.Literal('agent_rule'),
+    Schema.Literal('experiment')
   ]),
   id: Id
 })
@@ -196,11 +200,8 @@ export type InboxFilter = (typeof InboxFilters)[number]
 
 /** One subject's Notifications for its recipient, newest first; the item a person works in their Inbox. */
 export const InboxItem = Schema.Struct({
-  subject: Schema.Struct({
-    ...NotificationSubject.fields,
-    /** The Run's status now: the subject itself, else the Run its newest Notification that names one came from. */
-    run: Schema.optionalKey(RunProjectedStatus)
-  }),
+  /** The subject with its status now; one that is no Run, Task or Runner, or that its reader may not see, has none. */
+  subject: Schema.Struct({ ...NotificationSubject.fields, ...RowSubject.fields }),
   /** What the item asks of its recipient, until it is done. */
   action: Schema.optionalKey(Schema.Literals(InboxActions)),
   unread: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -486,7 +487,46 @@ export const renderNotification = (notification: {
         body: writtenFromText(payload.writtenFrom),
         link: `/missions/${encodeURIComponent(payload.projectId ?? '')}`
       }
+    case 'agent_rule_flagged':
+      return {
+        title: `Agent Rule flagged: ${payload.cause ?? subject.id}`,
+        body:
+          payload.reason === undefined
+            ? 'An Agent Rule names an Agent or skill your Kits no longer provide.'
+            : agentRuleFlagReasonText(payload.reason),
+        link: '/loops/-/agents'
+      }
+    case 'experiment_vetoed':
+      return {
+        title: `Experiment vetoed: ${payload.cause ?? subject.id}`,
+        body:
+          payload.reason ??
+          'A guardrail showed the challenger arm worse than baseline by more than its margin; units now route to baseline.',
+        link: `/loops/-/agents/experiments/${encodeURIComponent(subject.id)}`
+      }
   }
+}
+
+const agentRuleFlagLabels = new Map([
+  ['agent_missing', 'Agent'],
+  ['skill_missing', 'skill']
+])
+
+const agentRuleFlagReasonText = (reason: string): string => {
+  const parts = reason.split(', ').map(part => {
+    const match = /^(agent_missing|skill_missing): (.+)$/.exec(part)
+
+    if (match === null) return undefined
+
+    const label = agentRuleFlagLabels.get(match[1] ?? '')
+
+    return label === undefined ? undefined : `missing ${label} "${match[2]}"`
+  })
+
+  if (parts.length > 0 && parts.every(part => part !== undefined))
+    return `Names ${parts.join(', ')}, which no Kit provides.`
+
+  return `No Kit provides ${reason}.`
 }
 
 const counted = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`

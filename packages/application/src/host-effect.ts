@@ -5,7 +5,11 @@ import {
   type ExternalEffectProviderTargetIdentity,
   GitHubDeliveryError,
   GitLabDeliveryError,
+  type ReleaseShippedCommits,
+  type RepositoryReleaseCommand,
   type RequestDigestInput,
+  type RunDiffPatchListing,
+  type RunDiffStatListing,
   runActorId,
   surfaceDefinitionDigest,
   type SurfaceDefinition,
@@ -48,9 +52,12 @@ import {
 } from './forge-errors'
 import {
   fullRevision,
+  verifyCommandRelease,
   type BranchChangeRequestTarget,
+  type CommandReleaseStatus,
   type IntegrationTarget,
-  type OwnChangeRequest
+  type OwnChangeRequest,
+  type VerifyCommandReleaseResult
 } from './program-run/forge-effects'
 import { surfaceRefused, type SurfaceStanding } from './program-run/surfaces'
 import type { DeliveryAuthorization } from './mission-delivery-grant'
@@ -157,6 +164,16 @@ export type RunChangeRequests = {
   }) => Effect.Effect<{ readonly status: 'closed' | 'not_open' | 'moved'; readonly head?: string }, Error>
   /** The files `head` changes since it forked off `base`, under both names when renamed. */
   readonly changedFiles: GateReader['changedFiles']
+  /** The changed files and line counts between the merge base of `base` and `head` and `head`; undefined where unsupported. */
+  readonly diffStat: (input: {
+    readonly base: string
+    readonly head: string
+  }) => Effect.Effect<RunDiffStatListing | undefined, Error>
+  /** The changed files and unified patches between the merge base of `base` and `head` and `head`; undefined where unsupported. */
+  readonly diffPatches?: (input: {
+    readonly base: string
+    readonly head: string
+  }) => Effect.Effect<RunDiffPatchListing | undefined, Error>
   /** Every file of the repository at `ref`, a branch or a revision. */
   readonly filesAt: GateReader['filesAt']
   /** A text file at `ref`, a branch or a revision; undefined when there is none. */
@@ -391,6 +408,10 @@ export type RunReleases = {
   }) => Effect.Effect<RunRelease | null, Error>
   /** Where `tag` points, whoever made it, with its release's URL and notes when the forge has one; null for no tag. */
   readonly tagged: (input: { readonly tag: string }) => Effect.Effect<TaggedRelease | null, Error>
+  /** Every tag on the repository mapped to its peeled commit SHA. */
+  readonly listTags: () => Effect.Effect<Readonly<Record<string, string>>, Error>
+  /** Reads whether `commands.release` is declared in the Repository Profile at `revision`. */
+  readonly releaseCommand: (input: { readonly revision: string }) => Effect.Effect<RepositoryReleaseCommand, Error>
 }
 
 /** A tag on the forge, and its release where one was published. */
@@ -468,6 +489,8 @@ export type ConfigurationChanges = {
     readonly path: string
     readonly ref: string
   }) => Effect.Effect<string | undefined, Error>
+  /** Every file of the repository at `ref`, or undefined where the forge cannot list them. */
+  readonly listFiles?: (input: { readonly ref: string }) => Effect.Effect<readonly string[] | undefined, Error>
   /** Commits `changes` to `branch`, a new branch made from `from`. */
   readonly commit: (input: {
     readonly branch: string
@@ -623,6 +646,97 @@ export class HostEffects extends Context.Service<
       }
     ) => Effect.Effect<{ readonly tag: string; readonly revision: string; readonly url?: string }, Error>
     /**
+     * Checks whether `commands.release` is declared at `revision`; if configured, captures the pre-run forge snapshot
+     * (`branchHead` and `listTags`) and rejects any pre-existing target `tag` before running `commands.release`.
+     */
+    readonly prepareCommandRelease: (
+      lease: ProgramLease,
+      request: {
+        readonly tag: string
+        readonly revision: string
+        readonly branch?: string | undefined
+      }
+    ) => Effect.Effect<
+      | { readonly status: 'none' }
+      | {
+          readonly status: 'ready'
+          readonly branch: string
+          readonly preRunBranchHead: string | null
+          readonly preRunTags: Readonly<Record<string, string>>
+        }
+      | {
+          readonly status: 'taken'
+          readonly tag: string
+          readonly reason: string
+          readonly releasedByOther: boolean
+        }
+      | {
+          readonly status: 'unverifiable'
+          readonly tag: string
+          readonly reason: string
+          readonly detail: string
+        },
+      Error
+    >
+    /**
+     * Precomputes shipped commits on the control plane for a `commands.release` verification's transactional
+     * `act: 'tag'` lease check (never inside Postgres transactions, never trusted from Loop bundles).
+     */
+    readonly prepareReleaseShips: (
+      lease: ProgramLease,
+      request: {
+        readonly step: string
+        readonly tag: string
+        readonly revision: string
+        readonly previousTag?: string | null | undefined
+        readonly branch?: string | undefined
+      }
+    ) => Effect.Effect<ReleaseShippedCommits | undefined, Error>
+    /**
+     * Verifies forge state after `commands.release` exits or is interrupted using `verifyCommandRelease`, recording
+     * verified tags without pushing and settling any `act: 'tag'` delivery grant act.
+     */
+    readonly verifyCommandRelease: (
+      lease: ProgramLease,
+      request: {
+        readonly tag: string
+        readonly revision: string
+        readonly branch: string
+        readonly preRunBranchHead: string | null
+        readonly preRunTags: Readonly<Record<string, string>>
+        readonly commandStatus: CommandReleaseStatus
+        readonly commandStep: string
+        readonly title: string
+        readonly notes: string
+        readonly prerelease?: boolean | undefined
+        readonly previousTag?: string | null | undefined
+        readonly squashed?: boolean | undefined
+      }
+    ) => Effect.Effect<
+      | {
+          readonly status: 'published'
+          readonly tag: string
+          readonly revision: string
+          readonly url?: string
+          readonly title?: string
+          readonly notes?: string
+          readonly prerelease?: boolean
+        }
+      | {
+          readonly status: 'command-failed-after-push'
+          readonly commandStatus: 'failed' | 'interrupted'
+          readonly tag: string
+          readonly revision: string
+          readonly reason: string
+          readonly url?: string
+          readonly title?: string
+          readonly notes?: string
+          readonly prerelease?: boolean
+        }
+      | Extract<VerifyCommandReleaseResult, { readonly status: 'tag-missing' | 'violation' | 'unverifiable' }>,
+      Error
+    >
+    /**
      * Reads what may have changed since a landing of a Task of the Mission stopped, as its PM; a branch head its forge
      * does not tell is left out.
      */
@@ -704,15 +818,26 @@ export class HostEffects extends Context.Service<
      * approved for the Step.
      */
     readonly approveBaseline: (lease: ProgramLease, definition: SurfaceDefinition | null) => Effect.Effect<void, Error>
-    /** Notes once on an open ChangeRequest on the Run's repository why it is closed, then closes it. */
+    /** Notes once on an open ChangeRequest on the Run's repository (or `repoBindingId`) why it is closed, then closes it. */
     readonly closeChangeRequest: (
       lease: ProgramLease,
-      request: { readonly step: string; readonly number: string; readonly head: string; readonly note: string }
+      request: {
+        readonly step: string
+        readonly number: string
+        readonly head: string
+        readonly note: string
+        readonly repoBindingId?: string
+      }
     ) => Effect.Effect<{ readonly closed: boolean; readonly head?: string }, Error>
     /** Deletes the Run's own branch, and tells its Delivery Owner `reason`. */
     readonly discardBranch: (
       lease: ProgramLease,
       request: { readonly step: string; readonly reason: string }
+    ) => Effect.Effect<{ readonly deleted: boolean }, Error>
+    /** Deletes a comparison or descendant Run branch when no open ChangeRequest uses it. */
+    readonly deleteBranch: (
+      lease: ProgramLease,
+      request: { readonly step: string; readonly branch: string; readonly repoBindingId?: string }
     ) => Effect.Effect<{ readonly deleted: boolean }, Error>
     /** Runs the failed jobs of the ChangeRequest's head pipeline, or of the newest pipeline of `ref`, again. */
     readonly rerunPipeline: (
@@ -1920,9 +2045,197 @@ export const HostEffectsLive = Layer.effect(
         }
       }).pipe(waitingOnForge('publish_release'))
 
+    const prepareCommandRelease = (
+      lease: ProgramLease,
+      request: Parameters<HostEffects['Service']['prepareCommandRelease']>[1]
+    ) =>
+      Effect.gen(function* () {
+        const target = yield* programs.repositoryTarget(lease, 'publish_release')
+        const branch = request.branch ?? target.baseBranch
+        const releases = yield* forges.releases(target.repository)
+        const config = yield* releases.releaseCommand({ revision: request.revision })
+
+        if (config.status === 'none') return { status: 'none' as const }
+
+        if (config.status === 'unread')
+          return {
+            status: 'unverifiable' as const,
+            tag: request.tag,
+            reason: `Unable to read commands.release for "${request.tag}" at ${request.revision}`,
+            detail: config.reason
+          }
+
+        const crs = yield* forges.changeRequests(target.repository)
+
+        const { tagged, preRunBranchHead, preRunTags } = yield* Effect.all({
+          tagged: releases.tagged({ tag: request.tag }),
+          preRunBranchHead: crs.branchHead({ branch }),
+          preRunTags: releases.listTags()
+        })
+
+        const hasListedTag = Object.hasOwn(preRunTags, request.tag)
+        const listedRevision = hasListedTag ? preRunTags[request.tag] : undefined
+
+        if (
+          tagged === null
+            ? hasListedTag
+            : listedRevision === undefined || tagged.revision.toLowerCase() !== listedRevision.toLowerCase()
+        )
+          return {
+            status: 'unverifiable' as const,
+            tag: request.tag,
+            reason: `Unable to snapshot forge state before releasing "${request.tag}"`,
+            detail: `Tag reads disagreed for "${request.tag}": tagged=${tagged?.revision ?? 'absent'}, listTags=${listedRevision ?? 'absent'}`
+          }
+
+        if (tagged !== null) {
+          const sameRevision = tagged.revision.toLowerCase() === request.revision.toLowerCase()
+          const releasedByOther = sameRevision && tagged.url !== undefined
+
+          return {
+            status: 'taken' as const,
+            tag: request.tag,
+            reason: releasedByOther
+              ? `TAG_RELEASED: tag "${request.tag}" is already released at ${tagged.revision}`
+              : sameRevision
+                ? `TAG_EXISTS: tag "${request.tag}" already exists at ${tagged.revision}`
+                : `TAG_ELSEWHERE: tag "${request.tag}" already points at ${tagged.revision}`,
+            releasedByOther
+          }
+        }
+
+        return {
+          status: 'ready' as const,
+          branch,
+          preRunBranchHead,
+          preRunTags
+        }
+      }).pipe(waitingOnForge('publish_release'))
+
+    const prepareReleaseShips = (
+      lease: ProgramLease,
+      request: Parameters<HostEffects['Service']['prepareReleaseShips']>[1]
+    ) =>
+      Effect.gen(function* () {
+        const target = yield* programs.repositoryTarget(lease, 'publish_release')
+        const { step, tag, revision, previousTag, branch } = request
+
+        if (!(yield* programs.tagNeedsCommits(lease, { step, tag, revision, branch }))) return undefined
+
+        const ships = yield* untagged(target.repository, {
+          tag,
+          previousTag,
+          ref: revision,
+          ...(fullRevision.test(revision.toLowerCase()) ? { revision } : undefined)
+        })
+
+        if (ships === undefined) return undefined
+
+        const branches = [
+          ...new Set(
+            [branch, target.baseBranch, target.defaultTargetBranch].filter((name): name is string => name !== undefined)
+          )
+        ]
+
+        return { branches, commits: ships.commits, complete: ships.complete } satisfies ReleaseShippedCommits
+      })
+
+    const verifyCommandReleaseEffect = (
+      lease: ProgramLease,
+      request: Parameters<HostEffects['Service']['verifyCommandRelease']>[1]
+    ) =>
+      Effect.gen(function* () {
+        const target = yield* programs.repositoryTarget(lease, 'publish_release')
+
+        yield* programs.requireCommandReleaseStep(lease, {
+          stepKey: request.commandStep,
+          tag: request.tag,
+          revision: request.revision
+        })
+
+        const readers = yield* Effect.all({
+          writer: forges.releases(target.repository),
+          crs: forges.changeRequests(target.repository)
+        }).pipe(
+          Effect.map(value => ({ ok: true as const, value })),
+          Effect.catch(error =>
+            Effect.succeed({
+              ok: false as const,
+              result: {
+                status: 'unverifiable' as const,
+                tag: request.tag,
+                reason: `Unable to verify release tag "${request.tag}" on the forge`,
+                detail: error.message
+              }
+            })
+          )
+        )
+
+        if (!readers.ok) return readers.result
+
+        const { writer, crs } = readers.value
+
+        const verified = yield* verifyCommandRelease(
+          {
+            tag: request.tag,
+            expectedRevision: request.revision,
+            branch: request.branch,
+            preRunBranchHead: request.preRunBranchHead,
+            preRunTags: request.preRunTags,
+            commandStatus: request.commandStatus
+          },
+          {
+            releases: { tagged: writer.tagged, listTags: writer.listTags },
+            changeRequests: { branchHead: crs.branchHead, contains: crs.contains },
+            recordRelease: found =>
+              Effect.gen(function* () {
+                const prerelease =
+                  found.prerelease === true || request.prerelease === true || tagVersion(found.tag).prerelease
+
+                const releaseId = yield* programs.recordReleased(lease, {
+                  tag: found.tag,
+                  revision: found.revision,
+                  ...(found.url === undefined ? undefined : { url: found.url }),
+                  title: found.title !== undefined && found.title !== '' ? found.title : request.title,
+                  notes: found.notes ?? request.notes,
+                  prerelease,
+                  ...(request.previousTag === undefined ? undefined : { previousTag: request.previousTag }),
+                  branch: request.branch,
+                  ...(request.squashed === true ? { squashed: true } : undefined)
+                })
+
+                if (releaseId !== undefined) yield* readReleased(releaseId)
+              })
+          }
+        )
+
+        yield* programs.settleCommandReleaseTagAct({
+          runId: target.runId,
+          stepKey: request.commandStep,
+          outcome: verified
+        })
+
+        if (verified.status === 'published' || verified.status === 'command-failed-after-push') {
+          const { url, title, notes, prerelease, ...base } = verified
+
+          return {
+            ...base,
+            ...(url === undefined ? undefined : { url }),
+            ...(title === undefined ? undefined : { title }),
+            ...(notes === undefined ? undefined : { notes }),
+            ...(prerelease === undefined ? undefined : { prerelease })
+          }
+        }
+
+        return verified
+      })
+
     return HostEffects.of({
       release,
       recordRelease,
+      prepareCommandRelease,
+      prepareReleaseShips,
+      verifyCommandRelease: verifyCommandReleaseEffect,
       integrationBranch: (lease, repoBindingId, base) =>
         Effect.gen(function* () {
           const target = yield* programs.integrationTarget(lease, repoBindingId, base)
@@ -2108,6 +2421,8 @@ export const HostEffectsLive = Layer.effect(
             ...(logs === true ? { logs } : undefined)
           })
 
+          yield* programs.recordMergeQueued({ workspaceId: target.workspaceId, changeRequestId, queued: queue.queued })
+
           return { ...queue, readAt }
         }).pipe(waitingOnForge('merge queue')),
       // The forge pins the head and holds one entry a ChangeRequest, so a repeat needs no ledger entry.
@@ -2142,6 +2457,9 @@ export const HostEffectsLive = Layer.effect(
 
           yield* settle(enqueueSettled(entered, merged?.revision))
 
+          if (entered.status === 'queued')
+            yield* programs.recordMergeQueued({ workspaceId: target.workspaceId, changeRequestId, queued: true })
+
           return entered
         }).pipe(waitingOnForge('place in the merge queue')),
       dequeue: (lease, { step, changeRequestId }) =>
@@ -2157,6 +2475,12 @@ export const HostEffectsLive = Layer.effect(
           const queueRead = forge.mergeQueue({ number })
           const left = { id: 'left' }
 
+          const outOfQueue = programs.recordMergeQueued({
+            workspaceId: target.workspaceId,
+            changeRequestId,
+            queued: false
+          })
+
           const prepared = yield* prepareIn(ledger, {
             workUnitId: lease.workUnitId,
             step,
@@ -2171,7 +2495,11 @@ export const HostEffectsLive = Layer.effect(
           })
 
           // Nothing was asked of the forge yet, so someone else took it out.
-          if (prepared.state === 'prepared' && !(yield* queueRead).queued) return { status: 'left' } as const
+          if (prepared.state === 'prepared' && !(yield* queueRead).queued) {
+            yield* outOfQueue
+
+            return { status: 'left' } as const
+          }
 
           const performed = yield* throughLedger(ledger, {
             prepared,
@@ -2188,6 +2516,8 @@ export const HostEffectsLive = Layer.effect(
 
           if (performed !== 'applied')
             return yield* notPerformed('dequeue_change_request', `ChangeRequest "${changeRequestId}"`, performed)
+
+          yield* outOfQueue
 
           const { outcome } = yield* ledger.getEffect(prepared.id)
 
@@ -2492,9 +2822,9 @@ export const HostEffectsLive = Layer.effect(
 
           yield* programs.recordBaseDefinition(lease, definition)
         }),
-      closeChangeRequest: (lease, { step, number, head, note }) =>
+      closeChangeRequest: (lease, { step, number, head, note, repoBindingId }) =>
         Effect.gen(function* () {
-          const target = yield* programs.repositoryTarget(lease, 'merge_change_request')
+          const target = yield* programs.repositoryTarget(lease, 'merge_change_request', repoBindingId)
           const closing = yield* (yield* forges.changeRequests(target.repository)).close({ number, head })
 
           // A head pushed since it was checked is work nobody checked: it stays open, with no note.
@@ -2518,6 +2848,19 @@ export const HostEffectsLive = Layer.effect(
           const deleted = yield* (yield* forges.changeRequests(repository)).deleteBranch({ branch })
 
           yield* programs.changeDiscarded(lease, reason)
+
+          return { deleted }
+        }).pipe(waitingOnForge('branch delete')),
+      deleteBranch: (lease, { branch, repoBindingId }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.deleteBranchTarget(lease, {
+            branch,
+            ...(repoBindingId === undefined ? undefined : { repoBindingId })
+          })
+
+          const deleted = yield* (yield* forges.changeRequests(target.repository)).deleteBranch({
+            branch: target.branch
+          })
 
           return { deleted }
         }).pipe(waitingOnForge('branch delete')),

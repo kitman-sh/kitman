@@ -44,6 +44,25 @@ export const formerAgentsSlug = 'agents'
 
 export const agentPath = (id: string) => `${agentsPath}/${encodeURIComponent(id)}`
 
+export const experimentPath = (id: string) => `${agentsPath}/experiments/${encodeURIComponent(id)}`
+
+export const agentListTabs = [
+  { value: 'agents', label: 'Agents' },
+  { value: 'profiles', label: 'Profiles' },
+  { value: 'classifiers', label: 'Classifiers' },
+  { value: 'rules', label: 'Rules' },
+  { value: 'experiments', label: 'Experiments' }
+] as const
+
+export type AgentListTab = (typeof agentListTabs)[number]['value']
+
+export const agentDetailTabs = [
+  { value: 'overview', label: 'Overview' },
+  { value: 'report', label: 'Report' }
+] as const
+
+export type AgentDetailTab = (typeof agentDetailTabs)[number]['value']
+
 const topNavigation: readonly NavigationItem[] = [
   { label: 'Inbox', icon: 'i-lucide-inbox', to: '/inbox', count: 'inbox' },
   { label: 'Review queue', icon: 'i-lucide-list-checks', to: '/review' },

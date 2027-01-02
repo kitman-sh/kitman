@@ -16,6 +16,11 @@ import { awaitsRetry, JournalChildFailed, journalFailure } from '@kitman/core/ru
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import {
+  emitAttemptEndedSignalsIn,
+  emitCanceledStepSettledIfDoneIn,
+  emitVerificationSignalIn
+} from '../signal-producers'
+import {
   kitVersions,
   questions,
   runClosures,
@@ -32,7 +37,7 @@ import {
   type WorkUnitKind
 } from '@kitman/db'
 import { afterCommit } from '@kitman/db/pg'
-import { and, asc, desc, eq, inArray, isNull, lte, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import { buildEndedIn } from '../catalog-measures'
@@ -49,7 +54,14 @@ import { runFromRow } from '../run.service'
 import { runSettledIn } from '../oversight'
 import { runSettledEventIn } from '../run-events'
 import { claimsSettledIn, dropClaimWaitsIn } from './claims'
-import { type EnvironmentClaim, holdUnlessItFits, leavesOut, sizeInEnvironment } from './environment-room'
+import {
+  type EnvironmentClaim,
+  holdUnlessItFits,
+  leavesOut,
+  sizeInEnvironment,
+  unitFitsAfterOutOfMemory
+} from './environment-room'
+import { releaseProgramOutOfMemory } from './out-of-memory'
 import { discardUploads } from '../run-file-uploads'
 import { claimableRun, leaseHolderServes, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, failRunSteers } from '../steering'
@@ -82,12 +94,15 @@ import {
   unsettledStatuses
 } from './shared'
 import { maxUnrecordedClaims } from './unrecorded-claims'
-import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
+import { closeCompletedMissionGrantIfDoneIn, settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { endRunIn, readJournal } from './journal'
 import { endedPmTurnIfOpen } from './pm-turn'
 import { cancelOpenQuestionsIn } from './questions'
 import { waitingOf } from './waiting'
-import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
+import { evaluateGuardrailsForRun, liveTrafficGuardrailTargetOf } from '../experiment-traffic'
+import { evaluateAutoStopForExperimentIds, evaluateAutoStopForRunCluster } from '../experiment-verdicts'
+import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned, sideAutoStopTargetOf } from './agent-steps'
+import { expireEmbeddingLease, lapsedEmbeddingLease, lockExpiredEmbeddings } from '../embedding-work-units'
 import { expireVerificationLease, giveBackUnfetched, lockExpiredVerifications } from './verifications'
 
 /** A claimed orchestration Work Unit; `kitLoop` names the Run's Loop, whose bundle the Runner spawns. */
@@ -179,7 +194,7 @@ export interface LifecycleStore {
    * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas. A Run whose
    * orchestration leases ran out `maxUnrecordedLeases` times in a row with nothing recorded is failed instead, as died.
    */
-  readonly reofferExpiredLeases: (now?: Date) => Effect.Effect<number, Error>
+  readonly reofferExpiredLeases: (now?: Date, workspaceIds?: readonly string[]) => Effect.Effect<number, Error>
   /** Cancels the Run, its open Steps and Work Units, and its Child Runs. Idempotent. */
   /** `byUserId` is the person who stopped it, when one did. */
   readonly stop: (runId: string, reason?: string, byUserId?: string) => Effect.Effect<void, Error>
@@ -243,6 +258,7 @@ export const offeredOrchestration = (
     // One stuck on its last lease is left for the sweep, which fails its Run.
     or(isNull(workUnits.leaseExpiresAt), and(lte(workUnits.leaseExpiresAt, now), not(onLastLease))),
     leavesOut(input, 'programs') ? sql`false` : undefined,
+    unitFitsAfterOutOfMemory(input, 'programs'),
     input.personalOwnerUserId !== undefined ||
       ((input.sandboxBackends ?? []).includes('docker') && input.inEnvironments?.includes('programs') !== true)
       ? undefined
@@ -267,11 +283,13 @@ const lockOffered = (
       const [next] = yield* tx
         .select({ id: workUnits.id, runId: workUnits.runId })
         .from(workUnits)
-        .where(and(offered, passed.length === 0 ? undefined : notInArray(workUnits.id, passed)))
+        .where(
+          and(offered, isNotNull(workUnits.runId), passed.length === 0 ? undefined : notInArray(workUnits.id, passed))
+        )
         .orderBy(...claimOrderBy(now, turn, overdueSince))
         .limit(1)
 
-      if (next === undefined) return undefined
+      if (next === undefined || next.runId === null) return undefined
 
       const [run] = yield* tx
         .select({ id: runs.id })
@@ -371,16 +389,22 @@ export const lifecycleStore = ({
             .where(and(eq(workUnits.id, stuck.id), sql`${workUnits.status} = 'active'`, lastLeaseRanOut(now)))
             .returning({ id: workUnits.id })
 
-          if (settled.length === 0 || run === undefined) return false
+          if (settled.length === 0 || run === undefined) return undefined
 
-          if (unsettledStatuses.includes(run.status))
+          if (unsettledStatuses.includes(run.status)) {
             yield* endRunIn(tx, run.id, { status: 'failed', failureSummary, died: true }, now)
 
-          return true
+            return { workspaceId: run.workspaceId, runId: run.id }
+          }
+
+          return undefined
         })
       )
 
-      if (failed) yield* Effect.logWarning('run_stuck', { runId: stuck.runId, workUnitId: stuck.id })
+      if (failed !== undefined) {
+        yield* evaluateAutoStopForRunCluster(db, failed.workspaceId, failed.runId)
+        yield* Effect.logWarning('run_stuck', { runId: stuck.runId, workUnitId: stuck.id })
+      }
     }).pipe(Effect.catch(error => Effect.logWarning('run_stuck_not_failed', { runId: stuck.runId }, error.message)))
 
   /** Reports a Run whose program is claimed again and again without progress; a failure to never costs the claim. */
@@ -428,12 +452,13 @@ export const lifecycleStore = ({
 
                 const candidate = held ?? offered
 
-                if (candidate === undefined) return undefined
+                if (candidate === undefined || candidate.runId === null) return undefined
 
                 const expected = yield* sizeInEnvironment(tx, input, 'programs', {
                   work: { kind: 'program' },
                   repoBindingId: null,
-                  runSandbox: null
+                  runSandbox: null,
+                  ranOutAtMib: candidate.outOfMemoryJson?.memoryMib
                 })
 
                 if (held === undefined)
@@ -443,7 +468,7 @@ export const lifecycleStore = ({
                   held ??
                   (offered === undefined ? undefined : yield* leaseWorkUnit(tx, offered, { ...input, pool: 'io' }, now))
 
-                if (unit === undefined) return undefined
+                if (unit === undefined || unit.runId === null) return undefined
 
                 if (held === undefined) {
                   yield* recordRunDisplays(tx, [unit.runId], now)
@@ -502,7 +527,7 @@ export const lifecycleStore = ({
     workUnit: workUnitId =>
       db
         .select({
-          runId: workUnits.runId,
+          runId: runs.id,
           runWorkspaceId: runs.workspaceId,
           runTeamId: runs.teamId,
           kind: workUnits.kind,
@@ -513,20 +538,40 @@ export const lifecycleStore = ({
         })
         .from(workUnits)
         .innerJoin(runs, eq(runs.id, workUnits.runId))
-        .where(eq(workUnits.id, workUnitId))
+        .where(and(eq(workUnits.id, workUnitId), sql`${workUnits.kind} <> 'embedding'`))
         .limit(1)
         .pipe(Effect.map(rows => rows[0])),
-    liveLease: lease => db.transaction(tx => Effect.map(requireLease(tx, lease), unit => ({ runId: unit.runId }))),
+    liveLease: lease =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          const unit = yield* requireLease(tx, lease)
+
+          if (unit.runId === null) return yield* new ApplicationNotFoundError('Work Unit not found')
+
+          return { runId: unit.runId }
+        })
+      ),
     heartbeat: (lease, leaseDurationSeconds) => heartbeatLease(db, lease, 'orchestration', leaseDurationSeconds),
     release: (lease, crashed) =>
       Effect.gen(function* () {
+        // Its own transaction, after the Work Unit's: the Run's lock comes before its orchestration Work Unit's.
+        const vacated = (runId: string) =>
+          db.transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, runId, now))).pipe(noticed)
+
+        const ranOut = crashed?.outOfMemory
+
+        if (ranOut !== undefined) {
+          const { runId, failure } = yield* db.transaction(tx => releaseProgramOutOfMemory(tx, lease, ranOut))
+
+          if (failure !== undefined) return { exhausted: true, failureSummary: failure }
+          yield* vacated(runId)
+
+          return { exhausted: false }
+        }
+
         const released = yield* releaseLease(db, lease, 'orchestration', crashed !== undefined)
 
-        // Its own transaction, after the Work Unit's: the Run's lock comes before its orchestration Work Unit's.
-        if (!released.exhausted)
-          yield* db
-            .transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, released.runId, now)))
-            .pipe(noticed)
+        if (!released.exhausted) yield* vacated(released.runId)
 
         if (!released.exhausted || crashed === undefined) return { exhausted: released.exhausted }
 
@@ -553,43 +598,83 @@ export const lifecycleStore = ({
       }),
     waiting: runId => Effect.map(waitingOf(db, [runId]), waiting => waiting.get(runId) ?? []),
     waitingOf: runIds => waitingOf(db, runIds),
-    reofferExpiredLeases: candidateNow =>
+    reofferExpiredLeases: (candidateNow, workspaceIds) =>
       Effect.gen(function* () {
+        if (workspaceIds !== undefined && workspaceIds.length === 0) return 0
+
         const now = candidateNow ?? (yield* currentDate)
+        const inWorkspaces = workspaceIds === undefined ? undefined : inArray(workUnits.workspaceId, [...workspaceIds])
 
         // The status is a literal so a cached plan still reads the partial lease index, not every row.
         // Only a held lease expires: an unleased Work Unit has nothing to re-offer, and would be read every tick.
-        const expiredUnit = and(sql`${workUnits.status} = 'active'`, lapsedLease(now))
+        const expiredUnit = and(
+          sql`${workUnits.status} = 'active' AND ${workUnits.kind} <> 'embedding'`,
+          lapsedLease(now),
+          inWorkspaces
+        )
+
+        const expiredEmbeddingUnit = and(
+          sql`${workUnits.status} = 'active' AND ${workUnits.kind} = 'embedding'`,
+          lapsedEmbeddingLease(now),
+          inWorkspaces
+        )
 
         const expiredOrchestration = and(sql`${workUnits.kind} = 'orchestration'`, expiredUnit)
 
-        if (!(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredUnit).limit(1)))) return 0
+        if (
+          !(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredUnit).limit(1))) &&
+          !(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredEmbeddingUnit).limit(1)))
+        )
+          return 0
 
         return yield* db
           .transaction(tx =>
             Effect.gen(function* () {
-              const attempts = yield* lockExpiredAgentSteps(tx, now)
-              const verifications = yield* lockExpiredVerifications(tx, now)
+              const attempts = yield* lockExpiredAgentSteps(tx, now, workspaceIds)
+              const verifications = yield* lockExpiredVerifications(tx, now, workspaceIds)
+              const embeddings = yield* lockExpiredEmbeddings(tx, now, workspaceIds)
 
-              yield* Effect.forEach(attempts, attempt => retryIfAbandoned(tx, attempt, now), { discard: true })
+              const sideTargets: { readonly workspaceId: string; readonly experimentId: string }[] = []
+              const guardrailRuns: { readonly workspaceId: string; readonly runId: string }[] = []
+
+              for (const attempt of attempts) {
+                const retried = yield* retryIfAbandoned(tx, attempt, now)
+
+                if (retried === undefined) {
+                  const target = sideAutoStopTargetOf(attempt.attempt)
+
+                  if (target !== undefined) sideTargets.push(target)
+
+                  const guardrailTarget = liveTrafficGuardrailTargetOf(attempt.attempt)
+
+                  if (guardrailTarget !== undefined) guardrailRuns.push(guardrailTarget)
+                }
+              }
+
               yield* Effect.forEach(verifications, verification => expireVerificationLease(tx, verification, now), {
                 discard: true
               })
+              yield* Effect.forEach(embeddings, unit => expireEmbeddingLease(tx, unit, now), { discard: true })
 
-              return attempts.length + verifications.length
+              return {
+                settled: attempts.length + verifications.length + embeddings.length,
+                sideTargets,
+                guardrailRuns
+              }
             })
           )
           .pipe(
-            Effect.flatMap(settled =>
+            Effect.flatMap(({ settled, sideTargets, guardrailRuns }) =>
               Effect.gen(function* () {
                 const lapsed = yield* db
                   .select({
                     id: workUnits.id,
-                    runId: workUnits.runId,
+                    runId: runs.id,
                     until: workUnits.leaseExpiresAt,
                     stuck: sql<boolean>`${lastLeaseRanOut(now)}`
                   })
                   .from(workUnits)
+                  .innerJoin(runs, eq(runs.id, workUnits.runId))
                   .where(expiredOrchestration)
                   .orderBy(asc(workUnits.id))
 
@@ -605,19 +690,73 @@ export const lifecycleStore = ({
                   { discard: true }
                 )
 
-                return settled + requeued.filter(Boolean).length
+                return { count: settled + requeued.filter(Boolean).length, sideTargets, guardrailRuns }
               })
             ),
+            Effect.tap(({ sideTargets, guardrailRuns }) =>
+              Effect.gen(function* () {
+                const byWorkspace = new Map<string, string[]>()
+
+                for (const target of sideTargets) {
+                  const list = byWorkspace.get(target.workspaceId) ?? []
+                  list.push(target.experimentId)
+                  byWorkspace.set(target.workspaceId, list)
+                }
+
+                yield* Effect.forEach(
+                  [...byWorkspace.entries()],
+                  ([workspaceId, ids]) => evaluateAutoStopForExperimentIds(db, workspaceId, ids),
+                  { discard: true }
+                )
+
+                const seenRuns = new Set<string>()
+
+                for (const target of guardrailRuns) {
+                  const key = `${target.workspaceId}:${target.runId}`
+
+                  if (seenRuns.has(key)) continue
+                  seenRuns.add(key)
+                  yield* evaluateGuardrailsForRun(db, target.workspaceId, target.runId)
+                }
+              })
+            ),
+            Effect.map(({ count }) => count),
             noticed
           )
       }),
     stop: (runId, reason = 'Stopped', byUserId) =>
-      db.transaction(tx => stopIn(tx, runId, reason, byUserId)).pipe(noticed),
+      Effect.gen(function* () {
+        const stoppedWorkspaceId = yield* db
+          .transaction(tx =>
+            Effect.gen(function* () {
+              yield* stopIn(tx, runId, reason, byUserId)
+
+              const [row] = yield* tx
+                .select({ workspaceId: runs.workspaceId })
+                .from(runs)
+                .where(eq(runs.id, runId))
+                .limit(1)
+
+              return row?.workspaceId
+            })
+          )
+          .pipe(noticed)
+
+        if (stoppedWorkspaceId !== undefined) {
+          yield* evaluateAutoStopForRunCluster(db, stoppedWorkspaceId, runId)
+        }
+      }),
     stopLaunches: (lease, stop) =>
       stop.deferredNames.length === 0
         ? Effect.void
         : db.transaction(tx => stopLaunchesIn(tx, lease, stop)).pipe(noticed),
-    close: input => db.transaction(tx => closeIn(tx, input)).pipe(noticed),
+    close: input =>
+      db
+        .transaction(tx => closeIn(tx, input))
+        .pipe(
+          Effect.tap(closed => evaluateAutoStopForRunCluster(db, closed.workspaceId, closed.id)),
+          noticed
+        ),
     settledRuns: runIds =>
       runIds.length === 0
         ? Effect.succeed([])
@@ -773,19 +912,46 @@ export const stopIn = (
       .update(workUnits)
       .set({ status: 'canceled', settledAt: now, updatedAt: now })
       .where(and(eq(workUnits.runId, runId), eq(workUnits.status, 'active')))
-    yield* tx
+
+    const canceledAttempts = yield* tx
       .update(stepAttempts)
       .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
       .where(and(eq(stepAttempts.runId, runId), inArray(stepAttempts.status, ['pending', 'waiting'])))
+      .returning()
+
+    const settledSteps = new Set<string>()
+
+    for (const canceled of canceledAttempts) {
+      yield* emitAttemptEndedSignalsIn(tx, canceled, now)
+      const stepId = `${canceled.runId}:${canceled.stepKey}`
+
+      if (!settledSteps.has(stepId)) {
+        settledSteps.add(stepId)
+        yield* emitCanceledStepSettledIfDoneIn(
+          tx,
+          {
+            workspaceId: canceled.workspaceId,
+            teamId: canceled.teamId,
+            runId: canceled.runId,
+            stepKey: canceled.stepKey
+          },
+          now
+        )
+      }
+    }
+
     yield* failRunSteers(tx, runId)
 
     if (stopped !== undefined) yield* cancelOpenQuestionsIn(tx, stopped, now)
     yield* recordRunDisplays(tx, [runId], now)
 
-    yield* tx
+    const canceledVerifications = yield* tx
       .update(runVerifications)
       .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
       .where(and(eq(runVerifications.runId, runId), eq(runVerifications.status, 'waiting')))
+      .returning()
+
+    for (const verification of canceledVerifications) yield* emitVerificationSignalIn(tx, verification, now)
 
     const children = yield* tx
       .select({ id: runs.id })
@@ -804,6 +970,7 @@ export const stopIn = (
       yield* settleDeploysOfEndedRunIn(tx, stopped)
       yield* deployFinishedIn(tx, stopped)
       yield* releaseFinishedIn(tx, stopped)
+      yield* closeCompletedMissionGrantIfDoneIn(tx, stopped, now)
       yield* runSettledEventIn(tx, stopped)
     }
 
@@ -866,22 +1033,52 @@ const stopLaunchesIn = (
     const verificationIds = verifications.map(row => row.id)
     const canceled = [...attempts.map(row => row.id), ...verificationIds]
 
-    if (attempts.length > 0)
-      yield* tx
-        .update(stepAttempts)
-        .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
-        .where(
-          inArray(
-            stepAttempts.id,
-            attempts.map(row => row.id)
-          )
-        )
+    const canceledAttempts =
+      attempts.length > 0
+        ? yield* tx
+            .update(stepAttempts)
+            .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
+            .where(
+              inArray(
+                stepAttempts.id,
+                attempts.map(row => row.id)
+              )
+            )
+            .returning()
+        : []
 
-    if (verifications.length > 0)
-      yield* tx
-        .update(runVerifications)
-        .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
-        .where(inArray(runVerifications.id, verificationIds))
+    const settledSteps = new Set<string>()
+
+    for (const canceledAttempt of canceledAttempts) {
+      yield* emitAttemptEndedSignalsIn(tx, canceledAttempt, now)
+      const stepId = `${canceledAttempt.runId}:${canceledAttempt.stepKey}`
+
+      if (!settledSteps.has(stepId)) {
+        settledSteps.add(stepId)
+        yield* emitCanceledStepSettledIfDoneIn(
+          tx,
+          {
+            workspaceId: canceledAttempt.workspaceId,
+            teamId: canceledAttempt.teamId,
+            runId: canceledAttempt.runId,
+            stepKey: canceledAttempt.stepKey
+          },
+          now
+        )
+      }
+    }
+
+    const canceledVerifications =
+      verifications.length > 0
+        ? yield* tx
+            .update(runVerifications)
+            .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
+            .where(inArray(runVerifications.id, verificationIds))
+            .returning()
+        : []
+
+    for (const canceledVerification of canceledVerifications)
+      yield* emitVerificationSignalIn(tx, canceledVerification, now)
 
     yield* Effect.forEach(attempts, attempt => failPendingSteers(tx, attempt.id), { discard: true })
 

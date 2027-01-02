@@ -40,6 +40,8 @@ export type AgentConfig = {
   readonly sandbox?: 'docker'
   /** Switches web search off for its Steps; an Agent that extends this one cannot switch it on again. */
   readonly webSearch?: 'blocked'
+  /** Runs its Steps with no tools other than Kitman's, no package cache write access, and Kitman + provider hosts only. */
+  readonly toolless?: boolean
 }
 
 /**

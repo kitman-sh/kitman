@@ -128,6 +128,8 @@ export const idleRunnerRpc: RunnerRpcClient = {
   heartbeat: () => Effect.succeed({ settled: false }),
   complete: () => Effect.void,
   release: () => Effect.void,
+  claimEmbedding: () => Effect.succeed({}),
+  completeEmbedding: () => Effect.succeed({ settled: false }),
   knownEvidence: unexpected('knownEvidence'),
   resolveChecks: unexpected('resolveChecks'),
   approvedSurface: unexpected('approvedSurface'),

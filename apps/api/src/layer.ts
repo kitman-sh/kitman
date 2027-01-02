@@ -3,10 +3,19 @@ import * as Effect from 'effect/Effect'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as Layer from 'effect/Layer'
+import { hmacSha256 } from '@kitman/core/crypto'
+import * as Redacted from 'effect/Redacted'
+import { TaskCommands, TaskQueries, TaskRepository } from '@kitman/tasks/application'
+import { PgClient } from '@effect/sql-pg'
+import { docsIndex } from '@kitman/mcp/docs'
 import {
   CitedProposalAccessLive,
+  EmbeddingSourceRegistryLive,
+  EmbeddingStore,
+  EmbeddingStoreLive,
   FeedbackForwarderFromConfig,
   EventServiceLive,
+  KitmanDb,
   ProgramEventsLive,
   MissionReleasesLive,
   DeliveryPolicyStoreLive,
@@ -18,6 +27,24 @@ import {
   IntentsAppLive,
   RunStoreLive,
   ProgramRunStoreLive,
+  QueryEmbedding,
+  QueryEmbeddingLive,
+  QueryEmbeddingWaitersLive,
+  SimilarKindRegistry,
+  SimilarService,
+  RelationSuggestionsService,
+  makeRelationSuggestionsService,
+  makeDecisionSimilarHandler,
+  makeDocEmbeddingSource,
+  makeDocSimilarHandler,
+  makeKitmanFeedbackEmbeddingSource,
+  makeKitmanFeedbackSimilarHandler,
+  makeMemorySimilarHandler,
+  makeReviewFindingSimilarHandler,
+  makeRunOutputSimilarHandler,
+  makeSimilarKindRegistry,
+  makeSimilarService,
+  makeTaskSimilarHandler,
   ConfirmedFeedbackFiler,
   RunLauncherLive,
   RunOperationsLive,
@@ -40,9 +67,15 @@ import {
   TranscriptStoreLive,
   ReleaseTriggersLive,
   BranchSyncsLive,
+  RunDiffStatsLive,
   ReleaseRecordsLive,
   DeliveryTargetsLive,
-  WebAppUrl
+  WebAppUrl,
+  decisionEmbeddingSource,
+  memoryEmbeddingSource,
+  reviewFindingEmbeddingSource,
+  runOutputEmbeddingSource,
+  taskEmbeddingSource
 } from '@kitman/application'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { AgentBindingsLive } from './auth/agent-actor'
@@ -67,9 +100,14 @@ import { ChangeRequestServiceLive } from './services/change-request.service'
 import { ChangeRequestProviderServiceLive } from './services/change-request-provider.service'
 import { GithubAppServiceLive } from './services/github-app.service'
 import { GitlabOAuthServiceLive } from './services/gitlab-oauth.service'
-import { DeployFileReaderLive, ForgeWritesLive, ReleaseHistoriesLive } from './services/forge-writes.service'
+import {
+  DeployFileReaderLive,
+  ForgeWritesLive,
+  ReleaseCommandReaderLive,
+  ReleaseHistoriesLive
+} from './services/forge-writes.service'
 import { MarketplaceCatalogLive, MarketplaceServiceLive } from './services/marketplace.service'
-import { RepositoryReadinessServiceLive } from './services/repository-readiness.service'
+import { RepositoryReadinessServiceLive, RepositoryReadinessStoreLive } from './services/repository-readiness.service'
 import { CredentialEncryptionServiceLive } from './services/credential-encryption.service'
 import { ForgeConnectionServiceLive } from './services/forge-connection.service'
 import { ForgeTokensLive } from './services/forge-tokens.service'
@@ -147,13 +185,56 @@ const DataLifecycleServiceAppLive = DataLifecycleServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive))
 )
 
+const ApiEmbeddingSourceRegistryLive = Layer.unwrap(
+  Effect.map(AppConfig, config =>
+    EmbeddingSourceRegistryLive([
+      taskEmbeddingSource,
+      memoryEmbeddingSource,
+      decisionEmbeddingSource,
+      runOutputEmbeddingSource,
+      reviewFindingEmbeddingSource,
+      makeKitmanFeedbackEmbeddingSource({ destination: config.feedback }),
+      makeDocEmbeddingSource({ guides: docsIndex, kitmanVersion: config.build?.version })
+    ])
+  )
+).pipe(Layer.provide(AppConfigLive))
+
+const ApiSimilarKindRegistryLive = Layer.effect(
+  SimilarKindRegistry,
+  Effect.gen(function* () {
+    const config = yield* AppConfig
+    const db = yield* KitmanDb
+    const tasks = yield* TaskRepository
+
+    return makeSimilarKindRegistry([
+      makeTaskSimilarHandler({ db, tasks }),
+      makeMemorySimilarHandler({ db }),
+      makeDecisionSimilarHandler({ db }),
+      makeRunOutputSimilarHandler({ db }),
+      makeReviewFindingSimilarHandler({ db }),
+      makeKitmanFeedbackSimilarHandler({ db, destination: config.feedback }),
+      makeDocSimilarHandler({ db })
+    ])
+  })
+).pipe(Layer.provide(Layer.mergeAll(AppConfigLive, ApplicationDbLive, TasksAppLive)))
+
 const WorkspaceServiceAppLive = WorkspaceServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(BetterAuthLive, InfraLive, TasksAppLive, KitStoreAppLive, WorkspaceAccessAppLive)),
+  Layer.provide(
+    Layer.mergeAll(
+      BetterAuthLive,
+      InfraLive,
+      TasksAppLive,
+      KitStoreAppLive,
+      WorkspaceAccessAppLive,
+      ApiEmbeddingSourceRegistryLive,
+      ApiSimilarKindRegistryLive
+    )
+  ),
   Layer.provide(AppConfigLive)
 )
 
 const FeedbackForwarderAppLive = FeedbackForwarderFromConfig.pipe(
-  Layer.provide(Layer.merge(ApplicationDbLive, FetchHttpClient.layer))
+  Layer.provide(Layer.merge(NotifyingDbLive, FetchHttpClient.layer))
 )
 
 const KitmanFeedbackServiceAppLive = KitmanFeedbackServiceLive.pipe(
@@ -274,6 +355,44 @@ const FollowingServiceAppLive = FollowingServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, LiveEventServiceAppLive))
 )
 
+const QueryEmbeddingWaitersAppLive = QueryEmbeddingWaitersLive
+
+const EmbeddingStoreAppLive = EmbeddingStoreLive.pipe(Layer.provide(ApplicationDbLive))
+
+const QueryEmbeddingAppLive = QueryEmbeddingLive.pipe(
+  Layer.provide(Layer.mergeAll(ApplicationDbLive, QueryEmbeddingWaitersAppLive))
+)
+
+const SimilarServiceAppLive = Layer.effect(
+  SimilarService,
+  Effect.gen(function* () {
+    const config = yield* AppConfig
+    const db = yield* KitmanDb
+    const registry = yield* SimilarKindRegistry
+    const embeddingStore = yield* EmbeddingStore
+    const queryEmbedding = yield* QueryEmbedding
+    const cursorSecret = hmacSha256(Redacted.value(config.betterAuthSecret), 'kitman:similar-cursor:v1', 'base64url')
+
+    return makeSimilarService({
+      db,
+      registry,
+      embeddingStore,
+      queryEmbedding,
+      cursorSecret
+    })
+  })
+).pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      AppConfigLive,
+      ApplicationDbLive,
+      ApiSimilarKindRegistryLive,
+      EmbeddingStoreAppLive,
+      QueryEmbeddingAppLive
+    )
+  )
+)
+
 const ContextPackServiceAppLive = ContextPackServiceLive.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -281,7 +400,9 @@ const ContextPackServiceAppLive = ContextPackServiceLive.pipe(
       AuditServiceAppLive,
       WorkspaceAccessAppLive,
       LiveEventServiceAppLive,
-      ForgeContentAccessLive.pipe(Layer.provide(WorkspaceAccessAppLive))
+      ForgeContentAccessLive.pipe(Layer.provide(WorkspaceAccessAppLive)),
+      SimilarServiceAppLive,
+      ApiSimilarKindRegistryLive
     )
   )
 )
@@ -377,6 +498,27 @@ const ConfirmedFeedbackFilerAppLive = Layer.effect(
   })
 ).pipe(Layer.provide(KitmanFeedbackServiceAppLive))
 
+const RelationSuggestionsServiceAppLive = Layer.effect(
+  RelationSuggestionsService,
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const sql = yield* PgClient.PgClient
+    const similar = yield* SimilarService
+    const taskRepository = yield* TaskRepository
+    const taskQueries = yield* TaskQueries
+    const taskCommands = yield* TaskCommands
+
+    return makeRelationSuggestionsService({
+      db,
+      sql,
+      similar,
+      taskRepository,
+      taskQueries,
+      taskCommands
+    })
+  })
+).pipe(Layer.provide(Layer.mergeAll(ApplicationDbLive, PgClientLive, SimilarServiceAppLive, TasksAppLive)))
+
 const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -385,6 +527,9 @@ const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
       TasksAppLive,
       ObjectStorageAppLive,
       ConfirmedFeedbackFilerAppLive,
+      ApiEmbeddingSourceRegistryLive,
+      QueryEmbeddingWaitersAppLive,
+      SimilarServiceAppLive,
       DeployFileReaderLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
     )
   )
@@ -459,6 +604,10 @@ const HostEffectsAppLive = HostEffectsLive.pipe(
 )
 
 const BranchSyncsAppLive = BranchSyncsLive.pipe(Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive)))
+
+const RunDiffStatsAppLive = RunDiffStatsLive.pipe(
+  Layer.provide(Layer.mergeAll(ApplicationDbLive, SecretStoreAppLive, SimilarServiceAppLive))
+)
 
 const ReleaseRecordsAppLive = ReleaseRecordsLive.pipe(
   Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive, ReleaseHistoriesAppLive))
@@ -551,6 +700,8 @@ const AppServices = Layer.mergeAll(
   RunnerServiceAppLive,
   TeamServiceAppLive,
   GlobalSearchServiceAppLive,
+  SimilarServiceAppLive,
+  RelationSuggestionsServiceAppLive,
   ChangeRequestProviderServiceAppLive,
   ChangeRequestServiceAppLive,
   DeliveryOperationServiceAppLive,
@@ -617,13 +768,15 @@ const AppServices = Layer.mergeAll(
   TranscriptStoreAppLive,
   ReleaseTriggersLive.pipe(Layer.provide(ApplicationDbLive)),
   BranchSyncsAppLive,
+  RunDiffStatsAppLive,
   ReleaseRecordsAppLive,
   MissionReleasesLive.pipe(Layer.provide(NotifyingDbLive)),
   DeliveryTargetsLive.pipe(Layer.provide(ApplicationDbLive)),
   ForgeContentAccessAppLive,
   CitedProposalAccessLive.pipe(Layer.provide(ApplicationDbLive)),
   MarketplaceServiceAppLive,
-  RepositoryReadinessServiceLive
+  RepositoryReadinessServiceLive.pipe(Layer.provide(RepositoryReadinessStoreLive.pipe(Layer.provide(InfraLive)))),
+  ReleaseCommandReaderLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
 ).pipe(Layer.provide(AppConfigLive))
 
 /** The API's services, writing to forges through `forgeWrites`. */

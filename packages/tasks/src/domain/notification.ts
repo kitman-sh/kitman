@@ -25,7 +25,9 @@ export const NotificationKind = Schema.Literals([
   'idea_drafted',
   'gate_ready',
   'forge_tokens_needed',
-  'question_rating'
+  'question_rating',
+  'agent_rule_flagged',
+  'experiment_vetoed'
 ])
 
 export type NotificationKind = typeof NotificationKind.Type
@@ -40,7 +42,9 @@ export const NotificationSubject = Schema.Struct({
     'mission_update',
     'runner',
     'mission',
-    'forge_connection'
+    'forge_connection',
+    'agent_rule',
+    'experiment'
   ]),
   id: Schema.String
 })
@@ -81,7 +85,10 @@ export type NotificationCause = { readonly actor?: Actor } & (
   | { readonly kind: 'mentioned'; readonly mentioned: readonly UserId[] }
   | { readonly kind: TaskNews; readonly subscribers: readonly UserId[] }
   | { readonly kind: 'update_drafted' | 'gate_ready'; readonly owner: UserId }
-  | { readonly kind: 'runner_problem' | 'forge_tokens_needed'; readonly recipients: readonly UserId[] }
+  | {
+      readonly kind: 'runner_problem' | 'forge_tokens_needed' | 'agent_rule_flagged' | 'experiment_vetoed'
+      readonly recipients: readonly UserId[]
+    }
   | { readonly kind: 'delivery_conflicted'; readonly lead: UserId }
   | { readonly kind: 'question_rating'; readonly rater: UserId }
 )
@@ -108,6 +115,8 @@ const people = (cause: NotificationCause): readonly (UserId | undefined)[] => {
       return cause.subscribers
     case 'runner_problem':
     case 'forge_tokens_needed':
+    case 'agent_rule_flagged':
+    case 'experiment_vetoed':
       return cause.recipients
     case 'no_runner':
       return cause.recipients ?? [cause.deliveryOwner]

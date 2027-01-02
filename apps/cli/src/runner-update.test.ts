@@ -6,7 +6,7 @@ import * as TestClock from 'effect/testing/TestClock'
 import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
 import { computePermits, superviseReplica, type RunnerReplicaControl } from '@kitman/agent-runtime/runner-replica'
 import type { WorkUnit } from '@kitman/core'
-import { holdsUpdateDrain, RunnerUpdated, runnerUpdater } from './runner-update'
+import { holdsUpdateDrain, RunnerDrained, RunnerUpdated, runnerUpdater } from './runner-update'
 import {
   type CliTestServices,
   cliTest as cliTestHome,
@@ -1295,6 +1295,45 @@ describe('the Runner updater', () => {
             fix: 'Run it from an image with kitman v1.3.0, then start it again.'
           }
         ])
+      })
+    )
+  )
+
+  it.effect('drainAndStop stops claiming, reports updateDrain, waits for work in flight, and fails with stop', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let inFlight = 1
+        let checksInFlight = true
+        const stop = new RunnerDrained({ version: 'v1.3.0' })
+
+        const updater = runnerUpdater({
+          apiUrl,
+          runnerId: 'runner-1',
+          platform,
+          inFlight: Effect.sync(() => inFlight),
+          checksInFlight: Effect.sync(() => checksInFlight)
+        })
+
+        const draining = yield* updater.drainAndStop('v1.3.0', stop).pipe(Effect.flip, Effect.forkChild)
+        yield* TestClock.adjust('100 millis')
+
+        expect(updater.claiming()).toBe(false)
+        expect(updater.updateDrain()).toMatchObject({ version: 'v1.3.0' })
+
+        // Calling it again while already draining is a no-op.
+        yield* updater.drainAndStop('v1.3.0', stop)
+        expect(draining.pollUnsafe()).toBeUndefined()
+
+        // Even past DrainLimit, a running check keeps the pod from stopping.
+        yield* TestClock.adjust('6 minutes')
+        expect(draining.pollUnsafe()).toBeUndefined()
+
+        inFlight = 0
+        checksInFlight = false
+        yield* TestClock.adjust('1 second')
+
+        expect(yield* Fiber.join(draining)).toEqual(stop)
+        expect(updater.updateDrain()).toBeUndefined()
       })
     )
   )

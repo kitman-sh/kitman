@@ -7,8 +7,8 @@ import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { inRepository } from './change-request-ready'
 import { tasksOf } from './change-request-tasks'
+import { conductorLoop } from './conductor-loop'
 import type { Transaction } from './program-journal'
-import { conductorLoop } from './program-run/shared'
 import {
   drainMaxWaitMinutesIn,
   missionBranchTriggerIn,

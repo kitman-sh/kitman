@@ -1,7 +1,15 @@
-import type { Deploy, DeployStatus, DeployTargetRunning, MissionDeliveryCeiling, UnusableSshAgent } from '@kitman/core'
+import type {
+  Deploy,
+  DeployedByRelease,
+  DeployStatus,
+  DeployTargetRunning,
+  MissionDeliveryCeiling,
+  UnusableSshAgent
+} from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { repoBindings, type runs } from '@kitman/db'
-import { and, eq } from 'drizzle-orm'
+import { repoBindings, runs } from '@kitman/db'
+import { readableRun } from '@kitman/db/team-reader'
+import { and, desc, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { recordedDeployEnd } from '../deploy-act-outcomes'
 import { recordDeployIn, runningOn } from '../deploy-records'
@@ -10,8 +18,10 @@ import { ApplicationError } from '../errors'
 import { childInputDefaults } from '../input-defaults'
 import { deployGrantNeededIn, settleRecordedDeployIn } from '../mission-delivery-grant'
 import { latestDeployOf, scriptTagOf } from '../released-deploys'
+import { isReleaseRunRow, releaseMentionsRevision, revisionDeployedBy } from '../release-runs'
 import { intakeIn } from '../program-events'
 import type { Transaction } from '../program-journal'
+import { readerOf } from './missions'
 import { type ProgramLease, type StoreContext, requireGranted, requireRunLease } from './shared'
 
 export interface DeploysStore {
@@ -38,11 +48,13 @@ export interface DeploysStore {
    */
   readonly deployTarget: (
     lease: ProgramLease,
-    target: string
+    target: string,
+    options?: { readonly revision?: string }
   ) => Effect.Effect<
     {
       readonly target: string
       readonly running?: DeployTargetRunning
+      readonly deployedBy?: DeployedByRelease
       readonly order: readonly string[]
       readonly promotes?: true
       readonly unusableSshAgents?: readonly UnusableSshAgent[]
@@ -111,12 +123,50 @@ export const deploysStore = ({ db, noticed, redactorFor }: StoreContext): Deploy
         })
       )
       .pipe(noticed),
-  deployTarget: (lease, target) =>
+  deployTarget: (lease, target, options) =>
     db.transaction(tx =>
       Effect.gen(function* () {
         const { run } = yield* requireRunLease(tx, lease)
         const binding = yield* runRepository(tx, run)
         const running = yield* runningOn(tx, binding.id, target)
+
+        let deployedBy: DeployedByRelease | undefined
+
+        if (options?.revision !== undefined) {
+          const reader = yield* readerOf(tx, run)
+
+          if (reader.member) {
+            const [childRelease] = yield* tx
+              .select()
+              .from(runs)
+              .where(
+                and(
+                  eq(runs.workspaceId, run.workspaceId),
+                  eq(runs.parentRunId, run.id),
+                  eq(runs.repoBindingId, binding.id),
+                  isReleaseRunRow,
+                  readableRun({ person: reader.person })
+                )
+              )
+              .orderBy(desc(runs.createdAt), desc(runs.id))
+              .limit(1)
+
+            const childMatches = childRelease !== undefined && releaseMentionsRevision(childRelease, options.revision)
+
+            deployedBy = yield* revisionDeployedBy(
+              tx,
+              {
+                workspaceId: run.workspaceId,
+                repoBindingId: binding.id,
+                revisions: [options.revision],
+                targets: [target],
+                excludeRunId: childMatches ? childRelease.id : run.id,
+                ...(childMatches ? { after: childRelease.createdAt } : undefined)
+              },
+              { person: reader.person }
+            )
+          }
+        }
 
         const deployDefaults = yield* childInputDefaults(tx, run, 'deploy')
         const unusableSshAgents = yield* unusableDeploySshAgents(tx, run, binding, target)
@@ -125,6 +175,7 @@ export const deploysStore = ({ db, noticed, redactorFor }: StoreContext): Deploy
         return {
           target,
           ...(running === undefined ? undefined : { running }),
+          ...(deployedBy === undefined ? undefined : { deployedBy }),
           order: binding.deployTargetsJson,
           ...(deployDefaults.promote === true ? { promotes: true as const } : undefined),
           ...(unusableSshAgents.length === 0 ? undefined : { unusableSshAgents }),

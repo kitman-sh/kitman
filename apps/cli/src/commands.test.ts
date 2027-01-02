@@ -1,5 +1,6 @@
 import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import type { JsonValue } from '@kitman/core/runtime-type'
 import { describe, expect, it, test } from '@effect/vitest'
 import {
   defaultRunnerSettings,
@@ -8,10 +9,15 @@ import {
   type RepoBinding,
   runnerSettingChanges,
   type RunnerSettingName,
-  RunnerSettingsUpdate
+  RunnerSettingsUpdate,
+  SimilarInput,
+  SimilarKinds,
+  WorkspaceEmbedderUsage
 } from '@kitman/core'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
 import { agentCredentialForApi, readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
 import {
@@ -27,10 +33,13 @@ import {
   RunnerKvmDevice,
   TuiLauncher
 } from './commands'
+import { generatedOpenApiSchemas } from '@kitman-sh/sdk'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
+import * as TestClock from 'effect/testing/TestClock'
 import { CheckStalled, herdrRunnerCapabilities } from '@kitman/agent-runtime'
 import { Engine, EngineRefused, type EngineValue } from '@kitman/agent-runtime/environment/engine'
 import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
@@ -62,6 +71,7 @@ import {
   withBody,
   logged,
   loggedErrors,
+  loggedErrorLines,
   loggedLines,
   unconnectable,
   readText,
@@ -3293,6 +3303,216 @@ describe('CLI commands', () => {
     )
   )
 
+  const replicaDrainState = {
+    active: 'accepting',
+    draining: 'draining',
+    stopped: 'drained'
+  } as const
+
+  const runnerReplica = (status: 'active' | 'draining' | 'stopped') => ({
+    id: 'replica-1',
+    workspaceId: 'ws-2',
+    runnerId: 'runner-1',
+    name: 'pod:0',
+    status,
+    healthStatus: 'unknown',
+    drainState: replicaDrainState[status],
+    capacity: { ioConcurrency: 1 },
+    cacheHints: [],
+    telemetry: {},
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z'
+  })
+
+  it.live('runner drain with --no-wait starts the drain and returns without polling', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+          requests.push(`${method} ${url.pathname}`)
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (url.pathname === '/v1/runners/runner-1/replicas')
+            return Response.json({ items: [runnerReplica('active')] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST')
+            return Response.json({ version: '0.126.12' })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          ['runner', 'drain', 'Kitman Loop runner', '--no-wait', '--json', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+
+        expect(requests).toEqual([
+          'GET /v1/workspaces/ws-2/runners',
+          'GET /v1/runners/runner-1/replicas',
+          'POST /v1/runners/runner-1/drain'
+        ])
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toEqual({
+          id: 'runner-1',
+          name: 'Kitman Loop runner',
+          version: '0.126.12',
+          status: 'draining'
+        })
+      })
+    )
+  )
+
+  it.live('runner drain reports offline immediately when no live replica remains', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+          requests.push(`${method} ${url.pathname}`)
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners')
+            return Response.json({ items: [runner({ state: { kind: 'offline' } })] })
+
+          if (url.pathname === '/v1/runners/runner-1/replicas')
+            return Response.json({ items: [runnerReplica('stopped')] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST')
+            return Response.json({ version: '0.126.12' })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'drain', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests).toEqual([
+          'GET /v1/workspaces/ws-2/runners',
+          'GET /v1/runners/runner-1/replicas',
+          'POST /v1/runners/runner-1/drain'
+        ])
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toEqual({
+          id: 'runner-1',
+          name: 'Kitman Loop runner',
+          version: '0.126.12',
+          status: 'offline'
+        })
+      })
+    )
+  )
+
+  it.effect('runner drain waits until its live replica stops and prints JSON output', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let replicaReads = 0
+        let drainPosts = 0
+        const statuses = ['active', 'draining', 'stopped'] as const
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST') {
+            drainPosts += 1
+
+            return Response.json({ version: '0.126.12' })
+          }
+
+          if (url.pathname === '/v1/runners/runner-1/state') return Response.json(runner())
+
+          if (url.pathname === '/v1/runners/runner-1/replicas') {
+            const status = statuses[replicaReads] ?? 'stopped'
+            replicaReads += 1
+
+            return Response.json({ items: [runnerReplica(status)] })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const fiber = yield* Effect.forkChild(
+          run(['runner', 'drain', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        )
+
+        for (let attempt = 0; attempt < 50 && replicaReads < 3; attempt += 1) {
+          yield* TestClock.withLive(Effect.sleep('10 millis'))
+          yield* TestClock.adjust('2 seconds')
+        }
+
+        yield* Fiber.join(fiber)
+
+        expect(drainPosts).toBe(1)
+        expect(replicaReads).toBe(3)
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toEqual({
+          id: 'runner-1',
+          name: 'Kitman Loop runner',
+          version: '0.126.12',
+          status: 'drained'
+        })
+      })
+    )
+  )
+
+  it.effect('runner drain exits its wait loop when the Runner goes offline', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let stateReads = 0
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST')
+            return Response.json({ version: '0.126.12' })
+
+          if (url.pathname === '/v1/runners/runner-1/replicas')
+            return Response.json({ items: [runnerReplica(stateReads === 0 ? 'active' : 'draining')] })
+
+          if (url.pathname === '/v1/runners/runner-1/state') {
+            stateReads += 1
+
+            return Response.json(runner({ state: { kind: stateReads >= 2 ? 'offline' : 'online' } }))
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const fiber = yield* Effect.forkChild(
+          run(['runner', 'drain', 'Kitman Loop runner', '--api-url', 'https://api.kitman.test'], fetch)
+        )
+
+        for (let attempt = 0; attempt < 50 && stateReads < 2; attempt += 1) {
+          yield* TestClock.withLive(Effect.sleep('10 millis'))
+          yield* TestClock.adjust('2 seconds')
+        }
+
+        yield* Fiber.join(fiber)
+
+        expect(stateReads).toBe(2)
+        expect(yield* logged).toContain('Kitman Loop runner has drained and stopped.')
+      })
+    )
+  )
+
   it.live(
     'runner show reports the update of its Engine and Egress a Runner waits to make, and the Runs it waits on',
     () =>
@@ -3375,7 +3595,7 @@ describe('CLI commands', () => {
     )
   )
 
-  it.live('runner list, show and rescope give each projected status whole in JSON, and leave it out of the table', () =>
+  it.live('runner list, show and rescope give each projected status whole in JSON, and its words in the table', () =>
     cliTest(() =>
       Effect.gen(function* () {
         const projectedStatus = {
@@ -3389,7 +3609,15 @@ describe('CLI commands', () => {
           facts: { openProblems: 1, otherProcessesCpuPercent: 89 }
         }
 
-        const slowed = { ...runner(), projectedStatus }
+        const state = {
+          kind: 'needs_attention',
+          problems: [
+            { code: 'host_overloaded', message: 'Busy.', fix: 'Wait.', startedAt: '2026-12-17T18:00:00.000Z' }
+          ],
+          online: true
+        }
+
+        const slowed = { ...runner({ state }), projectedStatus }
 
         const fetch = fakeFetch(input => {
           const pathname = new URL(input.toString()).pathname
@@ -3410,14 +3638,17 @@ describe('CLI commands', () => {
         yield* run(['runner', 'show', 'runner-1', '--json', ...api], fetch)
         yield* run(['runner', 'rescope', 'runner-1', '--scope-type', 'workspace', '--json', ...api], fetch)
         yield* run(['runner', 'list', ...api], fetch)
+        yield* run(['runner', 'show', 'runner-1', ...api], fetch)
 
         const lines = yield* loggedLines
 
         for (const line of lines.slice(0, 3))
           expect(decodeJsonStringSync(line)).toMatchObject({ items: [{ id: 'runner-1', projectedStatus }] })
 
-        expect(lines[3]).toContain('runner-1')
-        expect(lines[3]).not.toContain('projectedStatus')
+        const tables = lines.slice(3).join('\n')
+
+        expect(tables.match(/Slowed +Other processes use 89% of the CPU +1 /gu)).toHaveLength(2)
+        expect(tables).not.toMatch(/needs_attention|projectedStatus/u)
       })
     )
   )
@@ -3697,6 +3928,105 @@ describe('CLI commands', () => {
       )
   )
 
+  it.live('runner room prints the auto comparison and only a count for work the reader may not see', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let requestedUrl = ''
+
+        const roomResponse = {
+          days: 14,
+          since: '2026-12-17T00:00:00.000Z',
+          note: 'This comparison does not play on what would have followed from starting earlier.',
+          items: [
+            {
+              id: 'wu-visible-1',
+              kind: 'verification',
+              workUnitId: 'wu-visible-1',
+              runId: 'run-1',
+              step: 'verify-test',
+              backend: 'vm',
+              autoStartedAt: '2026-12-30T10:00:00.000Z',
+              startedAt: '2026-12-30T10:02:00.000Z',
+              differenceMillis: -120_000
+            },
+            {
+              id: 'wu-held-2',
+              kind: 'agent',
+              workUnitId: 'wu-held-2',
+              runId: 'run-2',
+              step: 'build-api',
+              backend: 'vm',
+              startedAt: '2026-12-30T11:00:00.000Z',
+              waitedFor: 'memory',
+              heldReason: 'memory'
+            }
+          ],
+          hidden: 2,
+          earlierOrLaterMedianMillis: -120_000,
+          earlierOrLaterTotalMillis: -120_000,
+          heldCount: 1,
+          usedMoreThanReserved: 1,
+          highestExpected: { memoryMib: 14_336, mayUseMemoryMib: 16_384 },
+          highestReal: { memoryMib: 9_216, mayUseMemoryMib: 16_384 },
+          otherBackendCount: 1
+        }
+
+        const fetch = fakeFetch(input => {
+          const url = new URL(input)
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners')
+            return Response.json({
+              items: [
+                {
+                  id: 'runner-1',
+                  workspaceId: 'ws-2',
+                  name: 'vm-runner',
+                  scopeKind: 'workspace',
+                  status: 'active'
+                }
+              ]
+            })
+
+          if (url.pathname === '/v1/runners/runner-1/room') {
+            requestedUrl = url.toString()
+
+            return Response.json(roomResponse)
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'outsider' } } })
+
+        const before = (yield* loggedLines).length
+        yield* run(['runner', 'room', 'runner-1', '--days', '14', '--api-url', 'https://api.kitman.test'], fetch)
+        const printed = (yield* loggedLines).slice(before).join('\n')
+
+        expect(requestedUrl).toContain('days=14')
+        expect(printed).toContain('does not play on what would have followed from starting earlier')
+        expect(printed).toContain('Median: 2.0 min earlier')
+        expect(printed).toContain('Total: 2.0 min earlier')
+        expect(printed).toContain('Held by auto: 1')
+        expect(printed).toContain('Used more than reserved: 1')
+        expect(printed).toContain('Highest expected sum: 14.0 GiB / 16.0 GiB')
+        expect(printed).toContain('Highest real sum: 9.0 GiB / 16.0 GiB')
+        expect(printed).toContain('Other backends left out of real sum: 1 Work Unit')
+        expect(printed).toContain('2 items in work you may not see')
+        expect(printed).toContain('verify-test')
+        expect(printed).toContain('held: memory')
+        expect(printed).not.toContain('secret')
+
+        const jsonBefore = (yield* loggedLines).length
+        yield* run(
+          ['runner', 'room', 'runner-1', '--days', '14', '--json', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        expect(decodeJsonStringSync((yield* loggedLines).slice(jsonBefore).join('\n'))).toEqual(roomResponse)
+      })
+    )
+  )
+
   it.live('runner settings shows, changes and lists the history of a Runner’s settings', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -3817,6 +4147,2005 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner embedders shows each replica’s embedder status, reason, route, and online state without keys', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const spaceKey = 'a'.repeat(64)
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/embedders')
+            return Response.json({
+              runnerId: 'runner-1',
+              replicas: [
+                {
+                  replicaId: 'rep-1',
+                  replicaName: 'replica-1',
+                  online: true,
+                  lastHeartbeatAt: '2026-12-30T12:00:00.000Z',
+                  embedders: [
+                    {
+                      spaceKey,
+                      model: 'nomic-embed-text',
+                      revision: 'sha256:abc123',
+                      dimensions: 768,
+                      maxInputs: 128,
+                      route: { kind: 'runner_host', host: '127.0.0.1' },
+                      status: 'available',
+                      reportedAt: '2026-12-30T12:00:00.000Z'
+                    },
+                    {
+                      spaceKey: 'b'.repeat(64),
+                      model: 'too-wide',
+                      revision: 'v1',
+                      dimensions: 4096,
+                      maxInputs: 32,
+                      route: { kind: 'network', host: 'embed.example.com' },
+                      status: 'unavailable',
+                      reason: 'Dimensions 4096 exceed the HNSW halfvec limit of 4000',
+                      reportedAt: '2026-12-30T12:00:00.000Z'
+                    }
+                  ]
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'embedders', 'runner-1', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const output = (yield* loggedLines).join('\n')
+
+        expect(output).toContain('nomic-embed-text')
+        expect(output).toContain('runner_host:127.0.0.1')
+        expect(output).toContain('available')
+        expect(output).toContain('network:embed.example.com')
+        expect(output).toContain('unavailable')
+        expect(output).toContain('Dimensions 4096 exceed the HNSW halfvec limit of 4000')
+        expect(output).not.toContain('apiKey')
+        expect(output).not.toContain('sk-')
+      })
+    )
+  )
+
+  it.live('profile set, list, history, and restore round-trip and print validation warnings', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const revisions: Array<{
+          id: string
+          profileId: string
+          owner: { workspaceId: string }
+          name: string
+          revision: number
+          action: 'created' | 'updated' | 'deleted' | 'restored'
+          harness: string
+          model: string
+          effort?: string
+          restoredFromRevision?: number
+          createdBy: string
+          createdAt: string
+        }> = []
+
+        type ProfileState = {
+          id: string
+          owner: { workspaceId: string }
+          name: string
+          harness: string
+          model: string
+          effort: string | undefined
+          revision: number
+          createdBy: string
+          createdAt: string
+        }
+
+        const current: ProfileState = {
+          id: 'mp-1',
+          owner: { workspaceId: 'ws-2' },
+          name: 'neon',
+          harness: 'antigravity',
+          model: 'gemini-4-neon',
+          effort: 'medium',
+          revision: 0,
+          createdBy: 'u-1',
+          createdAt: '2026-12-31T12:00:00.000Z'
+        }
+
+        const decodeProfileBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(
+            Schema.Struct({
+              harness: Schema.optionalKey(Schema.String),
+              model: Schema.optionalKey(Schema.String),
+              effort: Schema.optionalKey(Schema.NullOr(Schema.String)),
+              revision: Schema.optionalKey(Schema.Finite)
+            })
+          )
+        )
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          const body = RuntimeType.isString(init?.body)
+            ? Option.getOrUndefined(decodeProfileBody(init.body))
+            : undefined
+
+          if (url.pathname === '/v1/workspaces/ws-2/model-profiles' && method === 'POST') {
+            if (current.revision > 0)
+              return Response.json(
+                { error: { code: 'model_profile_name_taken', message: 'Already exists' } },
+                { status: 409 }
+              )
+
+            current.revision = 1
+            current.harness = body?.harness ?? ''
+            current.model = body?.model ?? ''
+            current.effort = body?.effort ?? undefined
+            revisions.push({
+              id: `rev-${current.revision}`,
+              profileId: current.id,
+              owner: current.owner,
+              name: current.name,
+              revision: current.revision,
+              action: 'created',
+              harness: current.harness,
+              model: current.model,
+              ...(current.effort === undefined ? undefined : { effort: current.effort }),
+              createdBy: current.createdBy,
+              createdAt: current.createdAt
+            })
+
+            return Response.json({ profile: { ...current }, warnings: [] })
+          }
+
+          if (url.pathname === '/v1/workspaces/ws-2/model-profiles/neon' && method === 'PATCH') {
+            current.revision += 1
+            current.harness = body?.harness ?? current.harness
+            current.model = body?.model ?? current.model
+            current.effort = body?.effort === null ? undefined : (body?.effort ?? current.effort)
+            revisions.push({
+              id: `rev-${current.revision}`,
+              profileId: current.id,
+              owner: current.owner,
+              name: current.name,
+              revision: current.revision,
+              action: 'updated',
+              harness: current.harness,
+              model: current.model,
+              ...(current.effort === undefined ? undefined : { effort: current.effort }),
+              createdBy: current.createdBy,
+              createdAt: current.createdAt
+            })
+
+            return Response.json({
+              profile: { ...current },
+              warnings: [
+                {
+                  code: 'model_not_offered',
+                  launchModel: 'gemini-4-neon-xhigh',
+                  matchingModels: ['gemini-4-neon-low', 'gemini-4-neon-medium'],
+                  message:
+                    'No counted Runner offers "gemini-4-neon-xhigh" for Harness "antigravity". Listed models sharing prefix "gemini-4-neon": gemini-4-neon-low, gemini-4-neon-medium.'
+                }
+              ]
+            })
+          }
+
+          if (url.pathname === '/v1/workspaces/ws-2/model-profiles' && method === 'GET')
+            return Response.json({ workspaceId: 'ws-2', items: current.revision > 0 ? [{ ...current }] : [] })
+
+          if (url.pathname === '/v1/workspaces/ws-2/model-profiles/neon/history' && method === 'GET')
+            return Response.json({
+              profileId: current.id,
+              owner: current.owner,
+              name: current.name,
+              deleted: false,
+              items: revisions
+            })
+
+          if (url.pathname === '/v1/workspaces/ws-2/model-profiles/neon/restore' && method === 'POST') {
+            const targetRev = Number(body?.revision)
+            const target = revisions.find(r => r.revision === targetRev)
+
+            if (target === undefined) return new Response(null, { status: 404 })
+            current.revision += 1
+            current.harness = target.harness
+            current.model = target.model
+            current.effort = target.effort
+            revisions.push({
+              id: `rev-${current.revision}`,
+              profileId: current.id,
+              owner: current.owner,
+              name: current.name,
+              revision: current.revision,
+              action: 'restored',
+              harness: current.harness,
+              model: current.model,
+              ...(current.effort === undefined ? undefined : { effort: current.effort }),
+              restoredFromRevision: targetRev,
+              createdBy: current.createdBy,
+              createdAt: current.createdAt
+            })
+
+            return Response.json({ profile: { ...current }, warnings: [] })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          [
+            'profile',
+            'set',
+            'neon',
+            '--harness',
+            'antigravity',
+            '--model',
+            'gemini-4-neon',
+            '--effort',
+            'medium',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+
+        yield* run(
+          [
+            'profile',
+            'set',
+            'neon',
+            '--harness',
+            'antigravity',
+            '--model',
+            'gemini-4-neon',
+            '--effort',
+            'xhigh',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+
+        const errorsOut = (yield* loggedErrorLines).join('\n')
+
+        expect(errorsOut).toContain('Warning:')
+        expect(errorsOut).toContain('gemini-4-neon-xhigh')
+        expect(errorsOut).toContain('gemini-4-neon-medium')
+
+        yield* run(['profile', 'list', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['profile', 'history', 'neon', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['profile', 'restore', 'neon', '--revision', '1', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('neon (rev 1, workspace): antigravity/gemini-4-neon effort=medium')
+        expect(textOut).toContain('neon (rev 2, workspace): antigravity/gemini-4-neon effort=xhigh')
+        expect(textOut).toContain('created')
+        expect(textOut).toContain('updated')
+        expect(textOut).toContain('neon (rev 3, workspace): antigravity/gemini-4-neon effort=medium')
+      })
+    )
+  )
+
+  it.live('classifier set from JSON file, show, list, history, restore, and delete round-trip', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-classifier-cli-' })
+        const filePath = `${dir}/area.json`
+
+        const baseDefinition = {
+          description: 'Primary engineering area.',
+          cardinality: 'one' as const,
+          tags: [
+            { name: 'frontend', description: 'Web UI' },
+            { name: 'backend', description: 'API and DB' }
+          ],
+          stages: [
+            { kind: 'human' as const },
+            {
+              kind: 'static' as const,
+              entries: [{ when: { fact: 'work.paths.planned', matchesAny: ['apps/web/**'] }, tags: ['frontend'] }]
+            }
+          ]
+        }
+
+        yield* fs.writeFileString(filePath, encodeUnknownJsonStringSync(baseDefinition))
+
+        type ClassifierState = {
+          id: string
+          owner: { workspaceId: string }
+          name: string
+          description: string
+          cardinality: 'one' | 'many'
+          tags: readonly { name: string; description: string }[]
+          stages: readonly unknown[]
+          revision: number
+          createdBy: string
+          createdAt: string
+        }
+
+        const decodeClassifierBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(
+            Schema.Struct({
+              name: Schema.optionalKey(Schema.String),
+              description: Schema.optionalKey(Schema.String),
+              cardinality: Schema.optionalKey(Schema.Literals(['one', 'many'])),
+              tags: Schema.optionalKey(
+                Schema.Array(Schema.Struct({ name: Schema.String, description: Schema.String }))
+              ),
+              stages: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+              revision: Schema.optionalKey(Schema.Finite)
+            })
+          )
+        )
+
+        let current: ClassifierState | undefined
+
+        const revisions: Array<
+          ClassifierState & {
+            classifierId: string
+            action: 'created' | 'updated' | 'deleted' | 'restored'
+            restoredFromRevision?: number
+          }
+        > = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          const body = RuntimeType.isString(init?.body)
+            ? Option.getOrUndefined(decodeClassifierBody(init.body))
+            : undefined
+
+          if (url.pathname === '/v1/me')
+            return Response.json({
+              user: { id: 'u-1', name: 'Ada', email: 'ada@example.com' },
+              workspaces: [{ id: 'ws-2', name: 'Beta', slug: 'beta', role: 'owner', teamCount: 0, runnerCount: 0 }]
+            })
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers' && method === 'POST') {
+            if (current !== undefined)
+              return Response.json(
+                { error: { code: 'classifier_name_taken', message: 'Already exists' } },
+                { status: 409 }
+              )
+
+            if (
+              body?.name === undefined ||
+              body.description === undefined ||
+              body.cardinality === undefined ||
+              body.tags === undefined ||
+              body.stages === undefined
+            )
+              return Response.json({ error: { code: 'validation_failed', message: 'Missing fields' } }, { status: 400 })
+
+            current = {
+              id: 'clf-1',
+              owner: { workspaceId: 'ws-2' },
+              name: body.name,
+              description: body.description,
+              cardinality: body.cardinality,
+              tags: body.tags,
+              stages: body.stages,
+              revision: 1,
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T00:00:00.000Z'
+            }
+            revisions.push({
+              ...current,
+              id: 'rev-1',
+              classifierId: current.id,
+              action: 'created'
+            })
+
+            return Response.json(current)
+          }
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area' && method === 'PATCH') {
+            if (current === undefined)
+              return Response.json({ error: { code: 'not_found', message: 'Missing' } }, { status: 404 })
+
+            current = {
+              ...current,
+              description: body?.description ?? current.description,
+              cardinality: body?.cardinality ?? current.cardinality,
+              tags: body?.tags ?? current.tags,
+              stages: body?.stages ?? current.stages,
+              revision: current.revision + 1
+            }
+            revisions.push({
+              ...current,
+              id: `rev-${current.revision}`,
+              classifierId: current.id,
+              action: 'updated'
+            })
+
+            return Response.json(current)
+          }
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area' && method === 'GET') return Response.json(current)
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers' && method === 'GET')
+            return Response.json({ workspaceId: 'ws-2', items: current === undefined ? [] : [current] })
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area/history' && method === 'GET')
+            return Response.json({
+              classifierId: current?.id ?? 'clf-1',
+              owner: { workspaceId: 'ws-2' },
+              name: 'area',
+              deleted: false,
+              items: revisions
+            })
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area/restore' && method === 'POST') {
+            const target = revisions.find(item => item.revision === body?.revision)
+
+            if (current === undefined || target === undefined)
+              return Response.json({ error: { code: 'not_found', message: 'Missing' } }, { status: 404 })
+
+            current = {
+              ...current,
+              description: target.description,
+              cardinality: target.cardinality,
+              tags: target.tags,
+              stages: target.stages,
+              revision: current.revision + 1
+            }
+            revisions.push({
+              ...current,
+              id: `rev-${current.revision}`,
+              classifierId: current.id,
+              action: 'restored',
+              restoredFromRevision: target.revision
+            })
+
+            return Response.json(current)
+          }
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area' && method === 'DELETE') {
+            if (current === undefined)
+              return Response.json({ error: { code: 'not_found', message: 'Missing' } }, { status: 404 })
+
+            const rev = current.revision + 1
+
+            return Response.json({
+              id: current.id,
+              owner: { workspaceId: 'ws-2' },
+              name: 'area',
+              revision: rev,
+              deleted: true,
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T00:00:00.000Z'
+            })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['classifier', 'set', 'area', '--file', filePath, '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* fs.writeFileString(
+          filePath,
+          encodeUnknownJsonStringSync({ ...baseDefinition, description: 'Updated engineering area.' })
+        )
+
+        yield* run(['classifier', 'set', 'area', '--file', filePath, '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['classifier', 'show', 'area', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['classifier', 'list', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['classifier', 'history', 'area', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['classifier', 'restore', 'area', '--revision', '1', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['classifier', 'delete', 'area', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('area (rev 1, workspace, one): tags=[frontend, backend] stages=[human -> static]')
+        expect(textOut).toContain('area (rev 2, workspace, one): tags=[frontend, backend] stages=[human -> static]')
+        expect(textOut).toContain('created')
+        expect(textOut).toContain('updated')
+        expect(textOut).toContain('area (rev 3, workspace, one): tags=[frontend, backend] stages=[human -> static]')
+        expect(textOut).toContain('Deleted area (rev 4, workspace)')
+      })
+    )
+  )
+
+  it.live('agent set, rules, and unset round-trip a rule and keep omitted fields', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const decodeRuleBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(
+            Schema.Struct({
+              match: Schema.optionalKey(
+                Schema.Struct({
+                  agent: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+                  role: Schema.optionalKey(Schema.String),
+                  loop: Schema.optionalKey(Schema.String)
+                })
+              ),
+              set: Schema.Struct({
+                candidates: Schema.optionalKey(
+                  Schema.NullOr(Schema.Array(Schema.Union([Schema.String, Schema.Struct({ harness: Schema.String })])))
+                ),
+                effort: Schema.optionalKey(Schema.NullOr(Schema.String))
+              })
+            })
+          )
+        )
+
+        const stringCandidates = (candidates: readonly (string | { readonly harness: string })[] | null | undefined) =>
+          candidates === undefined || candidates === null
+            ? undefined
+            : candidates.filter(candidate => RuntimeType.isString(candidate))
+
+        type StoredRule = {
+          id: string
+          owner: { workspaceId: string }
+          match: { agent?: string | readonly string[]; role?: string; loop?: string }
+          set: { candidates?: readonly string[]; effort?: string }
+          position: number
+          revision: number
+          flags: readonly { kind: 'agent_missing' | 'skill_missing'; name: string; since: string }[]
+          createdBy: string
+          createdAt: string
+        }
+
+        const rules: StoredRule[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+          const body = RuntimeType.isString(init?.body) ? Option.getOrUndefined(decodeRuleBody(init.body)) : undefined
+
+          if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'GET')
+            return Response.json({ workspaceId: 'ws-2', items: rules })
+
+          if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'POST') {
+            if (body === undefined) return new Response(null, { status: 400 })
+            const candidates = stringCandidates(body.set.candidates)
+
+            const created: StoredRule = {
+              id: `rule-${rules.length + 1}`,
+              owner: { workspaceId: 'ws-2' },
+              match: body.match ?? {},
+              set: {
+                ...(candidates === undefined ? undefined : { candidates }),
+                ...(body.set.effort === undefined || body.set.effort === null ? undefined : { effort: body.set.effort })
+              },
+              position: rules.length,
+              revision: 1,
+              flags: [],
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T12:00:00.000Z'
+            }
+
+            rules.push(created)
+
+            return Response.json(created)
+          }
+
+          const matchRule = /^\/v1\/workspaces\/ws-2\/agent-rules\/([^/]+)$/.exec(url.pathname)
+
+          if (matchRule !== null && method === 'PATCH') {
+            const target = rules.find(r => r.id === matchRule[1])
+
+            if (target === undefined || body === undefined) return new Response(null, { status: 404 })
+            const nextSet = { ...target.set }
+
+            if (body.set.candidates === null) delete nextSet.candidates
+            else if (body.set.candidates !== undefined) {
+              const nextCandidates = stringCandidates(body.set.candidates)
+
+              if (nextCandidates !== undefined) nextSet.candidates = nextCandidates
+            }
+
+            if (body.set.effort === null) delete nextSet.effort
+            else if (body.set.effort !== undefined) nextSet.effort = body.set.effort
+
+            target.set = nextSet
+            target.revision += 1
+
+            return Response.json(target)
+          }
+
+          if (matchRule !== null && method === 'DELETE') {
+            const index = rules.findIndex(r => r.id === matchRule[1])
+
+            if (index === -1) return new Response(null, { status: 404 })
+            const [removed] = rules.splice(index, 1)
+
+            if (removed === undefined) return new Response(null, { status: 404 })
+
+            return Response.json({
+              id: removed.id,
+              owner: removed.owner,
+              revision: removed.revision + 1,
+              deleted: true,
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T12:02:00.000Z'
+            })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        // 1. Create with candidates and medium effort
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--profile',
+            'opus,sonnet',
+            '--effort',
+            'medium',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(rules[0]?.set).toEqual({ candidates: ['opus', 'sonnet'], effort: 'medium' })
+        expect(rules[0]?.revision).toBe(1)
+
+        // 2. Update only effort -> keeps candidates!
+        yield* run(['agent', 'set', 'code-reviewer', '--effort', 'high', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(rules[0]?.set).toEqual({ candidates: ['opus', 'sonnet'], effort: 'high' })
+        expect(rules[0]?.revision).toBe(2)
+
+        // 3. Clear candidates -> removes candidates, keeps effort, increments revision!
+        yield* run(
+          ['agent', 'set', 'code-reviewer', '--clear', 'candidates', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        expect(rules[0]?.set).toEqual({ effort: 'high' })
+        expect(rules[0]?.revision).toBe(3)
+
+        // 4. List rules
+        yield* run(['agent', 'rules', '--api-url', 'https://api.kitman.test'], fetch)
+
+        // 5. Unset rule
+        yield* run(['agent', 'unset', 'code-reviewer', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(rules).toHaveLength(0)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('candidates=opus,sonnet effort=medium')
+        expect(textOut).toContain('candidates=opus,sonnet effort=high')
+        expect(textOut).toContain('Deleted Agent Rule rule-1')
+      })
+    )
+  )
+
+  it.live('agent rules marks flagged rules with their reason', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch(input => {
+          const url = new URL(input.toString())
+
+          if (url.pathname === '/v1/workspaces/ws-2/agent-rules')
+            return Response.json({
+              workspaceId: 'ws-2',
+              items: [
+                {
+                  id: 'rule-ok',
+                  owner: { workspaceId: 'ws-2' },
+                  match: { agent: 'reviewer' },
+                  set: { effort: 'high' },
+                  position: 0,
+                  revision: 1,
+                  flags: [],
+                  createdBy: 'u-1',
+                  createdAt: '2026-12-31T12:00:00.000Z'
+                },
+                {
+                  id: 'rule-flagged',
+                  owner: { workspaceId: 'ws-2' },
+                  match: { agent: 'removed-agent' },
+                  set: { effort: 'xhigh', skills: { add: ['gone-skill'] } },
+                  position: 1,
+                  revision: 2,
+                  flags: [
+                    { kind: 'agent_missing', name: 'removed-agent', since: '2026-12-31T12:30:00.000Z' },
+                    { kind: 'skill_missing', name: 'gone-skill', since: '2026-12-31T12:30:00.000Z' }
+                  ],
+                  createdBy: 'u-1',
+                  createdAt: '2026-12-31T12:00:00.000Z'
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['agent', 'rules', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const output = (yield* loggedLines).join('\n')
+
+        expect(output).toContain('rule-ok')
+        expect(output).toContain('rule-flagged')
+        expect(output).toContain('FLAGGED: agent_missing: removed-agent, skill_missing: gone-skill')
+      })
+    )
+  )
+
+  it.live('agent set patches skills and instruction sections independently and clears them', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-agent-set-' })
+        const rulesFile = `${dir}/house-rules.md`
+        const findingsFile = `${dir}/findings.md`
+        const findingsReplaceFile = `${dir}/findings-replace.md`
+
+        yield* fs.writeFileString(rulesFile, 'Keep diffs minimal.')
+        yield* fs.writeFileString(findingsFile, 'Cite line numbers.')
+        yield* fs.writeFileString(findingsReplaceFile, 'Blockers only.')
+
+        type SkillsPatch = { add?: readonly string[]; remove?: readonly string[] }
+
+        type InstructionPatch = { section: string; mode: 'append' | 'replace'; text: string }
+
+        const decodeRuleBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(
+            Schema.Struct({
+              match: Schema.optionalKey(
+                Schema.Struct({
+                  agent: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+                  role: Schema.optionalKey(Schema.String),
+                  loop: Schema.optionalKey(Schema.String)
+                })
+              ),
+              set: Schema.Struct({
+                candidates: Schema.optionalKey(
+                  Schema.NullOr(Schema.Array(Schema.Union([Schema.String, Schema.Struct({ harness: Schema.String })])))
+                ),
+                effort: Schema.optionalKey(Schema.NullOr(Schema.String)),
+                skills: Schema.optionalKey(
+                  Schema.NullOr(
+                    Schema.Struct({
+                      add: Schema.optionalKey(Schema.Array(Schema.String)),
+                      remove: Schema.optionalKey(Schema.Array(Schema.String))
+                    })
+                  )
+                ),
+                instructions: Schema.optionalKey(
+                  Schema.NullOr(
+                    Schema.Array(
+                      Schema.Struct({
+                        section: Schema.String,
+                        mode: Schema.Literals(['append', 'replace']),
+                        text: Schema.String
+                      })
+                    )
+                  )
+                )
+              })
+            })
+          )
+        )
+
+        type RuleSetPayload = {
+          readonly candidates?: readonly (string | { readonly harness: string })[] | null
+          readonly effort?: string | null
+          readonly skills?: SkillsPatch | null
+          readonly instructions?: readonly InstructionPatch[] | null
+        }
+
+        type StoredRule = {
+          id: string
+          owner: { workspaceId: string }
+          match: { agent?: string | readonly string[]; role?: string; loop?: string }
+          set: {
+            candidates?: readonly string[]
+            effort?: string
+            skills?: SkillsPatch
+            instructions?: readonly InstructionPatch[]
+          }
+          position: number
+          revision: number
+          flags: readonly { kind: 'agent_missing' | 'skill_missing'; name: string; since: string }[]
+          createdBy: string
+          createdAt: string
+        }
+
+        const rules: StoredRule[] = []
+        const patchBodies: RuleSetPayload[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+          const body = RuntimeType.isString(init?.body) ? Option.getOrUndefined(decodeRuleBody(init.body)) : undefined
+
+          if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'GET')
+            return Response.json({ workspaceId: 'ws-2', items: rules })
+
+          if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'POST') {
+            if (body === undefined) return new Response(null, { status: 400 })
+
+            const created: StoredRule = {
+              id: `rule-${rules.length + 1}`,
+              owner: { workspaceId: 'ws-2' },
+              match: body.match ?? {},
+              set: {
+                ...(body.set.effort === undefined || body.set.effort === null
+                  ? undefined
+                  : { effort: body.set.effort }),
+                ...(body.set.skills === undefined || body.set.skills === null
+                  ? undefined
+                  : { skills: body.set.skills }),
+                ...(body.set.instructions === undefined || body.set.instructions === null
+                  ? undefined
+                  : { instructions: body.set.instructions })
+              },
+              position: rules.length,
+              revision: 1,
+              flags: [],
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T12:00:00.000Z'
+            }
+
+            rules.push(created)
+
+            return Response.json(created)
+          }
+
+          const matchRule = /^\/v1\/workspaces\/ws-2\/agent-rules\/([^/]+)$/.exec(url.pathname)
+
+          if (matchRule !== null && method === 'PATCH') {
+            const target = rules.find(r => r.id === matchRule[1])
+
+            if (target === undefined || body === undefined) return new Response(null, { status: 404 })
+            patchBodies.push(body.set)
+            const nextSet = { ...target.set }
+
+            if (body.set.effort === null) delete nextSet.effort
+            else if (body.set.effort !== undefined) nextSet.effort = body.set.effort
+
+            if (body.set.skills === null) delete nextSet.skills
+            else if (body.set.skills !== undefined) nextSet.skills = body.set.skills
+
+            if (body.set.instructions === null) delete nextSet.instructions
+            else if (body.set.instructions !== undefined) nextSet.instructions = body.set.instructions
+
+            target.set = nextSet
+            target.revision += 1
+
+            return Response.json(target)
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        // 1. Create with --add-skill and --remove-skill
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--add-skill',
+            'tdd',
+            '--remove-skill',
+            'legacy',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(rules[0]?.set).toEqual({ skills: { add: ['tdd'], remove: ['legacy'] } })
+
+        // 2. Add ## House rules patch (default mode: append) — leaves skills untouched
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--instructions-section',
+            '## House rules',
+            '--instructions-file',
+            rulesFile,
+            '--append',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(patchBodies.at(-1)).toEqual({
+          instructions: [{ section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' }]
+        })
+        expect(rules[0]?.set.skills).toEqual({ add: ['tdd'], remove: ['legacy'] })
+
+        // 3. Add ## Findings patch — preserves ## House rules
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--instructions-section',
+            '## Findings',
+            '--instructions-file',
+            findingsFile,
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(rules[0]?.set.instructions).toEqual([
+          { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+          { section: '## Findings', mode: 'append', text: 'Cite line numbers.' }
+        ])
+
+        // 4. Replace ## Findings patch with --replace — preserves ## House rules
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--instructions-section',
+            '## Findings',
+            '--instructions-file',
+            findingsReplaceFile,
+            '--replace',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(rules[0]?.set.instructions).toEqual([
+          { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+          { section: '## Findings', mode: 'replace', text: 'Blockers only.' }
+        ])
+
+        // 4b. Replace removes ALL existing entries for that heading (e.g. API-created duplicate entries)
+        if (rules[0] !== undefined) {
+          rules[0] = {
+            ...rules[0],
+            set: {
+              ...rules[0].set,
+              instructions: [
+                { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+                { section: '## Findings', mode: 'replace', text: 'Old findings.' },
+                { section: '## Findings', mode: 'append', text: 'Old trailing append.' }
+              ]
+            }
+          }
+        }
+
+        yield* run(
+          [
+            'agent',
+            'set',
+            'code-reviewer',
+            '--instructions-section',
+            '## Findings',
+            '--instructions-file',
+            findingsReplaceFile,
+            '--replace',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(rules[0]?.set.instructions).toEqual([
+          { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+          { section: '## Findings', mode: 'replace', text: 'Blockers only.' }
+        ])
+
+        // 5. --clear skills leaves instructions intact
+        yield* run(
+          ['agent', 'set', 'code-reviewer', '--clear', 'skills', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        expect(patchBodies.at(-1)).toEqual({ skills: null })
+        expect(rules[0]?.set).toEqual({
+          instructions: [
+            { section: '## House rules', mode: 'append', text: 'Keep diffs minimal.' },
+            { section: '## Findings', mode: 'replace', text: 'Blockers only.' }
+          ]
+        })
+
+        // 6. --clear instructions clears instructions
+        yield* run(
+          ['agent', 'set', 'code-reviewer', '--clear', 'instructions', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        expect(patchBodies.at(-1)).toEqual({ instructions: null })
+        expect(rules[0]?.set).toEqual({})
+
+        // 7. Reject mismatched --instructions-section without --instructions-file
+        const missingFile = yield* Effect.flip(
+          run(['agent', 'set', 'code-reviewer', '--instructions-section', '## House rules'], fetch)
+        )
+
+        expect(missingFile.message).toMatch(/must be passed together/i)
+
+        // 8. Reject invalid heading without `## `
+        const badHeading = yield* Effect.flip(
+          run(
+            [
+              'agent',
+              'set',
+              'code-reviewer',
+              '--instructions-section',
+              '# Wrong level',
+              '--instructions-file',
+              rulesFile
+            ],
+            fetch
+          )
+        )
+
+        expect(badHeading.message).toMatch(/Expected a "## Heading"/i)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('skills=+tdd,-legacy')
+        expect(textOut).toContain('instructions=## House rules (append), ## Findings (replace)')
+      })
+    )
+  )
+
+  it.live(
+    'agent set --all-agents --when supports inline JSON and @file, rules displays predicates, and unset matches them',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-agent-when-' })
+          const predFile = `${dir}/backend.json`
+
+          yield* fs.writeFileString(predFile, '{"fact":"tag.area","in":["backend","systems","devops"]}')
+
+          const decodeRuleBody = Schema.decodeUnknownOption(
+            Schema.fromJsonString(
+              Schema.Struct({
+                match: Schema.optionalKey(
+                  Schema.Struct({
+                    agent: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+                    role: Schema.optionalKey(Schema.String),
+                    loop: Schema.optionalKey(Schema.String),
+                    facts: Schema.optionalKey(Schema.Unknown)
+                  })
+                ),
+                set: Schema.Struct({
+                  candidates: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String)))
+                })
+              })
+            )
+          )
+
+          type StoredRule = {
+            id: string
+            owner: { workspaceId: string }
+            match: {
+              agent?: string | readonly string[]
+              role?: string
+              loop?: string
+              facts?: unknown
+            }
+            set: { candidates?: readonly string[] }
+            position: number
+            revision: number
+            flags: readonly []
+            createdBy: string
+            createdAt: string
+          }
+
+          const rules: StoredRule[] = []
+
+          const fetch = fakeFetch((input, init) => {
+            const url = new URL(input.toString())
+            const method = init?.method ?? 'GET'
+            const body = RuntimeType.isString(init?.body) ? Option.getOrUndefined(decodeRuleBody(init.body)) : undefined
+
+            if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'GET')
+              return Response.json({ workspaceId: 'ws-2', items: rules })
+
+            if (url.pathname === '/v1/workspaces/ws-2/agent-rules' && method === 'POST') {
+              if (body === undefined) return new Response(null, { status: 400 })
+
+              const created: StoredRule = {
+                id: `rule-${rules.length + 1}`,
+                owner: { workspaceId: 'ws-2' },
+                match: body.match ?? {},
+                set:
+                  body.set.candidates === undefined || body.set.candidates === null
+                    ? {}
+                    : { candidates: body.set.candidates },
+                position: rules.length,
+                revision: 1,
+                flags: [],
+                createdBy: 'u-1',
+                createdAt: '2026-12-31T12:00:00.000Z'
+              }
+
+              rules.push(created)
+
+              return Response.json(created)
+            }
+
+            const matchRule = /^\/v1\/workspaces\/ws-2\/agent-rules\/([^/]+)$/.exec(url.pathname)
+
+            if (matchRule !== null && method === 'DELETE') {
+              const index = rules.findIndex(r => r.id === matchRule[1])
+
+              if (index === -1) return new Response(null, { status: 404 })
+              const [removed] = rules.splice(index, 1)
+
+              if (removed === undefined) return new Response(null, { status: 404 })
+
+              return Response.json({
+                id: removed.id,
+                owner: removed.owner,
+                revision: removed.revision + 1,
+                deleted: true,
+                createdBy: 'u-1',
+                createdAt: '2026-12-31T12:05:00.000Z'
+              })
+            }
+
+            return new Response(null, { status: 404 })
+          })
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          // 1. Inline JSON predicate with --all-agents
+          yield* run(
+            [
+              'agent',
+              'set',
+              '--all-agents',
+              '--when',
+              '{"fact":"tag.area","in":["frontend","design"]}',
+              '--profile',
+              'opus',
+              '--api-url',
+              'https://api.kitman.test'
+            ],
+            fetch
+          )
+
+          expect(rules[0]?.match).toEqual({
+            facts: { fact: 'tag.area', in: ['frontend', 'design'] }
+          })
+          expect(rules[0]?.set).toEqual({ candidates: ['opus'] })
+
+          // 2. @file predicate with --all-agents
+          yield* run(
+            [
+              'agent',
+              'set',
+              '--all-agents',
+              '--when',
+              `@${predFile}`,
+              '--profile',
+              'neon',
+              '--api-url',
+              'https://api.kitman.test'
+            ],
+            fetch
+          )
+
+          expect(rules[1]?.match).toEqual({
+            facts: { fact: 'tag.area', in: ['backend', 'systems', 'devops'] }
+          })
+
+          // 3. agent rules shows predicates
+          yield* run(['agent', 'rules', '--api-url', 'https://api.kitman.test'], fetch)
+
+          // 4. unset matches predicate regardless of JSON key order
+          yield* run(
+            [
+              'agent',
+              'unset',
+              '--all-agents',
+              '--when',
+              '{"in":["frontend","design"],"fact":"tag.area"}',
+              '--api-url',
+              'https://api.kitman.test'
+            ],
+            fetch
+          )
+
+          expect(rules).toHaveLength(1)
+          expect(rules[0]?.id).toBe('rule-2')
+
+          // 5. Reject passing both agent id and --all-agents
+          const both = yield* Effect.flip(run(['agent', 'set', 'code-reviewer', '--all-agents'], fetch))
+
+          expect(both.message).toMatch(/Cannot pass both/i)
+
+          // 6. Reject invalid --when predicate
+          const badWhen = yield* Effect.flip(
+            run(['agent', 'set', '--all-agents', '--when', '{"fact":"tag.area","lt":5}'], fetch)
+          )
+
+          expect(badWhen.message).toMatch(/Invalid --when predicate/i)
+
+          const textOut = (yield* loggedLines).join('\n')
+
+          expect(textOut).toContain('when {"fact":"tag.area","in":["frontend","design"]}')
+          expect(textOut).toContain('when {"fact":"tag.area","in":["backend","systems","devops"]}')
+        })
+      )
+  )
+
+  it.live('agent resolve supports --team, --loop, --role, --task, repeatable --fact, and --json', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const bodies: JsonValue[] = []
+
+        const mockResponse = {
+          owner: { workspaceId: 'ws-2', teamId: 'team-1' },
+          agent: {
+            id: 'writer',
+            loop: 'build',
+            role: 'implementer',
+            layer: 'workspace',
+            kit: 'se',
+            harness: 'claude',
+            model: 'opus',
+            effort: 'high',
+            fieldLayers: {},
+            sources: {
+              harness: {
+                kind: 'profile',
+                name: 'opus',
+                profileId: 'prof-1',
+                revision: 2,
+                owner: { workspaceId: 'ws-2' },
+                ruleId: 'rule-1',
+                ruleRevision: 1,
+                ruleOwner: { workspaceId: 'ws-2' }
+              }
+            }
+          },
+          task: { id: 'task-1', key: 'CORE-42' },
+          candidates: [
+            {
+              harness: 'claude',
+              model: 'opus',
+              effort: 'high',
+              source: { kind: 'profile', profileId: 'prof-1', revision: 2 }
+            }
+          ],
+          rules: [
+            {
+              ruleId: 'rule-1',
+              revision: 1,
+              owner: { workspaceId: 'ws-2' },
+              match: { facts: { fact: 'tag.area', is: 'frontend' } },
+              matched: true,
+              conditional: true,
+              fields: ['candidates']
+            }
+          ],
+          classifiers: [
+            {
+              name: 'area',
+              classifierId: 'clf-1',
+              revision: 1,
+              cardinality: 'one',
+              stage: 'given',
+              tags: ['frontend'],
+              reasons: []
+            }
+          ],
+          facts: [
+            { name: 'run.depth', value: { status: 'known', value: 2 }, origin: 'given' },
+            { name: 'tag.area', value: { status: 'known', value: 'frontend' }, origin: 'given' },
+            { name: 'task.labels', value: { status: 'known', value: ['bug', 'ui'] }, origin: 'given' },
+            { name: 'work.paths.planned', value: { status: 'redacted', count: 2 }, origin: 'task' }
+          ]
+        }
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          if (url.pathname === '/v1/workspaces/ws-2/teams' && method === 'GET')
+            return Response.json({
+              items: [{ id: 'team-1', name: 'Core', key: 'CORE', workspaceId: 'ws-2', visibility: 'open' }]
+            })
+
+          if (url.pathname === '/v1/workspaces/ws-2/agents/resolve' && method === 'POST') {
+            if (RuntimeType.isString(init?.body)) {
+              const decoded = Option.getOrUndefined(Schema.decodeOption(Schema.fromJsonString(Schema.Json))(init.body))
+
+              if (decoded !== undefined) bodies.push(decoded)
+            }
+
+            return Response.json(mockResponse)
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          [
+            'agent',
+            'resolve',
+            'writer',
+            '--team',
+            'CORE',
+            '--loop',
+            'build',
+            '--role',
+            'implementer',
+            '--task',
+            'CORE-42',
+            '--fact',
+            'run.depth=2',
+            '--fact',
+            'tag.area=frontend',
+            '--fact',
+            'tag.risk=auth',
+            '--fact',
+            'tag.risk=billing',
+            '--fact',
+            'task.labels=bug,ui',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+
+        expect(bodies[0]).toEqual({
+          teamId: 'team-1',
+          agent: 'writer',
+          loop: 'build',
+          role: 'implementer',
+          taskId: 'CORE-42',
+          facts: {
+            'run.depth': 2,
+            'tag.area': 'frontend',
+            'tag.risk': ['auth', 'billing'],
+            'task.labels': ['bug', 'ui']
+          }
+        })
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('Resolved Agent writer')
+        expect(textOut).toContain('task CORE-42')
+        expect(textOut).toContain('claude · opus · high effort')
+        expect(textOut).toContain('[matched] rule-1')
+        expect(textOut).toContain('area (rev 1, one): frontend via given')
+        expect(textOut).toContain('work.paths.planned = 2 (paths hidden)  [task]')
+
+        // --json outputs the raw response payload
+        yield* run(
+          [
+            'agent',
+            'resolve',
+            'writer',
+            '--fact',
+            'tag.area=["frontend"]',
+            '--json',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+
+        expect(bodies[1]).toEqual({
+          agent: 'writer',
+          facts: {
+            'tag.area': ['frontend']
+          }
+        })
+
+        // Validation errors before calling API
+        const badOption = yield* Effect.flip(run(['agent', 'resolve', 'writer', '--limit', '5'], fetch))
+
+        expect(badOption.message).toContain('kitman agent resolve does not take --limit')
+
+        const badFact = yield* Effect.flip(run(['agent', 'resolve', 'writer', '--fact', 'no-equals'], fetch))
+
+        expect(badFact.message).toContain('expected <name>=<value>')
+
+        const badInt = yield* Effect.flip(run(['agent', 'resolve', 'writer', '--fact', 'run.depth=1.5'], fetch))
+
+        expect(badInt.message).toContain('run.depth')
+      })
+    )
+  )
+
+  it.live('classifier delete reports rules that now read the Workspace Classifier', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          if (url.pathname === '/v1/workspaces/ws-2/teams' && method === 'GET')
+            return Response.json({
+              items: [{ id: 'team-1', name: 'Core', key: 'CORE', workspaceId: 'ws-2', visibility: 'open' }]
+            })
+
+          if (url.pathname === '/v1/workspaces/ws-2/classifiers/area' && method === 'DELETE')
+            return Response.json({
+              id: 'clf-team',
+              owner: { workspaceId: 'ws-2', teamId: 'team-1' },
+              name: 'area',
+              revision: 2,
+              deleted: true,
+              createdBy: 'u-1',
+              createdAt: '2026-12-31T12:00:00.000Z',
+              shadowedRules: [
+                {
+                  id: 'rule-9',
+                  owner: { workspaceId: 'ws-2', teamId: 'team-1' },
+                  summary: 'when {"fact":"tag.area","in":["frontend"]}'
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['classifier', 'delete', 'area', '--team', 'CORE', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('Deleted area (rev 2, team:team-1)')
+        expect(textOut).toContain('Now reading Workspace Classifier: rule rule-9 (team team-1,')
+      })
+    )
+  )
+
+  it.live('runner models supports --team, --harness, and --json', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const seen: string[] = []
+
+        const fetch = fakeFetch(input => {
+          const url = new URL(input.toString())
+
+          seen.push(`${url.pathname}${url.search}`)
+
+          if (url.pathname === '/v1/workspaces/ws-2/teams')
+            return Response.json({ items: [{ id: 'team-1', name: 'Core Team', key: 'CORE', visibility: 'open' }] })
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners/models')
+            return Response.json({
+              workspaceId: 'ws-2',
+              ...(url.searchParams.get('teamId') === null ? undefined : { teamId: url.searchParams.get('teamId') }),
+              harnesses: [
+                {
+                  harness: 'antigravity',
+                  models: [
+                    {
+                      id: 'gemini-4-neon-medium',
+                      label: 'Gemini 4 Neon',
+                      runners: [{ runnerId: 'r-1', name: 'mac-mini' }]
+                    }
+                  ],
+                  unknownOn: []
+                },
+                {
+                  harness: 'codex',
+                  models: [],
+                  unknownOn: [
+                    {
+                      runnerId: 'r-1',
+                      name: 'mac-mini',
+                      listedAt: '2026-12-31T12:00:00.000Z',
+                      why: 'no_list_command'
+                    }
+                  ]
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          [
+            'runner',
+            'models',
+            '--team',
+            'CORE',
+            '--harness',
+            'antigravity',
+            '--json',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+
+        const jsonOut = (yield* loggedLines).join('\n')
+
+        const parsed = yield* Effect.orDie(
+          Schema.decodeEffect(
+            Schema.fromJsonString(
+              Schema.Struct({
+                teamId: Schema.optionalKey(Schema.String),
+                harnesses: Schema.Array(Schema.Struct({ harness: Schema.String }))
+              })
+            )
+          )(jsonOut)
+        )
+
+        expect(seen).toContain('/v1/workspaces/ws-2/runners/models?teamId=team-1')
+        expect(parsed.teamId).toBe('team-1')
+        expect(parsed.harnesses.map(h => h.harness)).toEqual(['antigravity'])
+
+        yield* run(['runner', 'models', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const textOut = (yield* loggedLines).join('\n')
+
+        expect(textOut).toContain('gemini-4-neon-medium')
+        expect(textOut).toContain('mac-mini')
+        expect(textOut).toContain('no_list_command')
+      })
+    )
+  )
+
+  it.live('embedder show and set read, select an online or offline space, and clear to none', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const onlineKey = 'a'.repeat(64)
+        const offlineKey = 'b'.repeat(64)
+        const calls: { readonly route: string; readonly body?: unknown }[] = []
+
+        const spaces = [
+          {
+            spaceKey: onlineKey,
+            model: 'nomic-embed-text',
+            revision: 'sha256:online',
+            dimensions: 768,
+            firstSeenAt: '2026-12-30T10:00:00.000Z',
+            lastSeenAt: '2026-12-30T12:00:00.000Z',
+            runnerCount: 1,
+            onlineRunnerCount: 1,
+            runnerStatus: 'online',
+            routes: [{ kind: 'runner_host', host: '127.0.0.1' }],
+            runners: [
+              {
+                runnerId: 'runner-1',
+                runnerName: 'alpha',
+                online: true,
+                routes: [{ kind: 'runner_host', host: '127.0.0.1' }]
+              }
+            ]
+          },
+          {
+            spaceKey: offlineKey,
+            model: 'bge-small-en',
+            revision: 'v1.5',
+            dimensions: 384,
+            firstSeenAt: '2026-12-30T09:00:00.000Z',
+            lastSeenAt: '2026-12-30T09:30:00.000Z',
+            runnerCount: 1,
+            onlineRunnerCount: 0,
+            runnerStatus: 'no_runner_online',
+            routes: [{ kind: 'network', host: 'embed.example.com' }],
+            runners: [
+              {
+                runnerId: 'runner-2',
+                runnerName: 'beta',
+                online: false,
+                routes: [{ kind: 'network', host: 'embed.example.com' }]
+              }
+            ]
+          }
+        ]
+
+        const decodeBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(Schema.Struct({ spaceKey: Schema.NullOr(Schema.String) }))
+        )
+
+        const decodeTeamBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(Schema.Struct({ optedOut: Schema.Boolean }))
+        )
+
+        const decodeOutput = Schema.decodeUnknownEffect(
+          Schema.fromJsonString(Schema.Struct({ selected: Schema.NullOr(Schema.Struct({ spaceKey: Schema.String })) }))
+        )
+
+        let selected: {
+          readonly embedderId: string
+          readonly spaceKey: string
+          readonly model: string
+          readonly revision: string
+          readonly dimensions: number
+          readonly state: 'backfilling'
+          readonly onlineRunnerCount: number
+          readonly runnerStatus: string
+          readonly savedBy: string
+          readonly savedAt: string
+        } | null = null
+
+        const fetch = fakeFetch((input, init) => {
+          const pathname = new URL(input.toString()).pathname
+          const method = init?.method ?? 'GET'
+          const rawBody = init?.body
+          const parsedBody = RuntimeType.isString(rawBody) ? Option.getOrUndefined(decodeBody(rawBody)) : undefined
+
+          const parsedTeamBody = RuntimeType.isString(rawBody)
+            ? Option.getOrUndefined(decodeTeamBody(rawBody))
+            : undefined
+
+          const recordedBody = parsedBody ?? parsedTeamBody
+
+          calls.push({
+            route: `${method} ${pathname}`,
+            ...(recordedBody === undefined ? undefined : { body: recordedBody })
+          })
+
+          if (pathname === '/v1/workspaces/ws-2/embedder') {
+            if (method === 'PUT' && parsedBody !== undefined) {
+              const requested = parsedBody.spaceKey
+              const match = requested === null ? undefined : spaces.find(space => space.spaceKey === requested)
+
+              selected =
+                match === undefined
+                  ? null
+                  : {
+                      embedderId: `emb-${match.model}`,
+                      spaceKey: match.spaceKey,
+                      model: match.model,
+                      revision: match.revision,
+                      dimensions: match.dimensions,
+                      state: 'backfilling',
+                      onlineRunnerCount: match.onlineRunnerCount,
+                      runnerStatus: match.runnerStatus,
+                      savedBy: 'user-1',
+                      savedAt: '2026-12-30T12:05:00.000Z'
+                    }
+            }
+
+            const selectedSpace =
+              selected === null ? undefined : spaces.find(space => space.spaceKey === selected?.spaceKey)
+
+            return Response.json({
+              selected,
+              spaces,
+              disclosure: {
+                sourceKinds: ['decision', 'memory', 'task'],
+                searchQueriesSent: selected !== null,
+                runners: selectedSpace?.runners ?? [],
+                optOutNote:
+                  "Switching off stops new sends, and text already sent to a route before the switch is outside Kitman's reach."
+              },
+              optedOutPrivateTeams:
+                selected === null ? [] : [{ teamId: 'team-secret', teamName: 'Secret Team', teamKey: 'SEC' }]
+            })
+          }
+
+          if (pathname === '/v1/workspaces/ws-2/teams') {
+            return Response.json({
+              items: [
+                {
+                  id: 'team-secret',
+                  key: 'SEC',
+                  name: 'Secret Team',
+                  visibility: 'private',
+                  memberCount: 1,
+                  isMember: true,
+                  openTaskCount: 0
+                }
+              ]
+            })
+          }
+
+          if (pathname === '/v1/workspaces/ws-2/teams/team-secret/embedder') {
+            const optedOut = method === 'PUT' && parsedTeamBody?.optedOut === true
+
+            return Response.json({
+              teamId: 'team-secret',
+              visibility: 'private',
+              optedOut,
+              canChangeOptOut: true,
+              selected,
+              disclosure: {
+                sourceKinds: ['decision', 'memory', 'task'],
+                searchQueriesSent: selected !== null && !optedOut,
+                runners: [],
+                optOutNote:
+                  "Switching off stops new sends, and text already sent to a route before the switch is outside Kitman's reach."
+              }
+            })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['embedder', 'show', '--api-url', 'https://api.kitman.test'], fetch)
+        const initialShow = (yield* loggedLines).join('\n')
+        expect(initialShow).toContain('Selected: none')
+        expect(initialShow).toContain('Source kinds: decision, memory, task')
+        expect(initialShow).toContain(
+          "Switching off stops new sends, and text already sent to a route before the switch is outside Kitman's reach."
+        )
+
+        yield* run(['embedder', 'set', offlineKey, '--api-url', 'https://api.kitman.test'], fetch)
+        const afterOffline = (yield* loggedLines).join('\n')
+        expect(afterOffline).toContain('Selected: bge-small-en')
+        expect(afterOffline).toContain('no Runner online')
+        expect(afterOffline).toContain('Secret Team (SEC)')
+        expect(afterOffline).toContain('Text people type into search is sent to embed the query.')
+
+        yield* run(['embedder', 'set', onlineKey, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        const afterOnlineJson = (yield* loggedLines).at(-1) ?? ''
+        expect((yield* decodeOutput(afterOnlineJson)).selected?.spaceKey).toBe(onlineKey)
+
+        yield* run(['team', 'embedder', 'SEC', 'off', '--api-url', 'https://api.kitman.test'], fetch)
+        expect((yield* loggedLines).join('\n')).toContain('Team SEC embedding: off (opted out)')
+
+        yield* run(['team', 'embedder', 'SEC', 'on', '--api-url', 'https://api.kitman.test'], fetch)
+        expect((yield* loggedLines).join('\n')).toContain('Team SEC embedding: on')
+
+        yield* run(['embedder', 'set', 'none', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(calls).toEqual([
+          { route: 'GET /v1/workspaces/ws-2/embedder' },
+          { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: offlineKey } },
+          { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: onlineKey } },
+          { route: 'GET /v1/workspaces/ws-2/teams' },
+          { route: 'PUT /v1/workspaces/ws-2/teams/team-secret/embedder', body: { optedOut: true } },
+          { route: 'GET /v1/workspaces/ws-2/teams' },
+          { route: 'PUT /v1/workspaces/ws-2/teams/team-secret/embedder', body: { optedOut: false } },
+          { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: null } }
+        ])
+
+        const unknownFlag = yield* Effect.exit(run(['embedder', 'show', '--bogus'], fetch))
+        expect(Exit.isFailure(unknownFlag)).toBe(true)
+
+        const repeatedFlag = yield* Effect.exit(run(['embedder', 'show', '--json', '--json'], fetch))
+        expect(Exit.isFailure(repeatedFlag)).toBe(true)
+      })
+    )
+  )
+
+  it.live(
+    'embedder status and usage report counts, enumerations, runner online state, and unknown cost with --since',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const calls: string[] = []
+
+          const statusPayload = {
+            active: {
+              embedderId: 'emb-active',
+              spaceKey: 'a'.repeat(64),
+              model: 'nomic-embed-text',
+              revision: 'v1.5',
+              dimensions: 768,
+              state: 'active',
+              onlineRunnerCount: 1,
+              runnerOnline: true,
+              runnerStatus: 'online',
+              counts: { pending: 1, active: 2, stale: 1, failed: 0, total: 4 },
+              byKind: [
+                { sourceType: 'memory', pending: 0, active: 1, stale: 1, failed: 0, total: 2 },
+                { sourceType: 'task', pending: 1, active: 1, stale: 0, failed: 0, total: 2 }
+              ],
+              enumerations: [
+                { kind: 'memory', status: 'completed', completed: true, completedAt: '2026-12-30T10:00:00.000Z' },
+                { kind: 'task', status: 'in_progress', completed: false, completedAt: null }
+              ]
+            },
+            backfilling: {
+              embedderId: 'emb-backfill',
+              spaceKey: 'b'.repeat(64),
+              model: 'bge-large-en',
+              revision: 'v1.5',
+              dimensions: 1024,
+              state: 'backfilling',
+              onlineRunnerCount: 0,
+              runnerOnline: false,
+              runnerStatus: 'no_runner_online',
+              counts: { pending: 2, active: 0, stale: 0, failed: 0, total: 2 },
+              byKind: [{ sourceType: 'task', pending: 2, active: 0, stale: 0, failed: 0, total: 2 }],
+              enumerations: [{ kind: 'task', status: 'pending', completed: false, completedAt: null }]
+            },
+            onlineRunnerCount: 1,
+            runnerOnline: true,
+            runnerStatus: 'online'
+          }
+
+          const usagePayload = {
+            since: '2026-12-15',
+            rows: [
+              {
+                day: '2026-12-20',
+                purpose: 'index',
+                requests: 10,
+                inputTokens: 1500,
+                unreportedRequests: 2,
+                cost: 'unknown'
+              }
+            ],
+            totals: { requests: 10, inputTokens: 1500, unreportedRequests: 2, cost: 'unknown' }
+          }
+
+          const fetch = fakeFetch((input, init) => {
+            const url = new URL(input.toString())
+            calls.push(`${init?.method ?? 'GET'} ${url.pathname}${url.search}`)
+
+            if (url.pathname === '/v1/workspaces/ws-2/embedder/status') return Response.json(statusPayload)
+
+            if (url.pathname === '/v1/workspaces/ws-2/embedder/usage') return Response.json(usagePayload)
+
+            return Response.json({ error: { message: `unexpected ${url.pathname}` } }, { status: 404 })
+          })
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          yield* run(['embedder', 'status', '--api-url', 'https://api.kitman.test'], fetch)
+          const statusOutput = (yield* loggedLines).join('\n')
+          expect(statusOutput).toContain('Runner status: 1 Runner online')
+          expect(statusOutput).toContain('Active: nomic-embed-text')
+          expect(statusOutput).toContain('Backfilling: bge-large-en')
+          expect(statusOutput).toContain('no Runner online')
+          expect(statusOutput).toContain('memory: completed')
+          expect(statusOutput).toContain('task: in_progress')
+
+          yield* run(['embedder', 'usage', '--since', '2026-12-15', '--api-url', 'https://api.kitman.test'], fetch)
+          const usageOutput = (yield* loggedLines).join('\n')
+          expect(usageOutput).toContain('Since: 2026-12-15')
+          expect(usageOutput).toContain('2026-12-20  index  tokens=1500  requests=10  unreported=2  cost=unknown')
+          expect(usageOutput).toContain('Totals: tokens=1500 requests=10 unreported=2 cost=unknown')
+
+          yield* run(
+            ['embedder', 'usage', '--since', '2026-12-15', '--json', '--api-url', 'https://api.kitman.test'],
+            fetch
+          )
+
+          const usageJson = yield* Schema.decodeEffect(Schema.fromJsonString(WorkspaceEmbedderUsage))(
+            (yield* loggedLines).at(-1) ?? '{}'
+          )
+
+          expect(usageJson.totals.cost).toBe('unknown')
+
+          expect(calls).toEqual([
+            'GET /v1/workspaces/ws-2/embedder/status',
+            'GET /v1/workspaces/ws-2/embedder/usage?since=2026-12-15',
+            'GET /v1/workspaces/ws-2/embedder/usage?since=2026-12-15'
+          ])
+
+          const badSince = yield* Effect.exit(run(['embedder', 'usage', '--since', '2026-02-30'], fetch))
+          expect(Exit.isFailure(badSince)).toBe(true)
+
+          const sinceOnStatus = yield* Effect.exit(run(['embedder', 'status', '--since', '2026-12-01'], fetch))
+          expect(Exit.isFailure(sinceOnStatus)).toBe(true)
+        })
+      )
+  )
+
+  it.live(
+    'embedder failed lists readable failed sources per kind and embedder retry supports all and <kind>:<id>',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const calls: string[] = []
+
+          const failedPayload = {
+            canRetryAll: true,
+            total: 2,
+            byKind: [
+              {
+                kind: 'review_finding',
+                sources: [
+                  {
+                    embedderId: 'emb-1',
+                    embedderState: 'active',
+                    sourceType: 'review_finding',
+                    sourceId: 'art-1:file.ts:42',
+                    title: 'Check colon handling',
+                    link: '/runs/r-1?artifact=art-1#finding-file.ts%3A42',
+                    error: 'rate limited',
+                    generation: '2',
+                    enqueuedAt: '2026-12-30T10:00:00.000Z'
+                  }
+                ]
+              },
+              {
+                kind: 'task',
+                sources: [
+                  {
+                    embedderId: 'emb-1',
+                    embedderState: 'active',
+                    sourceType: 'task',
+                    sourceId: 'task-1',
+                    title: 'Open failed task',
+                    link: '/work/tasks/KIT-1',
+                    error: 'unavailable',
+                    generation: '3',
+                    enqueuedAt: '2026-12-30T11:00:00.000Z'
+                  }
+                ]
+              }
+            ]
+          }
+
+          const fetch = fakeFetch((input, init) => {
+            const url = new URL(input.toString())
+            const method = init?.method ?? 'GET'
+            const body = RuntimeType.isString(init?.body) ? ` ${init.body}` : ''
+            calls.push(`${method} ${url.pathname}${body}`)
+
+            if (url.pathname === '/v1/workspaces/ws-2/embedder/failed') return Response.json(failedPayload)
+
+            if (url.pathname === '/v1/workspaces/ws-2/embedder/retry')
+              return Response.json({ requeued: 1, removed: 0, skipped: 0 })
+
+            return Response.json({ error: { message: `unexpected ${url.pathname}` } }, { status: 404 })
+          })
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          yield* run(['embedder', 'failed', '--api-url', 'https://api.kitman.test'], fetch)
+          const failedOutput = (yield* loggedLines).join('\n')
+          expect(failedOutput).toContain('review_finding (1):')
+          expect(failedOutput).toContain('review_finding:art-1:file.ts:42')
+          expect(failedOutput).toContain('rate limited')
+          expect(failedOutput).toContain('task (1):')
+          expect(failedOutput).toContain('task:task-1')
+          expect(failedOutput).toContain('Total: 2')
+
+          yield* run(['embedder', 'retry', '--api-url', 'https://api.kitman.test'], fetch)
+          expect((yield* loggedLines).at(-1)).toBe('Re-queued: 1  Removed: 0')
+
+          yield* run(
+            ['embedder', 'retry', 'review_finding:art-1:file.ts:42', '--api-url', 'https://api.kitman.test'],
+            fetch
+          )
+          expect((yield* loggedLines).at(-1)).toBe('Re-queued: 1  Removed: 0')
+
+          expect(calls).toEqual([
+            'GET /v1/workspaces/ws-2/embedder/failed',
+            'POST /v1/workspaces/ws-2/embedder/retry {}',
+            'POST /v1/workspaces/ws-2/embedder/retry {"source":{"sourceType":"review_finding","sourceId":"art-1:file.ts:42"}}'
+          ])
+
+          const badTarget = yield* Effect.exit(run(['embedder', 'retry', 'missing-colon'], fetch))
+          expect(Exit.isFailure(badTarget)).toBe(true)
+
+          const extraArgs = yield* Effect.exit(run(['embedder', 'retry', 'task:1', 'task:2'], fetch))
+          expect(Exit.isFailure(extraArgs)).toBe(true)
+        })
+      )
+  )
+
   it.live('runner holds shows each held Harness with its reason and reset, and clears one', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -3871,6 +6200,7 @@ describe('CLI commands', () => {
             {
               harness: 'antigravity',
               model: 'default',
+              wayIn: 'both',
               reason: 'out_of_quota',
               until: '2026-12-15T21:59:17.000Z',
               resets: 'as its provider said',
@@ -3879,6 +6209,7 @@ describe('CLI commands', () => {
             {
               harness: 'codex',
               model: 'gpt-5',
+              wayIn: 'both',
               reason: 'login_refused',
               until: '2026-12-15T20:30:00.000Z',
               resets: 'backoff',
@@ -3892,6 +6223,82 @@ describe('CLI commands', () => {
         expect(yield* failureMessage(run(['runner', 'holds', 'clear', 'runner-1', ...api], fetch))).toContain(
           'runner holds clear requires --harness <harness>'
         )
+      })
+    )
+  )
+
+  it.live('runner show includes usage readings beside Harness Holds', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/state') return Response.json(runner())
+
+          if (pathname === '/v1/runners/runner-1/harness-holds')
+            return Response.json({
+              items: [
+                {
+                  harness: 'claude',
+                  model: '',
+                  wayIn: 'subscription',
+                  reason: 'out_of_quota',
+                  until: '2026-12-15T21:59:17.000Z',
+                  quotaResetsAt: '2026-12-15T21:59:17.000Z',
+                  since: '2026-12-15T20:00:00.000Z'
+                }
+              ],
+              usage: [
+                {
+                  harness: 'codex',
+                  model: '',
+                  wayIn: 'subscription',
+                  windows: [
+                    { usedPercent: 42, windowMinutes: 300, resetsAt: '2026-12-15T22:00:00.000Z' },
+                    { usedPercent: 18, windowMinutes: 10_080, resetsAt: '2026-12-20T22:00:00.000Z' }
+                  ],
+                  readAt: '2026-12-15T20:05:00.000Z'
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'show', 'runner-1', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [
+            {
+              id: 'runner-1',
+              harnessHolds: [
+                {
+                  harness: 'claude',
+                  model: 'default',
+                  wayIn: 'subscription',
+                  reason: 'out_of_quota'
+                }
+              ],
+              harnessUsage: [
+                {
+                  harness: 'codex',
+                  model: 'default',
+                  wayIn: 'subscription',
+                  windows: [
+                    { usedPercent: 42, windowMinutes: 300, resetsAt: '2026-12-15T22:00:00.000Z' },
+                    { usedPercent: 18, windowMinutes: 10_080, resetsAt: '2026-12-20T22:00:00.000Z' }
+                  ],
+                  readAt: '2026-12-15T20:05:00.000Z'
+                }
+              ]
+            }
+          ]
+        })
       })
     )
   )
@@ -4647,6 +7054,53 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('task show displays a Planned paths list and includes plannedPaths in json output', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const taskId = '01a00000-0000-7000-8000-000000000099'
+        const plannedPaths = ['packages/core/src/task.ts', 'apps/cli/src/commands.ts']
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+
+          if (url.includes('/v1/teams/team-1/tasks') && method === 'GET')
+            return Response.json({
+              items: [task(taskId, 'Track planned paths', 'Backlog', { plannedPaths })]
+            })
+
+          if (url.endsWith(`/v1/tasks/${taskId}`) && method === 'GET')
+            return Response.json(task(taskId, 'Track planned paths', 'Backlog', { plannedPaths }))
+
+          if (url.endsWith(`/v1/workspaces/ws-2/tasks/${taskId}`) && method === 'GET') return Response.json({})
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'ws-2',
+          activeTeamId: 'team-1'
+        })
+
+        yield* run(['task', 'show', taskId, '--api-url', 'https://api.kitman.test'], fetch)
+
+        const text = yield* logged
+
+        expect(text).toContain('Planned paths:')
+        expect(text).toContain('  - packages/core/src/task.ts')
+        expect(text).toContain('  - apps/cli/src/commands.ts')
+
+        yield* run(['task', 'show', taskId, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(yield* logged).toContain(
+          '"plannedPaths": [\n        "packages/core/src/task.ts",\n        "apps/cli/src/commands.ts"\n      ]'
+        )
+      })
+    )
+  )
+
   it.live('memory commands call the SDK with active workspace defaults', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -5026,6 +7480,14 @@ function runner(overrides: CliFixtureOverrides = {}) {
     name: 'Kitman Loop runner',
     status: 'active',
     state: { kind: 'online' },
+    projectedStatus: {
+      entity: 'runner',
+      kind: 'online',
+      role: 'success',
+      word: 'Online',
+      since: null,
+      facts: { openProblems: 0 }
+    },
     credentialStatus: 'active',
     capabilities: {
       harnesses: ['codex'],
@@ -5260,6 +7722,20 @@ describe('deferredWithoutEnvironment', () => {
       crashed: { reason: 'The work lost its Environment: its VM ended', ...says }
     })
   })
+
+  test('says with how much memory a Step ran out', () => {
+    const lost = new CheckEnvironmentLost({ reason: 'its Harness was ended', opened: true, outOfMemoryMib: 8192 })
+    const reported = Effect.runSync(Effect.flip(agentStepRan(environmentLostOutcome(lost), inVm)))
+
+    expect(deferredWithoutEnvironment(reported)).toEqual({
+      status: 'deferred',
+      crashed: {
+        reason: 'The work lost its Environment: its Harness was ended',
+        environmentLost: true,
+        outOfMemory: { work: { kind: 'agent' }, memoryMib: 8192 }
+      }
+    })
+  })
 })
 
 describe('agentStepRunOutcome', () => {
@@ -5413,4 +7889,236 @@ describe('deferredStalledVerification', () => {
       }
     })
   })
+})
+
+describe('kitman similar', () => {
+  const apiUrl = 'https://api.kitman.test'
+
+  const loggedIn = Effect.gen(function* () {
+    yield* writeAuthStore({ sessions: { [apiUrl]: { accessToken: 'token' } } })
+    yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'ws-1' })
+  })
+
+  it.effect('prints ranked references, lexical_only header with its reason, and --json output', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const calls: Array<{ readonly route: string; readonly body?: unknown }> = []
+
+        const hybridPayload = {
+          mode: 'hybrid',
+          items: [
+            {
+              kind: 'decision',
+              id: 'dec-1',
+              title: 'Use RRF at k = 60',
+              owner: { kind: 'workspace' },
+              link: '/knowledge?tab=decisions#decision-dec-1',
+              matchedBy: 'vector',
+              rank: 2
+            },
+            {
+              kind: 'task',
+              id: 'task-uuid-42',
+              title: 'Retry failed sandbox boots',
+              owner: { kind: 'team', teamId: 'team-plat' },
+              link: '/work/tasks/KIT-42',
+              matchedBy: 'both',
+              rank: 1
+            }
+          ],
+          pageInfo: { limit: 10, hasNextPage: false }
+        }
+
+        const lexicalPayload = {
+          mode: 'lexical_only',
+          lexicalReason: 'no_runner',
+          items: [
+            {
+              kind: 'memory',
+              id: 'mem-7',
+              title: 'Prefer bounded timeouts on Runner RPCs',
+              owner: { kind: 'team', teamId: 'team-plat' },
+              link: '/knowledge?tab=memory#memory-mem-7',
+              matchedBy: 'lexical',
+              rank: 1
+            }
+          ],
+          pageInfo: { limit: 5, hasNextPage: false }
+        }
+
+        const fetch = fakeFetch((url, init) => {
+          const parsed = new URL(url)
+          const route = `${init?.method ?? 'GET'} ${parsed.pathname}`
+          const body = RuntimeType.isString(init?.body) ? decodeJsonStringSync(init.body) : undefined
+          calls.push({ route, ...(body === undefined ? undefined : { body }) })
+
+          if (route === 'GET /v1/workspaces/ws-1/teams') {
+            return Response.json({ items: [{ id: 'team-plat', key: 'PLAT', name: 'Platform' }] })
+          }
+
+          if (route === 'POST /v1/workspaces/ws-1/similar') {
+            const payload = Schema.decodeUnknownOption(SimilarInput)(body)
+
+            return Response.json(Option.isSome(payload) && 'text' in payload.value.to ? lexicalPayload : hybridPayload)
+          }
+
+          return Response.json({ error: { message: `Unexpected ${route}` } }, { status: 404 })
+        })
+
+        yield* runEffect(['similar', 'decision:dec-9', '--kinds', 'task,decision', '--limit', '10']).pipe(
+          withFetch(fetch)
+        )
+        const hybridOutput = yield* logged
+        const lines = hybridOutput.split('\n')
+
+        expect(lines[0]).toBe('1. [task] KIT-42  Retry failed sandbox boots')
+        expect(lines[1]).toBe('   owner: team:team-plat   link: /work/tasks/KIT-42')
+        expect(lines[2]).toBe('2. [decision] dec-1  Use RRF at k = 60')
+        expect(lines[3]).toBe('   owner: workspace   link: /knowledge?tab=decisions#decision-dec-1')
+        expect(hybridOutput).not.toContain('found by words only')
+
+        yield* runEffect([
+          'similar',
+          '--text',
+          'runner rpc timeout',
+          '--team',
+          'PLAT',
+          '--kinds',
+          'memory',
+          '--limit',
+          '5'
+        ]).pipe(withFetch(fetch))
+        const lexicalOutput = (yield* logged).slice(hybridOutput.length).trim()
+
+        expect(lexicalOutput).toContain('found by words only')
+        expect(lexicalOutput).toContain('no_runner')
+        expect(lexicalOutput).toContain('1. [memory] mem-7  Prefer bounded timeouts on Runner RPCs')
+        expect(lexicalOutput).toContain('owner: team:PLAT   link: /knowledge?tab=memory#memory-mem-7')
+
+        yield* runEffect(['similar', '--text', 'runner rpc timeout', '--team', 'PLAT', '--limit', '5', '--json']).pipe(
+          withFetch(fetch)
+        )
+        const jsonOutput = (yield* logged).slice(hybridOutput.length + lexicalOutput.length + 2).trim()
+
+        expect(decodeJsonStringSync(jsonOutput)).toEqual(lexicalPayload)
+
+        expect(calls).toEqual([
+          {
+            route: 'POST /v1/workspaces/ws-1/similar',
+            body: {
+              scope: 'workspace',
+              to: { kind: 'decision', id: 'dec-9' },
+              kinds: ['task', 'decision'],
+              limit: 10
+            }
+          },
+          { route: 'GET /v1/workspaces/ws-1/teams' },
+          {
+            route: 'POST /v1/workspaces/ws-1/similar',
+            body: {
+              scope: { teamId: 'team-plat' },
+              to: { text: 'runner rpc timeout' },
+              kinds: ['memory'],
+              limit: 5
+            }
+          },
+          { route: 'GET /v1/workspaces/ws-1/teams' },
+          {
+            route: 'POST /v1/workspaces/ws-1/similar',
+            body: {
+              scope: { teamId: 'team-plat' },
+              to: { text: 'runner rpc timeout' },
+              kinds: [...SimilarKinds],
+              limit: 5
+            }
+          }
+        ])
+      })
+    )
+  )
+
+  it.effect('resolves a Task key via scoped lookup and fails without calling similar() for an unknown key', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const calls: Array<{ readonly route: string; readonly body?: unknown }> = []
+
+        const fetch = fakeFetch((url, init) => {
+          const parsed = new URL(url)
+          const route = `${init?.method ?? 'GET'} ${parsed.pathname}`
+          const body = RuntimeType.isString(init?.body) ? decodeJsonStringSync(init.body) : undefined
+          calls.push({ route, ...(body === undefined ? undefined : { body }) })
+
+          if (route === 'GET /v1/workspaces/ws-1/tasks/KIT-42') {
+            return Response.json({ id: 'task-uuid-42', key: 'KIT-42', workspaceId: 'ws-1', teamId: 'team-plat' })
+          }
+
+          if (route === 'GET /v1/workspaces/ws-1/tasks/NOPE-99') {
+            return Response.json({ error: { message: 'Task not found' } }, { status: 404 })
+          }
+
+          if (route === 'POST /v1/workspaces/ws-1/similar') {
+            return Response.json({
+              mode: 'hybrid',
+              items: [],
+              pageInfo: { limit: 24, hasNextPage: false }
+            })
+          }
+
+          return Response.json({ error: { message: `Unexpected ${route}` } }, { status: 404 })
+        })
+
+        yield* runEffect(['similar', 'kit-42']).pipe(withFetch(fetch))
+        expect(yield* logged).toContain('No similar items found.')
+
+        const exit = yield* Effect.exit(runEffect(['similar', 'NOPE-99']).pipe(withFetch(fetch)))
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(exit.toString()).toContain('Task not found')
+
+        expect(calls).toEqual([
+          { route: 'GET /v1/workspaces/ws-1/tasks/KIT-42' },
+          {
+            route: 'POST /v1/workspaces/ws-1/similar',
+            body: {
+              scope: 'workspace',
+              to: { kind: 'task', id: 'task-uuid-42' },
+              kinds: [...SimilarKinds]
+            }
+          },
+          { route: 'GET /v1/workspaces/ws-1/tasks/NOPE-99' }
+        ])
+      })
+    )
+  )
+
+  it.effect('lists exactly the SDK served kinds in --help', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* runEffect(['similar', '--help'])
+        const help = yield* logged
+
+        const FindSimilarKindsContract = Schema.Struct({
+          properties: Schema.Struct({
+            input: Schema.Struct({
+              properties: Schema.Struct({
+                kinds: Schema.Struct({
+                  items: Schema.Struct({
+                    enum: Schema.Array(Schema.String)
+                  })
+                })
+              })
+            })
+          })
+        })
+
+        const expectedKinds = (yield* Schema.decodeUnknownEffect(FindSimilarKindsContract)(
+          generatedOpenApiSchemas['findSimilar.input']
+        )).properties.input.properties.kinds.items.enum
+
+        const listed = /\(kinds: ([^)]+)\)/.exec(help)?.[1]?.split(', ')
+        expect(listed).toEqual(expectedKinds)
+      })
+    )
+  )
 })

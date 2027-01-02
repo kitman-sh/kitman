@@ -8,6 +8,8 @@ import {
   ContextPackIndexEntryKinds,
   ContextPackLatestQuery,
   ContextPackModes,
+  ContextPackRelatedModes,
+  ContextPackRelevanceSummary,
   ContextPackResult,
   ContextPackRetrievalRefKinds,
   DefaultContextPackMode,
@@ -120,5 +122,15 @@ describe('ContextPack core contracts', () => {
     expect(Object.keys(schemaProperties(ContextPackLatestQuery))).toEqual(['mode'])
     expect(requiredFields(ContextPackGenerate)).toEqual([])
     expect(requiredFields(ContextPackLatestQuery)).toEqual([])
+  })
+
+  test('supports optional id-only relatedRefs and relatedMode on ContextPackRelevanceSummary', () => {
+    expect(ContextPackRelatedModes).toEqual(['hybrid', 'lexical_only', 'unavailable'])
+    expect(Object.keys(schemaProperties(ContextPackRelevanceSummary))).toEqual(
+      expect.arrayContaining(['relatedRefs', 'relatedMode'])
+    )
+    expect(requiredFields(ContextPackRelevanceSummary)).not.toEqual(
+      expect.arrayContaining(['relatedRefs', 'relatedMode'])
+    )
   })
 })

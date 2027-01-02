@@ -1,5 +1,4 @@
 import {
-  action,
   DraftUpdateRequest,
   leavingSteers,
   MissionHealth,
@@ -20,8 +19,9 @@ import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { Activity } from 'effect/workflow'
-import { type ComputedHealth, healthOf, healthWords, nextHealthChange } from './mission-health'
+import { type ComputedHealth, healthOf, healthWords, needingPersonReason, nextHealthChange } from './mission-health'
 import { posted, written, writtenFromOf } from './mission-update'
+import { action, refusedCause } from './pm-action'
 import { deadlineDue } from './pm-deadline'
 import { clipped } from './pm-reason'
 
@@ -55,9 +55,17 @@ export type Reporting = {
   }
   /** Why the standing could not be read the last time, until it can. */
   unread?: string
+  /** The sorted Task ids needing a person that this Run last reported, so a move from parked to needing a person is reported once. */
+  needingPerson?: string
   /** The Milestones that closed while the standing could not be read, each with its key. */
   missed?: readonly { readonly key: string; readonly cause: ReportCause }[]
 }
+
+const needingKey = (standing: MissionStanding) =>
+  (standing.needingPerson ?? [])
+    .map(task => task.id)
+    .toSorted()
+    .join(',')
 
 const readAgainMillis = 60 * 60 * 1000
 
@@ -89,7 +97,9 @@ const confirmDrafted = ({ reported }: MissionStanding, reporting: Reporting) => 
  */
 export const startReporting = (standing: MissionStanding): Reporting => ({
   until:
-    healthOf(standing).health === (standing.reported?.health ?? 'on_track') && !deadlineDue(standing)
+    healthOf(standing).health === (standing.reported?.health ?? 'on_track') &&
+    needingKey(standing) === '' &&
+    !deadlineDue(standing)
       ? nextHealthChange(standing)
       : standing.at
 })
@@ -335,15 +345,6 @@ export const reported = step('reported', {
     })
 })
 
-const notDrafted = (key: string, missionId: string, at: string, reason: string) =>
-  action(`update_not_drafted:${key}`, {
-    v: 1,
-    at,
-    kind: 'update_not_drafted',
-    subject: { type: 'mission', id: missionId },
-    reason: clipped(`Not drafted: ${reason}`)
-  })
-
 const readNow = (key: string) =>
   Activity.make({
     name: `now:${key}`,
@@ -383,12 +384,18 @@ export const standingToReport = (
         if (cause !== undefined && milestoneClosed) reporting.missed = [...(reporting.missed ?? []), { key, cause }]
 
         if (!known || milestoneClosed || isEvent(cause, 'mission.completed'))
-          yield* notDrafted(
-            `${key}:standing`,
-            missionId,
-            cause?._tag === 'Event' ? cause.event.occurredAt : now,
-            `its standing could not be read: ${reason}`
-          )
+          yield* action(`update_not_drafted:${key}:standing`, {
+            v: 1,
+            at: cause?._tag === 'Event' ? cause.event.occurredAt : now,
+            kind: 'update_not_drafted',
+            subject: { type: 'mission', id: missionId },
+            fact: {
+              kind: 'update_not_drafted',
+              missionId,
+              cause: refusedCause({ reason }),
+              detail: 'its standing could not be read'
+            }
+          })
 
         return undefined
       })
@@ -420,15 +427,30 @@ const reportCause = (
 
     if (reporting.refused?.health !== health) delete reporting.refused
 
-    if (health === last && occasion === undefined) return
+    const needing = needingKey(standing)
+    const needingTasks = standing.needingPerson ?? []
+    const newlyNeeding = needing !== '' && needing !== (reporting.needingPerson ?? '')
+
+    if (health === last && occasion === undefined && !newlyNeeding) {
+      if (needing === '') delete reporting.needingPerson
+
+      return
+    }
+
+    const reportReason =
+      newlyNeeding && health === 'off_track' && needingTasks.length > 0
+        ? `${reason}; ${needingPersonReason(needingTasks)}`
+        : reason
 
     const moved =
-      health === last
+      health === last && !newlyNeeding
         ? []
         : [
             last === undefined
-              ? `first health reported, ${healthWords[health]}: ${reason}`
-              : `health moved from ${healthWords[last]} to ${healthWords[health]}: ${reason}`
+              ? `first health reported, ${healthWords[health]}: ${reportReason}`
+              : health === last
+                ? `health remains ${healthWords[health]}: ${reportReason}`
+                : `health moved from ${healthWords[last]} to ${healthWords[health]}: ${reportReason}`
           ]
 
     const why = clipped(`${capitalized([...(occasion === undefined ? [] : [occasion.why]), ...moved].join('; '))}.`)
@@ -440,7 +462,7 @@ const reportCause = (
       missionId,
       draftKey: cause._tag === 'Event' ? `${cause.event.sequence}:${cause.event.type}` : `time:${cause.due}`,
       health,
-      reason,
+      reason: reportReason,
       occasion: occasion === undefined ? undefined : `${occasion.why}.`,
       report: occasion?.report ?? '',
       update: refusedBefore?.update
@@ -453,7 +475,13 @@ const reportCause = (
 
       if (draft.reason === refusedBefore?.reason) return
 
-      return yield* notDrafted(key, missionId, at, `${draft.reason}: ${why}`)
+      return yield* action(`update_not_drafted:${key}`, {
+        v: 1,
+        at,
+        kind: 'update_not_drafted',
+        subject: { type: 'mission', id: missionId },
+        fact: { kind: 'update_not_drafted', missionId, health, cause: refusedCause(draft), detail: why }
+      })
     }
 
     delete reporting.refused
@@ -483,6 +511,10 @@ const reportCause = (
       health,
       ...(stillUnconfirmed ? { unconfirmed: true } : undefined)
     }
+
+    if (needing === '') delete reporting.needingPerson
+    else reporting.needingPerson = needing
+
     reporting.until = nextLook(standing, reporting)
 
     yield* action(`update_drafted:${key}`, {
@@ -490,14 +522,20 @@ const reportCause = (
       at,
       kind: 'update_drafted',
       subject: { type: 'update', id: draft.draftId },
-      reason: clipped(
-        [
-          why,
-          ...[occasion?.unread, draft.unread, unconfirmed].flatMap(unread =>
-            unread === undefined ? [] : [capitalized(unread)]
-          )
-        ].join(' ')
-      )
+      fact: {
+        kind: 'update_drafted',
+        missionId,
+        updateId: draft.draftId,
+        health,
+        detail: clipped(
+          [
+            why,
+            ...[occasion?.unread, draft.unread, unconfirmed].flatMap(unread =>
+              unread === undefined ? [] : [capitalized(unread)]
+            )
+          ].join(' ')
+        )
+      }
     })
   })
 

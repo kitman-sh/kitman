@@ -114,7 +114,8 @@ cases name an `HC_SESSION` of their own in every command, and restart or stop th
 
 - arm64.
 - A real Harness. The programs were a full-screen test program and Kitman's stand-in agent, which reports its status.
-- A restart of a whole Runner with a Step in progress.
+  `apps/cli/src/environments-agent-runner-restarts.test.ts` and `environments-agent-service-restarts.test.ts` have since
+  restarted a whole Runner, the Engine and Egress while Claude Code worked on a Step.
 - Pauses longer than 25 s, and how long herdr-core then waits between tries to connect.
 - An Environment restored from a checkpoint or branched.
 

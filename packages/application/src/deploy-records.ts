@@ -449,6 +449,9 @@ const visibleBinding = (db: Transaction, reader: DeployReader, repoBindingId: st
     ([binding]) => binding
   )
 
+/** The repository row if the reader may see it in the Workspace, else `undefined`. */
+export const readableRepoBinding = visibleBinding
+
 const latestPerTarget = (db: Transaction, repoBindingId: string, statuses?: readonly DeployStatus[]) =>
   db
     .selectDistinctOn([deploys.target])

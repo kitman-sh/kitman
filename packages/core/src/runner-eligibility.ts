@@ -5,8 +5,11 @@ import {
   claudeSubscriptionVariable,
   HarnessKeyVariables,
   HarnessKeyVariablesInDocker,
+  HarnessUsageExhaustedPercent,
   PiKeyProviders,
+  type HarnessUsageWindow,
   type HarnessWayIn,
+  type RunnerHarnessUsageEntry,
   type RunSandbox
 } from './execution-backend'
 import {
@@ -134,8 +137,66 @@ export function evaluateRunnerEligibility(input: RunnerEligibilityInput): Runner
 export type RunnerHarnessHold = {
   readonly harness: string
   readonly model: string
+  /** Which way in is held; absent holds both, as holds from before this or without a known way in do. */
+  readonly wayIn?: HarnessWayIn | undefined
   readonly reason: PassOverReason
   readonly until?: string
+}
+
+/** The way in carried by a resolved `SignIn`, or `undefined` when it is unknown or refused. */
+export const wayInOfSignIn = (signIn: SignIn | undefined): HarnessWayIn | undefined =>
+  signIn === 'api_key' || signIn === 'subscription' ? signIn : undefined
+
+/** Whether a Harness Hold applies to a Step using `wayIn`; a Hold without a known way in holds both. */
+export const holdAppliesToWayIn = (hold: Pick<RunnerHarnessHold, 'wayIn'>, wayIn: HarnessWayIn | undefined): boolean =>
+  hold.wayIn === undefined || wayIn === undefined || hold.wayIn === wayIn
+
+/**
+ * The way in a Step with `needs` would use for `harness` on `supply`, by the exact rule `login-own-runs` uses for a
+ * claim; `undefined` when it is unknown or refused.
+ */
+export const stepWayIn = (supply: HarnessSupply, needs: StepNeeds, harness: string): HarnessWayIn | undefined =>
+  wayInOfSignIn(harnessesThatCanRun(supply, needs).signIns?.get(harness))
+
+/** The windows of a reading that have not passed their reset at `now`. */
+export const liveUsageWindows = (windows: readonly HarnessUsageWindow[], now: Date): readonly HarnessUsageWindow[] =>
+  windows.filter(window => window.resetsAt === undefined || Date.parse(window.resetsAt) > now.getTime())
+
+/** Whether a reading's live windows at `now` are all strictly below the 95% cutoff. Unknown counts as left. */
+export const windowsHaveUsageLeft = (windows: readonly HarnessUsageWindow[], now: Date): boolean =>
+  liveUsageWindows(windows, now).every(window => window.usedPercent < HarnessUsageExhaustedPercent)
+
+/**
+ * Whether a Runner has usage left for `(harness, model)` with `wayIn` at `now`:
+ * less than 95% used in every live window of its reading for that way in, and no live Harness Hold applying to it.
+ * Unknown counts as having usage left.
+ */
+export const hasHarnessUsageLeft = (input: {
+  readonly harness: string
+  readonly model: string
+  readonly wayIn: HarnessWayIn | undefined
+  readonly readings: readonly RunnerHarnessUsageEntry[]
+  readonly holds: readonly RunnerHarnessHold[]
+  readonly now: Date
+}): boolean => {
+  const { harness, model, wayIn, readings, holds, now } = input
+
+  if (
+    holds.some(
+      hold =>
+        hold.harness === harness &&
+        hold.model === model &&
+        (hold.until === undefined || Date.parse(hold.until) > now.getTime()) &&
+        holdAppliesToWayIn(hold, wayIn)
+    )
+  )
+    return false
+
+  if (wayIn === undefined) return true
+
+  const reading = readings.find(entry => entry.harness === harness && entry.model === model && entry.wayIn === wayIn)
+
+  return reading === undefined ? true : windowsHaveUsageLeft(reading.windows, now)
 }
 
 /** The owner's choice while the Runner offers it, else the first offered of Pi, Claude Code and Codex. */
@@ -167,6 +228,9 @@ export function claimCapabilities(
       : {
           ...rest,
           harnesses: enabled(rest.harnesses),
+          ...(rest.toollessHarnesses === undefined
+            ? undefined
+            : { toollessHarnesses: enabled(rest.toollessHarnesses) }),
           ...(runSandboxes === undefined
             ? undefined
             : {
@@ -244,6 +308,14 @@ export interface HarnessSupply {
   readonly defaultHarness?: string | undefined
   /** Which of them start in `srt`, where the Runner reports it. */
   readonly harnessesInSrt?: readonly string[] | undefined
+  /** Whether the Runner version supports fenced tool-less mode (no workspace writes + host-listed network). */
+  readonly toollessMode?: boolean | undefined
+  /** Harnesses whose adapter on this Runner supports tool-less execution; absent on older Runners. */
+  readonly toollessHarnesses?: readonly string[] | undefined
+  /** SandboxBackends reported by this Runner. */
+  readonly sandboxBackends?: readonly string[] | undefined
+  /** True when evaluating a Step that requires fenced tool-less mode (`ClassifierNeeds`). */
+  readonly requiresToollessMode?: boolean | undefined
   readonly harnessProviders?: HarnessProviders | undefined
   /** Where the Runner runs a Run's work when a person chose it. */
   readonly runSandboxes?: RunnerRunSandboxes | undefined
@@ -268,6 +340,7 @@ export type ProviderSignIn = (typeof ProviderSignIn)['Type']
 /** What a Runner lacks to launch a choice; `model` is one that names no provider where its Harness needs one. */
 export type ChoiceLack =
   | { readonly kind: 'default_harness' }
+  | { readonly kind: 'no_toolless_mode'; readonly harness?: string }
   | { readonly kind: 'harness'; readonly harness: string; readonly signIn?: ProviderSignIn }
   | { readonly kind: 'provider'; readonly signIn: ProviderSignIn }
   | { readonly kind: 'subscription'; readonly harness: string }
@@ -295,6 +368,14 @@ export function choiceLack(
   choice: Pick<AgentChoice, 'harness' | 'model'>
 ): ChoiceLack | undefined {
   const harness = choice.harness ?? supply.defaultHarness
+
+  if (supply.requiresToollessMode === true) {
+    if (supply.toollessMode !== true || !hasHostEnforcingSandbox(supply.sandboxBackends))
+      return harness === undefined ? { kind: 'no_toolless_mode' } : { kind: 'no_toolless_mode', harness }
+
+    if (harness !== undefined && !hasToollessAdapter(harness, supply.toollessHarnesses))
+      return { kind: 'no_toolless_mode', harness }
+  }
 
   if (harness === undefined) return { kind: 'default_harness' }
 
@@ -343,17 +424,18 @@ export function offeredChoice(
 
   for (const choice of choices) {
     const harness = choice.harness ?? capabilities.defaultHarness
+    const lack = choiceLack(capabilities, choice)
 
-    if (
-      harness === undefined ||
-      choiceLack(capabilities, choice) !== undefined ||
-      isRunnerModelDisabled(harness, choice.model, disabledModels)
-    ) {
-      skipped.push({ ...choice, reason: 'not_on_runner' })
+    if (lack !== undefined || harness === undefined || isRunnerModelDisabled(harness, choice.model, disabledModels)) {
+      skipped.push({ ...choice, reason: lack?.kind === 'no_toolless_mode' ? 'no_toolless_mode' : 'not_on_runner' })
       continue
     }
 
-    const hold = holds.find(held => held.harness === harness && held.model === (choice.model ?? ''))
+    const wayIn = wayInOfSignIn(capabilities.signIns?.get(harness))
+
+    const hold = holds.find(
+      held => held.harness === harness && held.model === (choice.model ?? '') && holdAppliesToWayIn(held, wayIn)
+    )
 
     if (hold === undefined) return { choice: { ...choice, harness }, skipped }
     skipped.push({
@@ -370,12 +452,26 @@ export function offeredChoice(
 /** The Harnesses that can start an agent whose only tools are Kitman's: those with a `toolless` launch in agent-runtime. */
 export const ToollessHarnessIds = ['claude', 'pi'] as const
 
+/** SandboxBackends that enforce a host-listed network allowlist (unlike `host`, which enforces none). */
+export const HostEnforcingSandboxBackends = ['srt', 'docker', 'vm'] as const
+
+/** Whether any reported SandboxBackend enforces a host-listed network allowlist. */
+export const hasHostEnforcingSandbox = (sandboxBackends: readonly string[] | undefined): boolean =>
+  sandboxBackends !== undefined &&
+  sandboxBackends.some(backend => HostEnforcingSandboxBackends.some(enforcing => enforcing === backend))
+
+/** Whether `harness` has a tool-less adapter reported by a tool-less-mode-capable Runner. */
+export const hasToollessAdapter = (harness: string, reported: readonly string[] | undefined): boolean =>
+  ToollessHarnessIds.some(toolless => toolless === harness) && reported !== undefined && reported.includes(harness)
+
 /** The Harnesses that cannot run in `srt` yet: Codex writes to ~/.codex, and Antigravity's login is in the OS keyring. */
 export const harnessesUnsupportedInSrt: readonly string[] = ['codex', 'antigravity']
 
 /** What a Step needs of the Harness it runs on. */
 export interface StepNeeds {
   readonly toolless?: boolean
+  /** Requires a Runner version reporting `toollessMode: true`, a tool-less adapter for the Harness, and a host-enforcing SandboxBackend. */
+  readonly toollessMode?: boolean
   /** It runs in `srt` whatever its Runner's settings say, as a macOS project's does. */
   readonly srt?: boolean
   /** Its Run's own choice of where agents run, over what its Runner's settings say. */
@@ -511,8 +607,12 @@ export const projectNeeds = (platform: ProjectPlatform | null): StepNeeds => (pl
 /** A Judgement's brief runs with no tools but Kitman's. */
 export const JudgementNeeds: StepNeeds = { toolless: true }
 
+/** A classifier Step requires tool-less mode, a tool-less adapter for its Harness, and a host-enforcing SandboxBackend. */
+export const ClassifierNeeds: StepNeeds = { toolless: true, toollessMode: true }
+
 export const harnessMeets = (harness: string, needs: StepNeeds) =>
-  (needs.toolless !== true || ToollessHarnessIds.some(toolless => toolless === harness)) &&
+  ((needs.toolless !== true && needs.toollessMode !== true) ||
+    ToollessHarnessIds.some(toolless => toolless === harness)) &&
   (needs.srt !== true || !harnessesUnsupportedInSrt.includes(harness)) &&
   (needs.sandbox !== 'vm' || (needs.srt !== true && harnessRunsInVm(harness)))
 
@@ -538,12 +638,21 @@ export function harnessesThatCanRun(capabilities: HarnessSupply, needs: StepNeed
 
   const startedInSrt = needs.srt === true ? capabilities.harnessesInSrt : undefined
 
-  const harnesses = harnessesWhereChosen(capabilities, needs).filter(
-    harness => harnessMeets(harness, needs) && (startedInSrt === undefined || startedInSrt.includes(harness))
-  )
+  const toollessModeMissing =
+    needs.toollessMode === true &&
+    (capabilities.toollessMode !== true || !hasHostEnforcingSandbox(capabilities.sandboxBackends))
+
+  const harnesses = toollessModeMissing
+    ? []
+    : harnessesWhereChosen(capabilities, needs).filter(
+        harness =>
+          harnessMeets(harness, needs) &&
+          (needs.toollessMode !== true || hasToollessAdapter(harness, capabilities.toollessHarnesses)) &&
+          (startedInSrt === undefined || startedInSrt.includes(harness))
+      )
 
   const defaultHarness =
-    needs.toolless === true || needs.srt === true || needs.sandbox !== undefined
+    needs.toolless === true || needs.toollessMode === true || needs.srt === true || needs.sandbox !== undefined
       ? runnerDefaultHarness(harnesses, capabilities.defaultHarness)
       : capabilities.defaultHarness
 
@@ -552,7 +661,19 @@ export function harnessesThatCanRun(capabilities: HarnessSupply, needs: StepNeed
     ...(defaultHarness === undefined ? undefined : { defaultHarness }),
     ...(harnessProviders === undefined ? undefined : { harnessProviders }),
     ...(signIns === undefined ? undefined : { signIns }),
-    ...(keyOnly === undefined ? undefined : { keyOnly })
+    ...(keyOnly === undefined ? undefined : { keyOnly }),
+    ...(needs.toollessMode === true
+      ? {
+          requiresToollessMode: true,
+          ...(capabilities.toollessMode === undefined ? undefined : { toollessMode: capabilities.toollessMode }),
+          ...(capabilities.toollessHarnesses === undefined
+            ? undefined
+            : { toollessHarnesses: capabilities.toollessHarnesses }),
+          ...(capabilities.sandboxBackends === undefined
+            ? undefined
+            : { sandboxBackends: capabilities.sandboxBackends })
+        }
+      : undefined)
   }
 }
 
@@ -626,7 +747,11 @@ export function firstHoldToEnd(
       isRunnerModelDisabled(harness, choice.model, disabledModels)
     )
       return []
-    const held = holds.filter(hold => hold.harness === harness && hold.model === (choice.model ?? ''))
+    const wayIn = wayInOfSignIn(capabilities.signIns?.get(harness))
+
+    const held = holds.filter(
+      hold => hold.harness === harness && hold.model === (choice.model ?? '') && holdAppliesToWayIn(hold, wayIn)
+    )
 
     const last = held
       .flatMap(({ reason, until }) => (until === undefined ? [] : [{ reason, until }]))

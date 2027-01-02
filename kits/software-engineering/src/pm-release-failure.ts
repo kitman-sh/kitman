@@ -1,11 +1,14 @@
-import { action, runResult, type QuestionSettled, type RunResult, startRun } from '@kitman-sh/sdk/loop'
+import { runResult, type DeployedByRelease, type QuestionSettled, type RunResult, startRun } from '@kitman-sh/sdk/loop'
+import type { PmCause } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { pm } from './agents'
+import { action, type PmActionRequest, refusedCause } from './pm-action'
+import { deployedByLine } from './deployed-by'
 import { pmAsk } from './pm-ask'
 import { clipped } from './pm-reason'
-import { settledWords, standingOf } from './pm-standing'
+import { settledCause, standingOf } from './pm-standing'
 import releaseSet from './release-set'
 
 export const JudgedRelease = Schema.Struct({
@@ -45,7 +48,6 @@ export type ReleaseQuestion = {
   readonly questionId: string
   readonly failed: FailedRelease
   readonly retry: string
-  readonly reason: string
   readonly plan: RetryPlan
   /** The failed Run's own Task and Team, which its retry stays in, so a private Team's Release stays private. */
   readonly within: { readonly taskId?: string; readonly teamId?: string }
@@ -177,6 +179,11 @@ export const retryPlanOf = (failed: FailedRelease, result: RunResult | undefined
   }
 }
 
+const aboutRelease = (failed: FailedRelease) => ({
+  runId: failed.runId,
+  ...(failed._tag === 'DeployFailed' ? { tag: failed.tag } : undefined)
+})
+
 const retryOptionOf = (plan: RetryPlan) => (plan._tag === 'Deploy' ? `Deploy ${plan.tag} again` : 'Retry the Release')
 
 const what = (failed: FailedRelease) =>
@@ -218,19 +225,23 @@ export const judgePrompt = (
   failed: FailedRelease,
   plan: RetryPlan,
   /** The Release Run and each Deploy that did not succeed, as `recordOf` gives them. */
-  records: readonly string[]
+  records: readonly string[],
+  deployedBy?: DeployedByRelease
 ) =>
   [
     `A Release of the Mission ${missionId} failed. ${what(failed)}`,
+    ...(deployedBy === undefined ? [] : [deployedByLine(deployedBy)]),
     '## What Kitman recorded',
     records.map(record => `- ${record}`).join('\n'),
     'You have no tool that reads more of these Runs, so judge from this record and the standing orders in your brief. Where it does not say why, say so in your summary.',
     '## Answer',
     [
       'Summarize why it failed.',
-      plan._tag === 'None'
-        ? `It cannot be retried from here (${plan.why}): recommend leave_to_lead.`
-        : `Recommend retry when ${retryWords(plan)} would likely succeed, as after a flaky or transient failure; else leave_to_lead.`,
+      deployedBy !== undefined
+        ? 'A later Release already deployed this merge to the same target: recommend leave_to_lead.'
+        : plan._tag === 'None'
+          ? `It cannot be retried from here (${plan.why}): recommend leave_to_lead.`
+          : `Recommend retry when ${retryWords(plan)} would likely succeed, as after a flaky or transient failure; else leave_to_lead.`,
       'Say why in reason.'
     ].join('\n')
   ].join('\n\n')
@@ -250,7 +261,13 @@ export const releaseQuestionStep = (key: string) => `ask_release:${key}`
  * or leaving it to them, and returns at once with what `answerReleaseQuestion` needs when its answer arrives; or with
  * undefined, journaling `not_asked`, when Kitman refuses the Question.
  */
-export const askAboutFailedRelease = (key: string, missionId: string, failed: FailedRelease, at: string) =>
+export const askAboutFailedRelease = (
+  key: string,
+  missionId: string,
+  failed: FailedRelease,
+  at: string,
+  standingDeployedBy?: DeployedByRelease
+) =>
   Effect.gen(function* () {
     const result = yield* runResult(`release_result:${key}`, failed.runId).pipe(
       Effect.catchTag('StepFailed', () => Effect.undefined)
@@ -268,18 +285,22 @@ export const askAboutFailedRelease = (key: string, missionId: string, failed: Fa
 
     const plan = retryPlanOf(failed, result)
     const said = saidBy(failed, result)
+    const deployedBy = result?.deployedBy ?? standingDeployedBy
 
-    const unjudged = (why: string): JudgedRelease => ({
+    const unjudged = (why: string) => ({
       summary: what(failed),
-      recommendation: 'leave_to_lead',
-      reason: `The PM could not judge it: ${why}`
+      recommendation: 'leave_to_lead' as const,
+      reason: `The PM could not judge it: ${why}`,
+      unread: clipped(why)
     })
 
     const judged = yield* pm(`judgeRelease:${key}`, {
-      prompt: judgePrompt(missionId, failed, plan, [recordOf(failed.runId, result), ...deployRecords]),
+      prompt: judgePrompt(missionId, failed, plan, [recordOf(failed.runId, result), ...deployRecords], deployedBy),
       output: JudgedRelease
     }).pipe(
-      Effect.map(given => (given.reason.trim() === '' ? unjudged('its agent gave no reason') : given)),
+      Effect.map(given =>
+        given.reason.trim() === '' ? unjudged('its agent gave no reason') : { ...given, unread: undefined }
+      ),
       Effect.catchTags({
         StepFailed: refused => Effect.succeed(unjudged(refused.reason)),
         OutputInvalid: invalid => Effect.succeed(unjudged(invalid.message))
@@ -287,19 +308,28 @@ export const askAboutFailedRelease = (key: string, missionId: string, failed: Fa
     )
 
     const retry = retryOptionOf(plan)
-    const recommendation = judged.recommendation === 'retry' && plan._tag !== 'None' ? retry : handleIt
+    const alreadyDeployed = deployedBy !== undefined
+
+    const recommendation =
+      !alreadyDeployed && judged.recommendation === 'retry' && plan._tag !== 'None' ? retry : handleIt
+
+    const reason =
+      alreadyDeployed && judged.recommendation === 'retry'
+        ? `${deployedByLine(deployedBy)} ${judged.reason}`
+        : judged.reason
 
     const asked = yield* pmAsk(releaseQuestionStep(key), {
       kind: 'irreversible',
       prompt: [
         judged.summary,
         ...(said === undefined ? [] : [said]),
+        ...(deployedBy === undefined ? [] : [deployedByLine(deployedBy)]),
         retryLine(plan, retry),
         `"${handleIt}" leaves it to you.`
       ].join('\n\n'),
       options: [retry, handleIt],
       recommendation,
-      reason: judged.reason,
+      reason,
       subject: { type: 'mission', id: missionId }
     }).pipe(
       Effect.catchTags({
@@ -308,13 +338,17 @@ export const askAboutFailedRelease = (key: string, missionId: string, failed: Fa
       })
     )
 
+    /** The agent's own words for what it recommends, when it judged the failure. */
+    const agentReason = judged.unread === undefined ? { reason: judged.reason } : undefined
+
     if ('refused' in asked) {
       yield* action(`not_asked:${key}`, {
         v: 1,
         at,
         kind: 'not_asked',
         subject: { type: 'release', id: failed.runId },
-        reason: `Not asked: Kitman refused its Question: ${asked.refused}: ${judged.reason}`
+        ...agentReason,
+        fact: { kind: 'release_not_asked', ...aboutRelease(failed), detail: clipped(asked.refused) }
       })
 
       return undefined
@@ -325,7 +359,14 @@ export const askAboutFailedRelease = (key: string, missionId: string, failed: Fa
       at,
       kind: 'asked',
       subject: { type: 'release', id: failed.runId },
-      reason: `Asked the lead, recommending "${recommendation}": ${judged.reason}`
+      ...agentReason,
+      fact: {
+        kind: 'release_asked',
+        ...aboutRelease(failed),
+        questionId: asked.questionId,
+        recommendation,
+        ...(judged.unread === undefined ? undefined : { detail: judged.unread })
+      }
     })
 
     return {
@@ -334,7 +375,6 @@ export const askAboutFailedRelease = (key: string, missionId: string, failed: Fa
       questionId: asked.questionId,
       failed,
       retry,
-      reason: judged.reason,
       plan,
       within: {
         ...(result?.taskId === undefined ? undefined : { taskId: result.taskId }),
@@ -357,38 +397,48 @@ export const answerReleaseQuestion = (
   Effect.gen(function* () {
     const { key, failed, plan, retry, within } = asked
 
-    const journal = (kind: string, subject: { type: 'release' | 'run'; id: string }, reason: string) =>
-      action(`${kind}:${key}`, { v: 1, at, kind, subject, reason })
+    const journal = (kind: string, subject: PmActionRequest['subject'], fact: PmActionRequest['fact']) =>
+      action(`${kind}:${key}`, { v: 1, at, kind, subject, fact })
 
     const release = { type: 'release' as const, id: failed.runId }
+    const about = aboutRelease(failed)
+    const answered: PmCause = { kind: 'answer', questionId: asked.questionId }
 
-    if (settled.status === 'canceled')
-      return yield* journal('handed_to_lead', release, 'Its Question was canceled before the lead answered')
+    const left = (cause: PmCause) =>
+      journal('handed_to_lead', release, { kind: 'release_left', ...about, questionId: asked.questionId, cause })
 
-    if (settled.answer !== retry)
-      return yield* journal('handed_to_lead', release, `The lead answered "${settled.answer}"`)
+    const notRetried = (cause: PmCause) =>
+      journal('not_retried', release, { kind: 'not_retried', runId: failed.runId, cause })
 
-    if (plan._tag === 'None') return yield* journal('not_retried', release, `Not retried: ${plan.why}`)
+    if (settled.status === 'canceled') return yield* left({ kind: 'question-canceled' })
+
+    if (settled.answer !== retry) return yield* left(answered)
+
+    if (plan._tag === 'None') return yield* notRetried({ kind: 'not-retryable', detail: plan.why })
 
     const standing = yield* standingOf(`retry_standing:${key}`, { runId: failed.runId, failedAt: asked.at, missionId })
 
     // The lead answered for a failure before this PM's Loop version too, so only a later Run stops the retry.
-    if (standing.why === 'superseded')
-      return yield* journal('not_retried', release, `Not retried: ${settledWords(standing)}`)
+    if (standing.why === 'superseded') return yield* notRetried(settledCause(standing))
 
     const started = yield* startRun(`release_retry:${key}`, { id: plan.loop }, plan.input, {
       purpose: 'pm:release-retry',
       idempotencyKey: `pm:release-retry:${failed.runId}`,
       ...within,
       ...(within.taskId === undefined ? { scope: { missionId } } : undefined)
-    }).pipe(Effect.catchTag('StepFailed', refused => Effect.succeed({ refused: refused.reason })))
+    }).pipe(Effect.catchTag('StepFailed', refused => Effect.succeed({ refused })))
 
-    if ('refused' in started)
-      return yield* journal('not_retried', release, `Not retried: Kitman refused to start it: ${started.refused}`)
+    if ('refused' in started) return yield* notRetried(refusedCause(started.refused))
 
     return yield* journal(
       plan._tag === 'Deploy' ? 'deploy_retried' : 'release_retried',
       { type: 'run', id: started.runId },
-      `The lead chose "${retry}": ${asked.reason}`
+      {
+        kind: 'release_retried',
+        runId: failed.runId,
+        ...(plan._tag === 'Deploy' ? { tag: plan.tag } : undefined),
+        startedRunId: started.runId,
+        cause: answered
+      }
     )
   }).pipe(Effect.asVoid)

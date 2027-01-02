@@ -1,7 +1,7 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { changeRequestTasks, tasks, teams } from '@kitman/db'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { declares } from './delivery-target'
 import type { Transaction } from './program-journal'
@@ -33,21 +33,24 @@ export const deliveredVisibleTask = (
 
     if (task === undefined) return undefined
 
-    for (const changeRequestId of changeRequestIds) {
-      const [delivered] = yield* tx
-        .select({ taskId: changeRequestTasks.taskId })
+    const uniqueChangeRequestIds = [...new Set(changeRequestIds)]
+
+    if (uniqueChangeRequestIds.length > 0) {
+      const delivered = yield* tx
+        .select({ changeRequestId: changeRequestTasks.changeRequestId })
         .from(changeRequestTasks)
         .where(
           and(
-            eq(changeRequestTasks.changeRequestId, changeRequestId),
+            inArray(changeRequestTasks.changeRequestId, uniqueChangeRequestIds),
             eq(changeRequestTasks.taskId, task.id),
             eq(changeRequestTasks.workspaceId, run.workspaceId),
             isNull(changeRequestTasks.unlinkedAt)
           )
         )
-        .limit(1)
 
-      if (delivered === undefined) return undefined
+      const deliveredIds = new Set(delivered.map(row => row.changeRequestId))
+
+      if (deliveredIds.size !== uniqueChangeRequestIds.length) return undefined
     }
 
     return task

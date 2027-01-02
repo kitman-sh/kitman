@@ -52,6 +52,7 @@ import {
   type MeasureLaunch,
   type OtherEvent,
   type ProfileLaunch,
+  type ReleaseBuildLaunch,
   type ResolveLaunch,
   type VersionsLaunch,
   answerDeferred,
@@ -68,6 +69,7 @@ import {
   versionsDeferred,
   compareDeferred,
   profileChangeDeferred,
+  releaseBuildDeferred,
   trainDeferred,
   surfacesDeferred,
   captureDeferred,
@@ -163,6 +165,7 @@ export type ProgramCapabilities = {
     readonly versions?: VersionsLaunch
     readonly compare?: CompareLaunch
     readonly profileChange?: ProfileChangeLaunch
+    readonly releaseBuild?: ReleaseBuildLaunch
     readonly train?: TrainLaunch
     readonly surfaces?: SurfacesLaunch
     readonly command?: Omit<CommandLaunch, 'revision'>
@@ -185,6 +188,7 @@ export type ProgramCapabilities = {
     readonly steers?: 'leave'
     readonly domain?: WorkDomain
     readonly resourceClass?: ResourceClass
+    readonly round?: number
   }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   readonly startCapture: (
     capture: CaptureRequest & { readonly step: string; readonly deferredName: string }
@@ -502,6 +506,7 @@ const refusedCodes = new Set<unknown>([
   'child_run_settled',
   'question_not_open',
   'run_file_unavailable',
+  'cursor_expired',
   'HumanOnly'
 ])
 
@@ -664,23 +669,25 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
             ? { describe: surfacesDeferred, changed: changedSurfacesDeferred, deleted: deletedFilesDeferred }[
                 launch.surfaces.kind
               ]
-            : launch.train !== undefined
-              ? trainDeferred
-              : launch.profileChange !== undefined
-                ? profileChangeDeferred
-                : launch.compare !== undefined
-                  ? compareDeferred
-                  : launch.versions !== undefined
-                    ? versionsDeferred
-                    : launch.deploy !== undefined
-                      ? deployDeferred
-                      : launch.resolve !== undefined
-                        ? resolveDeferred
-                        : launch.profile !== undefined
-                          ? profileDeferred
-                          : launch.measure === undefined
-                            ? verifyDeferred
-                            : measureDeferred)(launch.step).name,
+            : launch.releaseBuild !== undefined
+              ? releaseBuildDeferred
+              : launch.train !== undefined
+                ? trainDeferred
+                : launch.profileChange !== undefined
+                  ? profileChangeDeferred
+                  : launch.compare !== undefined
+                    ? compareDeferred
+                    : launch.versions !== undefined
+                      ? versionsDeferred
+                      : launch.deploy !== undefined
+                        ? deployDeferred
+                        : launch.resolve !== undefined
+                          ? resolveDeferred
+                          : launch.profile !== undefined
+                            ? profileDeferred
+                            : launch.measure === undefined
+                              ? verifyDeferred
+                              : measureDeferred)(launch.step).name,
         ...(revision === undefined ? undefined : { revision }),
         ...(launch.repoBindingId === undefined ? undefined : { repoBindingId: launch.repoBindingId }),
         ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
@@ -698,6 +705,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.versions === undefined ? undefined : { versions: launch.versions }),
         ...(launch.compare === undefined ? undefined : { compare: launch.compare }),
         ...(launch.profileChange === undefined ? undefined : { profileChange: launch.profileChange }),
+        ...(launch.releaseBuild === undefined ? undefined : { releaseBuild: launch.releaseBuild }),
         ...(launch.train === undefined ? undefined : { train: launch.train }),
         ...(launch.surfaces === undefined ? undefined : { surfaces: launch.surfaces }),
         ...(commandLaunch === undefined ? undefined : { command: { run: commandLaunch.run, ...command } })
@@ -724,7 +732,8 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
         ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
         ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
-        ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
+        ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
+        ...(launch.round === undefined ? undefined : { round: launch.round })
       })
     ).pipe(Effect.asVoid),
   startCapture: launch =>
@@ -1138,6 +1147,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
             }),
         ...(verification.compare === undefined ? undefined : { compare: verification.compare }),
         ...(verification.profileChange === undefined ? undefined : { profileChange: verification.profileChange }),
+        ...(verification.releaseBuild === undefined ? undefined : { releaseBuild: verification.releaseBuild }),
         ...(verification.train === undefined
           ? undefined
           : { train: { ...verification.train, heads: [...verification.train.heads] } }),

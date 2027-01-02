@@ -305,7 +305,7 @@ export const eraseWorkspace = (
         .from(workUnits)
         .where(and(heldByItsRunners, eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'active')))
 
-      const orchestratedIds = orchestrated.map(({ runId }) => runId)
+      const orchestratedIds = orchestrated.flatMap(({ runId }) => (runId === null ? [] : [runId]))
 
       if (orchestratedIds.length > 0) yield* lockRuns(tx, orchestratedIds)
       yield* tx

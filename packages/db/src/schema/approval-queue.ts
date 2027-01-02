@@ -1,6 +1,6 @@
 import type { ApprovalQueueItem, ApprovalQueueSourceCompleteness } from '@kitman/core'
 import { sql } from 'drizzle-orm'
-import { check, index, integer, jsonb, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core'
+import { check, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core'
 
 export const approvalQueueSnapshots = pgTable(
   'approval_queue_snapshots',
@@ -32,14 +32,17 @@ export const approvalQueueSnapshots = pgTable(
 export const approvalQueueSnapshotItems = pgTable(
   'approval_queue_snapshot_items',
   {
-    snapshotId: text('snapshot_id')
-      .notNull()
-      .references(() => approvalQueueSnapshots.id, { onDelete: 'cascade' }),
+    snapshotId: text('snapshot_id').notNull(),
     ordinal: integer('ordinal').notNull(),
     itemJson: jsonb('item_json').$type<ApprovalQueueItem>().notNull()
   },
   table => [
     primaryKey({ name: 'approval_queue_snapshot_items_pkey', columns: [table.snapshotId, table.ordinal] }),
+    foreignKey({
+      name: 'approval_queue_snapshot_items_snapshot_id_fkey',
+      columns: [table.snapshotId],
+      foreignColumns: [approvalQueueSnapshots.id]
+    }).onDelete('cascade'),
     check('approval_queue_snapshot_items_ordinal_check', sql`${table.ordinal} >= 0`)
   ]
 )

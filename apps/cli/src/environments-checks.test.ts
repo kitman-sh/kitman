@@ -19,10 +19,8 @@ realEngineTests(it => {
         const { verify, sizes, left } = yield* verifications
 
         const work = checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), [
-          // srt runs both at once. The paths it protects are mounts that go with whichever ends first, so one that is
-          // over before the other has started takes them from it.
-          { name: 'passes', command: 'sleep 2; cat app/VERSION' },
-          { name: 'fails', command: 'sleep 2; echo broken >&2; exit 3' }
+          { name: 'passes', command: 'cat app/VERSION' },
+          { name: 'fails', command: 'echo broken >&2; exit 3' }
         ])
 
         const inVm = yield* verify(work)

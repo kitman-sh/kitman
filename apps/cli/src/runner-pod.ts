@@ -6,6 +6,7 @@ import { KitmanClientError } from '@kitman-sh/sdk/effect'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
+import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -28,6 +29,7 @@ import { openPodServices, type PodService } from './pod-services'
 import { RunnerEgressProblem } from './runner-egress'
 import { engineServiceName, runnerEngineCommand, runnerEnvironments } from './runner-engine'
 import { runnerPodName, serviceLog } from './runner-pod-advice'
+import { RunnerDrainedExitCode } from './runner-update'
 import { checkMachine, firstCheck, joiningProblemOf, pairingReporter, requireVmSandbox } from './vm-joining'
 
 /** How long a pod waits before it reads its pairing code again, sets itself up again, and looks at its services. */
@@ -236,11 +238,22 @@ export const runnerPodCommand = (apiUrl: string) =>
     const home = yield* Config.String('HOME')
     const readyFile = `${pod.state}/ready`
     const runnerReadyFile = `${pod.state}/runner-ready`
+    const drainedFile = `${pod.state}/drained`
 
     // An earlier process of this pod may have left them.
     yield* fs.makeDirectory(pod.state, { recursive: true })
     yield* fs.remove(readyFile, { force: true })
     yield* fs.remove(runnerReadyFile, { force: true })
+
+    // A drained pod waits to be deleted so Kubernetes replaces it from the StatefulSet's image; a container restart in
+    // the same pod must not resume claiming on the old image.
+    if (yield* fs.exists(drainedFile)) {
+      yield* Console.log(
+        `${pod.name} drained and stopped. Delete it so Kubernetes replaces it from the StatefulSet's image.`
+      )
+
+      return
+    }
 
     const services = yield* openPodServices({
       units: (yield* runnerServiceFile('linux', 'any')).replace(/\/[^/]*$/u, ''),
@@ -277,6 +290,8 @@ export const runnerPodCommand = (apiUrl: string) =>
         Effect.retry(Schedule.spaced(pace.setUp))
       )
 
+      const drained = yield* Deferred.make<void>()
+
       const runner: PodService = {
         command: [
           ...(yield* yield* RunnerPodProgram),
@@ -290,7 +305,15 @@ export const runnerPodCommand = (apiUrl: string) =>
         environment: { ...process.env, KITMAN_RUNNER_READY_FILE: runnerReadyFile },
         restartAfter: Duration.seconds(5),
         longest: Duration.minutes(5),
-        stopWithin: '100 seconds'
+        stopWithin: '100 seconds',
+        exitOn: {
+          code: RunnerDrainedExitCode,
+          onExit: Effect.gen(function* () {
+            yield* fs.writeFileString(drainedFile, '').pipe(Effect.ignore)
+            yield* fs.remove(readyFile, { force: true }).pipe(Effect.ignore)
+            yield* Deferred.succeed(drained, undefined)
+          })
+        }
       }
 
       yield* services.start(runnerService, runner)
@@ -312,23 +335,30 @@ export const runnerPodCommand = (apiUrl: string) =>
       let wasReady = false
       let everReady = false
 
-      while (true) {
-        const ready = yield* isReady
+      const watchReadiness = Effect.gen(function* () {
+        while (true) {
+          const ready = yield* isReady
 
-        if (ready !== wasReady) {
-          yield* ready ? fs.writeFileString(readyFile, '') : fs.remove(readyFile, { force: true })
-          yield* Console.log(
-            ready
-              ? `${pod.name} is ready: Runner ${runnerId} takes work.`
-              : `${pod.name} is not ready: its Runner, Engine or Egress does not answer.`
-          )
+          if (ready !== wasReady) {
+            yield* ready ? fs.writeFileString(readyFile, '') : fs.remove(readyFile, { force: true })
+            yield* Console.log(
+              ready
+                ? `${pod.name} is ready: Runner ${runnerId} takes work.`
+                : `${pod.name} is not ready: its Runner, Engine or Egress does not answer.`
+            )
 
-          if (ready && !everReady) yield* report({ step: 'ready' })
-          everReady ||= ready
+            if (ready && !everReady) yield* report({ step: 'ready' })
+            everReady ||= ready
+          }
+
+          wasReady = ready
+          yield* Effect.sleep(pace.readiness)
         }
+      })
 
-        wasReady = ready
-        yield* Effect.sleep(pace.readiness)
-      }
+      yield* Effect.raceFirst(watchReadiness, Deferred.await(drained))
+      yield* Console.log(
+        `${pod.name} drained and stopped. Delete it so Kubernetes replaces it from the StatefulSet's image.`
+      )
     }).pipe(Effect.provideService(ServiceManager, services.manager))
   }).pipe(Effect.scoped)

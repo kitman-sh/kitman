@@ -3,6 +3,7 @@ import type { TeamDetail } from '@kitman-sh/sdk/effect'
 import { updateTeamAtom } from '~/utils/team-atoms'
 import { teamKeyProblem } from '~/utils/team-key'
 import { teamChange } from '~/utils/team-settings'
+import TeamEmbedderSettings from './TeamEmbedderSettings.vue'
 
 const props = defineProps<{ workspaceId: string; team: TeamDetail }>()
 
@@ -99,4 +100,5 @@ const submit = () => {
     </UFormField>
     <UButton type="submit" label="Save" :loading="save.pending.value" :disabled="saveBlocked !== undefined" :title="saveBlocked" />
   </form>
+  <TeamEmbedderSettings :workspace-id="workspaceId" :team="team" class="mt-6" />
 </template>

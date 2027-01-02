@@ -12,7 +12,7 @@ import {
   type ClaimTurn
 } from '@kitman/core/run-queue'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
-import { currentDate } from '@kitman/core/time'
+import { currentDate, toDate } from '@kitman/core/time'
 import {
   changeRequests,
   kits,
@@ -66,6 +66,7 @@ import {
 } from '../runner-eligibility'
 import { runsBesideSlots } from '../named-deploys'
 import { KitmanDb, type KitmanDbValue } from '../db'
+import { conductorLoop } from '../conductor-loop'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { servedProtocolVersions } from '../kit.store'
 import { heldLeaseWhere, holdsLease, leaseExpiry, nextFencingToken } from '../lease'
@@ -75,6 +76,8 @@ import { ObjectStorage } from '../object-storage'
 import { SecretStore } from '../secret.store'
 import { ConfirmedFeedbackFiler } from '../confirmed-feedback-filer'
 import { DeployFileReader } from '../deploy-file-reader'
+import { EmbeddingSourceRegistry, emptyEmbeddingSourceRegistry, QueryEmbeddingWaiters } from '../embedding-work-units'
+import { SimilarService } from '../similar'
 import { MissionGate, Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 
 /** A journal write's authority: the orchestration Work Unit and the lease it holds. */
@@ -95,9 +98,21 @@ export const storeContext = Effect.gen(function* () {
   const feedbackFiler = Option.getOrUndefined(yield* Effect.serviceOption(ConfirmedFeedbackFiler))
   const deployFiles = Option.getOrUndefined(yield* Effect.serviceOption(DeployFileReader))
 
+  const embeddingSourceRegistry = Option.getOrElse(
+    yield* Effect.serviceOption(EmbeddingSourceRegistry),
+    () => emptyEmbeddingSourceRegistry
+  )
+
+  const queryEmbeddingWaiters = Option.getOrUndefined(yield* Effect.serviceOption(QueryEmbeddingWaiters))
+  const similarService = Option.getOrUndefined(yield* Effect.serviceOption(SimilarService))
+
   /** Strips the Run's Secret values from what is about to be stored. */
   const redactorFor = (runId: string) =>
     secretStore === undefined ? Effect.succeed<Redact>(json => json) : secretStore.redactor(runId)
+
+  /** As `redactorFor`, reading the Run and its Secrets through `tx` (including uncommitted Run rows). */
+  const redactorForIn = (tx: Transaction, runId: string) =>
+    secretStore === undefined ? Effect.succeed<Redact>(json => json) : secretStore.redactorIn(tx, runId)
 
   /** As `redactorFor`, for text cut from the end of a longer one. */
   const cutRedactorFor = (runId: string) =>
@@ -118,11 +133,15 @@ export const storeContext = Effect.gen(function* () {
     missionGate,
     noticed,
     redactorFor,
+    redactorForIn,
     cutRedactorFor,
     storedFailureSummary,
     objects,
     feedbackFiler,
-    deployFiles
+    deployFiles,
+    embeddingSourceRegistry,
+    queryEmbeddingWaiters,
+    similarService
   }
 })
 
@@ -156,16 +175,25 @@ export const lockWorkUnit = (tx: Transaction, lease: ProgramLease, kind: WorkUni
     return { ...row.unit, holderServes: row.holderServes }
   })
 
+/** A Run Work Unit (never `'embedding'`), whose `runId` is always present. */
+export type RunWorkUnit = typeof workUnits.$inferSelect & {
+  readonly runId: string
+  readonly kind: Exclude<WorkUnitKind, 'embedding'>
+  readonly holderServes: boolean
+}
+
 /** Fails unless the locked Work Unit is active and `lease` still holds it, for a Runner that still serves it. */
 export const requireHeld = (
   unit: typeof workUnits.$inferSelect & { readonly holderServes: boolean },
   lease: ProgramLease
-) =>
+): Effect.Effect<RunWorkUnit, ApplicationError> =>
   Effect.gen(function* () {
     const now = yield* currentDate
 
     if (
       unit.status !== 'active' ||
+      unit.kind === 'embedding' ||
+      unit.runId === null ||
       !unit.holderServes ||
       !holdsLease(unit, claimOf(lease)) ||
       unit.leaseExpiresAt === null ||
@@ -173,7 +201,7 @@ export const requireHeld = (
     )
       return yield* staleLease()
 
-    return unit
+    return { ...unit, runId: unit.runId, kind: unit.kind }
   })
 
 export const requireLease = (tx: Transaction, lease: ProgramLease, kind: WorkUnitKind = 'orchestration') =>
@@ -251,6 +279,7 @@ const poolHasRoom = (
         // The status is a literal so a cached plan still reads the partial lease index, not every row.
         and(
           sql`${workUnits.status} = 'active'`,
+          sql`${workUnits.kind} <> 'embedding'`,
           isNotNull(workUnits.leaseId),
           eq(workUnits.leaseRunnerReplicaId, runnerReplicaId),
           gt(workUnits.leaseExpiresAt, now),
@@ -364,11 +393,12 @@ type LeasingClaim = PoolSlots &
     readonly idempotencyKey: string
     readonly leaseDurationSeconds?: number
     readonly finishedJudgement?: boolean
+    readonly experimentSideAttempt?: boolean
   }
 
 /**
  * Passes the turn of the claim's pool on by the Work Unit it is about to lease, whose `claim_rank` the lease changes. Work
- * claimed outside the claim order, beside the slots or a completed Run's Judgement, takes no turn.
+ * claimed outside the claim order, beside the slots, a completed Run's Judgement, or an Experiment side attempt, takes no turn.
  */
 const passClaimTurn = (
   tx: Transaction,
@@ -377,7 +407,7 @@ const passClaimTurn = (
   now: Date
 ) =>
   Effect.gen(function* () {
-    if (asksBesideSlots(claim) || claim.finishedJudgement === true) return
+    if (asksBesideSlots(claim) || claim.finishedJudgement === true || claim.experimentSideAttempt === true) return
 
     const [claimed] = yield* tx
       .select({
@@ -420,7 +450,9 @@ export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSele
         claimIdempotencyKey: claim.idempotencyKey,
         leaseAttempt: unit.leaseAttempt + 1,
         unrecordedLeases: unit.kind === 'orchestration' ? unit.unrecordedLeases + 1 : 0,
-        ...(unit.kind === 'orchestration' ? yield* unrecordedAfterClaim(tx, unit, now) : undefined),
+        ...(unit.kind === 'orchestration' && unit.runId !== null
+          ? yield* unrecordedAfterClaim(tx, { ...unit, runId: unit.runId }, now)
+          : undefined),
         claimRank: 0,
         updatedAt: now
       })
@@ -519,7 +551,7 @@ const lockLeasedRun = (tx: Transaction, lease: ProgramLease) =>
       .where(eq(workUnits.id, lease.workUnitId))
       .limit(1)
 
-    if (leased !== undefined) yield* lockRuns(tx, [leased.runId])
+    if (leased !== undefined && leased.runId !== null) yield* lockRuns(tx, [leased.runId])
   })
 
 /**
@@ -587,7 +619,7 @@ export const lockParent = (tx: Transaction, parentRunId: string | null) =>
 export const requireRunLease = (tx: Transaction, lease: ProgramLease, settling = false) =>
   Effect.gen(function* () {
     const [owned] = yield* tx
-      .select({ runId: workUnits.runId, parentRunId: runs.parentRunId })
+      .select({ runId: runs.id, parentRunId: runs.parentRunId })
       .from(workUnits)
       .innerJoin(runs, eq(runs.id, workUnits.runId))
       .where(and(eq(workUnits.id, lease.workUnitId), eq(workUnits.kind, 'orchestration')))
@@ -685,6 +717,7 @@ export const queuedForSlot = (unit: string, run: string, now: Date) => {
         WHERE ${attempt}.id = ${queued}.id
           AND ${attempt}.status = 'waiting'
           AND ${attempt}.deferred_name IS NOT NULL
+          AND ${attempt}.waiting_for IS NULL
           AND NOT EXISTS (
             SELECT 1 FROM ${questions} AS ${question}
             WHERE ${question}.run_id = ${attempt}.run_id
@@ -711,7 +744,7 @@ const servedLately = (unit: string, now: Date) => {
 /**
  * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now` no later
  * than it (excluding paused Runs, completed Runs' Judgements, agent Steps parked on an open Question, and other
- * `resolveRevisions` Steps, which need no slot) that every reader of the Work Unit may read. This, `claimServed` and
+ * `resolveRevisions` or `releaseBuild` Steps, which need no slot) that every reader of the Work Unit may read. This, `claimServed` and
  * `claimLatestOverdue` read the queue again for each row, so a claim orders by `passedBounds` instead.
  */
 export const claimQueued = (now: Date) =>
@@ -800,7 +833,7 @@ export const passedBounds = (now: Date, scope?: ClaimScope) => {
       FROM ${workUnits} AS work
       -- Looked up per row, as existsPerRow does: joined plainly, a claim can read the Runs of every Workspace.
       CROSS JOIN LATERAL (SELECT * FROM ${runs} AS own_run WHERE own_run.id = work.run_id OFFSET 0) AS work_run
-      WHERE ${inScope(sql`work.workspace_id`, scope)} AND (work.status = 'active' OR ${servedLately('work', now)})
+      WHERE ${inScope(sql`work.workspace_id`, scope)} AND work.kind <> 'embedding' AND (work.status = 'active' OR ${servedLately('work', now)})
     ) AS counted
   ), tally AS (
     SELECT unit.audience, count(*) FILTER (WHERE NOT unit.active) AS served,
@@ -844,9 +877,6 @@ export const claimOverdueRecorded = sql<boolean>`(${workUnits.overdueSince} IS N
 
 export const unsettledStatuses: readonly Run['status'][] = ['pending', 'running', 'blocked']
 
-/** The Loop whose Run lands its ChangeRequest from start to end; a Build calls it to land its own. */
-export const conductorLoop = 'conductor'
-
 /**
  * Whether the Run of `lineage` holds a `drain` Release back though it lands nothing more: a Conductor whose
  * ChangeRequest merged into its repository's default branch while merges wait there.
@@ -863,8 +893,21 @@ const mergedConductorHoldsDrain = sql`(
 )`
 
 /**
- * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, a Run holding a branch's merge turn, or
- * a merged Conductor a `drain` Release waits for. Read at the claim, as each changes while the Work Unit waits.
+ * Whether the Run of `lineage` is a Conductor whose ChangeRequest is in its forge's merge queue, where it let the
+ * merge turn go.
+ */
+const queuedConductorShips = sql`(
+  lineage.loop_id = ${conductorLoop} AND ${inArray(sql`lineage.status`, [...unsettledStatuses])} AND EXISTS (
+    SELECT 1 FROM ${changeRequests} landing
+    WHERE landing.id = lineage.change_request_id AND landing.workspace_id = lineage.workspace_id
+      AND landing.status = 'open' AND landing.merge_queued_at IS NOT NULL
+  )
+)`
+
+/**
+ * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, a Run holding a branch's merge turn,
+ * a merged Conductor a `drain` Release waits for, or a Conductor whose ChangeRequest is in its forge's merge queue.
+ * Read at the claim, as each changes while the Work Unit waits.
  */
 export const claimShips = sql<boolean>`EXISTS (
   WITH RECURSIVE lineage AS (
@@ -880,7 +923,7 @@ export const claimShips = sql<boolean>`EXISTS (
   WHERE lineage.role = 'release' OR EXISTS (
     SELECT 1 FROM ${resourceClaims} turn
     WHERE turn.run_id = lineage.id AND turn.resource LIKE ${`${mergeTurnResource(undefined, '')}%`}
-  ) OR ${mergedConductorHoldsDrain}
+  ) OR ${mergedConductorHoldsDrain} OR ${queuedConductorShips}
 )`.mapWith(Boolean)
 
 /**
@@ -985,6 +1028,18 @@ const ranOut = (now: Date) => lte(workUnits.leaseExpiresAt, now)
 /** A held lease to take back: it ran out, or its Runner no longer serves the Work Unit. */
 export const lapsedLease = (now: Date) =>
   and(isNotNull(workUnits.leaseId), or(ranOut(now), not(leaseHolderServes(workUnits))))
+
+/** How long a Step whose agent works on in an Environment is kept for its Runner, from when that was last heard from. */
+const awaitedRunnerMillis = 10 * 60_000
+
+/** Whether an agent Step whose lease ran out is kept for the Runner of that lease, in whose Environment its agent works on. */
+export const awaitsItsRunner = (now: Date) => sql<boolean>`(
+  ${workUnits.leaseId} IS NOT NULL
+  AND ${stepAttempts.launchJson}->>'ranIn' IS NOT DISTINCT FROM 'vm'
+  AND ${workUnits.lastHeartbeatAt} IS NOT NULL
+  AND ${workUnits.lastHeartbeatAt} > ${toDate(now.getTime() - awaitedRunnerMillis).toISOString()}::timestamp
+  AND ${leaseHolderServes(workUnits)}
+)`
 
 /** A held lease that ran out and was the last its program is given. */
 export const lastLeaseRanOut = (now: Date) => and(isNotNull(workUnits.leaseId), ranOut(now), onLastLease)

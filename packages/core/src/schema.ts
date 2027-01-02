@@ -292,10 +292,22 @@ function nullableEnumsIn(value: JsonValue): JsonValue {
  */
 export function standard<S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(
   schema: S,
-  options: { readonly refused?: string; readonly status?: number } = {}
+  options: {
+    readonly refused?: string
+    readonly status?: number
+    readonly onExcessProperty?: 'ignore' | 'error'
+  } = {}
 ) {
+  const parseOptions =
+    options.onExcessProperty === undefined ? undefined : { onExcessProperty: options.onExcessProperty }
+
+  const decode = Schema.decodeUnknownExit(schema)
+
   // SAFETY: annotating with nothing rebuilds the same schema as a new object.
-  const validator = Schema.toStandardSchemaV1(schema.annotate({}) as S)
+  const validator = Schema.toStandardSchemaV1(
+    schema.annotate({}) as S,
+    parseOptions === undefined ? undefined : { parseOptions }
+  )
 
   return Object.assign(validator, {
     invalidStatus: options.status ?? 400,
@@ -303,7 +315,10 @@ export function standard<S extends Schema.Top & Schema.ConstraintDecoder<unknown
     '~standard': {
       ...validator['~standard'],
       validate: retryingWithoutUndefined(
-        passingFirst(Schema.decodeUnknownExit(schema), validator['~standard'].validate)
+        passingFirst(
+          parseOptions === undefined ? decode : value => decode(value, parseOptions),
+          validator['~standard'].validate
+        )
       ),
       jsonSchema: {
         input: (target: { readonly target: string }) => jsonSchemaOf(schema, target.target),

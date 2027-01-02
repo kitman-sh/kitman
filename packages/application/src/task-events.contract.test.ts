@@ -384,7 +384,9 @@ contract('Task Events reach Event admission on Postgres', () => {
         key: other.key,
         teamId: other.teamId,
         fromStateId: task.stateId,
-        toStateId: other.stateId
+        toStateId: other.stateId,
+        previousCategory: task.stateCategory,
+        stateCategory: other.stateCategory
       })
     })
   )

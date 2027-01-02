@@ -27,6 +27,7 @@ const aTask = (fields: { readonly id: string; readonly key: string; readonly tea
     title: fields.key,
     acceptanceCriteria: [],
     outOfScope: [],
+    plannedPaths: [],
     typeId: TaskTypeId.make('type-feature'),
     stateId: WorkflowStateId.make('todo'),
     stateCategory: 'unstarted',

@@ -1,0 +1,2 @@
+ALTER TABLE "tasks" ADD COLUMN "search" tsvector GENERATED ALWAYS AS (setweight(to_tsvector('english', "tasks"."title" || ' ' || coalesce("tasks"."promise", '')), 'A') || setweight(to_tsvector('english', coalesce("tasks"."description", '')), 'B') || setweight(jsonb_to_tsvector('english', "tasks"."acceptance_criteria_json", '["string"]'::jsonb), 'B')) STORED;--> statement-breakpoint
+CREATE INDEX "tasks_search_idx" ON "tasks" USING gin ("search");

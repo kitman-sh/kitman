@@ -14,6 +14,7 @@ import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support
 import { storeAgentCredential } from './auth'
 import { systemctl } from './engine-service.test-support'
 import { generateAgentKeyPair } from './mcp-auth'
+import { stopSliceIfEmpty } from './systemd-owner-cleanup.test-support'
 
 const Reported = Schema.Struct({ problems: Schema.NonEmptyArray(Schema.Struct({ code: Schema.String })) })
 
@@ -121,6 +122,7 @@ export const runnerService = Effect.fnUntraced(function* (
         yield* Effect.ignore(systemctl('stop', unit))
         yield* Effect.ignore(fs.remove(`${runtime}/systemd/user/${unit}`, { force: true }))
         yield* Effect.ignore(systemctl('daemon-reload'))
+        yield* Effect.ignore(stopSliceIfEmpty(runnerId))
       })
   )
 

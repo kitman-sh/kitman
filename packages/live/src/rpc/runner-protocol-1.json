@@ -563,6 +563,11 @@
             "type": "string",
             "enum": ["io", "compute", "exclusive"]
           },
+          "round": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
           "lease": {
             "type": "object",
             "properties": {
@@ -1183,6 +1188,18 @@
               }
             ]
           },
+          "releaseBuild": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              }
+            },
+            "required": ["tag"],
+            "additionalProperties": true
+          },
           "command": {
             "type": "object",
             "properties": {
@@ -1231,6 +1248,66 @@
               },
               "emulate": {
                 "type": "boolean"
+              },
+              "tag": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              },
+              "digests": {
+                "type": "object",
+                "properties": {
+                  "linux/amd64": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+                    },
+                    "propertyNames": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+                      "maxLength": 520
+                    },
+                    "minProperties": 1,
+                    "maxProperties": 100
+                  },
+                  "linux/arm64": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+                    },
+                    "propertyNames": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+                      "maxLength": 520
+                    },
+                    "minProperties": 1,
+                    "maxProperties": 100
+                  }
+                },
+                "additionalProperties": true
+              },
+              "release": {
+                "type": "object",
+                "properties": {
+                  "tag": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  },
+                  "revision": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                  },
+                  "previousTag": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  }
+                },
+                "required": ["tag", "revision"],
+                "additionalProperties": true
               }
             },
             "required": ["run"],
@@ -2154,6 +2231,13 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 100
                 },
                 "blockedBy": {
                   "type": "array",
@@ -4565,32 +4649,68 @@
             "type": "string"
           },
           "surface": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["address"]
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "repoBindingId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "baseCommit": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "definitionDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 2048
+                  }
+                },
+                "required": ["kind", "name", "repoBindingId", "baseCommit", "definitionDigest", "url"],
+                "additionalProperties": true
               },
-              "repoBindingId": {
-                "type": "string",
-                "minLength": 1
-              },
-              "baseCommit": {
-                "type": "string",
-                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
-              },
-              "definitionDigest": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "commit": {
-                "type": "string",
-                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "repoBindingId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "baseCommit": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "definitionDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "commit": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  }
+                },
+                "required": ["name", "repoBindingId", "baseCommit", "definitionDigest", "commit"],
+                "additionalProperties": true
               }
-            },
-            "required": ["name", "repoBindingId", "baseCommit", "definitionDigest", "commit"],
-            "additionalProperties": true
+            ]
           },
           "targets": {
             "type": "array",

@@ -1459,7 +1459,10 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
         expect(yield* refusal(as(other).removeRunnerLogin(laptop, 'claude'))).toMatchObject({ status: 403 })
       }
 
-      expect(yield* refusal(as(ada).setRunnerLogin(laptop, 'codex', { kind: 'normal' }))).toMatchObject({ status: 400 })
+      const codex = yield* as(ada).setRunnerLogin(laptop, 'codex', { kind: 'normal' })
+      expect(codex).toEqual({ harness: 'codex', kind: 'normal', acceptedAt: expect.any(String) })
+      expect(yield* refusal(as(ada).setRunnerLogin(laptop, 'pi', { kind: 'normal' }))).toMatchObject({ status: 400 })
+      expect(yield* as(ada).removeRunnerLogin(laptop, 'codex')).toEqual({ removed: true })
 
       expect(yield* as(ada).removeRunnerLogin(laptop, 'claude')).toEqual({ removed: true })
       expect(yield* as(ada).removeRunnerLogin(laptop, 'claude')).toEqual({ removed: false })

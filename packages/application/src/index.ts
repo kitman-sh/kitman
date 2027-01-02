@@ -12,6 +12,8 @@ export * from './unclaimed-environments'
 
 export * from './expected-size'
 
+export * from './runner-room'
+
 export { ProgramEvents, ProgramEventsLive, type ProgramStart } from './program-events'
 
 export { AdmissionsHeld } from './admission-hold'
@@ -48,6 +50,31 @@ export * from './program-run.store'
 
 export { BranchSyncs, BranchSyncsLive } from './branch-syncs'
 
+export {
+  RunDiffStats,
+  RunDiffStatsLive,
+  diffStatFor,
+  enqueueChangeRequestDiffStatsIn,
+  enqueueRunDiffStatIn,
+  processPendingRunDiffStats,
+  type DiffStatReader,
+  type DiffStatReaders
+} from './run-diff-stat'
+
+export {
+  classifierStepPrefix,
+  classifierStepSettledIn,
+  isClassifierStep,
+  readRunClassificationForStep,
+  resolveVisibilityPartition,
+  triggerRunClassificationsForRun,
+  triggerRunClassificationsIn,
+  type ClassificationTriggerRun,
+  type ClassifierStepSettledOutcome,
+  type RunClassificationTriggerAction,
+  type RunClassificationTriggerResult
+} from './run-classifications'
+
 export { pmLoop, type PmRun, type PmSubject } from './pm'
 
 export type { PmAction, PmInterruptions, PmShow, PmShowRequest, PmSpend, PmState } from './pm-show'
@@ -65,6 +92,18 @@ export { DeployFileReader } from './deploy-file-reader'
 export * from './steering'
 
 export * from './review-recipient'
+
+export * from './agent-report'
+
+export * from './signals'
+
+export * from './signal-producers'
+
+export * from './signals-catch-up'
+
+export * from './neighbour-context'
+
+export * from './review-findings'
 
 export * from './transcript.store'
 
@@ -113,7 +152,13 @@ export { currentStepTitles } from './run-graph'
 
 export { isDeployVerification, runsBesideSlots } from './named-deploys'
 
-export { agentWorkClaimable, attachedToWorkspace, attachedWork, runnerServesRepository } from './runner-eligibility'
+export {
+  agentWorkClaimable,
+  attachedToWorkspace,
+  attachedWork,
+  runnerServesRepository,
+  takesWork
+} from './runner-eligibility'
 
 export { servedRepository } from './step-checkpoints'
 
@@ -131,6 +176,7 @@ export {
   programAgents,
   programLoopDetail,
   programLoops,
+  resolvedAgent,
   resolveProgramAgent,
   resolveProgramLoop,
   unboundSchedules,
@@ -160,6 +206,48 @@ export { knownToBlockSubscriptions, recordSubscriptionsBlocked } from './subscri
 export { recordDeployNeedsSshAgent } from './deploy-ssh-agents'
 
 export * from './owner'
+
+export * from './embedder-index'
+
+export * from './embedder-lifecycle'
+
+export * from './embedding-store'
+
+export * from './embedding-work-units'
+
+export * from './query-embedding'
+
+export * from './similar'
+
+export * from './similar-task'
+
+export * from './similar-memory'
+
+export * from './similar-decision'
+
+export * from './similar-run-output'
+
+export * from './similar-review-finding'
+
+export * from './similar-kitman-feedback'
+
+export * from './similar-doc'
+
+export * from './task-embedding-source'
+
+export * from './memory-embedding-source'
+
+export * from './decision-embedding-source'
+
+export * from './run-output-embedding-source'
+
+export * from './review-finding-embedding-source'
+
+export * from './kitman-feedback-embedding-source'
+
+export * from './doc-embedding-source'
+
+export * from './embedder-failed'
 
 export * from './kit.store'
 
@@ -240,3 +328,51 @@ export * from './approved-revision'
 export * from './task-delivery'
 
 export { missionDelivery, MissionReleases, MissionReleasesLive, releaseMission } from './mission-delivery'
+
+export { settleCommandReleaseTagActIn, type CommandReleaseOutcome } from './mission-delivery-grant'
+
+export * from './choice-explanation'
+
+export { liveHarnessUsage, liveHolds, recordHarnessUsage, runnerHarnessUsageLeft } from './program-run/quota-wait'
+
+export * from './runner-models'
+
+export * from './model-profile'
+
+export * from './agent-rule'
+
+export * from './experiment'
+
+export * from './experiment-traffic'
+
+export * from './experiment-verdicts'
+
+export * from './experiment-proposal-writer'
+
+export * from './experiment-proposals'
+
+export * from './experiment-side-attempts'
+
+export * from './experiment-pair-elements'
+
+export * from './experiment-paired'
+
+export * from './experiment-replay'
+
+export * from './experiment-finding-pairings'
+
+export * from './agent-resolve'
+
+export * from './classifier'
+
+export * from './classifier-agreement-experiment'
+
+export * from './task-classifier-corrections'
+
+export * from './task-classifier-tags'
+
+export * from './classification-input'
+
+export * from './facts'
+
+export * from './relation-suggestions'

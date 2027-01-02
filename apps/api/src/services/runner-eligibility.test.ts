@@ -1,7 +1,15 @@
 import { toIso } from '@kitman/core/time'
 import { describe, expect, test } from 'vitest'
-import type { Runner } from '@kitman/core'
+import {
+  choiceLack,
+  claimCapabilities,
+  ClassifierNeeds,
+  harnessesThatCanRun,
+  offeredChoice,
+  type Runner
+} from '@kitman/core'
 import { evaluateRunnerEligibility } from './runner-eligibility'
+import { claimantCapabilitiesOf } from './runner.service'
 
 const baseRunner = (ownership: Runner['ownership']): Runner => ({
   id: 'runner-1',
@@ -82,5 +90,94 @@ describe('runner application eligibility seam', () => {
     })
 
     expect(result).toMatchObject({ eligible: false, reasons: ['foreground_target_mismatch'] })
+  })
+})
+
+describe('claimantCapabilitiesOf tool-less propagation', () => {
+  const classifierChoices = [
+    { harness: 'claude', model: 'haiku', effort: 'low' as const },
+    { harness: 'pi', model: 'anthropic/claude-haiku-5', effort: 'low' as const }
+  ]
+
+  const claimedCapabilities = (overrides: Partial<Runner['capabilities']>, disabledHarnesses?: readonly string[]) => {
+    const normalized = claimCapabilities(
+      {
+        harnesses: ['claude', 'pi', 'codex', 'antigravity'],
+        configWriters: [],
+        sandboxBackends: ['srt'],
+        deliveryTools: [],
+        bun: { available: true },
+        secretProviderTypes: [],
+        ...overrides
+      },
+      'claude',
+      disabledHarnesses
+    )
+
+    return claimantCapabilitiesOf(normalized, {
+      inEnvironments: [],
+      ownerUserId: undefined,
+      recorded: []
+    })
+  }
+
+  test('preserves toollessMode and toollessHarnesses and lets a capable Runner claim a classifier Step', () => {
+    const claimed = claimedCapabilities({ toollessMode: true, toollessHarnesses: ['claude', 'pi'] })
+
+    expect(claimed.toollessMode).toBe(true)
+    expect(claimed.toollessHarnesses).toEqual(['claude', 'pi'])
+
+    const supply = harnessesThatCanRun(claimed, ClassifierNeeds)
+
+    expect(offeredChoice(supply, classifierChoices)).toEqual({
+      choice: classifierChoices[0],
+      skipped: []
+    })
+  })
+
+  test('filters disabled harnesses out of toollessHarnesses', () => {
+    const claimed = claimedCapabilities({ toollessMode: true, toollessHarnesses: ['claude', 'pi'] }, ['claude'])
+
+    expect(claimed.toollessHarnesses).toEqual(['pi'])
+
+    const supply = harnessesThatCanRun(claimed, ClassifierNeeds)
+
+    expect(offeredChoice(supply, classifierChoices)).toEqual({
+      choice: classifierChoices[1],
+      skipped: [{ ...classifierChoices[0], reason: 'no_toolless_mode' }]
+    })
+  })
+
+  test.each([
+    ['missing toollessMode', { toollessHarnesses: ['claude', 'pi'] }],
+    ['missing toollessHarnesses', { toollessMode: true }],
+    [
+      'non-host-enforcing sandbox only',
+      { toollessMode: true, toollessHarnesses: ['claude'], sandboxBackends: ['host'] }
+    ]
+  ])('skips classifier Steps with no_toolless_mode when %s', (_label, overrides) => {
+    const claimed = claimedCapabilities(overrides)
+    const supply = harnessesThatCanRun(claimed, ClassifierNeeds)
+
+    expect(offeredChoice(supply, classifierChoices)).toBeUndefined()
+    expect(classifierChoices.map(choice => choiceLack(supply, choice))).toEqual([
+      { kind: 'no_toolless_mode', harness: 'claude' },
+      { kind: 'no_toolless_mode', harness: 'pi' }
+    ])
+  })
+
+  test('skips Antigravity and Codex choices with no_toolless_mode on a capable Runner', () => {
+    const claimed = claimedCapabilities({
+      toollessMode: true,
+      toollessHarnesses: ['claude', 'pi']
+    })
+
+    const supply = harnessesThatCanRun(claimed, ClassifierNeeds)
+
+    expect(offeredChoice(supply, [{ harness: 'antigravity' }, { harness: 'codex' }])).toBeUndefined()
+    expect([{ harness: 'antigravity' }, { harness: 'codex' }].map(choice => choiceLack(supply, choice))).toEqual([
+      { kind: 'no_toolless_mode', harness: 'antigravity' },
+      { kind: 'no_toolless_mode', harness: 'codex' }
+    ])
   })
 })

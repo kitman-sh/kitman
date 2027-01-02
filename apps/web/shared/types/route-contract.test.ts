@@ -1,7 +1,16 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { settingsSection } from '../../app/utils/settings-sections'
-import { appDefaultPath, movedDestination, navigationFor, publicSitePath, sectionTabsAt } from './route-contract'
+import {
+  agentDetailTabs,
+  agentListTabs,
+  experimentPath,
+  appDefaultPath,
+  movedDestination,
+  navigationFor,
+  publicSitePath,
+  sectionTabsAt
+} from './route-contract'
 
 const page = (path: string) => existsSync(new URL(`../../app/pages/${path}`, import.meta.url))
 
@@ -239,10 +248,26 @@ describe('section tabs', () => {
     ])
     expect(page('loops/-/agents/index.vue')).toBe(true)
     expect(page('loops/-/agents/[agentId].vue')).toBe(true)
+    expect(page('loops/-/agents/experiments/[id].vue')).toBe(true)
   })
 
   test('keeps Agents off the paths of Loops, where any slug can be a Loop', () => {
     expect(page('loops/agents')).toBe(false)
+  })
+
+  test('exports the Agents list and detail tab contracts', () => {
+    expect(agentListTabs).toEqual([
+      { value: 'agents', label: 'Agents' },
+      { value: 'profiles', label: 'Profiles' },
+      { value: 'classifiers', label: 'Classifiers' },
+      { value: 'rules', label: 'Rules' },
+      { value: 'experiments', label: 'Experiments' }
+    ])
+    expect(agentDetailTabs).toEqual([
+      { value: 'overview', label: 'Overview' },
+      { value: 'report', label: 'Report' }
+    ])
+    expect(experimentPath('exp-1')).toBe('/loops/-/agents/experiments/exp-1')
   })
 
   test('opens Knowledge on Memory, with Decisions, Proposals and Transcripts beside it', () => {
@@ -278,6 +303,7 @@ describe('section tabs', () => {
     ['/loops/build', {}, ['Loops']],
     ['/loops/agents', {}, ['Loops']],
     ['/loops/-/agents/reviewer', {}, ['Agents']],
+    ['/loops/-/agents/experiments/exp-1', {}, ['Agents']],
     ['/schedules', {}, ['Schedules']],
     ['/knowledge', {}, ['Memory']],
     ['/knowledge', { tab: 'memory' }, ['Memory']],

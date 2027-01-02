@@ -1,16 +1,24 @@
 import {
   choicesThatCanRun,
+  ClassifierNeeds,
   claudeSubscriptionVariable,
   harnessesThatCanRun,
+  hasHarnessUsageLeft,
   firstHoldToEnd,
   JudgementNeeds,
+  liveUsageWindows,
+  type HarnessSupply,
+  type HarnessUsageReading,
+  type HarnessWayIn,
   type LoopCheckout,
   launchChoices,
   loginNeeds,
   offeredChoice,
   type AgentChoice,
   type RunnerHarnessHold,
+  type RunnerHarnessUsageEntry,
   type SkippedChoice,
+  stepWayIn,
   projectNeeds,
   type PolicyLevel,
   type ProjectPlatform,
@@ -18,8 +26,8 @@ import {
   type StepNeeds
 } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
-import { kitVersions, runnerHarnessHolds, runs, type ProgramStepLaunch } from '@kitman/db'
-import { and, eq, gt, inArray } from 'drizzle-orm'
+import { kitVersions, runnerHarnessHolds, runnerHarnessUsage, runners, runs, type ProgramStepLaunch } from '@kitman/db'
+import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
 import { runPlatform, worksInProject } from '../project-platform'
@@ -77,11 +85,14 @@ interface StepRun {
  * it: a Judgement's runs with no tools but Kitman's.
  */
 export const stepNeeds = (
-  launch: Pick<ProgramStepLaunch, 'untrustedEvidence' | 'sandbox' | 'finishedWork' | 'secrets'>,
+  launch: Pick<
+    ProgramStepLaunch,
+    'agentId' | 'untrustedEvidence' | 'toolless' | 'sandbox' | 'finishedWork' | 'secrets'
+  >,
   projectPlatform: ProjectPlatform | null,
   run: StepRun & { readonly sandbox: RunSandbox | null }
 ): StepNeeds => ({
-  ...(launch.untrustedEvidence === undefined ? undefined : JudgementNeeds),
+  ...(launch.toolless === true ? ClassifierNeeds : launch.untrustedEvidence !== undefined ? JudgementNeeds : undefined),
   ...projectNeeds(projectPlatform),
   ...(launch.finishedWork !== true && run.sandbox !== null ? { sandbox: run.sandbox } : undefined),
   ...launchLoginNeeds(launch, run)
@@ -209,20 +220,166 @@ export const refusedOffDefault = (launch: ProgramStepLaunch, refused: Harnessed)
 export const quotaWait = (launch: StepChoices, now: Date) =>
   hasUntriedChoice(launch, now) ? undefined : nextReset(launch, now)
 
-export const liveHolds = (tx: Pick<Transaction, 'select'>, runnerIds: readonly string[], now: Date) =>
-  Effect.map(
-    tx
-      .select({
-        runnerId: runnerHarnessHolds.runnerId,
-        harness: runnerHarnessHolds.harness,
-        model: runnerHarnessHolds.model,
-        reason: runnerHarnessHolds.reason,
-        until: runnerHarnessHolds.until
+export const liveHolds = (
+  tx: Pick<Transaction, 'select'>,
+  runnerIds: readonly string[],
+  now: Date
+): Effect.Effect<readonly (RunnerHarnessHold & { readonly runnerId: string })[], Error> =>
+  runnerIds.length === 0
+    ? Effect.succeed([])
+    : Effect.map(
+        tx
+          .select({
+            runnerId: runnerHarnessHolds.runnerId,
+            harness: runnerHarnessHolds.harness,
+            model: runnerHarnessHolds.model,
+            wayIn: runnerHarnessHolds.wayIn,
+            reason: runnerHarnessHolds.reason,
+            until: runnerHarnessHolds.until
+          })
+          .from(runnerHarnessHolds)
+          .where(and(inArray(runnerHarnessHolds.runnerId, [...runnerIds]), gt(runnerHarnessHolds.until, now))),
+        rows =>
+          rows.map(
+            row =>
+              ({
+                runnerId: row.runnerId,
+                harness: row.harness,
+                model: row.model,
+                ...(row.wayIn === null ? undefined : { wayIn: row.wayIn }),
+                reason: row.reason,
+                until: row.until.toISOString()
+              }) satisfies RunnerHarnessHold & { readonly runnerId: string }
+          )
+      )
+
+/**
+ * Records a Runner's usage reading for the Step's `(harness, model, wayIn)`.
+ * Keeps only window shares, durations, and reset/read timestamps; the newest reading of the same way in wins.
+ */
+export const recordHarnessUsage = (
+  tx: Pick<Transaction, 'insert'>,
+  at: { readonly runnerId: string; readonly launch: Pick<ProgramStepLaunch, 'harness' | 'model' | 'wayIn'> | null },
+  reading: HarnessUsageReading | undefined,
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const harness = at.launch?.harness
+    const wayIn = at.launch?.wayIn
+
+    if (reading === undefined || harness === undefined || wayIn === undefined) return
+    const readAtMs = Date.parse(reading.readAt)
+
+    if (!Number.isFinite(readAtMs)) return
+
+    const windows = reading.windows.map(window => ({
+      usedPercent: window.usedPercent,
+      windowMinutes: window.windowMinutes,
+      ...(window.resetsAt === undefined ? undefined : { resetsAt: window.resetsAt })
+    }))
+
+    if (windows.length === 0) return
+    const readAt = toDate(readAtMs)
+
+    yield* tx
+      .insert(runnerHarnessUsage)
+      .values({
+        runnerId: at.runnerId,
+        workspaceId: sql`(SELECT ${runners.workspaceId} FROM ${runners} WHERE ${runners.id} = ${at.runnerId})`,
+        harness,
+        model: at.launch?.model ?? '',
+        wayIn,
+        windowsJson: windows,
+        readAt,
+        createdAt: now,
+        updatedAt: now
       })
-      .from(runnerHarnessHolds)
-      .where(and(inArray(runnerHarnessHolds.runnerId, [...runnerIds]), gt(runnerHarnessHolds.until, now))),
-    rows => rows.map(row => ({ ...row, until: row.until.toISOString() }) satisfies RunnerHarnessHold)
-  )
+      .onConflictDoUpdate({
+        target: [
+          runnerHarnessUsage.runnerId,
+          runnerHarnessUsage.harness,
+          runnerHarnessUsage.model,
+          runnerHarnessUsage.wayIn
+        ],
+        set: {
+          windowsJson: sql`excluded.windows_json`,
+          readAt: sql`excluded.read_at`,
+          updatedAt: now
+        },
+        setWhere: sql`excluded.read_at >= ${runnerHarnessUsage.readAt}`
+      })
+  })
+
+/** Live usage readings for `runnerIds` at `now`, dropping windows past their reset and empty entries. */
+export const liveHarnessUsage = (
+  tx: Pick<Transaction, 'select'>,
+  runnerIds: readonly string[],
+  now: Date
+): Effect.Effect<readonly (RunnerHarnessUsageEntry & { readonly runnerId: string })[], Error> =>
+  runnerIds.length === 0
+    ? Effect.succeed([])
+    : Effect.map(
+        tx
+          .select({
+            runnerId: runnerHarnessUsage.runnerId,
+            harness: runnerHarnessUsage.harness,
+            model: runnerHarnessUsage.model,
+            wayIn: runnerHarnessUsage.wayIn,
+            windowsJson: runnerHarnessUsage.windowsJson,
+            readAt: runnerHarnessUsage.readAt
+          })
+          .from(runnerHarnessUsage)
+          .where(inArray(runnerHarnessUsage.runnerId, [...runnerIds]))
+          .orderBy(asc(runnerHarnessUsage.harness), asc(runnerHarnessUsage.model), asc(runnerHarnessUsage.wayIn)),
+        rows =>
+          rows.flatMap(row => {
+            const windows = liveUsageWindows(row.windowsJson, now)
+
+            if (windows.length === 0) return []
+
+            return [
+              {
+                runnerId: row.runnerId,
+                harness: row.harness,
+                model: row.model,
+                wayIn: row.wayIn,
+                windows: [...windows],
+                readAt: row.readAt.toISOString()
+              }
+            ]
+          })
+      )
+
+/**
+ * Whether `runnerId` has usage left for `(harness, model)` at `now`, either for an explicit `wayIn` or for the way in
+ * a Step with `supply` and `needs` would use (decided by `stepWayIn`, the same function `login-own-runs` uses).
+ */
+export const runnerHarnessUsageLeft = (
+  tx: Pick<Transaction, 'select'>,
+  input: {
+    readonly runnerId: string
+    readonly harness: string
+    readonly model?: string | undefined
+    readonly now: Date
+  } & ({ readonly wayIn: HarnessWayIn | undefined } | { readonly supply: HarnessSupply; readonly needs: StepNeeds })
+): Effect.Effect<boolean, Error> =>
+  Effect.gen(function* () {
+    const wayIn = 'wayIn' in input ? input.wayIn : stepWayIn(input.supply, input.needs, input.harness)
+
+    const [holds, readings] = yield* Effect.all([
+      liveHolds(tx, [input.runnerId], input.now),
+      liveHarnessUsage(tx, [input.runnerId], input.now)
+    ])
+
+    return hasHarnessUsageLeft({
+      harness: input.harness,
+      model: input.model ?? '',
+      wayIn,
+      readings,
+      holds,
+      now: input.now
+    })
+  })
 
 /**
  * When one of the Step's choices can first be launched: once its known reset and the hold of a Runner that offers it
@@ -236,7 +393,17 @@ export const launchableAt = (
     readonly repoBindingId: string | null
     readonly checkout: LoopCheckout | null
     readonly launch: StepChoices &
-      Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange' | 'surfaces' | 'finishedWork' | 'secrets'>
+      Pick<
+        ProgramStepLaunch,
+        | 'agentId'
+        | 'sandbox'
+        | 'untrustedEvidence'
+        | 'toolless'
+        | 'applyChange'
+        | 'surfaces'
+        | 'finishedWork'
+        | 'secrets'
+      >
   },
   reportedBy: string,
   now: Date

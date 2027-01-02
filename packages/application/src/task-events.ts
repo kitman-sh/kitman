@@ -77,7 +77,7 @@ const occurrencesOf = (
       'TaskStateChanged',
       'TaskMovedTeam',
       ({ task, fromStateId, fromCategory, toStateId }): readonly Occurrence[] => [
-        { id, eventType: 'task.state_changed', changed: { fromStateId, toStateId } },
+        { id, eventType: 'task.state_changed', changed: { fromStateId, toStateId, previousCategory: fromCategory } },
         ...(fromCategory === 'triage' && task.stateCategory !== 'triage'
           ? [{ id: `${id}:triage`, eventType: 'task.left_triage', changed: { fromStateId, toStateId } }]
           : enteredTriage(id, task))

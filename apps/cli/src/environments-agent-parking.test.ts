@@ -73,6 +73,12 @@ realEngineTests(it => {
         expect(answered.entries).toContainEqual({ kind: 'lifecycle', state: 'resumed' })
         expect(yield* origin.changed('worked')).toEqual(['M\tfeature.txt', 'A\tlater.txt'])
         expect(yield* origin.git('show', 'worked:feature.txt')).toBe('edited')
+        // The completed Step's Environment stays idle for the Run until the Run settles.
+        expect(yield* engine.list({ runnerId })).toMatchObject([{ id: paused?.id, state: 'running' }])
+        yield* environments.sweep(
+          () => Effect.succeed([{ workUnitId: work.id, state: 'settled' }]),
+          () => Effect.succeed([work.runId])
+        )
         expect(yield* engine.list({ runnerId })).toEqual([])
       }).pipe(Effect.provide(BunServices.layer)),
     { timeout: 900_000 }

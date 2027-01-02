@@ -60,7 +60,7 @@ import { TaskService } from '../services/task.service'
 import { TaskExecutionRecordService } from '../services/task-execution-record.service'
 import { TaskThreadService } from '../services/task-thread.service'
 import { KitmanFeedbackService } from '../services/kitman-feedback.service'
-import { FeedbackResolution, FeedbackResolve } from '@kitman/core/kitman-feedback'
+import { FeedbackResolution, FeedbackResolve, TaskFeedbackRef } from '@kitman/core/kitman-feedback'
 import type { RunnerService } from '../services/runner.service'
 import { LiveEventService } from '../services/live-event.service'
 import { taskLiveEvent } from '../services/live-event-builder'
@@ -153,6 +153,29 @@ function requireContentAccess(
 }
 
 export const TaskRoutes = new Elysia({ tags: ['Tasks'] })
+  .get(
+    '/tasks/:taskId/feedback',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseTaskRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const ref = yield* Effect.flatMap(KitmanFeedbackService, feedback =>
+            feedback.taskFeedback(actor, params.taskId)
+          )
+
+          if (ref === undefined) return yield* new NotFoundError('Feedback not found')
+
+          return ref
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ taskId: Schema.String })),
+      response: { 200: standardResponse(TaskFeedbackRef) }
+    }
+  )
   .post(
     '/tasks/:taskId/feedback/resolution',
     ({ body, params, ...context }) => {

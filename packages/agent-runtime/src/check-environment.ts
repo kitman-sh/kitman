@@ -252,6 +252,10 @@ export type EnvironmentCall = {
   readonly reaped: boolean
   /** The directory on this machine that gets the files it leaves in `KITMAN_RUN_FILES_DIR`. */
   readonly filesDir: string
+  /** Names of files there, each by the variable that has its path. */
+  readonly fileVariables?: Readonly<Record<string, string>> | undefined
+  /** Files to place in the Environment before the script runs, by file name. */
+  readonly inputFiles?: Readonly<Record<string, string>> | undefined
   readonly timeout: Duration.Input
   readonly onOutput?: OutputSink | undefined
   readonly stall?: StallBound | undefined
@@ -260,6 +264,12 @@ export type EnvironmentCall = {
   /** The files of a Docker configuration directory that this script alone uses, by their path in it. */
   readonly dockerConfig?: Readonly<Record<string, string>> | undefined
 }
+
+/** What tells a script where it leaves its files, with a path of its own for each of `names`. */
+export const runFileVariables = (directory: string, names: Readonly<Record<string, string>> = {}) => ({
+  ...Object.fromEntries(Object.entries(names).map(([variable, name]) => [variable, `${directory}/${name}`])),
+  KITMAN_RUN_FILES_DIR: directory
+})
 
 const root = environmentRoot
 
@@ -337,6 +347,9 @@ const environmentSize = (budget: VerificationBudget = verificationBudget({ compu
   cpus: Math.ceil(budget.cpuCores),
   memory: GiB.make(Math.min(1024, Math.max(2, Math.ceil(budget.memoryMaxBytes / gibibyte))))
 })
+
+/** The memory an Environment made with `budget` has. */
+export const environmentMemoryMibOf = (budget: VerificationBudget) => environmentSize(budget).memory * 1024
 
 /** What an Environment for `spec` may connect to by Kitman's newest list. */
 const networkNow = ({ network, listed }: Pick<CheckEnvironmentSpec, 'network' | 'listed'>) =>
@@ -592,6 +605,9 @@ exec sh -c "$1"`
 
 /** Where the script that is given one has its Docker configuration. */
 const dockerConfigPath = `${environmentRoot}/docker-config`
+
+/** Where files given to a script before it runs are placed. */
+const inputFilesPath = `${environmentRoot}/input-files`
 
 /** Makes the directory $1 of the files that follow, each as its path and what it holds. */
 const writeFiles = `set -e
@@ -992,11 +1008,17 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     /** Whether Egress may still swap what an earlier attempt's script held. */
     let mayHoldSecrets = spec.left !== undefined
 
-    /** What of the Verification runs as `name`, when it is run again with more memory once it runs out of that. */
-    const runAgainWithMore = (name: string | undefined) =>
-      spec.work.kind === 'after_merge' || spec.work.kind === 'preparation'
-        ? undefined
-        : (sizedWork({ work: spec.work, name }) ?? { kind: 'setup' as const })
+    /** What runs as `name`, when it is run again with more memory once it runs out of that. */
+    const runAgainWithMore = (name: string | undefined): SizedWork | undefined => {
+      switch (spec.work.kind) {
+        case 'preparation':
+          return undefined
+        case 'after_merge':
+          return { kind: 'after_merge' }
+        default:
+          return sizedWork({ work: spec.work, name }) ?? { kind: 'setup' }
+      }
+    }
 
     const setupWork = runAgainWithMore(setupCommandName)
 
@@ -1679,6 +1701,15 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             if (call.dockerConfig !== undefined)
               yield* own(environment, writeFiles, dockerConfigPath, ...Object.entries(call.dockerConfig).flat())
 
+            if (call.inputFiles !== undefined && Object.keys(call.inputFiles).length > 0) {
+              yield* own(environment, 'rm -rf "$1" && mkdir -p "$1"', inputFilesPath)
+
+              for (const [name, content] of Object.entries(call.inputFiles))
+                yield* lost(
+                  engine.writeFile(environment, `${inputFilesPath}/${name}`, new TextEncoder().encode(content))
+                )
+            }
+
             if (!call.usesDocker) return noted
             yield* dockerReady(environment)
 
@@ -1703,7 +1734,10 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               call.command,
               directory,
               call.usesDocker,
-              Object.entries(call.inputs).toSorted(([a], [b]) => a.localeCompare(b))
+              Object.entries(call.inputs).toSorted(([a], [b]) => a.localeCompare(b)),
+              ...(call.inputFiles === undefined
+                ? []
+                : [Object.entries(call.inputFiles).toSorted(([a], [b]) => a.localeCompare(b))])
             ),
             Effect.gen(function* () {
               const noted = yield* prepared
@@ -1732,7 +1766,12 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                 ...(isTrusting ? certificateVariables(environmentBundle) : undefined),
                 ...call.env,
                 ...(call.dockerConfig === undefined ? undefined : { DOCKER_CONFIG: dockerConfigPath }),
-                KITMAN_RUN_FILES_DIR: `${scratchPath(place.number)}/files`,
+                ...runFileVariables(`${scratchPath(place.number)}/files`, call.fileVariables),
+                ...Object.fromEntries(
+                  Object.entries(call.fileVariables ?? {})
+                    .filter(([, name]) => call.inputFiles !== undefined && Object.hasOwn(call.inputFiles, name))
+                    .map(([variable, name]) => [variable, `${inputFilesPath}/${name}`])
+                ),
                 TMPDIR: `${scratchPath(place.number)}/tmp`
               }
             })

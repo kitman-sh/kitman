@@ -1,10 +1,12 @@
 import { digestSha256 } from '@kitman/core/crypto'
 import * as Config from 'effect/Config'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
+import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import {
   DeclarationsInvalid,
@@ -172,6 +174,13 @@ const fetchEntry = (entry: string, source: Exclude<ExtendsEntry, { kind: 'relati
     return yield* fetchGit({ url: source.url, ref }, what).pipe(Effect.mapError(reasonOf))
   })
 
+/** How often an extends entry is fetched before it counts as one that does not fetch. */
+export const ExtendsFetchTries = Context.Reference<number>('@kitman-sh/sdk/repository/ExtendsFetchTries', {
+  defaultValue: () => 1
+})
+
+const betweenFetchTries = '1 second'
+
 /**
  * The directory in `cache` holding a fetched source's files, from the cache when it holds the pin's digest. A pin is
  * fetched once per cache, so a tag moved later changes nothing a cache already holds, but an empty cache fetches the
@@ -199,7 +208,12 @@ export const fetchExtended = (cache: string, entry: string, source: Exclude<Exte
       if (yield* holds(directory, cachedDigest.value.trim())) return directory
     }
 
-    const fetched = yield* fetchEntry(entry, source)
+    const tries = yield* ExtendsFetchTries
+
+    const fetched = yield* fetchEntry(entry, source).pipe(
+      Effect.retry({ schedule: Schedule.spaced(betweenFetchTries), times: tries - 1 })
+    )
+
     const files = yield* readTree(fetched, entry, true).pipe(Effect.mapError(reasonOf))
     const digest = treeDigest(files)
     const directory = path.join(cache, 'trees', digest)
@@ -525,7 +539,8 @@ const anchorCommandObject = <T extends { readonly directory?: string }>(
         directory
       }))
 
-const anchorCommand = <T extends { readonly directory?: string }>(
+/** Rebase a command's `directory` from an extended local config onto the consumer config directory. */
+export const anchorCommand = <T extends { readonly directory?: string }>(
   command: string | T,
   name: string,
   ctx: AnchorContext

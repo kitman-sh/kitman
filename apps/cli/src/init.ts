@@ -3,6 +3,7 @@ import type {
   PairingCredentials,
   PairingRedeem,
   RepoBinding,
+  RepositoryFrontend,
   RunnerCredentialProvisionInput,
   RunnerRole
 } from '@kitman/core'
@@ -13,9 +14,11 @@ import { CommandFailed, runCommand } from '@kitman/agent-runtime/command'
 import { detectHarnesses } from '@kitman/agent-runtime/harness-detection'
 import { deployRunnerCapabilities, herdrRunnerCapabilities } from '@kitman/agent-runtime/herdr-capabilities'
 import { detectChecks, readConventions } from '@kitman/agent-runtime/repository-conventions'
+import { localFrontends } from '@kitman/agent-runtime/repository-readiness'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import {
+  declaredSurfaceNames,
   evaluateRepositoryConfig,
   findRepositoryConfig,
   repositoryConfigFile
@@ -217,8 +220,19 @@ export function initCommand(args: readonly string[]) {
       yield* step('Harness', before === undefined ? 'set_up' : before === after ? 'already' : 'repaired', 'synced')
     }
 
-    if (!(yield* verificationStep(confirm, step)))
-      yield* onboardingStep(client, workspace.id, binding, { ask, confirm }, step)
+    const { checksMissing, configPath } = yield* verificationStep(confirm, step)
+
+    const surface = yield* surfaceOfferStep(client, workspace.id, binding, bound !== undefined, configPath)
+
+    if (checksMissing || surface.offerSurface)
+      yield* onboardingStep(
+        client,
+        workspace.id,
+        binding,
+        { checksMissing, offerSurface: surface.offerSurface, frontends: surface.frontends },
+        { ask, confirm },
+        step
+      )
 
     const changed = steps.filter(entry => entry.outcome === 'set_up' || entry.outcome === 'repaired')
 
@@ -703,31 +717,45 @@ const readText = (path: string) =>
 const verificationStep = (
   confirm: Confirm,
   step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
-) =>
+): Effect.Effect<
+  { readonly checksMissing: boolean; readonly configPath: string | undefined },
+  Error,
+  Terminal.Terminal | FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+> =>
   Effect.gen(function* () {
     const root = yield* checkoutRoot
 
-    const config = yield* findRepositoryConfig(root, '').pipe(
-      Effect.tap(found => (Option.isSome(found) ? evaluateRepositoryConfig(root, found.value) : Effect.void)),
+    const found = yield* findRepositoryConfig(root, '')
+
+    const config = yield* (Option.isSome(found) ? evaluateRepositoryConfig(root, found.value) : Effect.void).pipe(
       Effect.result
     )
 
-    if (Result.isFailure(config))
-      return yield* Effect.as(
-        step('Verifications', 'skipped', `${config.failure.message}; fix it, then run kitman validate`),
-        true
-      )
+    const configPath = Option.getOrUndefined(found)
 
-    if (Option.isSome(config.success))
-      return yield* Effect.as(step('Verifications', 'already', config.success.value), true)
+    if (Result.isFailure(config)) {
+      yield* step('Verifications', 'skipped', `${config.failure.message}; fix it, then run kitman validate`)
+
+      return { checksMissing: false, configPath }
+    }
+
+    if (Option.isSome(found)) {
+      yield* step('Verifications', 'already', found.value)
+
+      return { checksMissing: false, configPath }
+    }
 
     const conventional = (yield* readConventions(root, '')).checks
 
-    if (conventional.length > 0)
-      return yield* Effect.as(
-        step('Verifications', 'already', conventional.map(check => `${check.name} from ${check.source}`).join(', ')),
-        true
+    if (conventional.length > 0) {
+      yield* step(
+        'Verifications',
+        'already',
+        conventional.map(check => `${check.name} from ${check.source}`).join(', ')
       )
+
+      return { checksMissing: false, configPath: undefined }
+    }
 
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -743,42 +771,112 @@ const verificationStep = (
           'skipped',
           `${prefix}no lint, typecheck, test or check task found; add one to the task runner`
         ),
-        false
+        { checksMissing: true, configPath: undefined }
       )
 
     if (draft.entries.length === 0 || taken) return yield* noChecks('')
 
     for (const entry of draft.entries) yield* Console.log(`  ${entry.name}: ${entry.command} (${entry.source})`)
 
-    if (!(yield* confirm(`Write ${repositoryConfigFile} with these`, true)))
-      return yield* step('Verifications', 'skipped', `${repositoryConfigFile} not written`)
+    if (!(yield* confirm(`Write ${repositoryConfigFile} with these`, true))) {
+      yield* step('Verifications', 'skipped', `${repositoryConfigFile} not written`)
+
+      return { checksMissing: true, configPath: undefined }
+    }
 
     yield* fs.writeFileString(file, draft.text)
-
-    return yield* Effect.as(
-      step(
-        'Verifications',
-        'set_up',
-        `${repositoryConfigFile} with ${draft.entries.map(entry => entry.name).join(', ')}; commit it`
-      ),
-      true
+    yield* step(
+      'Verifications',
+      'set_up',
+      `${repositoryConfigFile} with ${draft.entries.map(entry => entry.name).join(', ')}; commit it`
     )
+
+    return { checksMissing: false, configPath: repositoryConfigFile }
   })
 
 /**
- * Offers the Task that makes a repository with no checks ready for agents, and files it only once the person accepts.
+ * Determines whether to offer adding a Surface. When the checkout's remote matched an existing RepoBinding of the
+ * signed-in Workspace, asks the API for its readiness read so any recorded refusal is respected; otherwise detects
+ * frontends and Surface declarations locally in the checkout.
+ */
+const surfaceOfferStep = (
+  client: KitmanEffectClient,
+  workspaceId: string,
+  binding: RepoBinding,
+  matchedExisting: boolean,
+  configPath: string | undefined
+): Effect.Effect<
+  { readonly offerSurface: boolean; readonly frontends: readonly RepositoryFrontend[] },
+  never,
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+> =>
+  Effect.gen(function* () {
+    if (matchedExisting) {
+      return yield* client.getRepositoryReadiness(workspaceId, binding.id).pipe(
+        Effect.map(readiness => ({
+          offerSurface: readiness.offerSurface === true,
+          frontends: readiness.frontends ?? []
+        })),
+        Effect.orElseSucceed(() => ({ offerSurface: false, frontends: Array<RepositoryFrontend>() }))
+      )
+    }
+
+    const root = yield* checkoutRoot
+    const frontends = yield* localFrontends(root, binding.pathPrefix ?? '')
+
+    if (frontends.length === 0) return { offerSurface: false, frontends }
+
+    const hasSurface =
+      configPath === undefined
+        ? false
+        : yield* evaluateRepositoryConfig(root, configPath).pipe(
+            Effect.map(profile => Object.keys(profile.surfaces ?? {}).length > 0),
+            Effect.catch(() =>
+              declaredSurfaceNames(root, configPath).pipe(
+                Effect.map(names => names.length > 0),
+                Effect.orElseSucceed(() => false)
+              )
+            )
+          )
+
+    return { offerSurface: !hasSurface, frontends }
+  })
+
+/**
+ * Offers the Task that makes a repository with no checks ready for agents, or adds a Surface for detected frontends,
+ * and files it only once the person accepts.
  */
 const onboardingStep = (
   client: KitmanEffectClient,
   workspaceId: string,
   binding: RepoBinding,
+  state: {
+    readonly checksMissing: boolean
+    readonly offerSurface: boolean
+    readonly frontends: readonly RepositoryFrontend[]
+  },
   prompts: { readonly ask: Ask; readonly confirm: Confirm },
   step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
 ) =>
   Effect.gen(function* () {
     const repository = `${binding.owner}/${binding.name}`
 
-    if (!(yield* prompts.confirm(`File a Task to make ${repository} ready for agents`, false)))
+    if (state.offerSurface) {
+      const detected = state.frontends
+        .map(frontend => `${frontend.directory === '' ? '.' : frontend.directory} (${frontend.kind})`)
+        .join(', ')
+
+      yield* Console.log(
+        `Surface: frontend detected at ${detected} with no Surface declared; you can add one in kitman.config.ts`
+      )
+    }
+
+    const prompt =
+      state.offerSurface && !state.checksMissing
+        ? `File a Task to add a Surface to ${repository}`
+        : `File a Task to make ${repository} ready for agents`
+
+    if (!(yield* prompts.confirm(prompt, false)))
       return yield* step('Onboarding', 'skipped', 'not filed; kitman init offers it again')
 
     const teams = binding.teamId === undefined ? (yield* client.listTeams(workspaceId)).items : []
@@ -798,7 +896,7 @@ const onboardingStep = (
     const task = yield* client.createTeamTask(workspaceId, {
       teamId,
       repoBindingId: binding.id,
-      ...onboardingTask(binding)
+      ...onboardingTask(binding, state)
     })
 
     return yield* step('Onboarding', 'set_up', `${task.key} filed; a Build of it makes ${repository} ready`)

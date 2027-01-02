@@ -12,7 +12,7 @@ import {
   recommendationProblem,
   splitQuestionOptions
 } from '@kitman/core/question-recommendation'
-import { isLoopSafeText, type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
+import { questionTextProblem, type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
 import {
   answerProblem,
   type AnswerSchema,
@@ -26,12 +26,19 @@ import type { WorkDomain } from '@kitman/core'
 import type { BuildPlatform } from '@kitman/core/build-platform'
 import type { RunSandbox } from '@kitman/core/execution-backend'
 import type { ResourceClass } from '@kitman/core/resource-class'
-import type { VerifyTier } from '@kitman/core/work-unit'
+import type { ReleaseCommandSpec, VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import { stepFailureMessage } from '@kitman/core/program-failure'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
-import type { CaptureRequest, SurfaceRef } from '@kitman/core/surface'
+import {
+  isAddressRef,
+  surfaceAddressRefused,
+  type CapturedRef,
+  type CaptureRequest,
+  type SurfaceRef
+} from '@kitman/core/surface'
 import { StepTime } from '@kitman/core/step-time'
+import type { PlatformDigests } from '@kitman/core/build-digests'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
 import { LoopCapabilities } from '@kitman/core/kit-declarations'
@@ -240,6 +247,8 @@ export type AgentWorkLaunch = Launch & {
   readonly domain?: WorkDomain
   /** `io` when left out. */
   readonly resourceClass?: ResourceClass
+  /** The Loop's round number for this Step (positive integer), when declared. */
+  readonly round?: number
 }
 
 /** A merged ChangeRequest whose change an `applyChange` Step applies, or with `revert` takes back out. */
@@ -294,7 +303,10 @@ export type VerificationLaunch = Launch & {
   readonly rerunFailed?: boolean
   /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
   readonly reuseProof?: boolean
-  /** `compute` when left out; a profile read, resolve, versions, compare, profile change or train only does git work, and is always `io`. */
+  /**
+   * `compute` when left out; a profile read, resolve, versions, compare, profile change, release build read or train
+   * only does git work, and is always `io`.
+   */
   readonly resourceClass?: ResourceClass
   /**
    * Runs only the checks whose `paths` match a file changed between this full commit SHA and the revision, those with
@@ -317,6 +329,8 @@ export type VerificationLaunch = Launch & {
   readonly surfaces?: SurfacesLaunch
   /** Reads how the Repository Profile differs between two revisions, in place of checks. */
   readonly profileChange?: ProfileChangeLaunch
+  /** Reads what a release tag builds, in place of checks. */
+  readonly releaseBuild?: ReleaseBuildLaunch
   /** Merges heads onto their target and pushes them as one train branch, in place of checks. */
   readonly train?: TrainLaunch
   /** Runs one of the repository's commands, in place of checks. */
@@ -334,11 +348,16 @@ export type CommandLaunch = {
   readonly timeoutMillis?: number
   readonly platform?: BuildPlatform
   readonly emulate?: boolean
+  readonly tag?: string
+  readonly digests?: PlatformDigests
+  readonly release?: ReleaseCommandSpec
 }
 
 export type ProfileLaunch = { readonly branch: string }
 
 export type ResolveLaunch = { readonly revisions: readonly string[] }
+
+export type ReleaseBuildLaunch = { readonly tag: string }
 
 export type CompareLaunch = { readonly base: string; readonly head: string }
 
@@ -663,6 +682,8 @@ type AgentWork<Out> = {
    * needs the `surfaces` capability.
    */
   readonly surfaces?: readonly SurfaceRef[]
+  /** The Loop's round number for this Step (positive integer), kept unchanged across retries and send-back rounds. */
+  readonly round?: number
 }
 
 /** The `resourceClass` of the defined Step or Loop the current Step runs inside, for a Step that declares none. */
@@ -735,8 +756,24 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
     if (options.surfaces !== undefined && options.surfaces.length > 0 && !run.granted.has('surfaces'))
       return yield* new CapabilityDenied({ step, capability: 'surfaces' })
 
+    const given: readonly CapturedRef[] = options.surfaces ?? []
+    const address = given.find(isAddressRef)
+
+    if (address !== undefined)
+      return yield* new StepFailed({
+        step,
+        code: surfaceAddressRefused,
+        reason: `Surface ${address.name} at ${address.url} cannot be given to an agent: only capture takes an address. Give the agent a surface().`
+      })
+
     if (agentId === undefined)
       return yield* new StepFailed({ step, reason: `The Loop declares no agent "${options.agent}" in its agents` })
+
+    if (options.round !== undefined && (!Number.isSafeInteger(options.round) || options.round < 1))
+      return yield* new StepFailed({
+        step,
+        reason: `round must be a positive integer; got ${String(options.round)}`
+      })
 
     const output = yield* jsonSchemaOf(run.loop, options.answer ?? options.output).pipe(
       Effect.mapError(error => new StepFailed({ step, reason: error.message }))
@@ -771,6 +808,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
           ...(leavesSteers ? { steers: 'leave' as const } : undefined),
           ...(options.domain === undefined ? undefined : { domain: options.domain }),
           ...inClass,
+          ...(options.round === undefined ? undefined : { round: options.round }),
           token
         }),
       step
@@ -1071,8 +1109,7 @@ const askStructured = <A>(name: string, question: StructuredQuestion<A>) =>
     const declared = (what: string, value: A, stored: boolean) => {
       const answer = encodeUnknownJsonStringSync(value)
 
-      const problem =
-        stored && !isLoopSafeText(answer) ? 'it is too long, or holds a credential' : answerProblem(schema, answer)
+      const problem = (stored ? questionTextProblem(answer, what) : undefined) ?? answerProblem(schema, answer)
 
       return problem === undefined
         ? Effect.succeed(answer)

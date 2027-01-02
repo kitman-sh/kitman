@@ -1,3 +1,4 @@
+import { checkedOutSurface } from '@kitman/core'
 import { testLoop, type TestLoopScript } from '@kitman-sh/sdk/loop'
 import { describe, expect } from 'bun:test'
 import * as Effect from 'effect/Effect'
@@ -15,9 +16,12 @@ import {
   oneRound,
   outputOf,
   overflowing,
+  passing,
   present,
+  reviewed,
   secondHead,
   shooting,
+  synced,
   test
 } from './look.test-support'
 import reviewLoop from './review'
@@ -35,7 +39,11 @@ describe("Look in Build's rally", () => {
       const { run } = yield* built()
 
       expect(
-        run.captureLaunches.map(({ step, surface, baseline }) => [step, surface.commit, baseline !== undefined])
+        run.captureLaunches.map(({ step, surface, baseline }) => [
+          step,
+          checkedOutSurface(surface).commit,
+          baseline !== undefined
+        ])
       ).toEqual([
         [`${first}/head`, head, false],
         [`${first}/base`, base, true]
@@ -69,7 +77,7 @@ describe("Look in Build's rally", () => {
 
       expect([branch, target]).toEqual([secondHead, 'e'.repeat(40)])
       expect(run.surfacesLaunches.filter(({ kind }) => kind === 'changed')).toMatchObject([{ from: base, to: head }])
-      expect(run.captureLaunches.map(({ surface }) => surface.commit)).toEqual([head, base])
+      expect(run.captureLaunches.map(({ surface }) => checkedOutSurface(surface).commit)).toEqual([head, base])
 
       for (const { prompt } of run.agentLaunches.filter(({ step }) => step.includes('surfaceLooked'))) {
         expect(prompt).toContain(`git diff ${base} ${head}`)
@@ -83,6 +91,7 @@ describe("Look in Build's rally", () => {
 
       expect(look).toEqual({
         surface: 'web',
+        commit: head,
         outcome: 'no-targets',
         reason: 'It only edits a lint rule.',
         pairs: [],
@@ -316,7 +325,12 @@ describe("Look in Build's rally", () => {
       expect(output).toMatchObject({ settled: true, rounds: 2 })
       expect(output.look?.[0]).toMatchObject({ outcome: 'looked', findings: [] })
       expect(output.look?.[0]?.pairs[0]).toMatchObject({ after: expect.any(String), cause: 'not_found' })
-      expect(run.captureLaunches.map(({ surface }) => surface.commit)).toEqual([head, base, secondHead, base])
+      expect(run.captureLaunches.map(({ surface }) => checkedOutSurface(surface).commit)).toEqual([
+        head,
+        base,
+        secondHead,
+        base
+      ])
     }))
 
   test('keeps a blocker open while a later Look cannot see it', () =>
@@ -450,5 +464,272 @@ describe("Look in Build's rally", () => {
       }
 
       expect(new Set(ids).size).toBe(3)
+    }))
+
+  test('reuses the previous round pairs without bringing up or capturing when a fix touches no Surface path', () =>
+    Effect.gen(function* () {
+      const thirdHead = 'f'.repeat(40)
+
+      const codeBlocker = (line: number) => ({
+        id: `packages/db/schema.ts:${line}`,
+        severity: 'blocker' as const,
+        file: 'packages/db/schema.ts',
+        line,
+        detail: `Check line ${line}`,
+        seats: ['correctness']
+      })
+
+      const changedFiles = (from: string, to: string) => {
+        if (from === base) return ['apps/web/settings.vue']
+
+        if (from === head && to === secondHead) return ['packages/db/schema.ts']
+
+        return ['packages/db/index.ts']
+      }
+
+      const { run } = yield* built({
+        more: {
+          input: { words: 'Change the settings page', outcome: 'feature', land: false, maxRounds: 3 },
+          changedFiles,
+          outputs: {
+            'rallied/reviewed#3/sync': synced,
+            'rallied/fixed#2/fix': fixed()
+          },
+          verifications: {
+            'rallied/reviewed/verify': passing(head),
+            'rallied/reviewed#2/verify': passing(secondHead),
+            'rallied/reviewed#3/verify': passing(thirdHead)
+          },
+          children: {
+            'rallied/reviewed/review': {
+              summary: 'Reviewed.',
+              findings: [codeBlocker(1)],
+              dropped: [],
+              followUps: [],
+              verdicts: [],
+              blocking: true,
+              artifactId: 'findings',
+              scope: { met: true, unmet: [] }
+            },
+            'rallied/reviewed#2/review': {
+              summary: 'Reviewed.',
+              findings: [codeBlocker(2)],
+              dropped: [],
+              followUps: [],
+              verdicts: [],
+              blocking: true,
+              artifactId: 'findings',
+              scope: { met: true, unmet: [] }
+            },
+            'rallied/reviewed#3/review': {
+              summary: 'Reviewed.',
+              findings: [],
+              dropped: [],
+              followUps: [],
+              verdicts: [],
+              blocking: false,
+              artifactId: 'findings',
+              scope: { met: true, unmet: [] }
+            }
+          }
+        }
+      })
+
+      const output = outputOf(run)
+
+      expect(run.surfacesLaunches.filter(({ kind }) => kind === 'changed')).toMatchObject([
+        { step: 'rallied/reviewed/changed-surfaces', from: base, to: head, surfaces: [{ name: 'web' }] },
+        {
+          step: `rallied/reviewed#2/surfacesChanged[${head}]/changed-surfaces`,
+          from: head,
+          to: secondHead,
+          surfaces: [{ name: 'web' }]
+        },
+        {
+          step: `rallied/reviewed#3/surfacesChanged[${head}]/changed-surfaces`,
+          from: head,
+          to: thirdHead,
+          surfaces: [{ name: 'web' }]
+        }
+      ])
+      expect(run.captureLaunches.map(({ step, surface }) => [step, checkedOutSurface(surface).commit])).toEqual([
+        [`${first}/head`, head],
+        [`${first}/base`, base]
+      ])
+      expect(run.agentLaunches.filter(({ step }) => step.includes('surfaceLooked')).map(({ step }) => step)).toEqual([
+        `${first}/targets`,
+        `${first}/judge`
+      ])
+      expect(run.agentLaunches.filter(({ step }) => step.includes('surfaceRebuttalsJudged'))).toEqual([])
+      expect(looks(run.steps.map(({ name }) => name))).toEqual([
+        `${first}/targets`,
+        `${first}/head`,
+        `${first}/base`,
+        `${first}/judge`
+      ])
+      expect(output).toMatchObject({ settled: true, rounds: 3 })
+      expect(output.look?.[0]).toMatchObject({
+        surface: 'web',
+        commit: head,
+        outcome: 'looked',
+        pairs: [
+          { target: 'settings', variant: 'desktop', before: expect.any(String), after: expect.any(String) },
+          { target: 'settings', variant: 'phone-dark', before: expect.any(String), after: expect.any(String) }
+        ]
+      })
+      expect(output.look?.[0]?.pairs.map(({ before, after }) => [before, after])).toEqual(
+        run.capturedFiles.reduce<Array<[string | undefined, string | undefined]>>((acc, file, index, all) => {
+          if (index < 2) acc.push([all[index + 2]?.id, file.id])
+
+          return acc
+        }, [])
+      )
+    }))
+
+  test('has the looker judge a rebuttal over reused pairs on a non-web fix, settling or keeping the finding', () =>
+    Effect.gen(function* () {
+      const findingId = 'surface:web/settings/desktop/judged/overflow/heading/Settings'
+      const rebuttalStep = 'rallied/reviewed#2/surfaceRebuttalsJudged[web]/rebuttals'
+
+      const runWith = (accepted: boolean, reviewVerdicts: readonly { findingId: string; accepted: boolean }[] = []) =>
+        built({
+          judged: [overflowing('major')],
+          more: {
+            input: { words: 'Change the settings page', outcome: 'feature', land: false, maxRounds: 2 },
+            changedFiles: (from, to) =>
+              from === head && to === secondHead ? ['packages/db/schema.ts'] : ['apps/web/settings.vue'],
+            outputs: {
+              'rallied/fixed/fix': fixed([{ findingId, reason: 'Fixed by normalizing the DB label' }]),
+              [rebuttalStep]: { verdicts: [{ findingId, accepted }] }
+            },
+            children: {
+              'rallied/reviewed#2/review': reviewed([], reviewVerdicts)
+            }
+          }
+        })
+
+      const accepted = yield* runWith(true, [{ findingId, accepted: false }])
+      const acceptedOutput = outputOf(accepted.run)
+      const launch = accepted.run.agentLaunches.find(({ step }) => step === rebuttalStep)
+      const reusedPairs = acceptedOutput.look?.[0]?.pairs ?? []
+
+      expect(accepted.run.captureLaunches.map(({ surface }) => checkedOutSurface(surface).commit)).toEqual([head, base])
+      expect(launch).toBeDefined()
+      expect(launch?.surfaces).toBeUndefined()
+      expect(launch?.prompt).toContain(`git diff ${head} ${secondHead}`)
+      expect(launch?.prompt).toContain(findingId)
+      expect(launch?.prompt).toContain('Fixed by normalizing the DB label')
+
+      for (const pair of reusedPairs) {
+        if (pair.before !== undefined) expect(launch?.prompt).toContain(pair.before)
+
+        if (pair.after !== undefined) expect(launch?.prompt).toContain(pair.after)
+      }
+
+      expect(acceptedOutput).toMatchObject({ settled: true, rounds: 2 })
+      expect(acceptedOutput.findings ?? []).toEqual([])
+      expect(acceptedOutput.look?.[0]).toMatchObject({ surface: 'web', commit: head, outcome: 'looked' })
+
+      const rejected = yield* runWith(false, [{ findingId, accepted: true }])
+      const rejectedOutput = outputOf(rejected.run)
+
+      expect(rejected.run.captureLaunches.map(({ surface }) => checkedOutSurface(surface).commit)).toEqual([head, base])
+      expect(rejectedOutput).toMatchObject({ settled: false, rounds: 2 })
+      expect(rejectedOutput.findings?.map(({ id, severity }) => [id, severity])).toEqual([[findingId, 'major']])
+    }))
+
+  test('looks again with fresh captures when a fix round touches a Surface path', () =>
+    Effect.gen(function* () {
+      const { run } = yield* built({
+        judged: [overflowing('blocker')],
+        more: {
+          changedFiles: (from, to) =>
+            from === head && to === secondHead ? ['apps/web/settings.vue'] : ['apps/web/settings.vue']
+        }
+      })
+
+      const output = outputOf(run)
+
+      expect(run.surfacesLaunches.filter(({ kind }) => kind === 'changed')).toMatchObject([
+        { step: 'rallied/reviewed/changed-surfaces', from: base, to: head, surfaces: [{ name: 'web' }] },
+        {
+          step: `rallied/reviewed#2/surfacesChanged[${head}]/changed-surfaces`,
+          from: head,
+          to: secondHead,
+          surfaces: [{ name: 'web' }]
+        }
+      ])
+      expect(run.captureLaunches.map(({ step, surface }) => [step, checkedOutSurface(surface).commit])).toEqual([
+        [`${first}/head`, head],
+        [`${first}/base`, base],
+        ['rallied/reviewed#2/surfaceLooked[web]/head', secondHead],
+        ['rallied/reviewed#2/surfaceLooked[web]/base', base]
+      ])
+      expect(output).toMatchObject({ settled: true, rounds: 2 })
+      expect(output.look?.[0]).toMatchObject({ surface: 'web', commit: secondHead, outcome: 'looked', findings: [] })
+    }))
+
+  test('looks at a Surface that first changes in a fix round while reusing one that did not', () =>
+    Effect.gen(function* () {
+      const admin = {
+        name: 'admin',
+        paths: ['apps/admin/**'],
+        guide: null,
+        variants: ['desktop'],
+        hasCapture: true,
+        skills: [],
+        definitionDigest: 'e'.repeat(64)
+      }
+
+      const { run } = yield* built({
+        judged: [overflowing('blocker')],
+        more: {
+          surfaces: {
+            surfaces: {
+              binding: { repoBindingId: 'repo-1', baseCommit: base },
+              surfaces: [
+                {
+                  name: 'web',
+                  paths: ['apps/web/**'],
+                  guide: { path: 'docs/web.md', text: 'Every page has one title.' },
+                  variants: ['desktop', 'phone-dark'],
+                  hasCapture: true,
+                  skills: [],
+                  definitionDigest: 'd'.repeat(64)
+                },
+                admin
+              ],
+              problems: []
+            }
+          },
+          changedFiles: (from, to) => {
+            if (from === base && to === head) return ['apps/web/settings.vue']
+
+            if (from === base && to === secondHead) return ['apps/web/settings.vue', 'apps/admin/users.vue']
+
+            return ['apps/admin/users.vue']
+          },
+          captured: { web: shooting({}), admin: shooting({}) },
+          outputs: {
+            'rallied/reviewed#2/surfaceLooked[admin]/targets': named(present('users')),
+            'rallied/reviewed#2/surfaceLooked[admin]/judge': { findings: [] }
+          }
+        }
+      })
+
+      const output = outputOf(run)
+
+      expect(
+        run.captureLaunches.map(({ step, surface }) => [step, surface.name, checkedOutSurface(surface).commit])
+      ).toEqual([
+        [`${first}/head`, 'web', head],
+        [`${first}/base`, 'web', base],
+        ['rallied/reviewed#2/surfaceLooked[admin]/head', 'admin', secondHead],
+        ['rallied/reviewed#2/surfaceLooked[admin]/base', 'admin', base]
+      ])
+      expect(output.look?.map(({ surface, commit }) => [surface, commit])).toEqual([
+        ['web', head],
+        ['admin', secondHead]
+      ])
     }))
 })

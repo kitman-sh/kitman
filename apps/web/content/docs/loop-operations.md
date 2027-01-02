@@ -55,6 +55,10 @@ Before you are asked to approve a plan, a plan reviewer checks each of its ticke
 
 A Plan Run waits for a person to approve each revision of its plan, the first and each one a review or the menu's Refine makes, before it offers to build or file it. Its Run page opens on the **Plan** tab while a revision waits for review or is being revised, and the tab renders the plan as a document. Select any text in it, a line, a sentence or a single word, to comment on that quote; your comments collect into one review, kept in the browser until you send it. **Request changes** sends every comment to the planner with its quote, its line in the plan's Markdown and the revision it is on, and the tab stays open to say the planner is revising. The next revision shows **Changes since revision N**, the diff from the last one, and marks each comment of your review **Addressed**, with how, or **Open**, with why when the planner says why it did not act on it. **Approve plan** lets the Run carry on; until then it waits. A Run started with `implement` approves a revision nobody answers within an hour, or at once when nobody attends the Run, unless the plan reviewer still disputes points of it: that revision waits for a person, its Mission's PM hands it on to one with its reasons, and once a person approves it the menu does not default to Implement now. From the CLI or Code Mode's `runs.answer`, answer the review Question with `{"approve":true}` to approve, or with `{"planReview":{"revision":<n>,"comments":[{"id":"c1","body":"<what should change>"}]}}` to request changes, `<n>` being the revision it asks about; Enter at the CLI's question prompt approves. Kitman refuses any other answer, such as `approve`, `lgtm` or a review of another revision, says what it accepts, and leaves the Question open; at the CLI's prompt you answer again.
 
+### Plan ticket paths
+
+A Plan ticket (and a File Tasks ticket) may include an optional `paths` array of literal repository-relative file paths it expects to change or create. Kitman validates each path (at most 100 entries, no leading `/`, no `..` segments, no trailing `/`, and no glob characters `* ? [ ] { }`) and stores the list on the filed Task as `plannedPaths`. That lets conditional Agent Rules and static Classifiers match `work.paths.planned` on the first implementation Step before any diff exists. See [Route](/docs/choose-and-measure-models/route#planned-file-paths-from-plans).
+
 ## Constraints
 
 A Run's constraints come from four places:
@@ -252,20 +256,33 @@ A Loop's `command` Step that names a `build` with `platforms` runs it in an Envi
 
 ### Building for one platform
 
-A `command` Step builds for one of the `platforms` when it names it in `platform`:
+A `command` Step builds a release tag's images for one of the `platforms` when it names the two in `tag` and `platform`:
 
 ```ts
 export const buildForArm64 = (tag: string) =>
   Effect.gen(function* () {
-    const built = yield* command('build-arm64', { run: 'build', args: [tag], revision: tag, platform: 'linux/arm64' })
+    const { digests, platforms, release } = yield* releaseBuild('before', { tag })
+    const revision = release?.commit
 
-    return built.status === 'exited' ? built.images : undefined
+    if (revision === undefined || !platforms.includes('linux/arm64') || digests['linux/arm64'] !== undefined)
+      return digests
+
+    const built = yield* command('build-arm64', { run: 'build', args: [tag], revision, tag, platform: 'linux/arm64' })
+
+    if (built.status !== 'exited' || built.exitCode !== 0)
+      return yield* new StepFailed({ step: 'build-arm64', reason: `The build ended ${built.status}` })
+
+    return (yield* releaseBuild('after', { tag })).digests
   })
 ```
 
 - Only a Runner that builds for that CPU architecture gets it: `linux/arm64` one on an arm64 machine, `linux/amd64` one on an x86_64 machine. Each Runner with Environments finds out as it starts whether Docker builds an image in one, and `kitman runner doctor` shows its architecture as `dockerBuild`, or why it gets no such build. While no online Runner has the architecture, the Run waits and says which one is missing.
+- The Step names the `tag` and, as `revision`, the commit of its Release. Kitman refuses it before any Runner gets it when it has no Release of the tag, or when that Release's commit is another one or not known yet.
 - The command reads its platform in `KITMAN_BUILD_PLATFORM`, as in `docker buildx build --platform "$KITMAN_BUILD_PLATFORM"`.
+- The command pushes each image by digest, and writes the digests to the file `KITMAN_BUILD_DIGESTS` names: a JSON object from image name to digest, as in [the script below](#the-digests-of-a-build). A command that exits 0 and leaves no such file, or one Kitman cannot read, fails the Step, which says what is wrong with it.
 - The command and its `platforms` come from the `kitman.config.ts` at the Step's `revision`, not from the base branch, so an older tag builds as it did then. A `platform` that file does not list fails the Step by name, and any command but `build` is refused one. The Run's constraints are still the base branch's, and the hosts it may reach are those the base branch lists, or the default branch for a build that pushes.
+- Kitman keeps the digests on the tag's Release, for that platform, with the Run that built them. Two tags on one commit, such as `1.4.0-rc.1` and `1.4.0`, are built apart and keep their own. Kitman never overwrites the digests a platform has: a second build of it succeeds and changes nothing there.
+- `releaseBuild` reads the platforms in the tag's own `kitman.config.ts`, the commit the tag names now, its Release, and the digests kept there. When that config does not evaluate, such as one written for an earlier SDK, `configError` says why and `platforms` is empty.
 - The build pushes no change to the Run's branch.
 - A build whose Runner stops ends `interrupted`, as any command does.
 
@@ -278,6 +295,20 @@ docker run --rm --privileged tonistiigi/binfmt --install arm64
 ```
 
 An emulated build is slow. Kitman's own images needed 8 GB of memory and more than 20 GB of disk.
+
+### The digests of a build
+
+Docker's default builder does not push by digest, so a build for one platform makes one that does:
+
+```sh
+docker buildx create --name digests --driver docker-container --use
+docker buildx build --platform "$KITMAN_BUILD_PLATFORM" --metadata-file built.json \
+  --output type=image,name=registry.example.com/acme/app,push-by-digest=true,name-canonical=true,push=true .
+digest=$(sed -n 's/.*"containerimage.digest": "\([^"]*\)".*/\1/p' built.json)
+printf '{"app":"%s"}' "$digest" >"$KITMAN_BUILD_DIGESTS"
+```
+
+The file is at most 256 KiB. The names are your own: a build of several images gives each one.
 
 ### Pushing the images
 
@@ -387,6 +418,6 @@ export default defineKit({
 })
 ```
 
-A Step launches the first choice the claiming Runner offers, and the Run page's Step view shows the choices it skipped and why. A Step that ran on a later choice than its first is marked on the Run page and in `kitman run show` with the Harness and model it ran on and why its first choice was passed over. The mark follows the latest attempt whose Harness started, which its Runner shows by reporting what the Harness spent or its agent by submitting an Output. A claim alone does not move it: a retry on the first choice clears it once its Harness starts, and an attempt given back before its Harness started, one whose Harness failed to start, and a base sync the Runner found up to date ran no agent and are not marked. A fallback with no effort runs at the Agent's effort, and one with no model runs on the Harness's own model. An Agent that extends another inherits its fallbacks; naming `fallbacks` replaces them, and `fallbacks: []` clears them.
+A Step launches the first choice the claiming Runner offers, and the Run page's Step view shows the choices it skipped and why. A Step that ran on a later choice than its first is marked on the Run page and in `kitman run show` with the Harness and model it ran on and why its first choice was passed over. The mark follows the latest attempt whose Harness started, which its Runner shows by reporting what the Harness spent or its agent by submitting an Output. A claim alone does not move it: a retry on the first choice clears it once its Harness starts, and an attempt given back before its Harness started, one whose Harness failed to start, and a base sync the Runner found up to date ran no agent and are not marked. A fallback with no effort runs at the Agent's effort, and one with no model runs on the Harness's own model. An Agent that extends another inherits its fallbacks; naming `fallbacks` replaces them, and `fallbacks: []` clears them. `fallbacks` are Kit candidates that an Agent Rule setting `candidates` can replace, and `defineKit` overrides still work as the Kit layer before Workspace and Team Agent Rules. See [Choose and measure models: Override](/docs/choose-and-measure-models/override) to override Agents with Model Profiles and unconditional Agent Rules, and [Choose and measure models: See](/docs/choose-and-measure-models/see) to inspect Choice Records, **Why this model**, Review finding fates, and Agent performance reports.
 
 Effort (`low`, `medium`, `high` or `xhigh`) is recorded on each StepAttempt. `kitman agent list --team <team>` shows each Agent merged as that Team's Runs resolve it, with the layer each field came from, so a Team Kit's override reads `claude (team)`. Without `--team` it uses the active Team, or only the workspace layer when there is none, and its first line says which.

@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "756c60f2-bd7b-4c07-9e5c-47a92af4d78f",
+  "prevIds": [
+    "206ce7a9-5df3-4932-85bd-dec7178fc2b5"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "choice_record_json"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.choice_record_json",
+        "n|col|public.step_attempts.choice_record_json",
+        "e|col|public.step_attempts.choice_record_json"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempts"
+      ],
+      "writes": [
+        "s|ck|public.step_attempts.step_attempts_choice_record_object_check",
+        "n|ck|public.step_attempts.step_attempts_choice_record_object_check",
+        "e|ck|public.step_attempts.step_attempts_choice_record_object_check",
+        "n|con|public.step_attempts.step_attempts_choice_record_object_check"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.choice_record_json"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "choice_record_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_choice_record_object_check",
+        "value": "\"choice_record_json\" IS NULL OR jsonb_typeof(\"choice_record_json\") = 'object'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

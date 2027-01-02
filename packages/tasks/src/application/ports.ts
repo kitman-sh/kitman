@@ -39,6 +39,7 @@ import {
   type Task,
   type TaskEvent,
   type TaskId,
+  type MissionProjectedStatus,
   type TaskProjectedStatus,
   type TaskRelation,
   type TaskRelationId,
@@ -444,6 +445,28 @@ export type MissionStanding = {
   readonly notClosed: readonly TaskId[]
 }
 
+/** What changed the Tasks of the Missions it settles, for when their work entered its kind. */
+export type MissionTaskChange = {
+  /** When the Tasks changed; now when left out. */
+  readonly at?: Date | undefined
+  /** A merge or a Release changed, so a done-when that now holds did from the Release or closing it waited for. */
+  readonly delivered?: boolean | undefined
+}
+
+/** Whether this fiber's reader may complete Missions: everyone who may change one, unless its caller refuses them. */
+export const MayCompleteMissions = Context.Reference<boolean>('@kitman/tasks/MayCompleteMissions', {
+  defaultValue: () => true
+})
+
+/** The one status every surface shows for a Mission (ADR-0117). */
+export class MissionStatuses extends Context.Service<
+  MissionStatuses,
+  {
+    /** Reads what these Missions' statuses follow from, whoever can see their Tasks, to project each of them with. */
+    readonly of: (missions: readonly Mission[]) => Effect.Effect<(mission: Mission) => MissionProjectedStatus>
+  }
+>()('@kitman/tasks/MissionStatuses') {}
+
 /** Completes Missions, once each, in the caller's transaction. */
 export class MissionCompletion extends Context.Service<
   MissionCompletion,
@@ -464,14 +487,14 @@ export class MissionCompletion extends Context.Service<
       input: { readonly from: 'active' | 'open'; readonly by: MissionCompletedBy }
     ) => Effect.Effect<boolean>
     /**
-     * Clears each Mission's gate that left it, records each gate that became ready, then completes each that is
-     * active, has a gate Task and whose done-when holds.
+     * Clears each Mission's gate that left it, records when its work became empty, open or done and each gate that
+     * became ready, then completes each that is active, has a gate Task and whose done-when holds.
      */
-    readonly settle: (missionIds: readonly MissionId[]) => Effect.Effect<void>
+    readonly settle: (missionIds: readonly MissionId[], change?: MissionTaskChange) => Effect.Effect<void>
     /** The Mission this Task gates and whether it is ready; none when it gates no Mission. */
     readonly gateOf: (taskId: TaskId) => Effect.Effect<GateStanding | undefined>
     /** Settles the Missions these Tasks are in. */
-    readonly settleTasks: (taskIds: readonly string[]) => Effect.Effect<void>
+    readonly settleTasks: (taskIds: readonly string[], change?: MissionTaskChange) => Effect.Effect<void>
   }
 >()('@kitman/tasks/MissionCompletion') {}
 
@@ -788,6 +811,11 @@ export class MissionRepository extends Context.Service<
     ) => Effect.Effect<number>
     /** The Mission's unrevoked delivery grant, live or expired. */
     readonly unrevokedDeliveryGrant: (projectId: MissionId) => Effect.Effect<Option.Option<MissionDeliveryGrant>>
+    /**
+     * Whether the Mission has an unrevoked tag/deploy delivery grant that must stay alive after completion for an
+     * unreleased completing merge or an unsettled `pm:release` Run shipping one.
+     */
+    readonly hasPendingCompletingRelease: (projectId: MissionId) => Effect.Effect<boolean>
     /** Records the grant; the Mission must hold no unrevoked one. */
     readonly insertDeliveryGrant: (workspaceId: string, grant: MissionDeliveryGrant) => Effect.Effect<void>
     /** Revokes the unrevoked grant, by a person or, with none, by Kitman for `reason`; false when there was none. */

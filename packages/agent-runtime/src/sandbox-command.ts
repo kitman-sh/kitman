@@ -10,6 +10,7 @@ import { preparing } from './checks-under-way'
 import { startDockerSandbox, type DockerSandbox, type DockerService } from './docker-sandbox'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
 import {
+  holdSrtPlaceholders,
   pinnedSrtCommand,
   pinnedSrtStepCommand,
   srtArgv,
@@ -79,6 +80,8 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
       if (input.backend === 'srt') {
+        yield* holdSrtPlaceholders(command.cwd, input.policy.writablePaths)
+
         const { settingsFile } = yield* writeSrtSettings(
           secretRegistry === undefined
             ? input.policy

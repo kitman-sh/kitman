@@ -3,6 +3,8 @@ import {
   allowHost,
   backport,
   build,
+  compareSetups,
+  dedupe,
   deploy,
   errand,
   fileTasks,
@@ -202,6 +204,8 @@ export default defineKit({
     allowHost,
     backport,
     build,
+    compareSetups,
+    dedupe,
     deploy,
     errand,
     fileTasks,
@@ -294,6 +298,21 @@ export default defineKit({
       effort: 'high',
       skills: ['pm', 'grilling'],
       instructions: { file: 'agents/pm.md' }
+    },
+    'dedupe-judge': {
+      role: 'judge',
+      effort: 'medium',
+      toolless: true,
+      instructions: { file: 'agents/dedupe-judge.md' }
+    },
+    classifier: {
+      role: 'judge',
+      harness: 'claude',
+      model: 'haiku',
+      effort: 'low',
+      fallbacks: [{ harness: 'pi', effort: 'low' }],
+      toolless: true,
+      instructions: { file: 'agents/classifier.md' }
     }
   },
   setup: {
@@ -800,6 +819,42 @@ export default defineKit({
         },
         appliesTo: {
           dependencies: ['drizzle-orm']
+        }
+      },
+      {
+        name: 'database-deslop',
+        policy: 'recommended',
+        source: {
+          kind: 'git',
+          url: 'https://github.com/reylosql/database-deslop.git',
+          ref: '97727802b3ab373bb0c7e88a2466fd0b9beb330f',
+          path: 'skills/database-deslop'
+        },
+        appliesTo: {
+          dependencies: [
+            'drizzle-orm',
+            'drizzle-kit',
+            'prisma',
+            '@prisma/client',
+            'kysely',
+            'knex',
+            'typeorm',
+            'sequelize',
+            '@mikro-orm/*',
+            'reylo',
+            'npm:pg',
+            'npm:postgres',
+            'mysql2',
+            'better-sqlite3',
+            '@libsql/client',
+            '@supabase/supabase-js',
+            '@planetscale/database',
+            '@neondatabase/serverless',
+            '@effect/sql-pg',
+            '@effect/sql-mysql2',
+            '@effect/sql-sqlite-*'
+          ],
+          files: ['**/drizzle.config.*', '**/prisma/schema.prisma']
         }
       },
       {

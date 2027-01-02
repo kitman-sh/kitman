@@ -198,7 +198,7 @@ export const providerAcceptance = (policy: WorkspaceModelRoutingPolicy): readonl
   }))
 
 /** A choice that names no Harness is judged by its model alone, since a Runner's default may be the listed Harness. */
-const needsAcceptance = (choice: AgentChoice, policy: WorkspaceModelRoutingPolicy): boolean => {
+export const choiceNeedsAcceptance = (choice: AgentChoice, policy: WorkspaceModelRoutingPolicy): boolean => {
   const harness = choice.harness?.trim().toLowerCase()
   const provider = choice.model?.split('/', 1)[0]?.trim().toLowerCase()
 
@@ -1086,7 +1086,7 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
 
   const acceptedOf = <Choice extends AgentChoice>(choices: readonly Choice[]): readonly Choice[] =>
     choices.filter(choice => {
-      if (!needsAcceptance(choice, policy)) return true
+      if (!choiceNeedsAcceptance(choice, policy)) return true
 
       if (!leftOut.some(({ harness, model }) => harness === choice.harness && model === choice.model))
         leftOut.push({ ...withDefaultEffort(choice, undefined), reason: 'not_accepted' })

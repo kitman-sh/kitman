@@ -2,6 +2,7 @@ import { createId, type NetworkHostProposal } from '@kitman/core'
 import { changeRequests, repoBindings, runs, users } from '@kitman/db'
 import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import type { StoreContext } from './program-run/shared'
 import { allowHostLoop } from './callable-loops'
 import { ApplicationError } from './errors'
 import { resolveProgramLoop } from './loop-catalog'
@@ -84,7 +85,19 @@ const proposedIn = (
  */
 export const proposeNetworkHostIn = (
   tx: Transaction,
-  { run, host, reason, approver }: { run: RunRow; host: string; reason: string; approver: string }
+  {
+    run,
+    host,
+    reason,
+    approver,
+    redactorForIn
+  }: {
+    run: RunRow
+    host: string
+    reason: string
+    approver: string
+    redactorForIn?: StoreContext['redactorForIn']
+  }
 ) =>
   Effect.gen(function* () {
     const { workspaceId, repoBindingId } = run
@@ -105,16 +118,20 @@ export const proposeNetworkHostIn = (
     const [person] = yield* tx.select({ name: users.name }).from(users).where(eq(users.id, approver)).limit(1)
     const runId = createId()
 
-    yield* admitIn(tx, {
-      runId,
-      workspaceId,
-      ...(run.teamId === null ? undefined : { teamId: run.teamId }),
-      loop: allowHostLoop,
-      input: { host, reason, askedByRunId: run.id, approvedBy: person?.name ?? approver, repoBindingId },
-      actor: { actorType: 'human', actorId: approver },
-      requestedByUserId: approver,
-      proposesHost: true
-    })
+    yield* admitIn(
+      tx,
+      {
+        runId,
+        workspaceId,
+        ...(run.teamId === null ? undefined : { teamId: run.teamId }),
+        loop: allowHostLoop,
+        input: { host, reason, askedByRunId: run.id, approvedBy: person?.name ?? approver, repoBindingId },
+        actor: { actorType: 'human', actorId: approver },
+        requestedByUserId: approver,
+        proposesHost: true
+      },
+      redactorForIn === undefined ? undefined : { redactorForIn }
+    )
 
     return { runId } satisfies NetworkHostProposal
   })

@@ -209,6 +209,60 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
     },
     { params: standard(repoBindingParams), response: { 200: standardResponse(RepositoryReadiness) } }
   )
+  .post(
+    '/workspaces/:workspaceId/repo-bindings/:repoBindingId/surface-offer/decline',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRepoBindingRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          yield* requireWorkspaceOwnerOrAdminForActor(yield* WorkspaceAccessService, actor, params.workspaceId)
+
+          if (actor.actorType === 'agent')
+            return yield* new ForbiddenError('Only a person may decline the Surface offer')
+
+          const by = actor.actorType === 'human' ? actor.userId : actor.delegatedByUserId
+
+          return yield* (yield* RepoBindingService).declineSurfaceOffer(params.workspaceId, params.repoBindingId, by)
+        })
+      )
+    },
+    {
+      params: standard(repoBindingParams),
+      response: { 200: standardResponse(RepoBinding) },
+      detail: {
+        description:
+          'Records that the Surface onboarding offer for a repository was declined (idempotent). Only a Workspace owner or admin may call it.'
+      }
+    }
+  )
+  .post(
+    '/workspaces/:workspaceId/repo-bindings/:repoBindingId/surface-offer/reoffer',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRepoBindingRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          yield* requireWorkspaceOwnerOrAdminForActor(yield* WorkspaceAccessService, actor, params.workspaceId)
+
+          if (actor.actorType === 'agent')
+            return yield* new ForbiddenError('Only a person may re-offer the Surface offer')
+
+          return yield* (yield* RepoBindingService).reofferSurface(params.workspaceId, params.repoBindingId)
+        })
+      )
+    },
+    {
+      params: standard(repoBindingParams),
+      response: { 200: standardResponse(RepoBinding) },
+      detail: {
+        description:
+          'Clears a previous refusal of the Surface onboarding offer for a repository so readiness offers it again (idempotent). Only a Workspace owner or admin may call it.'
+      }
+    }
+  )
   .get(
     '/workspaces/:workspaceId/repo-bindings/:repoBindingId/tokens',
     ({ params, ...context }) => {

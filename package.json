@@ -74,6 +74,8 @@
     "@effect/platform-bun": "4.1.2",
     "@effect/tsgo": "0.67.4",
     "@effect/vitest": "4.1.2",
+    "@kitman-sh/capture-agent-browser": "workspace:*",
+    "@kitman-sh/sdk": "workspace:*",
     "@oxlint/plugins": "1.91.0",
     "@types/pg": "^8.23.1",
     "bun-types": "1.5.0",

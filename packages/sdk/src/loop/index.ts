@@ -217,6 +217,12 @@ export {
   BlockersInBase,
   BlockersInBaseRequest,
   BlockersInBaseStep,
+  similar,
+  SimilarStep,
+  findingFates,
+  FindingFatesStep,
+  suggestRelations,
+  SuggestRelationsStep,
   DeliveredBlocker,
   liveBranches,
   LiveBranches,
@@ -275,6 +281,16 @@ export {
   RecordReleaseRequest,
   RecordReleaseResult,
   RecordReleaseStep,
+  prepareCommandRelease,
+  PrepareCommandReleaseRequest,
+  PrepareCommandReleaseResult,
+  PrepareCommandReleaseStep,
+  verifyCommandRelease,
+  VerifyCommandReleaseRequest,
+  VerifyCommandReleaseStep,
+  CommandReleaseStatus,
+  CommandReleaseViolation,
+  CommandReleaseVerificationResult,
   reportPipeline,
   ReportPipelineRequest,
   ReportPipelineResult,
@@ -459,6 +475,19 @@ export {
   ReleaseBacklogStep,
   ReleaseBacklogRequest,
   BacklogReleased,
+  deleteBranch,
+  DeleteBranchRequest,
+  DeleteBranchResult,
+  DeleteBranchStep,
+  runTelemetry,
+  RunTelemetryRequest,
+  RunTelemetryResult,
+  RunTelemetryStep,
+  comparisonTasks,
+  ComparisonTask,
+  ComparisonTasksRequest,
+  ComparisonTasksResult,
+  ComparisonTasksStep,
   TranscriptPoint,
   transcripts,
   TranscriptsRequest,
@@ -551,13 +580,17 @@ export { TagVersions, versions } from './versions'
 export { compare, ComparedChange, ComparedSide, Comparison, isLevel } from './compare'
 
 export {
+  AddressRef,
   changedSurfaces,
   deletedFiles,
   DescribedSurface,
   DescribedSurfaces,
+  InvalidSurfaceAddress,
   surface,
+  surfaceAddress,
   SurfaceRef,
   surfaces,
+  SurfaceWithoutCapture,
   UnknownSurface,
   UnpinnedSurface
 } from './surfaces'
@@ -568,7 +601,9 @@ export { linkToRunFile } from '@kitman/core/run-file-link'
 
 export { ProfileChange, profileChange } from './profile-change'
 
-export { command, CommandResult } from './command'
+export { releaseBuild, ReleaseBuild } from './release-build'
+
+export { command, CommandResult, releaseCommandName, type ReleaseCommandSpec } from './command'
 
 export * from './version-scheme'
 
@@ -611,4 +646,29 @@ export {
 
 export { DeliveryTarget, EpicDelivery, ResolvedDeliveryTarget } from '@kitman/core/delivery-target'
 
+export { DeployedByRelease } from '@kitman/core/deploy'
+
 export { CallableLoop, LoopEnd } from '@kitman/core/kit-declarations'
+
+export {
+  FindingFate,
+  FindingFateEntry,
+  FindingFatesRequest,
+  FindingFatesResult,
+  RelationSuggestionState,
+  RelationSuggestionVerdict,
+  SimilarFilter,
+  SimilarInput,
+  SimilarItem,
+  SimilarKind,
+  SimilarLexicalReason,
+  SimilarMatchedBy,
+  SimilarMode,
+  SimilarOwner,
+  SimilarPageInfo,
+  SimilarResult,
+  SimilarScope,
+  SimilarTo,
+  SimilarToSource,
+  SimilarToText
+} from '@kitman/core'

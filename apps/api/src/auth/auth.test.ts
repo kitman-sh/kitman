@@ -32,7 +32,10 @@ describe('Better Auth database adapter', () => {
 
       expect(db.$client).toBeInstanceOf(Pool)
       expect(db.$client.options.max).toBe(10)
-      expect(db.$client.options.options).toBe('-c jit=off')
+      expect(db.$client.options.connectionTimeoutMillis).toBe(5_000)
+      expect(db.$client.options.options).toBe(
+        '-c jit=off -c statement_timeout=15000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=30000'
+      )
       yield* Effect.promise(() => db.$client.end())
     })
   )

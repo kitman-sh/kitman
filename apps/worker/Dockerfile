@@ -20,6 +20,7 @@ COPY packages/db/package.json packages/db/package.json
 COPY packages/live/package.json packages/live/package.json
 COPY packages/oversight/package.json packages/oversight/package.json
 COPY packages/sdk/package.json packages/sdk/package.json
+COPY packages/capture-agent-browser/package.json packages/capture-agent-browser/package.json
 COPY packages/tasks/package.json packages/tasks/package.json
 
 FROM ${BUN_IMAGE} AS deps
@@ -31,6 +32,7 @@ RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ign
 FROM scratch AS source
 WORKDIR /app
 COPY apps/worker apps/worker
+COPY apps/mcp apps/mcp
 COPY packages/application packages/application
 COPY packages/core packages/core
 COPY packages/db packages/db

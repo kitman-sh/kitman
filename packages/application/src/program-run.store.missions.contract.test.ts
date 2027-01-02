@@ -24,6 +24,7 @@ import {
   teamMembers,
   teams,
   questions,
+  releaseCommits,
   releases,
   runEvents,
   runJournalActivities,
@@ -355,7 +356,8 @@ contract('ProgramRunStore journal against Postgres', () => {
             expect(yield* run(standing(lease, failed))).toEqual({
               needed: false,
               why: 'superseded',
-              byRunId: later.id
+              byRunId: later.id,
+              deployedBy: { runId: later.id, tag: `${id}-6.3.0`, target }
             })
 
             const rollback = yield* run(releaseRun({ inputJson: milestone(createId()) }))
@@ -659,6 +661,519 @@ contract('ProgramRunStore journal against Postgres', () => {
             expect((yield* read(continuing.id)).published).toEqual(published)
             expect((yield* read(untagged.id)).published).toBeUndefined()
           })
+        )
+
+        it.live(
+          'reports deployedBy when a later Release containing the merge revision deployed to the same target, respecting Team visibility',
+          () =>
+            Effect.gen(function* () {
+              const lease = yield* run(pmLease)
+              const mergeRevision = 'a'.repeat(40)
+              const otherRevision = 'b'.repeat(40)
+              const repoBindingId = `${id}-repo`
+              const hiddenTeam = `${id}-deployed-hidden-${createId()}`
+
+              const failed = yield* run(
+                releaseRun({
+                  status: 'failed',
+                  inputJson: { ...milestone(`${id}-dep-first`), revision: mergeRevision, deployTarget: 'production' },
+                  outputJson: { status: 'deploy_failed', revision: mergeRevision }
+                })
+              )
+
+              const seedDeployed = (options: {
+                readonly tag: string
+                readonly target: string
+                readonly commits: readonly string[]
+                readonly releaseRevision?: string
+                readonly status?: 'deployed' | 'failed'
+                readonly teamId?: string
+                readonly parentRunId?: string
+                readonly continuedBy?: string
+              }) =>
+                Effect.gen(function* () {
+                  const laterRun = yield* releaseRun({
+                    inputJson: milestone(`${id}-dep-${createId()}`),
+                    teamId: options.teamId ?? teamId,
+                    outputJson: { status: options.status ?? 'deployed' }
+                  })
+
+                  const releaseId = `${laterRun.id}-release`
+                  const deployedAt = toDate(Date.parse(laterRun.failedAt) + 60_000)
+
+                  yield* withDb(db =>
+                    Effect.gen(function* () {
+                      if (options.continuedBy === undefined) {
+                        yield* db.insert(releases).values({
+                          id: releaseId,
+                          workspaceId,
+                          teamId: options.teamId ?? teamId,
+                          repoBindingId,
+                          tag: options.tag,
+                          version: options.tag,
+                          prerelease: false,
+                          revision: options.releaseRevision ?? otherRevision,
+                          runId: laterRun.id,
+                          source: 'run',
+                          state: 'read',
+                          publishedAt: deployedAt
+                        })
+
+                        if (options.commits.length > 0)
+                          yield* db
+                            .insert(releaseCommits)
+                            .values(options.commits.map(revision => ({ releaseId, revision })))
+                      }
+
+                      yield* db.insert(deploys).values({
+                        id: `${laterRun.id}-deploy`,
+                        workspaceId,
+                        teamId: options.teamId ?? teamId,
+                        repoBindingId,
+                        target: options.target,
+                        tag: options.tag,
+                        revision: options.releaseRevision ?? otherRevision,
+                        status: options.status ?? 'deployed',
+                        source: 'run',
+                        runId: laterRun.id,
+                        sourceKey: `run:${laterRun.id}:deploy`,
+                        deployedAt
+                      })
+                    })
+                  )
+
+                  return laterRun
+                })
+
+              // Different target and failed deploy must not match.
+              yield* run(seedDeployed({ tag: `${id}-staging-1`, target: 'staging', commits: [mergeRevision] }))
+              yield* run(
+                seedDeployed({
+                  tag: `${id}-failed-prod-1`,
+                  target: 'production',
+                  commits: [mergeRevision],
+                  status: 'failed'
+                })
+              )
+              expect((yield* run(standing(lease, failed))).deployedBy).toBeUndefined()
+              expect(
+                (yield* run(withStore(store => store.runResult(lease, { runId: failed.id })))).deployedBy
+              ).toBeUndefined()
+
+              // Private Team Release must not leak its runId or tag.
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* seedTeam(db, { workspaceId, teamId: hiddenTeam, key: 'DHT' })
+                    yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, hiddenTeam))
+                  })
+                )
+              )
+
+              const hiddenLater = yield* run(
+                seedDeployed({
+                  tag: `${id}-hidden-1`,
+                  target: 'production',
+                  commits: [mergeRevision],
+                  teamId: hiddenTeam
+                })
+              )
+
+              expect((yield* run(standing(lease, failed))).deployedBy).toBeUndefined()
+              expect(
+                (yield* run(withStore(store => store.runResult(lease, { runId: failed.id })))).deployedBy
+              ).toBeUndefined()
+
+              // Public later Release containing mergeRevision via releaseCommits deployed to production matches.
+              const publicTag = `${id}-v1.3.0`
+
+              const publicLater = yield* run(
+                seedDeployed({ tag: publicTag, target: 'production', commits: [mergeRevision] })
+              )
+
+              expect(yield* run(standing(lease, failed))).toEqual({
+                needed: false,
+                why: 'superseded',
+                byRunId: publicLater.id,
+                deployedBy: { runId: publicLater.id, tag: publicTag, target: 'production' }
+              })
+              expect((yield* run(withStore(store => store.runResult(lease, { runId: failed.id })))).deployedBy).toEqual(
+                {
+                  runId: publicLater.id,
+                  tag: publicTag,
+                  target: 'production'
+                }
+              )
+
+              // Joining the private Team makes the newer private Release visible too.
+              yield* run(
+                withDb(db => db.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: 'user-1' }))
+              )
+
+              // Re-query with a deploy later than publicLater: insert a newer readable deploy on hiddenLater's tag.
+              const joinedTag = `${id}-hidden-2`
+
+              const joinedLater = yield* run(
+                seedDeployed({
+                  tag: joinedTag,
+                  target: 'production',
+                  releaseRevision: mergeRevision,
+                  commits: [],
+                  teamId: hiddenTeam
+                })
+              )
+
+              expect(joinedLater.id).not.toBe(hiddenLater.id)
+              expect((yield* run(withStore(store => store.runResult(lease, { runId: failed.id })))).deployedBy).toEqual(
+                {
+                  runId: joinedLater.id,
+                  tag: joinedTag,
+                  target: 'production'
+                }
+              )
+
+              // deployTarget with revision also surfaces deployedBy for the Conductor path.
+              const targetRead = yield* run(
+                withStore(store => store.deployTarget(lease, 'production', { revision: mergeRevision }))
+              )
+
+              expect(targetRead.deployedBy).toEqual({
+                runId: joinedLater.id,
+                tag: joinedTag,
+                target: 'production'
+              })
+
+              // When another target is still undeployed, standing stays needed while still reporting deployedBy.
+              const partial = yield* run(
+                releaseRun({
+                  status: 'failed',
+                  inputJson: { ...milestone(`${id}-dep-partial`), revision: mergeRevision },
+                  outputJson: { status: 'deploy_failed', revision: mergeRevision }
+                })
+              )
+
+              yield* run(deployOf(partial, { tag: `${id}-partial-1`, target: 'production', status: 'failed' }))
+              yield* run(deployOf(partial, { tag: `${id}-partial-1`, target: 'canary', status: 'failed' }))
+
+              const afterPartialTag = `${id}-after-partial-1`
+
+              const afterPartial = yield* run(
+                seedDeployed({
+                  tag: afterPartialTag,
+                  target: 'production',
+                  releaseRevision: mergeRevision,
+                  commits: []
+                })
+              )
+
+              expect(yield* run(standing(lease, partial))).toEqual({
+                needed: true,
+                deployedBy: { runId: afterPartial.id, tag: afterPartialTag, target: 'production' }
+              })
+            })
+        )
+
+        it.live('resolves deployedBy.runId to the later Release Run when it continues and deploys the failed tag', () =>
+          Effect.gen(function* () {
+            const lease = yield* run(pmLease)
+            const mergeRevision = 'c'.repeat(40)
+            const tag = `${id}-cont-1.0.0`
+            const repoBindingId = `${id}-repo`
+
+            const failed = yield* run(
+              releaseRun({
+                status: 'failed',
+                inputJson: { revision: mergeRevision, deployTarget: 'production' },
+                outputJson: { status: 'deploy_failed', revision: mergeRevision },
+                publishes: tag
+              })
+            )
+
+            const laterRelease = yield* run(
+              releaseRun({
+                inputJson: { continues: { runId: failed.id, tag, revision: mergeRevision } },
+                outputJson: { status: 'deployed' }
+              })
+            )
+
+            const childDeployId = `${id}-child-deploy-${createId()}`
+            const deployedAt = toDate(Date.parse(laterRelease.failedAt) + 60_000)
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  yield* db.insert(runs).values({
+                    id: childDeployId,
+                    workspaceId,
+                    teamId,
+                    loopId: 'deploy',
+                    parentRunId: laterRelease.id,
+                    parentDeferredName: 'deploy',
+                    resourceVersion: 1,
+                    claimable: false,
+                    status: 'completed',
+                    repoBindingId,
+                    triggerJson: {
+                      event: 'manual',
+                      eventId: `${childDeployId}-start`,
+                      occurredAt: deployedAt.toISOString(),
+                      metadata: {}
+                    },
+                    stateJson: { stepStates: [], resultMetadata: {} },
+                    inputJson: {},
+                    outputJson: { status: 'deployed' },
+                    createdAt: deployedAt,
+                    updatedAt: deployedAt,
+                    completedAt: deployedAt
+                  })
+
+                  yield* db.insert(deploys).values({
+                    id: `${childDeployId}-row`,
+                    workspaceId,
+                    teamId,
+                    repoBindingId,
+                    target: 'production',
+                    tag,
+                    revision: mergeRevision,
+                    status: 'deployed',
+                    source: 'run',
+                    runId: childDeployId,
+                    sourceKey: `run:${childDeployId}:deploy`,
+                    deployedAt
+                  })
+                })
+              )
+            )
+
+            const read = yield* run(withStore(store => store.runResult(lease, { runId: failed.id })))
+
+            expect(read.deployedBy).toEqual({
+              runId: laterRelease.id,
+              tag,
+              target: 'production'
+            })
+          })
+        )
+
+        it.live(
+          'omits deployedBy for a standalone Deploy Run, non-failed settled Releases, rollbacks away, and former members',
+          () =>
+            Effect.gen(function* () {
+              const lease = yield* run(pmLease)
+              const mergeRevision = 'd'.repeat(40)
+              const oldTag = `${id}-old-1.0.0`
+              const forgeTag = `${id}-forge-1.1.0`
+              const forwardTag = `${id}-forward-1.2.0`
+              const repoBindingId = `${id}-repo`
+              const otherRepoId = `${id}-other-repo-${createId()}`
+
+              const failed = yield* run(
+                releaseRun({
+                  status: 'failed',
+                  inputJson: { revision: mergeRevision, deployTarget: 'production' },
+                  outputJson: { status: 'deploy_failed', revision: mergeRevision }
+                })
+              )
+
+              const publishedOnly = yield* run(
+                releaseRun({
+                  inputJson: { revision: mergeRevision },
+                  outputJson: { status: 'published', revision: mergeRevision }
+                })
+              )
+
+              const standaloneDeployId = `${id}-standalone-deploy-${createId()}`
+              const t1 = toDate(Date.parse(failed.failedAt) + 60_000)
+              const t2 = toDate(Date.parse(failed.failedAt) + 120_000)
+              const t3 = toDate(Date.parse(failed.failedAt) + 180_000)
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db.insert(releases).values({
+                      id: `${forgeTag}-rel`,
+                      workspaceId,
+                      teamId,
+                      repoBindingId,
+                      tag: forgeTag,
+                      version: forgeTag,
+                      prerelease: false,
+                      revision: mergeRevision,
+                      runId: null,
+                      source: 'forge',
+                      state: 'read',
+                      publishedAt: t1
+                    })
+
+                    yield* db.insert(runs).values({
+                      id: standaloneDeployId,
+                      workspaceId,
+                      teamId,
+                      loopId: 'deploy',
+                      parentRunId: null,
+                      resourceVersion: 1,
+                      claimable: false,
+                      status: 'completed',
+                      repoBindingId,
+                      triggerJson: {
+                        event: 'manual',
+                        eventId: `${standaloneDeployId}-start`,
+                        occurredAt: t1.toISOString(),
+                        metadata: {}
+                      },
+                      stateJson: { stepStates: [], resultMetadata: {} },
+                      inputJson: {},
+                      outputJson: { status: 'deployed' },
+                      createdAt: t1,
+                      updatedAt: t1,
+                      completedAt: t1
+                    })
+
+                    yield* db.insert(deploys).values({
+                      id: `${standaloneDeployId}-dep`,
+                      workspaceId,
+                      teamId,
+                      repoBindingId,
+                      target: 'production',
+                      tag: forgeTag,
+                      revision: mergeRevision,
+                      status: 'deployed',
+                      source: 'run',
+                      runId: standaloneDeployId,
+                      sourceKey: `run:${standaloneDeployId}:deploy`,
+                      deployedAt: t1
+                    })
+                  })
+                )
+              )
+
+              // Forge-discovered Release deployed by a standalone Deploy Run omits runId (does not label it a Release Run).
+              expect((yield* run(withStore(store => store.runResult(lease, { runId: failed.id })))).deployedBy).toEqual(
+                {
+                  tag: forgeTag,
+                  target: 'production'
+                }
+              )
+
+              // Non-failed settled Release output (`published`) does not query/attach deployedBy.
+              expect(
+                (yield* run(withStore(store => store.runResult(lease, { runId: publishedOnly.id })))).deployedBy
+              ).toBeUndefined()
+
+              // Forward deploy to a different tag preserves deployedBy.
+              yield* run(
+                withDb(db =>
+                  db.insert(deploys).values({
+                    id: `${forwardTag}-dep`,
+                    workspaceId,
+                    teamId,
+                    repoBindingId,
+                    target: 'production',
+                    tag: forwardTag,
+                    revision: 'e'.repeat(40),
+                    status: 'deployed',
+                    source: 'event',
+                    sourceKey: `event:${forwardTag}`,
+                    deployedAt: t2
+                  })
+                )
+              )
+
+              expect((yield* run(withStore(store => store.runResult(lease, { runId: failed.id })))).deployedBy).toEqual(
+                {
+                  tag: forgeTag,
+                  target: 'production'
+                }
+              )
+
+              // Rollback away from forgeTag clears deployedBy.
+              yield* run(
+                withDb(db =>
+                  db.insert(deploys).values({
+                    id: `${oldTag}-rollback`,
+                    workspaceId,
+                    teamId,
+                    repoBindingId,
+                    target: 'production',
+                    tag: oldTag,
+                    revision: 'f'.repeat(40),
+                    status: 'rolled_back',
+                    source: 'event',
+                    sourceKey: `event:${oldTag}`,
+                    deployedAt: t3
+                  })
+                )
+              )
+
+              expect(
+                (yield* run(withStore(store => store.runResult(lease, { runId: failed.id })))).deployedBy
+              ).toBeUndefined()
+
+              // Child release in another repository or with another revision must not hijack deployTarget.
+              const parentRun = (yield* run(earlierPm)).child.id
+
+              yield* run(
+                releaseRun({
+                  parentRunId: parentRun,
+                  parentDeferredName: 'other-repo-rel',
+                  repoBindingId: otherRepoId,
+                  inputJson: { revision: '1'.repeat(40), deployTarget: 'staging' },
+                  outputJson: { status: 'deploy_failed', revision: '1'.repeat(40) }
+                })
+              )
+
+              const t4 = toDate(Date.parse(failed.failedAt) + 240_000)
+
+              yield* run(
+                withDb(db =>
+                  db.insert(deploys).values({
+                    id: `${forgeTag}-redeploy`,
+                    workspaceId,
+                    teamId,
+                    repoBindingId,
+                    target: 'production',
+                    tag: forgeTag,
+                    revision: mergeRevision,
+                    status: 'deployed',
+                    source: 'event',
+                    sourceKey: `event:${forgeTag}-redeploy`,
+                    deployedAt: t4
+                  })
+                )
+              )
+
+              expect(
+                (yield* run(withStore(store => store.deployTarget(lease, 'production', { revision: mergeRevision }))))
+                  .deployedBy
+              ).toEqual({
+                tag: forgeTag,
+                target: 'production'
+              })
+
+              expect(
+                (yield* run(withStore(store => store.deployTarget(lease, 'staging', { revision: mergeRevision }))))
+                  .deployedBy
+              ).toBeUndefined()
+
+              // Former Workspace member (reader.member === false) must not receive deployedBy.
+              const removed = yield* run(
+                withDb(db =>
+                  db
+                    .delete(members)
+                    .where(and(eq(members.organizationId, workspaceId), eq(members.userId, 'user-1')))
+                    .returning()
+                )
+              )
+
+              try {
+                expect(
+                  (yield* run(withStore(store => store.deployTarget(lease, 'production', { revision: mergeRevision }))))
+                    .deployedBy
+                ).toBeUndefined()
+              } finally {
+                if (removed.length > 0) yield* run(withDb(db => db.insert(members).values(removed)))
+              }
+            })
         )
       })
 

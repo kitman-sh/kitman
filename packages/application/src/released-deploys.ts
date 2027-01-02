@@ -18,10 +18,11 @@ const refused = (message: string) => new ReleasedDeployRefused({ message: `${mes
 
 const commitHash = /^[0-9a-f]{40}([0-9a-f]{24})?$/u
 
-const releaseOf = (tx: Transaction, repoBindingId: string, tag: string) =>
+/** Kitman's Release of `tag` in a repository, if it has one. */
+export const releaseOf = (tx: Transaction, repoBindingId: string, tag: string) =>
   Effect.map(
     tx
-      .select({ tag: releases.tag, revision: releases.revision, publishedAt: releases.publishedAt })
+      .select({ id: releases.id, tag: releases.tag, revision: releases.revision, publishedAt: releases.publishedAt })
       .from(releases)
       .where(and(eq(releases.repoBindingId, repoBindingId), eq(releases.tag, tag)))
       .limit(1),

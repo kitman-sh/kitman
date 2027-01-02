@@ -158,6 +158,16 @@ export const RepoTokenSet = Schema.Struct({
 
 export type RepoTokenSet = (typeof RepoTokenSet)['Type']
 
+/** Recorded when someone declines the Surface onboarding offer for a RepoBinding. */
+export const SurfaceOffer = Schema.Struct({
+  declined: Schema.Literal(true),
+  /** The person who answered. */
+  by: Schema.String.check(Schema.isMinLength(1)),
+  at: Timestamp
+})
+
+export type SurfaceOffer = (typeof SurfaceOffer)['Type']
+
 export const RepoBinding = Schema.Struct({
   id: Id,
   workspaceId: Id,
@@ -184,19 +194,62 @@ export const RepoBinding = Schema.Struct({
   ),
   /** Absent for other forges, a repository no connection reaches, and until Kitman has read its GitLab's version. */
   runnerAccess: Schema.optionalKey(RunnerAccess),
+  /** Set when someone declined Kitman's offer to add a Surface for this repository; null when not declined. */
+  surfaceOffer: Schema.optionalKey(Schema.NullOr(SurfaceOffer)),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })
 
+/** Frontend frameworks and desktop shells Kitman detects to offer adding a Surface during onboarding. */
+export const RepositoryFrontendKinds = ['nuxt', 'next', 'vite', 'sveltekit', 'astro', 'tauri', 'electron'] as const
+
+export const RepositoryFrontendKind = Schema.Literals(RepositoryFrontendKinds)
+
+export type RepositoryFrontendKind = (typeof RepositoryFrontendKind)['Type']
+
+export const RepositoryFrontend = Schema.Struct({
+  /** Repository-relative directory holding the app; empty string for the repository root. */
+  directory: Schema.String,
+  kind: RepositoryFrontendKind
+})
+
+export type RepositoryFrontend = (typeof RepositoryFrontend)['Type']
+
+/** The last forge reading stored on a RepoBinding, used when the forge cannot be reached. */
+export const RepositoryReadinessReading = Schema.Struct({
+  frontends: Schema.Array(RepositoryFrontend),
+  hasSurface: Schema.Boolean,
+  checks: Schema.optionalKey(Schema.Literals(['resolved', 'none'])),
+  sources: Schema.optionalKey(Schema.Array(Schema.String)),
+  readAt: Timestamp
+})
+
+export type RepositoryReadinessReading = (typeof RepositoryReadinessReading)['Type']
+
+/** Whether to offer adding a Surface given detected frontends, profile surface presence, and any recorded refusal. */
+export const shouldOfferSurface = (input: {
+  readonly frontends: readonly RepositoryFrontend[]
+  readonly hasSurface: boolean
+  readonly surfaceOffer?: SurfaceOffer | null | undefined
+}) => input.frontends.length > 0 && !input.hasSurface && input.surfaceOffer?.declined !== true
+
 /**
  * Whether a repository resolves checks at its default target branch: `none` when it has no `kitman.config.ts` and no
  * conventional task, so Kitman offers to file a Task that makes it ready for agents; `unknown`
- * when its forge could not be read.
+ * when its forge could not be read. Also reports detected frontends and whether to offer adding a Surface.
  */
 export const RepositoryReadiness = Schema.Struct({
   checks: Schema.Literals(['resolved', 'none', 'unknown']),
   /** Where the resolved checks come from, such as `kitman.config.ts` or `mise.toml`. */
-  sources: Schema.Array(Schema.String)
+  sources: Schema.Array(Schema.String),
+  /** Frontend apps found in the repository tree (excluding dependencies and build output). */
+  frontends: Schema.optionalKey(Schema.Array(RepositoryFrontend)),
+  /** Whether the resolved Repository Profile (with `extends`) declares at least one Surface. */
+  hasSurface: Schema.optionalKey(Schema.Boolean),
+  /** True when a frontend was found, no Surface is declared, and the offer has not been declined on the RepoBinding. */
+  offerSurface: Schema.optionalKey(Schema.Boolean),
+  /** When the forge reading behind this answer was taken. */
+  readAt: Schema.optionalKey(Timestamp)
 })
 
 export type RepositoryReadiness = (typeof RepositoryReadiness)['Type']

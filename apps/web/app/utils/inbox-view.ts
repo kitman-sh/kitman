@@ -170,7 +170,9 @@ export const subjectOfKey = (key: string | undefined): Subject | undefined => {
       kind === 'mission_update' ||
       kind === 'runner' ||
       kind === 'mission' ||
-      kind === 'forge_connection')
+      kind === 'forge_connection' ||
+      kind === 'agent_rule' ||
+      kind === 'experiment')
     ? { kind, id: key.slice(at + 1) }
     : undefined
 }
@@ -217,6 +219,8 @@ export type InboxSubject =
   | { readonly kind: 'runner'; readonly runnerId: string }
   | { readonly kind: 'mission'; readonly projectId: string }
   | { readonly kind: 'forge_connection' }
+  | { readonly kind: 'agent_rule' }
+  | { readonly kind: 'experiment'; readonly experimentId: string }
 
 /** What the open item shows: a Task, and a Run on a Task, in the Task pane. */
 export const inboxSubjectOf = (item: InboxItem): InboxSubject => {
@@ -251,6 +255,10 @@ export const inboxSubjectOf = (item: InboxItem): InboxSubject => {
       return { kind: 'mission', projectId: item.subject.id }
     case 'forge_connection':
       return { kind: 'forge_connection' }
+    case 'agent_rule':
+      return { kind: 'agent_rule' }
+    case 'experiment':
+      return { kind: 'experiment', experimentId: item.subject.id }
   }
 }
 
@@ -340,6 +348,7 @@ const outcomeOfNotification = (notification: Notification): InboxOutcome => {
       return stateCategory === 'canceled' || stateCategory === 'duplicate' ? 'canceled' : 'update'
     case 'drift_unresolved':
     case 'delivery_conflicted':
+    case 'experiment_vetoed':
       return 'failed'
     case 'question_waiting':
     case 'review_ready':
@@ -354,6 +363,7 @@ const outcomeOfNotification = (notification: Notification): InboxOutcome => {
     case 'question_rating':
     case 'runner_problem':
     case 'forge_tokens_needed':
+    case 'agent_rule_flagged':
     case 'assigned':
     case 'mentioned':
     case 'commented':

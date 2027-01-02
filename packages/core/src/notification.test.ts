@@ -341,6 +341,34 @@ describe('renderNotification', () => {
       link: '/runs/run-1'
     })
   })
+
+  test('renders flagged Agent Rule notifications in plain words instead of raw flag tokens', () => {
+    expect(
+      renderNotification({
+        kind: 'agent_rule_flagged',
+        subject: { kind: 'agent_rule', id: 'rule-1' },
+        payload: { cause: 'agent=coder', reason: 'agent_missing: coder, skill_missing: legacy' }
+      })
+    ).toEqual({
+      title: 'Agent Rule flagged: agent=coder',
+      body: 'Names missing Agent "coder", missing skill "legacy", which no Kit provides.',
+      link: '/loops/-/agents'
+    })
+    expect(
+      renderNotification({
+        kind: 'agent_rule_flagged',
+        subject: { kind: 'agent_rule', id: 'rule-1' },
+        payload: { cause: 'agent=coder', reason: 'skill_missing: legacy' }
+      }).body
+    ).toBe('Names missing skill "legacy", which no Kit provides.')
+    expect(
+      renderNotification({
+        kind: 'agent_rule_flagged',
+        subject: { kind: 'agent_rule', id: 'rule-1' },
+        payload: {}
+      }).body
+    ).toBe('An Agent Rule names an Agent or skill your Kits no longer provide.')
+  })
 })
 
 describe('notificationPreferenceOf', () => {

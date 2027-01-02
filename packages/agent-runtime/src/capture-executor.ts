@@ -1,6 +1,8 @@
 import {
   captureCaption,
   captureLimits,
+  checkedOutSurface,
+  isAddressRef,
   redactCredentials,
   RunFileRefused,
   surfaceDefinitionDigest,
@@ -9,9 +11,11 @@ import {
   type CaptureProblem,
   type CaptureWorkUnit,
   type MissingCapture,
+  type AddressRef,
   type RunnerExecutionBackend,
   type SurfaceBringUp,
   type SurfaceDefinition,
+  type SurfaceRef,
   type WorkUnitOutcome
 } from '@kitman/core'
 import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program'
@@ -33,12 +37,13 @@ import {
   failedBringUp,
   requireHostForSurfaces,
   StepSurfaceFailed,
+  surfaceAtAddress,
   surfaceCheckout,
   SurfaceNotUp,
   type StepSurfacesInput,
   type SurfaceStepWork
 } from './step-surfaces'
-import { captureCalls, captureSurface, type RunningSurface } from './surface'
+import { captureCalls, captureSurface, type SurfaceAt } from './surface'
 import { SurfaceCaptureRefused } from './surface-errors'
 import { tempDirectoryScoped } from './temp-directory'
 import type { CheckRunFiles } from './verification-executor'
@@ -170,8 +175,8 @@ type Shooting = {
 }
 
 /** Captures the targets in each variant from a Surface that is up; a module that is no hook fails all of them. */
-const shot = ({ work, variants, outDir }: Shooting, running: RunningSurface) =>
-  captureSurface(running, { targets: work.capture.targets, variants, outDir }).pipe(
+const shot = ({ work, variants, outDir }: Shooting, at: SurfaceAt) =>
+  captureSurface(at, { targets: work.capture.targets, variants, outDir }).pipe(
     Effect.catchTag('SurfaceHookMismatch', error =>
       Effect.succeed<SurfaceCaptures>({
         captures: missingInEach(work, variants, 'tool_failed'),
@@ -183,15 +188,25 @@ const shot = ({ work, variants, outDir }: Shooting, running: RunningSurface) =>
 const checkoutsOf = (input: CaptureExecutorInput, work: Parameters<ForgeAccess>[0]) =>
   runCheckouts(input.surfaces.rootDir, workUnitCredentials(input.forgeAccess, work))
 
-const takenAtRef = (shooting: Shooting, definition: SurfaceDefinition) => {
+const takenAtRef = (shooting: Shooting, ref: SurfaceRef, definition: SurfaceDefinition) => {
   const { input, work } = shooting
 
   return bringUpApproved(input.surfaces, work, checkoutsOf(input, work), {
-    ref: work.capture.surface,
+    ref,
     definition,
     index: 0
   }).pipe(
     Effect.flatMap(running => shot(shooting, running)),
+    Effect.map((captured): Taken => ({ surface: { status: 'up' }, ...captured }))
+  )
+}
+
+/** Captures the Surface where it is deployed, bringing nothing up; it counts as up once its checkout is set up. */
+const takenAtAddress = (shooting: Shooting, ref: AddressRef, definition: SurfaceDefinition) => {
+  const { input, work } = shooting
+
+  return surfaceAtAddress(input.surfaces, work, checkoutsOf(input, work), { ref, definition }).pipe(
+    Effect.flatMap(at => shot(shooting, at)),
     Effect.map((captured): Taken => ({ surface: { status: 'up' }, ...captured }))
   )
 }
@@ -222,12 +237,12 @@ const isSettled = ({ captures, problems }: SurfaceCaptures) =>
  * Captures the Surface as its base commit declares it, or finds what this Runner captured of the same baseline before.
  * A variant or capture hook that commit does not declare leaves its targets missing, as the change may have added it.
  */
-const takenAtBase = (shooting: Shooting, remove: readonly string[]) =>
+const takenAtBase = (shooting: Shooting, asked: SurfaceRef, remove: readonly string[]) =>
   Effect.gen(function* () {
     const { input, work, variants, outDir } = shooting
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const { surface: asked, targets } = work.capture
+    const { targets } = work.capture
     const { commit } = asked
 
     yield* input.checkBaseline(work)
@@ -308,13 +323,15 @@ const takenAtBase = (shooting: Shooting, remove: readonly string[]) =>
   })
 
 /**
- * Runs a `capture` or `captureBaseline` Step: it brings its Surface up on this Runner, captures the targets in each
- * variant, tears the Surface down, and keeps the files. A Surface that does not come up is reported, not failed; a lost
- * lease reports nothing. A Runner whose agents run in a sandbox refuses it, as the commit's code would run on its host.
+ * Runs a `capture` or `captureBaseline` Step: it brings its Surface up on this Runner, unless it is deployed at an
+ * address, captures the targets in each variant, tears the Surface down, and keeps the files. A Surface that does not
+ * come up is reported, not failed; a lost lease reports nothing. A Runner whose agents run in a sandbox refuses it, as
+ * the commit's code would run on its host.
  */
 export const captureExecutor = (input: CaptureExecutorInput) => (work: CaptureWorkUnit) =>
   Effect.gen(function* () {
-    const { surface: ref, targets, baseline } = work.capture
+    const { surface: captured, targets, baseline } = work.capture
+    const ref = checkedOutSurface(captured)
 
     const failed = (error: Error) => {
       const { message, failureClass } = error instanceof StepSurfaceFailed ? error : failedBringUp(ref, error)
@@ -355,7 +372,11 @@ export const captureExecutor = (input: CaptureExecutorInput) => (work: CaptureWo
       const shooting = { input, work, variants: names, outDir }
 
       const taken = yield* (
-        definition === undefined ? takenAtBase(shooting, baseline?.remove ?? []) : takenAtRef(shooting, definition)
+        definition === undefined
+          ? takenAtBase(shooting, ref, baseline?.remove ?? [])
+          : isAddressRef(captured)
+            ? takenAtAddress(shooting, captured, definition)
+            : takenAtRef(shooting, ref, definition)
       ).pipe(
         Effect.scoped,
         Effect.catchIf(

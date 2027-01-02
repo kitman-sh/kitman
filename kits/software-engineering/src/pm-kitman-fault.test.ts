@@ -116,7 +116,7 @@ const faulted = (blocker: KitmanBugFiled, script: Script = {}, read?: DiagnosisG
 const actions = (ran: Ran) =>
   workActionsOf(ran.journal.activities)
     .filter(({ entry }) => !entry.kind.includes('.'))
-    .map(({ entry }) => ({ kind: entry.kind, subject: entry.subject.id, reason: entry.reason }))
+    .map(({ entry }) => ({ kind: entry.kind, subject: entry.subject.id, fact: entry.fact }))
 
 const kinds = (ran: Ran) => actions(ran).map(action => action.kind)
 
@@ -147,7 +147,14 @@ describe('a Task a Kitman fault keeps from converging', () => {
     expect(requests(ran, 'confirm_kitman_bug')).toEqual([])
     expect(builds(ran)).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', 'feedback_sent'])
-    expect(actions(ran)[1]?.reason).toContain('KIT-9')
+    expect(actions(ran)[1]?.fact).toEqual({
+      kind: 'blocker_filed',
+      blockerTaskId: 'blocker-1',
+      taskId: 'task-1',
+      errorClass: 'OutputInvalid',
+      created: true
+    })
+    expect(actions(ran).at(-1)?.fact).toMatchObject({ kind: 'feedback_sent', blockerTaskId: 'blocker-1' })
   })
 
   it('has its bug prepared and the lead asked, with a recommendation, when agents may not send', async () => {
@@ -165,6 +172,13 @@ describe('a Task a Kitman fault keeps from converging', () => {
     ])
     expect(ran.openedQuestions).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', 'asked'])
+    expect(actions(ran).at(-1)?.fact).toEqual({
+      kind: 'kitman_bug_asked',
+      blockerTaskId: 'blocker-1',
+      questionId: question,
+      errorClass: 'OutputInvalid',
+      recommendation: 'Send'
+    })
   })
 
   it('tells its suspected cause nowhere but in the blocker it files', async () => {
@@ -178,23 +192,24 @@ describe('a Task a Kitman fault keeps from converging', () => {
 
   it.each([
     ['handled', []],
-    ['no_evidence', ['feedback_not_sent']],
-    ['off', ['feedback_not_sent']]
+    ['no_evidence', ['no-evidence']],
+    ['off', ['feedback-off']]
   ] as const)(
     'sends and asks nothing when the bug is %s, and stays parked behind its blocker',
-    async (sending, journaled) => {
+    async (sending, causes) => {
       const ran = await faulted(filed({ sending }))
 
       expect(requests(ran, 'send_kitman_bug')).toEqual([])
       expect(requests(ran, 'confirm_kitman_bug')).toEqual([])
-      expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', ...journaled])
+      expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', ...causes.map(() => 'feedback_not_sent')])
 
-      for (const action of actions(ran).slice(3))
-        expect(action).toEqual({
-          kind: 'feedback_not_sent',
-          subject: 'blocker-1',
-          reason: expect.stringContaining('until a person acts')
-        })
+      expect(
+        actions(ran)
+          .slice(3)
+          .map(({ subject, fact }) => [subject, fact])
+      ).toEqual(
+        causes.map(kind => ['blocker-1', { kind: 'feedback_not_sent', blockerTaskId: 'blocker-1', cause: { kind } }])
+      )
     }
   )
 
@@ -225,8 +240,16 @@ describe('a Task a Kitman fault keeps from converging', () => {
     ])
     expect(requests(ran, 'send_kitman_bug')).toHaveLength(1)
     expect(actions(ran).filter(({ kind }) => kind === 'blocker_filed')).toEqual([
-      { kind: 'blocker_filed', subject: 'task-1', reason: expect.stringContaining('KIT-9') },
-      { kind: 'blocker_filed', subject: 'task-2', reason: expect.stringContaining('existing blocker KIT-9') }
+      {
+        kind: 'blocker_filed',
+        subject: 'task-1',
+        fact: expect.objectContaining({ blockerTaskId: 'blocker-1', created: true })
+      },
+      {
+        kind: 'blocker_filed',
+        subject: 'task-2',
+        fact: expect.objectContaining({ blockerTaskId: 'blocker-1', created: false })
+      }
     ])
   })
 
@@ -289,12 +312,18 @@ describe("the lead's answer about sending a Kitman bug", () => {
       { missionId, blockerTaskId: 'blocker-1', feedbackId: 'feedback-1' }
     ])
     expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', 'asked', 'feedback_sent'])
+    expect(actions(ran).at(-1)?.fact).toEqual({
+      kind: 'feedback_sent',
+      blockerTaskId: 'blocker-1',
+      feedbackId: 'feedback-1',
+      cause: { kind: 'answer', questionId: question }
+    })
   })
 
   it.each([
-    ["on Don't send", { status: 'answered', answer: "Don't send", by: 'person' }],
-    ['when it is canceled', { status: 'canceled' }]
-  ])('keeps the blocker and the parked Task as they are %s', async (_, outcome) => {
+    ["on Don't send", { status: 'answered', answer: "Don't send", by: 'person' }, 'declined' as const],
+    ['when it is canceled', { status: 'canceled' }, 'question-canceled' as const]
+  ])('keeps the blocker and the parked Task as they are %s', async (_, outcome, cause) => {
     const ran = await answered(outcome)
 
     expect(requests(ran, 'block_on_feedback')).toEqual([])
@@ -302,12 +331,25 @@ describe("the lead's answer about sending a Kitman bug", () => {
     expect(requests(ran, 'park_task')).toHaveLength(1)
     expect(builds(ran)).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', 'asked', 'feedback_not_sent'])
+    expect(actions(ran).at(-1)?.fact).toEqual({
+      kind: 'feedback_not_sent',
+      blockerTaskId: 'blocker-1',
+      cause: { kind: cause }
+    })
   })
 })
 
 describe('feedback.fixed for a blocker of the Mission', () => {
   it('moves each parked Task to pickup in one update and starts no Build itself', async () => {
     const event = fixed()
+
+    const unparked = (taskId: string) => ({
+      kind: 'unparked' as const,
+      blockerTaskId: 'blocker-1',
+      taskId,
+      toStateId: 'ready',
+      tag: '0.168.0'
+    })
 
     const ran = await run({
       recordedEvents: [event, completed()],
@@ -325,8 +367,8 @@ describe('feedback.fixed for a blocker of the Mission', () => {
     expect(requests(ran, 'unpark_tasks')).toEqual([{ missionId, blockerTaskId: 'blocker-1' }])
     expect(builds(ran)).toEqual([])
     expect(actions(ran)).toEqual([
-      { kind: 'rebuilt_after_fix', subject: 'task-1', reason: expect.stringContaining('0.168.0') },
-      { kind: 'rebuilt_after_fix', subject: 'task-2', reason: expect.stringContaining('0.168.0') }
+      { kind: 'rebuilt_after_fix', subject: 'task-1', fact: unparked('task-1') },
+      { kind: 'rebuilt_after_fix', subject: 'task-2', fact: unparked('task-2') }
     ])
   })
 
