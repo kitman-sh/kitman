@@ -1,3 +1,7 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
+import * as FileSystem from 'effect/FileSystem'
+import * as Predicate from 'effect/Predicate'
+import { parseSync, Visitor, type Expression, type PropertyKey } from 'oxc-parser'
 import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import type {
   Runner,
@@ -1641,6 +1645,295 @@ describe('KitmanClient', () => {
       expect(updateRequest.headers.get('content-type')).toBe('application/json')
       expect(yield* jsonBody(updateRequest.body)).toEqual(updateInput)
     })
+  )
+
+  it.effect(
+    'sends application/json content-type on resolveAgent, model profiles, agent rules, classifiers, and tag corrections',
+    () =>
+      Effect.gen(function* () {
+        const requests: RecordedRequest[] = []
+
+        const fetchImpl = testFetch(request =>
+          Effect.map(recordRequest(request), recorded => {
+            requests.push(recorded)
+
+            return Response.json({})
+          })
+        )
+
+        const client = new KitmanClient({
+          baseUrl: 'https://api.kitman.test',
+          fetch: fetchImpl,
+          headers: { authorization: 'Bearer token' }
+        })
+
+        const cases: Array<{
+          readonly name: string
+          readonly method: string
+          readonly url: string
+          readonly body: unknown
+          readonly call: () => Promise<object>
+        }> = [
+          {
+            name: 'resolveAgent',
+            method: 'POST',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/agents/resolve',
+            body: { agent: 'reviewer' },
+            call: () => client.resolveAgent('workspace-1', { agent: 'reviewer' })
+          },
+          {
+            name: 'createModelProfile',
+            method: 'POST',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/model-profiles',
+            body: { name: 'fast', harness: 'claude', model: 'claude-sonnet-4-6' },
+            call: () =>
+              client.createModelProfile('workspace-1', {
+                name: 'fast',
+                harness: 'claude',
+                model: 'claude-sonnet-4-6'
+              })
+          },
+          {
+            name: 'updateModelProfile',
+            method: 'PATCH',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/model-profiles/fast',
+            body: { model: 'claude-opus-4-6' },
+            call: () => client.updateModelProfile('workspace-1', 'fast', { model: 'claude-opus-4-6' })
+          },
+          {
+            name: 'restoreModelProfile',
+            method: 'POST',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/model-profiles/fast/restore',
+            body: { revision: 1 },
+            call: () => client.restoreModelProfile('workspace-1', 'fast', { revision: 1 })
+          },
+          {
+            name: 'createAgentRule',
+            method: 'POST',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/agent-rules',
+            body: { match: { role: 'reviewer' }, set: { effort: 'high' } },
+            call: () => client.createAgentRule('workspace-1', { match: { role: 'reviewer' }, set: { effort: 'high' } })
+          },
+          {
+            name: 'updateAgentRule',
+            method: 'PATCH',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/agent-rules/rule-1',
+            body: { set: { effort: 'medium' } },
+            call: () => client.updateAgentRule('workspace-1', 'rule-1', { set: { effort: 'medium' } })
+          },
+          {
+            name: 'restoreAgentRule',
+            method: 'POST',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/agent-rules/rule-1/restore',
+            body: { revision: 2 },
+            call: () => client.restoreAgentRule('workspace-1', 'rule-1', { revision: 2 })
+          },
+          {
+            name: 'reorderAgentRules',
+            method: 'POST',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/agent-rules/reorder',
+            body: { ruleIds: ['rule-2', 'rule-1'] },
+            call: () => client.reorderAgentRules('workspace-1', { ruleIds: ['rule-2', 'rule-1'] })
+          },
+          {
+            name: 'createClassifier',
+            method: 'POST',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/classifiers',
+            body: {
+              name: 'urgency',
+              description: 'How urgent the task is',
+              cardinality: 'one',
+              tags: [{ name: 'high', description: 'Needs immediate attention' }],
+              stages: [{ kind: 'human' }]
+            },
+            call: () =>
+              client.createClassifier('workspace-1', {
+                name: 'urgency',
+                description: 'How urgent the task is',
+                cardinality: 'one',
+                tags: [{ name: 'high', description: 'Needs immediate attention' }],
+                stages: [{ kind: 'human' }]
+              })
+          },
+          {
+            name: 'updateClassifier',
+            method: 'PATCH',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/classifiers/urgency',
+            body: { description: 'Updated urgency classifier' },
+            call: () => client.updateClassifier('workspace-1', 'urgency', { description: 'Updated urgency classifier' })
+          },
+          {
+            name: 'restoreClassifier',
+            method: 'POST',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/classifiers/urgency/restore',
+            body: { revision: 1 },
+            call: () => client.restoreClassifier('workspace-1', 'urgency', { revision: 1 })
+          },
+          {
+            name: 'correctTaskClassifierTags',
+            method: 'POST',
+            url: 'https://api.kitman.test/v1/workspaces/workspace-1/tasks/task-1/tags',
+            body: { classifier: 'urgency', tags: ['high'] },
+            call: () =>
+              client.correctTaskClassifierTags('workspace-1', 'task-1', { classifier: 'urgency', tags: ['high'] })
+          }
+        ]
+
+        for (const entry of cases) {
+          yield* Effect.promise(entry.call)
+        }
+
+        expect(requests).toHaveLength(cases.length)
+
+        for (const [index, entry] of cases.entries()) {
+          const request = requests[index]
+
+          if (request === undefined) throw new Error(`${entry.name} did not make a request`)
+          expect({
+            name: entry.name,
+            method: request.method,
+            url: request.url,
+            authorization: request.headers.get('authorization'),
+            contentType: request.headers.get('content-type'),
+            body: yield* jsonBody(request.body)
+          }).toEqual({
+            name: entry.name,
+            method: entry.method,
+            url: entry.url,
+            authorization: 'Bearer token',
+            contentType: 'application/json',
+            body: entry.body
+          })
+        }
+      })
+  )
+
+  it.effect(
+    'every JSON-body this.request call in effect.ts sets application/json content-type via this.headers(true)',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const source = yield* fs.readFileString(new URL('./effect.ts', import.meta.url).pathname)
+        const parsed = parseSync('effect.ts', source)
+
+        expect(parsed.errors).toEqual([])
+
+        const lineOf = (pos: number): number => source.slice(0, pos).split('\n').length
+
+        const propertyName = (key: PropertyKey): string | undefined => {
+          if (key.type === 'Identifier') return key.name
+
+          if (key.type === 'Literal' && Predicate.isString(key.value)) return key.value
+
+          return undefined
+        }
+
+        const isJsonBodyExpr = (expr: Expression): boolean => {
+          if (expr.type === 'Literal' && Predicate.isString(expr.value)) return true
+
+          if (expr.type === 'TemplateLiteral') return true
+
+          return (
+            expr.type === 'CallExpression' &&
+            expr.callee.type === 'MemberExpression' &&
+            expr.callee.object.type === 'Identifier' &&
+            expr.callee.object.name === 'JSON' &&
+            expr.callee.property.type === 'Identifier' &&
+            expr.callee.property.name === 'stringify'
+          )
+        }
+
+        const isMissingJsonFlag = (headersNode: Expression | undefined): boolean => {
+          if (headersNode === undefined) return true
+
+          if (
+            headersNode.type !== 'CallExpression' ||
+            headersNode.callee.type !== 'MemberExpression' ||
+            headersNode.callee.object.type !== 'ThisExpression' ||
+            headersNode.callee.property.type !== 'Identifier' ||
+            headersNode.callee.property.name !== 'headers'
+          ) {
+            return false
+          }
+
+          if (headersNode.arguments.length === 0) return true
+
+          const first = headersNode.arguments[0]
+
+          return first?.type === 'Literal' && first.value === false
+        }
+
+        const hasConditionalJsonBody = (expr: Expression): boolean => {
+          if (expr.type === 'ObjectExpression') {
+            return expr.properties.some(
+              prop => prop.type === 'Property' && propertyName(prop.key) === 'body' && isJsonBodyExpr(prop.value)
+            )
+          }
+
+          if (expr.type === 'ConditionalExpression') {
+            return hasConditionalJsonBody(expr.consequent) || hasConditionalJsonBody(expr.alternate)
+          }
+
+          return false
+        }
+
+        const methodStack: string[] = []
+        let totalRequestCalls = 0
+        const violations: string[] = []
+
+        new Visitor({
+          MethodDefinition(node) {
+            methodStack.push(propertyName(node.key) ?? '<anonymous>')
+          },
+          'MethodDefinition:exit'() {
+            methodStack.pop()
+          },
+          CallExpression(node) {
+            if (
+              node.callee.type !== 'MemberExpression' ||
+              node.callee.object.type !== 'ThisExpression' ||
+              node.callee.property.type !== 'Identifier' ||
+              node.callee.property.name !== 'request'
+            ) {
+              return
+            }
+
+            totalRequestCalls += 1
+            const activeMethod = methodStack.at(-1) ?? '<top>'
+            const init = node.arguments[2]
+
+            if (init?.type !== 'ObjectExpression') return
+
+            let headersNode: Expression | undefined
+            let directJsonBody = false
+            let spreadJsonBody = false
+
+            for (const prop of init.properties) {
+              if (prop.type === 'SpreadElement') {
+                if (hasConditionalJsonBody(prop.argument)) spreadJsonBody = true
+
+                continue
+              }
+
+              const keyName = propertyName(prop.key)
+
+              if (keyName === 'headers') headersNode = prop.value
+
+              if (keyName === 'body' && isJsonBodyExpr(prop.value)) directJsonBody = true
+            }
+
+            const isRequestJsonForwarding =
+              activeMethod === 'requestJson' && headersNode?.type === 'Identifier' && headersNode.name === 'headers'
+
+            if (!isRequestJsonForwarding && (directJsonBody || spreadJsonBody) && isMissingJsonFlag(headersNode)) {
+              violations.push(`${activeMethod} (line ${lineOf(node.start)})`)
+            }
+          }
+        }).visit(parsed.program)
+
+        expect(totalRequestCalls).toBeGreaterThan(400)
+        expect(violations).toEqual([])
+      }).pipe(Effect.provide(BunServices.layer))
   )
 })
 

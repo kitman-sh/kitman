@@ -4179,7 +4179,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<AgentResolveResponse, KitmanClientError> {
     return this.request('resolveAgent', `/workspaces/${segment(workspaceId)}/agents/resolve`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4711,7 +4711,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<ModelProfileSaved, KitmanClientError> {
     return this.request('createModelProfile', `/workspaces/${segment(workspaceId)}/model-profiles`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4723,7 +4723,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<ModelProfileSaved, KitmanClientError> {
     return this.request('updateModelProfile', `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}`, {
       method: 'PATCH',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4769,7 +4769,7 @@ export class KitmanEffectClient {
       `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}/restore`,
       {
         method: 'POST',
-        headers: this.headers(),
+        headers: this.headers(true),
         body: JSON.stringify(input)
       }
     )
@@ -4798,7 +4798,7 @@ export class KitmanEffectClient {
   createAgentRule(workspaceId: string, input: AgentRuleCreate): Effect.Effect<AgentRule, KitmanClientError> {
     return this.request('createAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4810,7 +4810,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<AgentRule, KitmanClientError> {
     return this.request('updateAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}`, {
       method: 'PATCH',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4849,7 +4849,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<AgentRule, KitmanClientError> {
     return this.request('restoreAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}/restore`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4857,7 +4857,7 @@ export class KitmanEffectClient {
   reorderAgentRules(workspaceId: string, input: AgentRuleReorder): Effect.Effect<AgentRuleList, KitmanClientError> {
     return this.request('reorderAgentRules', `/workspaces/${segment(workspaceId)}/agent-rules/reorder`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -5006,7 +5006,7 @@ export class KitmanEffectClient {
   createClassifier(workspaceId: string, input: ClassifierCreate): Effect.Effect<Classifier, KitmanClientError> {
     return this.request('createClassifier', `/workspaces/${segment(workspaceId)}/classifiers`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -5018,7 +5018,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<Classifier, KitmanClientError> {
     return this.request('updateClassifier', `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}`, {
       method: 'PATCH',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -5064,7 +5064,7 @@ export class KitmanEffectClient {
       `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}/restore`,
       {
         method: 'POST',
-        headers: this.headers(),
+        headers: this.headers(true),
         body: JSON.stringify(input)
       }
     )
@@ -5089,7 +5089,7 @@ export class KitmanEffectClient {
       `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/tags`,
       {
         method: 'POST',
-        headers: this.headers(),
+        headers: this.headers(true),
         body: JSON.stringify(input)
       }
     )
