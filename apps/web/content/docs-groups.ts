@@ -49,7 +49,8 @@ export const docsGroups: readonly DocsGroup[] = [
       { path: 'choose-and-measure-models/route', text: 'Route' },
       { path: 'choose-and-measure-models/dynamic-tags', text: 'Dynamic tags' },
       { path: 'choose-and-measure-models/see', text: 'See' },
-      { path: 'choose-and-measure-models/compare', text: 'Compare' }
+      { path: 'choose-and-measure-models/compare', text: 'Compare' },
+      { path: 'choose-and-measure-models/roll-out', text: 'Roll out' }
     ]
   },
   {

@@ -45,7 +45,7 @@ Kitman computes a snapshot of typed Facts once when an agent Step starts. Each F
 
 Each effective Classifier publishes a Fact named `tag.<name>`. A `one`-cardinality Classifier publishes an `enum` Fact over its closed tag set. A `many`-cardinality Classifier publishes a `string_set` Fact whose values are validated against that closed tag set. Conditional Agent Rules can read `tag.<name>`, while static Classifier entries cannot read any `tag.*` Fact.
 
-The Fact registry also reserves the `budget` namespace for future budget Facts.
+Effective Budgets also publish `budget.<name>.*` Facts (`spent`, `remaining`, `spent_share`, `complete`, and `unpriced`). See [Roll out](/docs/choose-and-measure-models/roll-out#budgets-as-facts) for period bounds, Team shadowing, and partial-spend routing.
 
 When a caller lacks repository content access (`ForgeContentAccess`), Kitman redacts Task-derived path Facts (`work.paths.planned` and `work.paths.changed`). `kitman run explain` prints `<count> (paths hidden)`, and `agents.resolve` returns `{ "status": "redacted", "count": <n> }`.
 
