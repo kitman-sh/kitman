@@ -37,6 +37,7 @@ export const wholeRepositoryTests: readonly string[] = [
   'apps/mcp/src/docs/docs-search.test.ts',
   'apps/site/test/guides.test.ts',
   'apps/web/content/docs.test.ts',
+  'apps/web/guards/routes.test.ts',
   'packages/agent-runtime/src/checkout-git.test.ts',
   'packages/brand/src/logo.test.ts',
   'packages/capture-agent-browser/src/package-boundary.test.ts',
