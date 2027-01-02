@@ -1,13 +1,14 @@
 import type { RepositoryFrontend, RepositoryFrontendKind } from '@kitman/core'
 import { decodeJsonStringOption } from '@kitman/core/json'
 import { isJsonObject } from '@kitman/core/runtime-type'
-import { declaredSurfaceNames } from '@kitman-sh/sdk/repository/evaluate'
+import { declaredSurfaceNames, EvaluationTime } from '@kitman-sh/sdk/repository/evaluate'
 import * as ByteSize from 'effect/ByteSize'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as PlatformError from 'effect/PlatformError'
+import * as Ref from 'effect/Ref'
 import { ChildProcessSpawner } from 'effect/process'
 import { miseConfigFiles, readConventions } from './repository-conventions'
 
@@ -253,6 +254,9 @@ const candidateFiles = [
 
 const checkout = '/checkout'
 
+/** The config and every file it extends together may hold up the API no longer than this. */
+const evaluationLimitMs = 1_000
+
 const directoriesUp = (pathPrefix: string) => {
   const segments = pathPrefix.split('/').filter(segment => segment !== '')
 
@@ -412,7 +416,10 @@ const remoteHasSurface = <E>(
       }
     })
 
+    const takenMs = yield* Ref.make(0)
+
     const surfaces = yield* declaredSurfaceNames(checkout, config).pipe(
+      Effect.provideService(EvaluationTime, { limitMs: evaluationLimitMs, takenMs }),
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provide(Path.layer),
       Effect.orElseSucceed((): readonly string[] => [])
@@ -423,9 +430,9 @@ const remoteHasSurface = <E>(
     return surfaces.length > 0
   })
 
-export type RemoteChecksOptions<E> = {
-  /** Lists the repository's file paths once through the forge. */
-  readonly listFiles?: Effect.Effect<readonly string[] | undefined, E>
+export type RemoteChecksOptions = {
+  /** Lists every file path of the repository once through the forge; undefined when they cannot all be listed. */
+  readonly listFiles?: Effect.Effect<readonly string[] | undefined>
 }
 
 /**
@@ -438,7 +445,7 @@ export type RemoteChecksOptions<E> = {
 export const remoteChecks = <E>(
   readText: (path: string) => Effect.Effect<string | undefined, E>,
   pathPrefix: string,
-  options?: RemoteChecksOptions<E>
+  options?: RemoteChecksOptions
 ) =>
   Effect.gen(function* () {
     const listed = options?.listFiles === undefined ? undefined : yield* options.listFiles

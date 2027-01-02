@@ -3,6 +3,7 @@ import { ForgeWrites, type ConfigurationChanges } from '@kitman/application'
 import type { RepoBinding, RepositoryReadinessReading } from '@kitman/core'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as TestClock from 'effect/testing/TestClock'
 import {
@@ -31,7 +32,10 @@ const notUsed = () => Effect.fail(new TestFailure({ message: 'not used' }))
 const readiness = (
   files: Readonly<Record<string, string>> | Error,
   repository: RepoBinding = binding,
-  options?: { readonly stored?: RepositoryReadinessReading | null; readonly listFiles?: boolean }
+  options?: {
+    readonly stored?: RepositoryReadinessReading | null
+    readonly listFiles?: boolean | NonNullable<ConfigurationChanges['listFiles']>
+  }
 ) => {
   const reads: string[] = []
   const saved: RepositoryReadinessReading[] = []
@@ -45,7 +49,9 @@ const readiness = (
       ? {
           listFiles: () => (files instanceof Error ? Effect.fail(files) : Effect.succeed(Object.keys(files)))
         }
-      : undefined),
+      : options?.listFiles === undefined || options.listFiles === false
+        ? undefined
+        : { listFiles: options.listFiles }),
     commit: notUsed,
     open: notUsed,
     state: notUsed
@@ -263,6 +269,26 @@ export default defineRepository({
         expect(goOnly.result.frontends).toEqual([])
         expect(goOnly.result.offerSurface).toBe(false)
       })
+  )
+
+  it.effect('reads the files directly when the forge cannot list them all, or takes too long to', () =>
+    Effect.gen(function* () {
+      const files = { Makefile: 'test:\n\tgo test ./...\n' }
+
+      const listings = [
+        () => Effect.undefined,
+        () => Effect.fail(new TestFailure({ message: 'listing failed' })),
+        () => Effect.never
+      ]
+
+      for (const listFiles of listings) {
+        const reading = yield* Effect.forkChild(readiness(files, binding, { listFiles }))
+
+        yield* TestClock.adjust('1 minute')
+
+        expect((yield* Fiber.join(reading)).result).toMatchObject({ checks: 'resolved', sources: ['Makefile'] })
+      }
+    })
   )
 
   it.effect('answers from the stored reading when the forge cannot be read', () =>

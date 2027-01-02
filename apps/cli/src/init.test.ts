@@ -521,6 +521,24 @@ describe('kitman init', () => {
     )
   )
 
+  it.live('reports a kitman.config.ts that cannot be read, and finishes the setup', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { kitman, repository } = yield* setup(root)
+          yield* writeText(`${repository}/kitman.config.ts`, "export { default } from './missing'\n")
+
+          yield* kitman(['init', '--yes'])
+
+          const output = yield* logged
+
+          expect(output).toMatch(/Verifications: skipped \(.*kitman\.config\.ts.*fix it, then run kitman validate\)/u)
+          expect(output).toMatch(/Nothing to change|Start work with kitman run start/u)
+        }),
+      env
+    )
+  )
+
   it.live('writes no kitman.config.ts in a repository its conventional tasks cover', () =>
     cliTest(
       root =>

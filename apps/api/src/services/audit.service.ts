@@ -80,6 +80,8 @@ export type AuditAction =
   | 'registry_push_refused'
   | 'repo_token_set'
   | 'repo_token_removed'
+  | 'surface_offer_declined'
+  | 'surface_offer_reopened'
   | 'team_delivery_changed'
   | 'step_attempt_routing_converted'
   | 'question_answered'

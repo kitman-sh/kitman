@@ -11,12 +11,10 @@ type Question = {
 
 const publishedCapturePackages = ['@kitman-sh/capture-agent-browser', '@kitman-sh/capture-agent-desktop'] as const
 
-const runOnboardSurfaceOffer = async (input: {
+const runOnboardSurfaceOffer = (input: {
   readonly directory: string
-  readonly repoBindingId: string
   readonly answer: (question: Question) => string
   readonly configFile: string
-  readonly declineSurfaceOffer: (args: { readonly repoBindingId: string }) => Promise<void>
 }) => {
   const question: Question = {
     prompt: `Add a Surface for ${input.directory}?`,
@@ -26,11 +24,7 @@ const runOnboardSurfaceOffer = async (input: {
 
   const chosen = input.answer(question)
 
-  if (chosen === 'no') {
-    await input.declineSurfaceOffer({ repoBindingId: input.repoBindingId })
-
-    return { written: false }
-  }
+  if (chosen === 'no') return { written: false }
 
   const capture = chosen === 'Something else' ? './surface-capture.ts' : chosen
 
@@ -58,7 +52,7 @@ export default defineRepository({
 describe('onboard-repository skill surface offer', () => {
   const skillPath = new URL('../skills/onboard-repository/SKILL.md', import.meta.url)
 
-  it('documents the Question with published capture packages, Something else, ready hook, paths and declineSurfaceOffer', async () => {
+  it('documents the Question with published capture packages, Something else, ready hook and paths', async () => {
     const skill = await Bun.file(skillPath).text()
 
     expect(skill).toContain('offerSurface: true')
@@ -68,28 +62,30 @@ describe('onboard-repository skill surface offer', () => {
     expect(skill).toContain('Something else')
     expect(skill).toContain('`paths`')
     expect(skill).toContain('`ready` hook')
-    expect(skill).toContain('declineSurfaceOffer')
   })
 
-  it('on yes writes a surface with paths apps/web/** and on no writes none and calls declineSurfaceOffer', async () => {
+  it("leaves recording a no to a person, as a Step's agent has no tool for it", async () => {
+    const skill = await Bun.file(skillPath).text()
+
+    expect(skill).not.toContain('call `declineSurfaceOffer`')
+    expect(skill).toContain("say in your Output's summary that the person declined")
+    expect(skill).toContain('until a Workspace owner or admin stops it')
+  })
+
+  it('on yes writes a surface with paths apps/web/** and on no writes none', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'kitman-onboard-skill-'))
 
     try {
       const yesConfig = join(dir, 'yes.kitman.config.ts')
-      const declined: string[] = []
       const seenQuestions: Question[] = []
 
-      const yesResult = await runOnboardSurfaceOffer({
+      const yesResult = runOnboardSurfaceOffer({
         directory: 'apps/web',
-        repoBindingId: 'repo-1',
         configFile: yesConfig,
         answer: question => {
           seenQuestions.push(question)
 
           return '@kitman-sh/capture-agent-browser'
-        },
-        declineSurfaceOffer: async ({ repoBindingId }) => {
-          declined.push(repoBindingId)
         }
       })
 
@@ -99,7 +95,6 @@ describe('onboard-repository skill surface offer', () => {
         'Something else'
       ])
       expect(yesResult.written).toBe(true)
-      expect(declined).toEqual([])
 
       const written = readFileSync(yesConfig, 'utf8')
       expect(written).toContain("paths: ['apps/web/**']")
@@ -108,19 +103,14 @@ describe('onboard-repository skill surface offer', () => {
 
       const noConfig = join(dir, 'no.kitman.config.ts')
 
-      const noResult = await runOnboardSurfaceOffer({
+      const noResult = runOnboardSurfaceOffer({
         directory: 'apps/web',
-        repoBindingId: 'repo-1',
         configFile: noConfig,
-        answer: () => 'no',
-        declineSurfaceOffer: async ({ repoBindingId }) => {
-          declined.push(repoBindingId)
-        }
+        answer: () => 'no'
       })
 
       expect(noResult.written).toBe(false)
       expect(await Bun.file(noConfig).exists()).toBe(false)
-      expect(declined).toEqual(['repo-1'])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

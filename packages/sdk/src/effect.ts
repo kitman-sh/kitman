@@ -3289,20 +3289,28 @@ export class KitmanEffectClient {
   }
 
   /** Records that the Surface onboarding offer for a repository was declined (idempotent). */
-  declineSurfaceOffer(workspaceId: string, repoBindingId: string): Effect.Effect<RepoBinding, KitmanClientError> {
+  declineSurfaceOffer(
+    workspaceId: string,
+    repoBindingId: string,
+    input?: PersonsDecision
+  ): Effect.Effect<RepoBinding, KitmanClientError> {
     return this.request(
       'declineSurfaceOffer',
       `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/surface-offer/decline`,
-      { method: 'POST', headers: this.headers() }
+      { method: 'POST', ...this.decided(input) }
     )
   }
 
   /** Clears a previous refusal of the Surface onboarding offer for a repository (idempotent). */
-  reofferSurface(workspaceId: string, repoBindingId: string): Effect.Effect<RepoBinding, KitmanClientError> {
+  reofferSurface(
+    workspaceId: string,
+    repoBindingId: string,
+    input?: PersonsDecision
+  ): Effect.Effect<RepoBinding, KitmanClientError> {
     return this.request(
       'reofferSurface',
       `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/surface-offer/reoffer`,
-      { method: 'POST', headers: this.headers() }
+      { method: 'POST', ...this.decided(input) }
     )
   }
 
