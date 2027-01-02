@@ -3764,6 +3764,10 @@ export const changeRequestObservations = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull()
   },
   table => [
+    // Matches `ORDER BY observed_at DESC` for the latest non-null base_sha; bare .desc() is NULLS LAST.
+    index('change_request_observations_request_base_sha_idx')
+      .on(table.changeRequestId, table.observedAt.desc().nullsFirst())
+      .where(sql`${table.baseSha} IS NOT NULL`),
     check('change_request_observations_status_check', sql`${table.status} IN ('draft', 'open', 'closed', 'merged')`),
     check(
       'change_request_observations_sha_check',
