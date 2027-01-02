@@ -71,7 +71,7 @@ On **yes**, write a `surfaces` entry in `kitman.config.ts` with:
 
 Then run `kitman validate` and `kitman surface run <name> -- true` to confirm the Surface comes up.
 
-On **no**, write no `surfaces` entry and call `declineSurfaceOffer` for the repository's `RepoBinding` so Kitman stops offering it.
+On **no**, write no `surfaces` entry, and say in your Output's summary that the person declined. A Step's agent cannot record that for them, so add that Kitman keeps offering a Surface until a Workspace owner or admin stops it: with `repoBindings.declineSurfaceOffer` in the SDK, or by asking their own agent, outside this Run, to decline it.
 
 ## 4. Prove each check
 

@@ -725,22 +725,21 @@ const verificationStep = (
   Effect.gen(function* () {
     const root = yield* checkoutRoot
 
-    const found = yield* findRepositoryConfig(root, '')
-
-    const config = yield* (Option.isSome(found) ? evaluateRepositoryConfig(root, found.value) : Effect.void).pipe(
+    const config = yield* findRepositoryConfig(root, '').pipe(
+      Effect.tap(found => (Option.isSome(found) ? evaluateRepositoryConfig(root, found.value) : Effect.void)),
       Effect.result
     )
-
-    const configPath = Option.getOrUndefined(found)
 
     if (Result.isFailure(config)) {
       yield* step('Verifications', 'skipped', `${config.failure.message}; fix it, then run kitman validate`)
 
-      return { checksMissing: false, configPath }
+      return { checksMissing: false, configPath: config.failure.file }
     }
 
-    if (Option.isSome(found)) {
-      yield* step('Verifications', 'already', found.value)
+    const configPath = Option.getOrUndefined(config.success)
+
+    if (configPath !== undefined) {
+      yield* step('Verifications', 'already', configPath)
 
       return { checksMissing: false, configPath }
     }

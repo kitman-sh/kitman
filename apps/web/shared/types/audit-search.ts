@@ -88,7 +88,9 @@ const actionLabels = new Map([
   ['mission.pm_turned_off', 'PM turned off'],
   ['vision.measure_added', 'Measure added'],
   ['vision.measure_updated', 'Measure changed'],
-  ['vision.measure_removed', 'Measure removed']
+  ['vision.measure_removed', 'Measure removed'],
+  ['surface_offer_declined', 'Surface declined'],
+  ['surface_offer_reopened', 'Surface offered again']
 ])
 
 export function auditActionLabel(action: string) {

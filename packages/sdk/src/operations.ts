@@ -2085,19 +2085,19 @@ const operationSpecs: readonly OperationSpec[] = [
   },
   {
     name: 'declineSurfaceOffer',
-    parameters: ['workspaceId', 'repoBindingId'],
+    parameters: ['workspaceId', 'repoBindingId', ['input', false]],
     namespacePath: ['repoBindings', 'declineSurfaceOffer'],
     tags: ['repo-bindings'],
     summary:
-      'Records that the Surface onboarding offer for a repository was declined (idempotent). Only a Workspace owner or admin may call it.'
+      'Records that the Surface onboarding offer for a repository was declined (idempotent). Only a Workspace owner or admin may call it, in person or through their own agent, which sends personsWords.'
   },
   {
     name: 'reofferSurface',
-    parameters: ['workspaceId', 'repoBindingId'],
+    parameters: ['workspaceId', 'repoBindingId', ['input', false]],
     namespacePath: ['repoBindings', 'reofferSurface'],
     tags: ['repo-bindings'],
     summary:
-      'Clears a previous refusal of the Surface onboarding offer for a repository so readiness offers it again (idempotent). Only a Workspace owner or admin may call it.'
+      'Clears a previous refusal of the Surface onboarding offer for a repository so readiness offers it again (idempotent). Only a Workspace owner or admin may call it, in person or through their own agent, which sends personsWords.'
   },
   {
     name: 'removeRepoBinding',

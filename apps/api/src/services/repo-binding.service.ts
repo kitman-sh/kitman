@@ -2,6 +2,7 @@ import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { ForgeProviderError, runnerServesRepository } from '@kitman/application'
 import { currentDate } from '@kitman/core/time'
 import {
+  auditedThroughAgent,
   createId,
   findForbiddenRepoBindingSecretPath,
   normalizeRepoBindingPathPrefix,
@@ -16,15 +17,17 @@ import {
   type RepoBindingCreate,
   type RepoBindingCredentialRef,
   type RunnerAccess,
+  type SurfaceOffer,
   ForgeLabels
 } from '@kitman/core'
 import { randomBase64Url } from '@kitman/core/crypto'
 import { isJsonObject, isString } from '@kitman/core/runtime-type'
 import { integrations, teamDeliverySettings, repoBindings, teams, type RepoBindingWebhook } from '@kitman/db'
-import { and, asc, desc, eq, inArray, ne, notExists, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, notExists, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import type { PersonDeciding } from '../auth/person-deciding'
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../http-error'
 import { recordAuditEvent, type AuditActorAttribution } from './audit.service'
 import { AppConfig } from '../infra/config'
@@ -65,14 +68,18 @@ interface RepoBindingServiceValue {
   readonly resolve: (scope: RepositoryScope, overrideRepoBindingId?: string) => Effect.Effect<RepoBinding, Error>
   /** Disables the binding and deletes the webhook Kitman made for it. */
   readonly remove: (workspaceId: string, repoBindingId: string) => Effect.Effect<RepoBinding, Error>
-  /** Records that someone declined the Surface onboarding offer for the binding (idempotent). */
+  /** Records, and audits, that a person declined the Surface onboarding offer for the binding (idempotent). */
   readonly declineSurfaceOffer: (
     workspaceId: string,
     repoBindingId: string,
-    by: string
+    decided: PersonDeciding
   ) => Effect.Effect<RepoBinding, Error>
-  /** Clears a previous refusal of the Surface onboarding offer for the binding (idempotent). */
-  readonly reofferSurface: (workspaceId: string, repoBindingId: string) => Effect.Effect<RepoBinding, Error>
+  /** Clears, and audits, a previous refusal of the Surface onboarding offer for the binding (idempotent). */
+  readonly reofferSurface: (
+    workspaceId: string,
+    repoBindingId: string,
+    decided: PersonDeciding
+  ) => Effect.Effect<RepoBinding, Error>
   /**
    * Turns on the events Kitman's GitLab project hooks send for hooks made before they sent them all, through the
    * connection that made each; one the forge refuses is left for the next sweep.
@@ -94,6 +101,48 @@ interface RepoBindingServiceValue {
 export class RepoBindingService extends Context.Service<RepoBindingService, RepoBindingServiceValue>()(
   'RepoBindingService'
 ) {}
+
+/** Changes a binding's Surface offer as a person decided, and audits that only when it changed a row. */
+const changeSurfaceOffer = (
+  db: DbValue,
+  binding: typeof repoBindings.$inferSelect,
+  { personId, through }: PersonDeciding,
+  change: {
+    readonly action: 'surface_offer_declined' | 'surface_offer_reopened'
+    readonly surfaceOffer: SurfaceOffer | null
+    readonly when: SQL
+    readonly at: Date
+  }
+) =>
+  db.transaction(tx =>
+    Effect.gen(function* () {
+      const [updated] = yield* tx
+        .update(repoBindings)
+        .set({ surfaceOfferJson: change.surfaceOffer, updatedAt: change.at })
+        .where(and(eq(repoBindings.id, binding.id), change.when))
+        .returning()
+
+      if (updated === undefined) return binding
+
+      const about = { repository: `${binding.owner}/${binding.name}` }
+
+      const { metadata, ...actor } =
+        through === undefined
+          ? { actorType: 'human' as const, actorId: personId, metadata: about }
+          : auditedThroughAgent(through, about)
+
+      yield* recordAuditEvent(tx, {
+        actor,
+        workspaceId: binding.workspaceId,
+        action: change.action,
+        entityType: 'repo_binding',
+        entityId: binding.id,
+        metadata
+      })
+
+      return updated
+    })
+  )
 
 type SettingsDatabase = Pick<DbValue, 'insert' | 'select'>
 
@@ -753,7 +802,7 @@ export const RepoBindingServiceLive = Layer.effect(
 
           return toRepoBinding(removed)
         }),
-      declineSurfaceOffer: (workspaceId, repoBindingId, by) =>
+      declineSurfaceOffer: (workspaceId, repoBindingId, decided) =>
         Effect.gen(function* () {
           const binding = yield* resolveRepoBindingRow(db, { workspaceId, teamId: null }, repoBindingId).pipe(
             Effect.catchIf(
@@ -764,24 +813,14 @@ export const RepoBindingServiceLive = Layer.effect(
 
           const now = yield* currentDate
 
-          const [updated] = yield* db
-            .update(repoBindings)
-            .set({
-              surfaceOfferJson: { declined: true, by, at: now.toISOString() },
-              updatedAt: now
-            })
-            .where(
-              and(
-                eq(repoBindings.id, binding.id),
-                eq(repoBindings.workspaceId, workspaceId),
-                sql`${repoBindings.surfaceOfferJson} IS NULL`
-              )
-            )
-            .returning()
-
-          return yield* oneWithRunnerAccess(updated ?? binding)
+          return yield* changeSurfaceOffer(db, binding, decided, {
+            action: 'surface_offer_declined',
+            surfaceOffer: { declined: true, by: decided.personId, at: now.toISOString() },
+            when: isNull(repoBindings.surfaceOfferJson),
+            at: now
+          }).pipe(Effect.flatMap(oneWithRunnerAccess))
         }),
-      reofferSurface: (workspaceId, repoBindingId) =>
+      reofferSurface: (workspaceId, repoBindingId, decided) =>
         Effect.gen(function* () {
           const binding = yield* resolveRepoBindingRow(db, { workspaceId, teamId: null }, repoBindingId).pipe(
             Effect.catchIf(
@@ -790,13 +829,12 @@ export const RepoBindingServiceLive = Layer.effect(
             )
           )
 
-          const [updated] = yield* db
-            .update(repoBindings)
-            .set({ surfaceOfferJson: null, updatedAt: yield* currentDate })
-            .where(and(eq(repoBindings.id, binding.id), eq(repoBindings.workspaceId, workspaceId)))
-            .returning()
-
-          return yield* oneWithRunnerAccess(updated ?? binding)
+          return yield* changeSurfaceOffer(db, binding, decided, {
+            action: 'surface_offer_reopened',
+            surfaceOffer: null,
+            when: isNotNull(repoBindings.surfaceOfferJson),
+            at: yield* currentDate
+          }).pipe(Effect.flatMap(oneWithRunnerAccess))
         }),
       webhook: repoBindingId =>
         Effect.gen(function* () {

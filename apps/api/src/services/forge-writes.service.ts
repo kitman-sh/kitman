@@ -715,7 +715,7 @@ export const ForgeWritesLive = Layer.effect(
           forge: forgeLabel(repository.provider),
           supported: configurationVerbs.every(verb => fullySupported(client.provider, verb)),
           readText: ({ path, ref }) => client.textFile(path, ref),
-          listFiles: ({ ref }) => Effect.map(client.filesAt(ref), tree => tree?.paths),
+          listFiles: ({ ref }) => wholeListing(client, ref),
           commit: input => Effect.asVoid(client.commitFiles(input)),
           open: input =>
             Effect.map(client.openChangeRequest(input), opened => ({
@@ -767,6 +767,10 @@ export const ForgeWritesLive = Layer.effect(
     })
   })
 )
+
+/** Every file of the repository at `ref`; undefined when the forge cannot list them all. */
+export const wholeListing = (client: Pick<ForgeClient, 'filesAt'>, ref: string) =>
+  Effect.map(client.filesAt(ref), tree => (tree?.more === true ? undefined : tree?.paths))
 
 /** The most commits a Release's contents are read from; a Release with more is left `unreadable`. */
 const releaseCommitLimit = 10_000

@@ -86,6 +86,9 @@ const toReadiness = (
 /** Settings reads readiness on every visit; each forge reading costs a tree listing and candidate file reads. */
 const forgeReadingTtlMillis = 5 * 60 * 1000
 
+/** A forge lists a large repository a page at a time; past this, only the files that can hold checks are read. */
+const listingLimit = '20 seconds'
+
 export const RepositoryReadinessServiceLive = Layer.effect(RepositoryReadinessService)(
   Effect.gen(function* () {
     const forges = yield* ForgeWrites
@@ -113,7 +116,17 @@ export const RepositoryReadinessServiceLive = Layer.effect(RepositoryReadinessSe
           binding.pathPrefix ?? '',
           forge.listFiles === undefined
             ? undefined
-            : { listFiles: forge.listFiles({ ref: binding.defaultTargetBranch }) }
+            : {
+                listFiles: forge.listFiles({ ref: binding.defaultTargetBranch }).pipe(
+                  Effect.timeout(listingLimit),
+                  Effect.catch(error =>
+                    Effect.as(
+                      Effect.logWarning('repository_readiness_files_unlisted', binding.id, error.message),
+                      undefined
+                    )
+                  )
+                )
+              }
         )
 
         const sources =

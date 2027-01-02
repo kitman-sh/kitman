@@ -36231,6 +36231,20 @@ true
 },
 "repoBindingId": {
 "type": "string"
+},
+"input": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"personsWords": {
+"type": "string",
+"maxLength": 1000,
+"description": "Required from an agent acting for the person who signed it in: what that person said in this conversation that decided this, in their own words, such as \\"accept it for me\\". Never write it for them: ask when they have not said it. A person signed in as themselves leaves it out."
+}
+},
+"additionalProperties": false
 }
 }
 },
@@ -138454,6 +138468,20 @@ true
 },
 "repoBindingId": {
 "type": "string"
+},
+"input": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"personsWords": {
+"type": "string",
+"maxLength": 1000,
+"description": "Required from an agent acting for the person who signed it in: what that person said in this conversation that decided this, in their own words, such as \\"accept it for me\\". Never write it for them: ask when they have not said it. A person signed in as themselves leaves it out."
+}
+},
+"additionalProperties": false
 }
 }
 },

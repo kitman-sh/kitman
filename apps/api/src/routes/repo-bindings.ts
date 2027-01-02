@@ -2,6 +2,7 @@ import * as Schema from 'effect/Schema'
 import { standard, standardResponse } from '@kitman/core/schema'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 import {
+  PersonsDecision,
   TeamDeliverySettings,
   TeamDeliverySettingsUpdate,
   RepoBinding,
@@ -19,6 +20,7 @@ import * as Effect from 'effect/Effect'
 import * as Redacted from 'effect/Redacted'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
+import { personDeciding } from '../auth/person-deciding'
 import { BadRequestError, ForbiddenError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { TeamService } from '../services/team-context.service'
@@ -50,6 +52,12 @@ const repoTokenParams = standard(
   Schema.Struct({ workspaceId: Schema.String, repoBindingId: Schema.String, purpose: RepoTokenPurpose }),
   { refused: repoTokenPurposeRefused }
 )
+
+/** A person signed in as themselves sends no body. */
+const DecisionBody = Schema.UndefinedOr(PersonsDecision)
+
+const surfaceOfferRule =
+  'Only a Workspace owner or admin may call it, in person or through their own agent, which sends personsWords.'
 
 const tokenRule = 'Whoever may bind the repository may, but never an agent.'
 
@@ -211,7 +219,7 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
   )
   .post(
     '/workspaces/:workspaceId/repo-bindings/:repoBindingId/surface-offer/decline',
-    ({ params, ...context }) => {
+    ({ params, body, ...context }) => {
       const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
       const { actor, run } = parseRepoBindingRouteContext(actorCandidate, runCandidate)
 
@@ -219,27 +227,32 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
         Effect.gen(function* () {
           yield* requireWorkspaceOwnerOrAdminForActor(yield* WorkspaceAccessService, actor, params.workspaceId)
 
-          if (actor.actorType === 'agent')
-            return yield* new ForbiddenError('Only a person may decline the Surface offer')
+          const decided = yield* personDeciding(
+            actor,
+            body?.personsWords,
+            new ForbiddenError('Only a person may decline the Surface offer')
+          )
 
-          const by = actor.actorType === 'human' ? actor.userId : actor.delegatedByUserId
-
-          return yield* (yield* RepoBindingService).declineSurfaceOffer(params.workspaceId, params.repoBindingId, by)
+          return yield* (yield* RepoBindingService).declineSurfaceOffer(
+            params.workspaceId,
+            params.repoBindingId,
+            decided
+          )
         })
       )
     },
     {
       params: standard(repoBindingParams),
+      body: standard(DecisionBody),
       response: { 200: standardResponse(RepoBinding) },
       detail: {
-        description:
-          'Records that the Surface onboarding offer for a repository was declined (idempotent). Only a Workspace owner or admin may call it.'
+        description: `Records that the Surface onboarding offer for a repository was declined (idempotent). ${surfaceOfferRule}`
       }
     }
   )
   .post(
     '/workspaces/:workspaceId/repo-bindings/:repoBindingId/surface-offer/reoffer',
-    ({ params, ...context }) => {
+    ({ params, body, ...context }) => {
       const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
       const { actor, run } = parseRepoBindingRouteContext(actorCandidate, runCandidate)
 
@@ -247,19 +260,22 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
         Effect.gen(function* () {
           yield* requireWorkspaceOwnerOrAdminForActor(yield* WorkspaceAccessService, actor, params.workspaceId)
 
-          if (actor.actorType === 'agent')
-            return yield* new ForbiddenError('Only a person may re-offer the Surface offer')
+          const decided = yield* personDeciding(
+            actor,
+            body?.personsWords,
+            new ForbiddenError('Only a person may have the Surface offered again')
+          )
 
-          return yield* (yield* RepoBindingService).reofferSurface(params.workspaceId, params.repoBindingId)
+          return yield* (yield* RepoBindingService).reofferSurface(params.workspaceId, params.repoBindingId, decided)
         })
       )
     },
     {
       params: standard(repoBindingParams),
+      body: standard(DecisionBody),
       response: { 200: standardResponse(RepoBinding) },
       detail: {
-        description:
-          'Clears a previous refusal of the Surface onboarding offer for a repository so readiness offers it again (idempotent). Only a Workspace owner or admin may call it.'
+        description: `Clears a previous refusal of the Surface onboarding offer for a repository so readiness offers it again (idempotent). ${surfaceOfferRule}`
       }
     }
   )
