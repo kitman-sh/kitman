@@ -218,7 +218,7 @@ export const computeBudgetStatusForRow = (
           eq(signals.workspaceId, row.workspaceId),
           eq(signals.subjectKind, 'attempt'),
           eq(signals.name, 'price.usd'),
-          inArray(signals.subjectId, matchingAttemptIds),
+          sql`${signals.subjectId} = ANY(${sql.param(matchingAttemptIds)}::text[])`,
           eq(signals.key, signals.subjectId),
           row.teamId === null
             ? and(signalTeamNotPrivateSql, readableTeam(signals.teamId, reader))

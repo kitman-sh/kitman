@@ -36,6 +36,8 @@ const saving = ref(false)
 
 const saveError = ref('')
 
+const targetEpoch = ref(0)
+
 const isEditing = computed(() => props.budget !== undefined)
 
 const ownerLabel = computed(() =>
@@ -52,8 +54,14 @@ const dialogDescription = computed(
 const fieldErrors = computed<BudgetFieldErrors>(() => (submitted.value ? validateBudgetDraft(draft) : {}))
 
 watch(
-  () => [open.value, props.budget] as const,
-  ([isOpen]) => {
+  () => [open.value, props.workspaceId, props.teamId, props.budget] as const,
+  ([isOpen], previous) => {
+    const contextChanged =
+      previous !== undefined &&
+      (previous[1] !== props.workspaceId || previous[2] !== props.teamId || (isOpen && previous[3] !== props.budget))
+
+    if (contextChanged) targetEpoch.value += 1
+
     if (!isOpen) return
     Object.assign(draft, draftFromBudget(props.budget))
     submitted.value = false
@@ -79,20 +87,29 @@ const submit = async () => {
 
   saving.value = true
 
+  const targetWorkspaceId = props.workspaceId
+  const targetTeamId = props.teamId
+  const submitEpoch = targetEpoch.value
+
+  const isSameScope = () =>
+    props.workspaceId === targetWorkspaceId && props.teamId === targetTeamId && targetEpoch.value === submitEpoch
+
   try {
-    const payload = toBudgetSetPayload(draft, props.teamId || undefined)
+    const payload = toBudgetSetPayload(draft, targetTeamId || undefined)
 
     const saved = await kitmanRequest(
       'setBudget',
-      createKitmanClient(apiBaseUrl).setBudget(props.workspaceId, draft.name.trim(), payload)
+      createKitmanClient(apiBaseUrl).setBudget(targetWorkspaceId, draft.name.trim(), payload)
     )
 
-    emit('saved', { budget: saved, workspaceId: props.workspaceId, teamId: props.teamId })
+    if (!isSameScope()) return
+
+    emit('saved', { budget: saved, workspaceId: targetWorkspaceId, teamId: targetTeamId })
     open.value = false
   } catch (error) {
-    saveError.value = budgetErrorMessage(error, 'Could not save budget.')
+    if (isSameScope()) saveError.value = budgetErrorMessage(error, 'Could not save budget.')
   } finally {
-    saving.value = false
+    if (isSameScope()) saving.value = false
   }
 }
 </script>
@@ -143,7 +160,7 @@ const submit = async () => {
               v-model="draft.amountUsd"
               type="number"
               step="any"
-              min="0"
+              min="0.0001"
               placeholder="25"
               :disabled="saving"
               class="w-full"

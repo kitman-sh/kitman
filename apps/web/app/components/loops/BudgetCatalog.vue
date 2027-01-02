@@ -82,9 +82,13 @@ const savedNotice = ref('')
 
 const actionError = ref('')
 
+const targetEpoch = ref(0)
+
 watch(
   () => [props.workspaceId, props.teamId],
   () => {
+    targetEpoch.value += 1
+    deletingName.value = ''
     savedNotice.value = ''
     actionError.value = ''
     editorOpen.value = false
@@ -121,6 +125,14 @@ const openHistory = (budget: Budget, event: MouseEvent) => {
 }
 
 const removeBudget = async (budget: Budget) => {
+  const targetWorkspaceId = props.workspaceId
+  const targetTeamId = props.teamId
+  const targetOwnerLabel = ownerLabel.value
+  const deleteEpoch = targetEpoch.value
+
+  const isSameScope = () =>
+    props.workspaceId === targetWorkspaceId && props.teamId === targetTeamId && targetEpoch.value === deleteEpoch
+
   deletingName.value = budget.name
   actionError.value = ''
   savedNotice.value = ''
@@ -129,17 +141,25 @@ const removeBudget = async (budget: Budget) => {
     await kitmanRequest(
       'deleteBudget',
       createKitmanClient(apiBaseUrl).deleteBudget(
-        props.workspaceId,
+        targetWorkspaceId,
         budget.name,
-        props.teamId ? { teamId: props.teamId } : {}
+        targetTeamId ? { teamId: targetTeamId } : {}
       )
     )
-    savedNotice.value = `Deleted budget ${budget.name} (${ownerLabel.value}).`
-    await queryClient.invalidateQueries({ queryKey: ['kitman', 'budgets', props.workspaceId] })
+
+    if (isSameScope()) {
+      savedNotice.value = `Deleted budget ${budget.name} (${targetOwnerLabel}).`
+    }
+
+    await queryClient.invalidateQueries({
+      queryKey: targetTeamId ? ['kitman', 'budgets', targetWorkspaceId, targetTeamId] : ['kitman', 'budgets', targetWorkspaceId]
+    })
   } catch (error) {
-    actionError.value = budgetErrorMessage(error, `Could not delete budget ${budget.name}.`)
+    if (isSameScope()) {
+      actionError.value = budgetErrorMessage(error, `Could not delete budget ${budget.name}.`)
+    }
   } finally {
-    deletingName.value = ''
+    if (isSameScope()) deletingName.value = ''
   }
 }
 
