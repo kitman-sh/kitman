@@ -297,6 +297,7 @@ describe('public SDK operation descriptors', () => {
       deleteTaskAsset: 'destructive',
       deleteModelProfile: 'destructive',
       deleteAgentRule: 'destructive',
+      deleteBudget: 'destructive',
       deleteClassifier: 'destructive',
       approveMemory: 'governance',
       rejectMemory: 'governance',

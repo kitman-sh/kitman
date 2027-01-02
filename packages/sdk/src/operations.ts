@@ -3126,6 +3126,49 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'List immutable price override revisions for a model within the Workspace or Team.'
   },
   {
+    name: 'listBudgets',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['budgets', 'list'],
+    tags: ['budgets'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'List active Budgets with live current-period spend, remaining USD, spent_share, and completeness. Team Budgets shadow Workspace Budgets of the same name.'
+  },
+  {
+    name: 'showBudget',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['budgets', 'show'],
+    tags: ['budgets'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'Show an active Budget by name with live current-period spend status.'
+  },
+  {
+    name: 'setBudget',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['budgets', 'set'],
+    tags: ['budgets'],
+    summary:
+      'Create or update a revisioned Workspace or Team Budget. amountUsd is required and must be a finite number greater than 0.'
+  },
+  {
+    name: 'deleteBudget',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['budgets', 'delete'],
+    tags: ['budgets'],
+    summary: 'Delete an active Budget by appending a deleted revision; prior revisions remain readable.'
+  },
+  {
+    name: 'budgetHistory',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['budgets', 'history'],
+    tags: ['budgets'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List all immutable revisions of an Owner Budget, including deleted Budgets.'
+  },
+  {
     name: 'listAgentRules',
     parameters: ['workspaceId', ['options', false]],
     namespacePath: ['agentRules', 'list'],

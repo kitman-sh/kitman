@@ -3,6 +3,7 @@ import * as Schema from 'effect/Schema'
 import * as SchemaIssue from 'effect/SchemaIssue'
 import * as RuntimeType from './runtime-type'
 import { Id, Timestamp } from './common'
+import { budgetFactCompanionNames, budgetFactDefinition, parseBudgetFactName } from './budget'
 import {
   ClassifierFactCatalogue,
   classifierFactDefinition,
@@ -156,6 +157,15 @@ export const validateAgentRuleFactPredicate = (value: RuntimeType.JsonValue | un
     if (operator === undefined) return `Predicate for Fact "${factName}" must specify an operator`
 
     return validateAgentRuleTagLeaf(factName, operator, value[operator])
+  }
+
+  if (factName.startsWith('budget.')) {
+    const parsed = parseBudgetFactName(factName)
+
+    if (parsed === undefined)
+      return `Invalid budget Fact "${factName}"; expected "budget.<budget-slug>.(spent|remaining|spent_share|complete|unpriced)"`
+
+    return validateFactPredicate(value, { [factName]: budgetFactDefinition(parsed.field) })
   }
 
   return validateFactPredicate(value, ClassifierFactCatalogue)
@@ -430,7 +440,24 @@ export const validateAgentRuleFactsAgainstClassifiers = (
   predicate: FactPredicate,
   classifiers: readonly AgentRuleClassifierRef[]
 ): string | undefined => {
-  const catalogue = buildAgentRuleFactCatalogue(classifiers)
+  const extensions: Record<string, FactDefinition> = Object.fromEntries(Object.entries(WorkFactCatalogue))
+
+  for (const classifier of classifiers) {
+    extensions[`tag.${classifier.name}`] = classifierFactDefinition(classifier)
+  }
+
+  // SAFETY: FactPredicate is a closed JSON object structure.
+  for (const factName of collectPredicateFactNames(predicate as RuntimeType.JsonObject)) {
+    if (!factName.startsWith('budget.')) continue
+    const parsed = parseBudgetFactName(factName)
+
+    if (parsed === undefined)
+      return `Invalid budget Fact "${factName}"; expected "budget.<budget-slug>.(spent|remaining|spent_share|complete|unpriced)"`
+
+    extensions[factName] = budgetFactDefinition(parsed.field)
+  }
+
+  const catalogue = createFactCatalogue(extensions)
   // SAFETY: FactPredicate is a closed JSON object structure.
   const error = validateFactPredicate(predicate as RuntimeType.JsonObject, catalogue)
 
@@ -811,6 +838,10 @@ export const resolveAgentRules = (input: {
 
       for (const factName of evaluation.facts) {
         if (!readFactsMap.has(factName)) readFactsMap.set(factName, readFact(input.facts, factName))
+
+        for (const companion of budgetFactCompanionNames(factName)) {
+          if (!readFactsMap.has(companion)) readFactsMap.set(companion, readFact(input.facts, companion))
+        }
       }
 
       matched = evaluation.result

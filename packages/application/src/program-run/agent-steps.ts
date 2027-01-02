@@ -1152,7 +1152,8 @@ export const agentStepsStore = ({
           agentId: launch.agentId,
           role: launch.role,
           loopRound,
-          existingFacts: earlierLaunch?.facts
+          existingFacts: earlierLaunch?.facts,
+          now
         })
 
         const ruleEvaluation =

@@ -128,6 +128,12 @@ import type {
   ModelProfileUpdate,
   ModelPriceHistory,
   ModelPriceHistoryQuery,
+  Budget,
+  BudgetDeleted,
+  BudgetHistory,
+  BudgetList,
+  BudgetQuery,
+  BudgetSetInput,
   ModelPriceList,
   ModelPriceListQuery,
   ModelPriceOverrideInput,
@@ -4862,6 +4868,59 @@ export class KitmanEffectClient {
       'modelPriceHistory',
       `/workspaces/${segment(workspaceId)}/prices/${segment(model)}/history${query}`,
       { headers: this.headers() }
+    )
+  }
+
+  listBudgets(workspaceId: string, options: BudgetQuery = {}): Effect.Effect<BudgetList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listBudgets', `/workspaces/${segment(workspaceId)}/budgets${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showBudget(workspaceId: string, name: string, options: BudgetQuery = {}): Effect.Effect<Budget, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('showBudget', `/workspaces/${segment(workspaceId)}/budgets/${segment(name)}${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  setBudget(workspaceId: string, name: string, input: BudgetSetInput): Effect.Effect<Budget, KitmanClientError> {
+    return this.request('setBudget', `/workspaces/${segment(workspaceId)}/budgets/${segment(name)}`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteBudget(
+    workspaceId: string,
+    name: string,
+    options: BudgetQuery = {}
+  ): Effect.Effect<BudgetDeleted, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('deleteBudget', `/workspaces/${segment(workspaceId)}/budgets/${segment(name)}${query}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  budgetHistory(
+    workspaceId: string,
+    name: string,
+    options: BudgetQuery = {}
+  ): Effect.Effect<BudgetHistory, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'budgetHistory',
+      `/workspaces/${segment(workspaceId)}/budgets/${segment(name)}/history${query}`,
+      {
+        headers: this.headers()
+      }
     )
   }
 

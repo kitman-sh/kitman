@@ -38,6 +38,21 @@ export { AgentEfforts } from './loop-layers'
 export { antigravityRejectsEffort } from './model-profile'
 
 export {
+  BudgetFactFields,
+  BudgetPeriods,
+  BudgetRevisionActions,
+  budgetFactCompanionNames,
+  budgetFactDefinition,
+  budgetFactsForStatus,
+  budgetUtcPeriodBounds,
+  computeBudgetSpend,
+  effectiveBudgets,
+  formatBudgetMatch,
+  normalizeBudgetMatch,
+  parseBudgetFactName
+} from './budget'
+
+export {
   MODEL_PRICE_CATALOGUE_VERSION,
   ModelPriceCatalogue,
   ModelPriceSourceLayers,

@@ -1,8 +1,17 @@
 import * as Schema from 'effect/Schema'
+import { budgetFactDefinition, parseBudgetFactName } from './budget'
 import { buildAgentRuleFactCatalogue, AgentRuleMatch, AgentRuleOwner, type AgentRuleClassifierRef } from './agent-rule'
 import { ChoiceRecordCandidate, ChoiceRecordClassifierReason, ChoiceRecordRuleField } from './choice-record'
 import { ClassifierCardinality, ClassifierStageKind } from './classifier'
-import { FactValue, knownIntFact, knownNumberFact, knownSetFact, knownStringFact, type FactSnapshot } from './facts'
+import {
+  FactValue,
+  knownBooleanFact,
+  knownIntFact,
+  knownNumberFact,
+  knownSetFact,
+  knownStringFact,
+  type FactSnapshot
+} from './facts'
 import { ResolvedProgramAgent } from './loop'
 import * as RuntimeType from './runtime-type'
 
@@ -131,7 +140,16 @@ export const validateGivenFacts = (
   const givenTagValues = new Map<string, string | readonly string[]>()
 
   for (const [factName, rawValue] of Object.entries(rawFacts)) {
-    if (!Object.hasOwn(catalogue, factName)) {
+    const parsedBudget = factName.startsWith('budget.') ? parseBudgetFactName(factName) : undefined
+
+    if (factName.startsWith('budget.') && parsedBudget === undefined) {
+      return {
+        ok: false,
+        error: `Invalid budget Fact "${factName}"; expected "budget.<budget-slug>.(spent|remaining|spent_share|complete|unpriced)".`
+      }
+    }
+
+    if (parsedBudget === undefined && !Object.hasOwn(catalogue, factName)) {
       if (factName.startsWith('tag.')) {
         const classifierName = factName.slice('tag.'.length)
 
@@ -147,7 +165,7 @@ export const validateGivenFacts = (
       }
     }
 
-    const definition = catalogue[factName]
+    const definition = parsedBudget !== undefined ? budgetFactDefinition(parsedBudget.field) : catalogue[factName]
 
     if (definition === undefined) {
       return {
@@ -229,6 +247,18 @@ export const validateGivenFacts = (
         }
 
         facts.set(factName, knownNumberFact(rawValue))
+        break
+      }
+
+      case 'boolean': {
+        if (!RuntimeType.isBoolean(rawValue)) {
+          return {
+            ok: false,
+            error: `Invalid value for Fact "${factName}": expected a boolean.`
+          }
+        }
+
+        facts.set(factName, knownBooleanFact(rawValue))
         break
       }
 
