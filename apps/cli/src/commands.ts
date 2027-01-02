@@ -52,6 +52,9 @@ import type {
   ModelProfileHistory,
   ModelProfileList,
   ModelProfileSaved,
+  ModelPriceHistory,
+  ModelPriceList,
+  ModelPriceShow,
   Classifier,
   ClassifierDeleted,
   ClassifierCorrectionResult,
@@ -604,6 +607,8 @@ export type CommandFlags = {
   model?: string
   effort?: string
   contextWindow?: number
+  priceOutput?: number
+  priceCache?: number
   revision?: number
   file?: string
   errorRate?: number
@@ -769,6 +774,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'signals') return yield* signalsCommand(rest)
 
     if (command === 'profile') return yield* profileCommand(args)
+
+    if (command === 'price') return yield* priceCommand(args)
 
     if (command === 'classifier') return yield* classifierCommand(args)
 
@@ -1260,6 +1267,16 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--context-window requires a value')
       flags.contextWindow = parsePositiveIntegerFlag('--context-window', value)
+    } else if (arg === '--output' && group === 'price') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--output requires a value')
+      flags.priceOutput = parseNonNegativeNumberFlag('--output', value)
+    } else if (arg === '--cache' && group === 'price') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--cache requires a value')
+      flags.priceCache = parseNonNegativeNumberFlag('--cache', value)
     } else if (group === 'classifier' && action === 'correct' && arg === '--clear') {
       flags.clear = true
     } else if (arg === '--revision' && (group === 'profile' || group === 'classifier')) {
@@ -2493,6 +2510,170 @@ function formatModelProfileDeleted(deleted: ModelProfileDeleted) {
 }
 
 const parseAgentEffort = (value: string): AgentEffort | undefined => AgentEfforts.find(candidate => candidate === value)
+
+function parseNonNegativeNumberFlag(flag: string, value: string): number {
+  const parsed = Number(value)
+
+  if (value.trim().length === 0 || !Number.isFinite(parsed) || parsed < 0)
+    throw new Error(`Invalid ${flag} "${value}": must be a finite non-negative USD number (0 allowed).`)
+
+  return parsed
+}
+
+function formatPriceField(
+  field:
+    | {
+        readonly usdPerMillion: number
+        readonly layer: string
+        readonly overrideRevisionId?: string
+        readonly catalogueVersion?: string
+      }
+    | undefined
+): string {
+  if (field === undefined) return 'unknown'
+  const ref = field.overrideRevisionId !== undefined ? field.overrideRevisionId : (field.catalogueVersion ?? '')
+
+  return ref.length > 0
+    ? `$${field.usdPerMillion}/1M (${field.layer}:${ref})`
+    : `$${field.usdPerMillion}/1M (${field.layer})`
+}
+
+function formatModelPriceShow(show: ModelPriceShow): string {
+  const scope =
+    show.profileName === undefined ? show.canonicalModel : `${show.canonicalModel} (profile=${show.profileName})`
+
+  const harnessPart = show.harness === undefined ? '' : ` [${show.harness}]`
+
+  return [
+    `${scope}${harnessPart} (catalogue=${show.catalogueVersion})`,
+    `  input:  ${formatPriceField(show.effective.input)}`,
+    `  output: ${formatPriceField(show.effective.output)}`,
+    `  cache:  ${formatPriceField(show.effective.cache)}`
+  ].join('\n')
+}
+
+function priceListRows(list: ModelPriceList) {
+  return list.items.map(item => ({
+    harness: item.harness,
+    model: item.model,
+    input: item.effective.input === undefined ? 'unknown' : `$${item.effective.input.usdPerMillion}`,
+    output: item.effective.output === undefined ? 'unknown' : `$${item.effective.output.usdPerMillion}`,
+    cache: item.effective.cache === undefined ? 'unknown' : `$${item.effective.cache.usdPerMillion}`,
+    contextWindow: item.contextWindow === undefined ? '' : String(item.contextWindow),
+    source: item.hasOverrides ? 'override' : 'catalogue'
+  }))
+}
+
+function priceHistoryRows(history: ModelPriceHistory) {
+  return history.items.map(item => ({
+    revision: String(item.revision),
+    id: item.id,
+    scope: item.owner.teamId === undefined ? 'workspace' : `team:${item.owner.teamId}`,
+    profile: item.profileName ?? '',
+    harness: item.harness ?? '',
+    input: item.prices.input === undefined ? 'inherit' : `$${item.prices.input}`,
+    output: item.prices.output === undefined ? 'inherit' : `$${item.prices.output}`,
+    cache: item.prices.cache === undefined ? 'inherit' : `$${item.prices.cache}`,
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
+}
+
+function priceCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+
+    const { apiUrl: apiUrlFlag, team, json, harness, profile, input, priceOutput, priceCache } = command.flags
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
+
+    if (command.action === 'list') {
+      const list = yield* client.listModelPrices(workspaceId, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        ...(harness === undefined ? undefined : { harness })
+      })
+
+      if (json) return yield* printJson(list)
+
+      const rows = priceListRows(list)
+
+      if (rows.length === 0) return yield* Console.log('No model prices found.')
+
+      return yield* printRows(rows, false)
+    }
+
+    const model = command.args[0]
+
+    if (model === undefined)
+      return yield* new CliError({
+        message:
+          'Usage: kitman price <list [--harness <h>]|show <model> [--harness <h>] [--profile <p>]|set <model> [--harness <h>] [--profile <p>] [--input <usd>] [--output <usd>] [--cache <usd>]|history <model> [--harness <h>] [--profile <p>]> [--team <team>] [--json]'
+      })
+
+    if (command.action === 'show') {
+      const shown = yield* client.showModelPrice(workspaceId, model, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        ...(harness === undefined ? undefined : { harness }),
+        ...(profile === undefined ? undefined : { profile })
+      })
+
+      if (json) return yield* printJson(shown)
+
+      return yield* Console.log(formatModelPriceShow(shown))
+    }
+
+    if (command.action === 'set') {
+      const parsedInput = input === undefined ? undefined : parseNonNegativeNumberFlag('--input', input)
+
+      if (parsedInput === undefined && priceOutput === undefined && priceCache === undefined)
+        return yield* new CliError({
+          message:
+            'Usage: kitman price set <model> [--harness <h>] [--profile <p>] [--input <usd>] [--output <usd>] [--cache <usd>] [--team <team>] [--json]'
+        })
+
+      const saved = yield* client.overrideModelPrice(workspaceId, model, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        ...(harness === undefined ? undefined : { harness }),
+        ...(profile === undefined ? undefined : { profile }),
+        ...(parsedInput === undefined ? undefined : { input: parsedInput }),
+        ...(priceOutput === undefined ? undefined : { output: priceOutput }),
+        ...(priceCache === undefined ? undefined : { cache: priceCache })
+      })
+
+      if (json) return yield* printJson(saved)
+
+      return yield* Console.log(formatModelPriceShow(saved))
+    }
+
+    if (command.action === 'history') {
+      const history = yield* client.modelPriceHistory(workspaceId, model, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        ...(harness === undefined ? undefined : { harness }),
+        ...(profile === undefined ? undefined : { profile })
+      })
+
+      if (json) return yield* printJson(history)
+
+      const rows = priceHistoryRows(history)
+
+      if (rows.length === 0) return yield* Console.log(`No price override revisions for "${model}".`)
+
+      return yield* printRows(rows, false)
+    }
+
+    return yield* new CliError({
+      message:
+        'Usage: kitman price <list [--harness <h>]|show <model> [--harness <h>] [--profile <p>]|set <model> [--harness <h>] [--profile <p>] [--input <usd>] [--output <usd>] [--cache <usd>]|history <model> [--harness <h>] [--profile <p>]> [--team <team>] [--json]'
+    })
+  })
+}
 
 function profileCommand(args: readonly string[]) {
   return Effect.gen(function* () {

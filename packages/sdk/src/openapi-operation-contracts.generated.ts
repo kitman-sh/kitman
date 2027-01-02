@@ -88260,6 +88260,206 @@ null
 ],
 "additionalProperties": true
 },
+"listModelPrices.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+}
+}
+}
+}
+},
+"listModelPrices.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string"
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"aliases": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"contextWindow": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"asOf": {
+"type": "string"
+},
+"source": {
+"type": "string"
+},
+"catalogueVersion": {
+"type": "string"
+},
+"effective": {
+"type": "object",
+"properties": {
+"input": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"output": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"cache": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+}
+},
+"additionalProperties": false
+},
+"hasOverrides": {
+"type": "boolean"
+}
+},
+"required": [
+"harness",
+"model",
+"aliases",
+"catalogueVersion",
+"effective",
+"hasOverrides"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"catalogueVersion",
+"items"
+],
+"additionalProperties": false
+},
 "listModelProfiles.input": {
 "type": "object",
 "additionalProperties": false,
@@ -117015,6 +117215,169 @@ false
 ],
 "additionalProperties": false
 },
+"modelPriceHistory.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"model"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+},
+"profile": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+}
+}
+}
+}
+},
+"modelPriceHistory.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string"
+},
+"canonicalModel": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string"
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"overrideId": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string",
+"minLength": 1
+},
+"prices": {
+"type": "object",
+"properties": {
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"overrideId",
+"owner",
+"model",
+"prices",
+"revision",
+"createdBy",
+"createdAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"model",
+"canonicalModel",
+"items"
+],
+"additionalProperties": false
+},
 "modelProfileHistory.input": {
 "type": "object",
 "additionalProperties": false,
@@ -118605,6 +118968,359 @@ false
 "runId",
 "runnerId",
 "mode"
+],
+"additionalProperties": false
+},
+"overrideModelPrice.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"model",
+"input"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+},
+"profile": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+}
+}
+},
+"overrideModelPrice.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"canonicalModel": {
+"type": "string"
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string"
+},
+"catalogueVersion": {
+"type": "string"
+},
+"catalogue": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string",
+"minLength": 1
+},
+"aliases": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+},
+"prices": {
+"type": "object",
+"properties": {
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+},
+"contextWindow": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"asOf": {
+"type": "string",
+"pattern": "^\\\\d{4}-\\\\d{2}-\\\\d{2}$"
+},
+"source": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"id",
+"harness",
+"model",
+"aliases",
+"prices",
+"asOf",
+"source"
+],
+"additionalProperties": false
+},
+"effective": {
+"type": "object",
+"properties": {
+"input": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"output": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"cache": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+}
+},
+"additionalProperties": false
+},
+"overrides": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string",
+"minLength": 1
+},
+"prices": {
+"type": "object",
+"properties": {
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"currentRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"updatedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"model",
+"prices",
+"revision",
+"currentRevisionId",
+"createdBy",
+"createdAt",
+"updatedAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"model",
+"canonicalModel",
+"catalogueVersion",
+"effective",
+"overrides"
 ],
 "additionalProperties": false
 },
@@ -189866,6 +190582,346 @@ true
 ],
 "additionalProperties": true
 },
+"showModelPrice.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"model"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+},
+"profile": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+}
+}
+}
+}
+},
+"showModelPrice.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"canonicalModel": {
+"type": "string"
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string"
+},
+"catalogueVersion": {
+"type": "string"
+},
+"catalogue": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string",
+"minLength": 1
+},
+"aliases": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+},
+"prices": {
+"type": "object",
+"properties": {
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+},
+"contextWindow": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"asOf": {
+"type": "string",
+"pattern": "^\\\\d{4}-\\\\d{2}-\\\\d{2}$"
+},
+"source": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"id",
+"harness",
+"model",
+"aliases",
+"prices",
+"asOf",
+"source"
+],
+"additionalProperties": false
+},
+"effective": {
+"type": "object",
+"properties": {
+"input": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"output": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"cache": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+}
+},
+"additionalProperties": false
+},
+"overrides": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string",
+"minLength": 1
+},
+"prices": {
+"type": "object",
+"properties": {
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"currentRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"updatedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"model",
+"prices",
+"revision",
+"currentRevisionId",
+"createdBy",
+"createdAt",
+"updatedAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"model",
+"canonicalModel",
+"catalogueVersion",
+"effective",
+"overrides"
+],
+"additionalProperties": false
+},
 "showModelProfile.input": {
 "type": "object",
 "additionalProperties": false,
@@ -226969,6 +228025,7 @@ true
 "tokens.input",
 "tokens.output",
 "tokens.cache",
+"price.usd",
 "latency.ms",
 "served",
 "failed.reason",
@@ -227068,6 +228125,7 @@ true
 "tokens.input",
 "tokens.output",
 "tokens.cache",
+"price.usd",
 "latency.ms",
 "served",
 "failed.reason",
@@ -227156,6 +228214,7 @@ true
 "tokens.input",
 "tokens.output",
 "tokens.cache",
+"price.usd",
 "latency.ms",
 "served",
 "failed.reason",

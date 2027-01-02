@@ -72,12 +72,12 @@ describe('guardrails validation', () => {
     expect(experimentGuardrailSignalKind('tokens.output')).toBe('numeric')
     expect(experimentGuardrailSignalKind('tokens.cache')).toBe('numeric')
     expect(experimentGuardrailSignalKind('failed.reason')).toBeUndefined()
-    expect(experimentGuardrailSignalKind('price.usd')).toBeUndefined()
+    expect(experimentGuardrailSignalKind('price.usd')).toBe('numeric')
     expect(experimentGuardrailSignalKind('finding.fate')).toBeUndefined()
     expect(experimentGuardrailSignalKind('finding.raised')).toBeUndefined()
   })
 
-  it('validates margins per signal kind and refuses missing, enum, price.usd, and duplicate guardrails', () => {
+  it('validates margins per signal kind and refuses missing, enum, and duplicate guardrails', () => {
     expect(validateExperimentGuardrail({ signal: 'served', margin: 0 })).toBeUndefined()
     expect(validateExperimentGuardrail({ signal: 'served', margin: 0.99 })).toBeUndefined()
     expect(validateExperimentGuardrail({ signal: 'served', margin: 1 })).toMatch(/\[0, 1\)/)
@@ -90,7 +90,8 @@ describe('guardrails validation', () => {
 
     expect(validateExperimentGuardrail({ signal: 'served' })).toMatch(/requires a finite numeric margin/)
     expect(validateExperimentGuardrail({ signal: 'failed.reason', margin: 0.1 })).toMatch(/use "served"/)
-    expect(validateExperimentGuardrail({ signal: 'price.usd', margin: 0.1 })).toMatch(/s4-prices/)
+    expect(validateExperimentGuardrail({ signal: 'price.usd', margin: 0.1 })).toBeUndefined()
+    expect(validateExperimentGuardrail({ signal: 'price.usd', margin: 0.5 })).toMatch(/\[0, 0\.5\)/)
     expect(validateExperimentGuardrail({ signal: 'finding.fate', margin: 0.1 })).toMatch(/enum Signal/)
     expect(validateExperimentGuardrail({ signal: 'finding.raised', margin: 0.1 })).toMatch(/known direction/)
 

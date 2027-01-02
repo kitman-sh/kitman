@@ -200,6 +200,13 @@ import type {
   ModelProfileRestore,
   ModelProfileSaved,
   ModelProfileUpdate,
+  ModelPriceHistory,
+  ModelPriceHistoryQuery,
+  ModelPriceList,
+  ModelPriceListQuery,
+  ModelPriceOverrideInput,
+  ModelPriceShow,
+  ModelPriceShowQuery,
   AgentRule,
   AgentRuleCreate,
   AgentRuleDeleted,
@@ -2074,6 +2081,26 @@ export class KitmanClient {
 
   restoreModelProfile(workspaceId: string, name: string, input: ModelProfileRestore): Promise<ModelProfileSaved> {
     return this.run(this.effectClient.restoreModelProfile(workspaceId, name, input))
+  }
+
+  listModelPrices(workspaceId: string, options: ModelPriceListQuery = {}): Promise<ModelPriceList> {
+    return this.run(this.effectClient.listModelPrices(workspaceId, options))
+  }
+
+  showModelPrice(workspaceId: string, model: string, options: ModelPriceShowQuery = {}): Promise<ModelPriceShow> {
+    return this.run(this.effectClient.showModelPrice(workspaceId, model, options))
+  }
+
+  overrideModelPrice(workspaceId: string, model: string, input: ModelPriceOverrideInput): Promise<ModelPriceShow> {
+    return this.run(this.effectClient.overrideModelPrice(workspaceId, model, input))
+  }
+
+  modelPriceHistory(
+    workspaceId: string,
+    model: string,
+    options: ModelPriceHistoryQuery = {}
+  ): Promise<ModelPriceHistory> {
+    return this.run(this.effectClient.modelPriceHistory(workspaceId, model, options))
   }
 
   listAgentRules(workspaceId: string, options: AgentRuleQuery = {}): Promise<AgentRuleList> {

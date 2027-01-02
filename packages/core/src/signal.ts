@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
+import { PriceUsdAttribution } from './model-price'
 import { SimilarCallSite, SimilarLexicalReason, SimilarMode } from './similar'
 
 export const SignalSubjectKinds = ['attempt', 'step', 'run', 'task', 'impression'] as const
@@ -18,6 +19,7 @@ export const AttemptSignalNames = [
   'tokens.input',
   'tokens.output',
   'tokens.cache',
+  'price.usd',
   'latency.ms',
   'served',
   'failed.reason',
@@ -45,6 +47,7 @@ export const SignalNames = [
   'tokens.input',
   'tokens.output',
   'tokens.cache',
+  'price.usd',
   'latency.ms',
   'served',
   'failed.reason',
@@ -181,7 +184,11 @@ export const SimilarSignalAttribution = Schema.Struct({
 
 export type SimilarSignalAttribution = (typeof SimilarSignalAttribution)['Type']
 
-export const SignalAttribution = Schema.Union([ClassifierAgreementAttribution, SimilarSignalAttribution])
+export const SignalAttribution = Schema.Union([
+  ClassifierAgreementAttribution,
+  SimilarSignalAttribution,
+  PriceUsdAttribution
+])
 
 export type SignalAttribution = (typeof SignalAttribution)['Type']
 

@@ -3186,7 +3186,25 @@ const recordTokens = (
         .set({ launchJson: sql`${stepAttempts.launchJson} || '{"harnessRan": true}'::jsonb` })
         .where(and(eq(stepAttempts.id, lease.workUnitId), isNotNull(stepAttempts.launchJson)))
 
-    if (tokens === undefined) return
+    if (tokens === undefined) {
+      if (model !== undefined) {
+        const [currentAttempt] = yield* tx
+          .select()
+          .from(stepAttempts)
+          .where(eq(stepAttempts.id, lease.workUnitId))
+          .limit(1)
+
+        if (
+          currentAttempt !== undefined &&
+          !isExperimentSideAttempt(currentAttempt) &&
+          currentAttempt.completedAt !== null &&
+          currentAttempt.tokensReported === true
+        )
+          yield* supersedeAttemptTokenSignalsIn(tx, currentAttempt, yield* currentDate)
+      }
+
+      return
+    }
 
     const [updatedTokens] = yield* tx
       .update(stepAttempts)

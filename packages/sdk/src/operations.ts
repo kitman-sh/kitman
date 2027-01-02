@@ -3080,6 +3080,42 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Restore a prior non-deleted revision of a Model Profile by writing a new restored revision.'
   },
   {
+    name: 'listModelPrices',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['prices', 'list'],
+    tags: ['prices'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List shipped model price catalogue entries with effective USD-per-1M-token prices and overrides.'
+  },
+  {
+    name: 'showModelPrice',
+    parameters: ['workspaceId', 'model', ['options', false]],
+    namespacePath: ['prices', 'show'],
+    tags: ['prices'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Show the catalogue entry, effective per-field prices with source provenance, and matching overrides for a model.'
+  },
+  {
+    name: 'overrideModelPrice',
+    parameters: ['workspaceId', 'model', 'input'],
+    namespacePath: ['prices', 'override'],
+    tags: ['prices'],
+    summary:
+      'Set a revisioned Workspace or Team price override (USD per 1M tokens) for a model or Model Profile. 0 is allowed.'
+  },
+  {
+    name: 'modelPriceHistory',
+    parameters: ['workspaceId', 'model', ['options', false]],
+    namespacePath: ['prices', 'history'],
+    tags: ['prices'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List immutable price override revisions for a model within the Workspace or Team.'
+  },
+  {
     name: 'listAgentRules',
     parameters: ['workspaceId', ['options', false]],
     namespacePath: ['agentRules', 'list'],

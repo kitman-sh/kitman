@@ -141,6 +141,7 @@ const ApplicationBadRequestCodes = new Set([
   'invalid_period',
   'invalid_grouping',
   'invalid_signal',
+  'invalid_model_price',
   'run_file_not_text',
   'run_file_page_too_large',
   'run_file_page_too_complex',

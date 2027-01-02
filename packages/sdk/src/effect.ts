@@ -124,6 +124,13 @@ import type {
   ModelProfileRestore,
   ModelProfileSaved,
   ModelProfileUpdate,
+  ModelPriceHistory,
+  ModelPriceHistoryQuery,
+  ModelPriceList,
+  ModelPriceListQuery,
+  ModelPriceOverrideInput,
+  ModelPriceShow,
+  ModelPriceShowQuery,
   Classifier,
   ClassifierCreate,
   ClassifierDeleted,
@@ -4772,6 +4779,74 @@ export class KitmanEffectClient {
         headers: this.headers(),
         body: JSON.stringify(input)
       }
+    )
+  }
+
+  listModelPrices(
+    workspaceId: string,
+    options: ModelPriceListQuery = {}
+  ): Effect.Effect<ModelPriceList, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+    if (options.harness !== undefined) params.set('harness', options.harness)
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request('listModelPrices', `/workspaces/${segment(workspaceId)}/prices${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showModelPrice(
+    workspaceId: string,
+    model: string,
+    options: ModelPriceShowQuery = {}
+  ): Effect.Effect<ModelPriceShow, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+    if (options.harness !== undefined) params.set('harness', options.harness)
+
+    if (options.profile !== undefined) params.set('profile', options.profile)
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request('showModelPrice', `/workspaces/${segment(workspaceId)}/prices/${segment(model)}${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  overrideModelPrice(
+    workspaceId: string,
+    model: string,
+    input: ModelPriceOverrideInput
+  ): Effect.Effect<ModelPriceShow, KitmanClientError> {
+    return this.request('overrideModelPrice', `/workspaces/${segment(workspaceId)}/prices/${segment(model)}`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  modelPriceHistory(
+    workspaceId: string,
+    model: string,
+    options: ModelPriceHistoryQuery = {}
+  ): Effect.Effect<ModelPriceHistory, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+    if (options.harness !== undefined) params.set('harness', options.harness)
+
+    if (options.profile !== undefined) params.set('profile', options.profile)
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request(
+      'modelPriceHistory',
+      `/workspaces/${segment(workspaceId)}/prices/${segment(model)}/history${query}`,
+      { headers: this.headers() }
     )
   }
 

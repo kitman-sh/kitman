@@ -294,7 +294,11 @@ describe('experiment-verdict pure sequential math (KIT-841)', () => {
         intentionToTreat: false
       })
       expect(experimentMeasureSpecOf('attempts.to_serve')?.intentionToTreat).toBe(true)
-      expect(experimentMeasureSpecOf('price.usd')).toBeUndefined()
+      expect(experimentMeasureSpecOf('price.usd')).toEqual({
+        kind: 'sign',
+        direction: 'lower_is_better',
+        intentionToTreat: false
+      })
 
       expect(
         isAAExperiment([

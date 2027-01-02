@@ -138,15 +138,16 @@ const lowerIsBetterSignSignals = new Set<string>([
   'tokens.input',
   'tokens.output',
   'tokens.cache',
+  'price.usd',
   'latency.ms',
   'attempts.to_serve',
   'holds.hit'
 ])
 
 /**
- * Returns the S3 verdict specification for a measure name, or `undefined` when the measure
- * is not handled by S3 verdicts (e.g. `price.usd`, which arrives in s4-prices).
- * Tokens are never called "cost" in S3 verdicts.
+ * Returns the S3/S4 verdict specification for a measure name, or `undefined` when the measure
+ * is not handled by verdicts.
+ * Tokens are never called "cost" in verdicts; dollar prices use `price.usd`.
  */
 export const experimentMeasureSpecOf = (measure: string): ExperimentMeasureSpec | undefined => {
   if (measure === 'finding_fates') {
