@@ -127,7 +127,7 @@ contract('QA seed', () => {
           problems: [{ code: 'credential_refused' }]
         })
         const repos = (yield* owner.listRepoBindings(workspace)).items
-        expect(repos.map(row => row.name).sort()).toEqual(['docs', 'empty', 'imports', 'search'])
+        expect(repos.map(row => row.name).sort()).toEqual(['docs', 'empty', 'imports', 'search', 'storefront'])
         const releases = (yield* owner.listReleases(workspace)).items
 
         for (const [name, tagCount, mergeCount] of [
@@ -183,6 +183,21 @@ contract('QA seed', () => {
           expect(detail.repositories[0]?.unreleased).toHaveLength(1)
           expect(detail.repositories[0]?.inputDefaults).toHaveLength(1)
         }
+
+        const storefront = repos.find(row => row.name === 'storefront')
+
+        if (!storefront) return yield* Effect.die('Missing storefront repository')
+
+        const storefrontReadiness = yield* owner.getRepositoryReadiness(workspace, storefront.id)
+
+        expect(storefrontReadiness).toEqual({
+          checks: 'resolved',
+          sources: ['kitman.config.ts'],
+          frontends: [{ directory: 'apps/storefront', kind: 'nuxt' }],
+          hasSurface: false,
+          offerSurface: true,
+          readAt: expect.any(String)
+        })
       }),
     300000
   )

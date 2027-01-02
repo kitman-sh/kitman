@@ -1709,6 +1709,16 @@ export class KitmanClient {
     return this.run(this.effectClient.getRepositoryReadiness(workspaceId, repoBindingId))
   }
 
+  /** Records that the Surface onboarding offer for a repository was declined (idempotent). */
+  declineSurfaceOffer(workspaceId: string, repoBindingId: string): Promise<RepoBinding> {
+    return this.run(this.effectClient.declineSurfaceOffer(workspaceId, repoBindingId))
+  }
+
+  /** Clears a previous refusal of the Surface onboarding offer for a repository (idempotent). */
+  reofferSurface(workspaceId: string, repoBindingId: string): Promise<RepoBinding> {
+    return this.run(this.effectClient.reofferSurface(workspaceId, repoBindingId))
+  }
+
   removeRepoBinding(workspaceId: string, repoBindingId: string): Promise<RepoBinding> {
     return this.run(this.effectClient.removeRepoBinding(workspaceId, repoBindingId))
   }

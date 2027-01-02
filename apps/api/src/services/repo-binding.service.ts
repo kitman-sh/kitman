@@ -65,6 +65,14 @@ interface RepoBindingServiceValue {
   readonly resolve: (scope: RepositoryScope, overrideRepoBindingId?: string) => Effect.Effect<RepoBinding, Error>
   /** Disables the binding and deletes the webhook Kitman made for it. */
   readonly remove: (workspaceId: string, repoBindingId: string) => Effect.Effect<RepoBinding, Error>
+  /** Records that someone declined the Surface onboarding offer for the binding (idempotent). */
+  readonly declineSurfaceOffer: (
+    workspaceId: string,
+    repoBindingId: string,
+    by: string
+  ) => Effect.Effect<RepoBinding, Error>
+  /** Clears a previous refusal of the Surface onboarding offer for the binding (idempotent). */
+  readonly reofferSurface: (workspaceId: string, repoBindingId: string) => Effect.Effect<RepoBinding, Error>
   /**
    * Turns on the events Kitman's GitLab project hooks send for hooks made before they sent them all, through the
    * connection that made each; one the forge refuses is left for the next sweep.
@@ -116,6 +124,7 @@ function toRepoBinding(row: typeof repoBindings.$inferSelect, runnerAccess?: Run
           }
         }),
     ...(runnerAccess === undefined ? undefined : { runnerAccess }),
+    ...(row.surfaceOfferJson === null ? undefined : { surfaceOffer: row.surfaceOfferJson }),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString()
   }
@@ -743,6 +752,51 @@ export const RepoBindingServiceLive = Layer.effect(
           if (!removed) return yield* Effect.die(new Error('RepoBinding removal did not return a row'))
 
           return toRepoBinding(removed)
+        }),
+      declineSurfaceOffer: (workspaceId, repoBindingId, by) =>
+        Effect.gen(function* () {
+          const binding = yield* resolveRepoBindingRow(db, { workspaceId, teamId: null }, repoBindingId).pipe(
+            Effect.catchIf(
+              error => error instanceof BadRequestError,
+              () => Effect.fail(new NotFoundError('Repository not found'))
+            )
+          )
+
+          const now = yield* currentDate
+
+          const [updated] = yield* db
+            .update(repoBindings)
+            .set({
+              surfaceOfferJson: { declined: true, by, at: now.toISOString() },
+              updatedAt: now
+            })
+            .where(
+              and(
+                eq(repoBindings.id, binding.id),
+                eq(repoBindings.workspaceId, workspaceId),
+                sql`${repoBindings.surfaceOfferJson} IS NULL`
+              )
+            )
+            .returning()
+
+          return yield* oneWithRunnerAccess(updated ?? binding)
+        }),
+      reofferSurface: (workspaceId, repoBindingId) =>
+        Effect.gen(function* () {
+          const binding = yield* resolveRepoBindingRow(db, { workspaceId, teamId: null }, repoBindingId).pipe(
+            Effect.catchIf(
+              error => error instanceof BadRequestError,
+              () => Effect.fail(new NotFoundError('Repository not found'))
+            )
+          )
+
+          const [updated] = yield* db
+            .update(repoBindings)
+            .set({ surfaceOfferJson: null, updatedAt: yield* currentDate })
+            .where(and(eq(repoBindings.id, binding.id), eq(repoBindings.workspaceId, workspaceId)))
+            .returning()
+
+          return yield* oneWithRunnerAccess(updated ?? binding)
         }),
       webhook: repoBindingId =>
         Effect.gen(function* () {

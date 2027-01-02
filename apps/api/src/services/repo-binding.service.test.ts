@@ -41,6 +41,8 @@ const row = (overrides: Partial<typeof repoBindings.$inferSelect> = {}): typeof 
   deployNeedsSshAgent: false,
   subscriptionsBlocked: null,
   projectPlatform: null,
+  surfaceOfferJson: null,
+  readinessReadingJson: null,
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides

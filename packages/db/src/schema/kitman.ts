@@ -92,6 +92,8 @@ import type {
   Question,
   RepoBindingCredentialRef,
   RepoBindingProvider,
+  RepositoryReadinessReading,
+  SurfaceOffer,
   NetworkHostProposal,
   NotificationKind,
   NotificationPayload,
@@ -380,6 +382,10 @@ export const repoBindings = pgTable(
     deployNeedsSshAgent: boolean('deploy_needs_ssh_agent').default(false).notNull(),
     /** It blocks subscription logins, as last read there too; null until a Runner that says so reads it. */
     subscriptionsBlocked: boolean('subscriptions_blocked'),
+    /** Recorded when someone declines the Surface onboarding offer for this binding; null otherwise. */
+    surfaceOfferJson: jsonb('surface_offer_json').$type<SurfaceOffer | null>(),
+    /** Last forge readiness reading (frontends, whether the profile declares a surface, read time). */
+    readinessReadingJson: jsonb('readiness_reading_json').$type<RepositoryReadinessReading | null>(),
     ...timestamps
   },
   table => [
@@ -387,7 +393,15 @@ export const repoBindings = pgTable(
     index('repo_bindings_team_idx').on(table.teamId),
     uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx')
       .on(table.workspaceId, table.provider, table.host, table.owner, table.name)
-      .where(sql`${table.status} = 'active'`)
+      .where(sql`${table.status} = 'active'`),
+    check(
+      'repo_bindings_surface_offer_check',
+      sql`${table.surfaceOfferJson} IS NULL OR (jsonb_typeof(${table.surfaceOfferJson}) = 'object' AND ${table.surfaceOfferJson}->'declined' = 'true'::jsonb AND jsonb_typeof(${table.surfaceOfferJson}->'by') = 'string' AND length(${table.surfaceOfferJson}->>'by') >= 1 AND jsonb_typeof(${table.surfaceOfferJson}->'at') = 'string')`
+    ),
+    check(
+      'repo_bindings_readiness_reading_check',
+      sql`${table.readinessReadingJson} IS NULL OR (jsonb_typeof(${table.readinessReadingJson}) = 'object' AND jsonb_typeof(${table.readinessReadingJson}->'frontends') = 'array' AND jsonb_typeof(${table.readinessReadingJson}->'hasSurface') = 'boolean' AND jsonb_typeof(${table.readinessReadingJson}->'readAt') = 'string')`
+    )
   ]
 )
 

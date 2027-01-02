@@ -1,0 +1,4 @@
+ALTER TABLE "repo_bindings" ADD COLUMN "surface_offer_json" jsonb;--> statement-breakpoint
+ALTER TABLE "repo_bindings" ADD COLUMN "readiness_reading_json" jsonb;--> statement-breakpoint
+ALTER TABLE "repo_bindings" ADD CONSTRAINT "repo_bindings_surface_offer_check" CHECK ("surface_offer_json" IS NULL OR (jsonb_typeof("surface_offer_json") = 'object' AND "surface_offer_json"->'declined' = 'true'::jsonb AND jsonb_typeof("surface_offer_json"->'by') = 'string' AND length("surface_offer_json"->>'by') >= 1 AND jsonb_typeof("surface_offer_json"->'at') = 'string'));--> statement-breakpoint
+ALTER TABLE "repo_bindings" ADD CONSTRAINT "repo_bindings_readiness_reading_check" CHECK ("readiness_reading_json" IS NULL OR (jsonb_typeof("readiness_reading_json") = 'object' AND jsonb_typeof("readiness_reading_json"->'frontends') = 'array' AND jsonb_typeof("readiness_reading_json"->'hasSurface') = 'boolean' AND jsonb_typeof("readiness_reading_json"->'readAt') = 'string'));

@@ -384,6 +384,8 @@ export const generatedCodeModeRoutes: {
   "POST /v1/workspaces/{}/model-profiles/{}/restore": {"operation":"profiles.restore","readOnly":false},
   "POST /v1/workspaces/{}/pairing-codes": {"operation":"workspaces.pairingCodes.mint","readOnly":false},
   "POST /v1/workspaces/{}/repo-bindings": {"operation":"repoBindings.create","readOnly":false},
+  "POST /v1/workspaces/{}/repo-bindings/{}/surface-offer/decline": {"operation":"repoBindings.declineSurfaceOffer","readOnly":false},
+  "POST /v1/workspaces/{}/repo-bindings/{}/surface-offer/reoffer": {"operation":"repoBindings.reofferSurface","readOnly":false},
   "POST /v1/workspaces/{}/runners": {"operation":"runners.register","readOnly":false},
   "POST /v1/workspaces/{}/runners/flight-deck": {"operation":"runners.flightDeck","readOnly":true},
   "POST /v1/workspaces/{}/saved-views": {"operation":"savedViews.create","readOnly":false},

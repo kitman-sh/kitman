@@ -489,6 +489,8 @@ export type ConfigurationChanges = {
     readonly path: string
     readonly ref: string
   }) => Effect.Effect<string | undefined, Error>
+  /** Every file of the repository at `ref`, or undefined where the forge cannot list them. */
+  readonly listFiles?: (input: { readonly ref: string }) => Effect.Effect<readonly string[] | undefined, Error>
   /** Commits `changes` to `branch`, a new branch made from `from`. */
   readonly commit: (input: {
     readonly branch: string

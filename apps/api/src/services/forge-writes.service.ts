@@ -715,6 +715,7 @@ export const ForgeWritesLive = Layer.effect(
           forge: forgeLabel(repository.provider),
           supported: configurationVerbs.every(verb => fullySupported(client.provider, verb)),
           readText: ({ path, ref }) => client.textFile(path, ref),
+          listFiles: ({ ref }) => Effect.map(client.filesAt(ref), tree => tree?.paths),
           commit: input => Effect.asVoid(client.commitFiles(input)),
           open: input =>
             Effect.map(client.openChangeRequest(input), opened => ({
