@@ -258,6 +258,7 @@ import { forcedInstall, setupSteps, type SetupStep } from './repository-conventi
 import { unreadableLockfile, unresolvedDependencies } from './unresolved-dependencies'
 import {
   approvedNetwork,
+  approvedProfileVariable,
   checksSource,
   configProfile,
   headRef,
@@ -277,6 +278,7 @@ import {
   readRepositoryProfile,
   releaseCommand,
   repositoryCommand,
+  serializeApprovedProfile,
   setupCommand,
   withHosts,
   type ReadAt,
@@ -417,6 +419,29 @@ type CheckDaemon = CheckDocker & {
     | { readonly kind: 'relay'; readonly port: number; readonly encoder: readonly string[] }
 }
 
+/** The base branch's approved resolved profile written to a scoped temp file, with its serialized JSON content. */
+type ApprovedProfileFile = { readonly path: string; readonly content: string }
+
+const approvedProfileFileName = 'approved-profile.json'
+
+/**
+ * Writes the base branch's resolved profile to a scoped temp file (cleaned up on scope exit) and returns its path and
+ * serialized JSON content.
+ */
+const writeApprovedProfile = (read: Option.Option<ReadRepository>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const dir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-approved-profile-' })
+    const file = path.join(dir, approvedProfileFileName)
+    const content = yield* serializeApprovedProfile(read)
+
+    yield* fs.chmod(dir, 0o700)
+    yield* fs.writeFileString(file, content, { mode: 0o600 })
+
+    return { path: file, content } satisfies ApprovedProfileFile
+  })
+
 /**
  * One check script's run: `filesDir` is its `KITMAN_RUN_FILES_DIR`, `postgres` what its `POSTGRES_URL` reaches, and
  * `docker` what a pipeline check's `DOCKER_HOST` does.
@@ -433,6 +458,8 @@ type CheckCall = {
   readonly inputFiles?: Readonly<Record<string, string>>
   /** Added to the check's environment. */
   readonly env?: Readonly<Record<string, string>>
+  /** The base branch's approved resolved profile, exposed as `KITMAN_APPROVED_PROFILE`. */
+  readonly approvedProfile?: ApprovedProfileFile
   readonly timeout?: Duration.Input
   /** The Secret references `env` holds; a sandbox's proxy swaps them for values. */
   readonly secretRegistry?: SandboxSecretRegistry
@@ -600,12 +627,14 @@ const checkSandboxPolicy = (
   checkDirectories: readonly string[],
   postgresHosts: readonly string[],
   docker?: CheckDaemon,
-  packageCacheDir?: string
+  packageCacheDir?: string,
+  approvedProfilePath?: string
 ): AgentSandboxPolicy => ({
   ...runnerStateSandboxPolicy(sandbox.runner, [
     repositoryClone(sandbox.runner.workRoot, work.repoBinding.id),
     checkout,
     ...(packageCacheDir === undefined ? [] : [packageCacheDir]),
+    ...(approvedProfilePath === undefined ? [] : [approvedProfilePath]),
     ...(sandbox.readable ?? []),
     ...(docker === undefined ? [] : [docker.clientDir]),
     ...(docker?.route.kind === 'relay' ? docker.route.encoder : [])
@@ -909,6 +938,7 @@ const checkRunner =
     fileVariables,
     inputFiles,
     env: added,
+    approvedProfile,
     timeout = checkTimeout,
     secretRegistry,
     environmentSecrets,
@@ -992,8 +1022,14 @@ const checkRunner =
             processesId,
             reaped,
             filesDir,
-            fileVariables,
-            inputFiles,
+            fileVariables:
+              approvedProfile === undefined
+                ? fileVariables
+                : { ...fileVariables, [approvedProfileVariable]: approvedProfileFileName },
+            inputFiles:
+              approvedProfile === undefined
+                ? inputFiles
+                : { ...inputFiles, [approvedProfileFileName]: approvedProfile.content },
             timeout,
             onOutput,
             stall,
@@ -1027,6 +1063,7 @@ const checkRunner =
                 ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir)),
                 ...placedDocker,
                 ...env,
+                ...(approvedProfile === undefined ? undefined : { [approvedProfileVariable]: approvedProfile.path }),
                 TMPDIR: checkTmp,
                 ...(postgres === undefined
                   ? undefined
@@ -1057,7 +1094,8 @@ const checkRunner =
           ownTmp === undefined ? [filesDir] : [filesDir, ownTmp],
           [...route.hosts, ...daemon.hosts],
           docker,
-          packageCacheDir
+          packageCacheDir,
+          approvedProfile?.path
         )
 
         const [tunnel, ...innerTunnels] = [route.tunnel, daemon.tunnel].filter(script => script !== undefined)
@@ -1079,6 +1117,7 @@ const checkRunner =
           cwd,
           env: {
             ...env,
+            ...(approvedProfile === undefined ? undefined : { [approvedProfileVariable]: approvedProfile.path }),
             KITMAN_CHECK_SANDBOX: sandbox.backend,
             ...(route.url === undefined ? undefined : { POSTGRES_URL: route.url }),
             ...daemon.env
@@ -1110,7 +1149,10 @@ const checkRunner =
               id: work.id,
               pool: 'compute',
               // The checkout is a worktree of the clone, so git needs the clone's objects and refs.
-              readOnlyPaths: [repositoryClone(sandbox.runner.workRoot, work.repoBinding.id)],
+              readOnlyPaths: [
+                repositoryClone(sandbox.runner.workRoot, work.repoBinding.id),
+                ...(approvedProfile === undefined ? [] : [approvedProfile.path])
+              ],
               policy,
               command: { ...sandboxCommand, env: { ...sandboxCommand.env, TMPDIR: checkTmp } },
               process: asCheck,
@@ -1310,6 +1352,8 @@ type CheckServices = {
   /** How long each check may run; 30 minutes by default. */
   readonly checkTimeout?: Duration.Input | undefined
   readonly secrets?: CheckSecrets
+  /** The base branch's approved resolved profile, passed to each check as `KITMAN_APPROVED_PROFILE`. */
+  readonly approvedProfile?: ApprovedProfileFile | undefined
   /** How long its checks have taken on this Runner, which bounds how long one may make no progress. */
   readonly history?: { readonly of: CheckHistory; readonly repository: string }
 }
@@ -1722,6 +1766,7 @@ const runCheck = <E, R>(
               cwd,
               filesDir,
               ...(held.env === undefined ? undefined : { env: held.env }),
+              ...(services.approvedProfile === undefined ? undefined : { approvedProfile: services.approvedProfile }),
               ...held.registry,
               ...(database === undefined ? undefined : { postgres: database }),
               ...(check.pipeline !== true
@@ -5072,6 +5117,14 @@ export const verificationExecutor =
             if ('failed' in holding)
               return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
+            const approvedProfile = yield* Effect.result(writeApprovedProfile(atBase.snapshots.read))
+
+            if (Result.isFailure(approvedProfile))
+              return {
+                status: 'failed',
+                failureSummary: `Could not write ${approvedProfileVariable}: ${approvedProfile.failure.message}`
+              } satisfies WorkUnitOutcome
+
             const resolved = yield* (input.resolveChecks ?? unresolvedChecks)(
               work,
               atBase.profile,
@@ -5321,6 +5374,7 @@ export const verificationExecutor =
               docker: input.docker,
               network: daemonNetwork,
               secrets: checkSecrets,
+              approvedProfile: approvedProfile.success,
               ...(input.checkHistory === undefined
                 ? undefined
                 : { history: { of: input.checkHistory, repository: work.repoBinding.id } }),

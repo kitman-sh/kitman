@@ -42,7 +42,13 @@ export { ExtendsFetchTries } from './extends'
 
 export { EvaluationTime, repositorySdkModule } from './sandbox'
 
-export { networkEntryKey, profilePlatform, repositoryAccessKey, type RepositoryNetworkEntry } from './schema'
+export {
+  networkEntryKey,
+  profilePlatform,
+  repositoryAccessKey,
+  RepositoryProfile,
+  type RepositoryNetworkEntry
+} from './schema'
 
 const moduleLimit = 256
 

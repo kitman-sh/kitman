@@ -1,6 +1,14 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import {
+  approvedProfileVariable,
+  readRepositoryProfile,
+  serializeApprovedProfile
+} from '@kitman/agent-runtime/repository-profile'
 import { groupAlive, moduleSurface, surfaceRepository } from '@kitman/agent-runtime/surface.test-support'
-import { decodeJsonStringSync } from '@kitman/core/json'
+import { verificationExecutor } from '@kitman/agent-runtime/verification-executor'
+import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
+import type { ResolvedChecks, VerificationWorkUnit } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
@@ -317,6 +325,354 @@ echo '{"captures":[{"target":"home","variant":'"$variant"',"status":"captured","
         expect(
           yield* failureMessage(runEffect(['surface', 'capture', 'web', '--targets', twice, '--out', 'shots']))
         ).toContain('[1].id: Another target is already named home')
+      })
+    )
+  )
+})
+
+const writeApprovedProfileFile = (root: string, name: string, profile: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const dir = yield* checkout(`${root}/approved-${name}`, profile, {})
+    const read = yield* readRepositoryProfile(dir, '')
+    const file = `${root}/${name}-approved.json`
+
+    yield* fs.writeFileString(file, yield* serializeApprovedProfile(read), { mode: 0o600 })
+
+    return file
+  })
+
+const surfaceForgeRepo = (
+  root: string,
+  profiles: { readonly main: string; readonly feature: string },
+  files: Readonly<Record<string, string>> = {}
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const seed = `${root}/seed`
+    const origin = `${root}/origin.git`
+    const rootDir = `${root}/replica`
+
+    yield* fs.makeDirectory(seed, { recursive: true })
+    yield* fs.makeDirectory(rootDir, { recursive: true })
+
+    const git = (...args: string[]) =>
+      spawner.string(
+        ChildProcess.make(
+          'git',
+          [
+            '-C',
+            seed,
+            '-c',
+            'user.name=Kitman',
+            '-c',
+            'user.email=kitman@example.test',
+            '-c',
+            'commit.gpgsign=false',
+            ...args
+          ],
+          { stdin: 'ignore' }
+        )
+      )
+
+    const writeConfig = (body: string) =>
+      fs.writeFileString(
+        `${seed}/kitman.config.ts`,
+        `import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository(${body})\n`
+      )
+
+    yield* git('init', '--quiet', '--initial-branch', 'main')
+    yield* writeConfig(profiles.main)
+
+    for (const [file, content] of Object.entries(files)) yield* fs.writeFileString(`${seed}/${file}`, content)
+
+    yield* git('add', '--all')
+    yield* git('commit', '--quiet', '-m', 'base')
+    yield* git('checkout', '--quiet', '-b', 'feature')
+    yield* writeConfig(profiles.feature)
+    yield* git('add', '--all')
+    yield* git('commit', '--quiet', '-m', 'head')
+
+    const revision = (yield* git('rev-parse', 'HEAD')).trim()
+
+    yield* git('checkout', '--quiet', 'main')
+    yield* spawner.string(ChildProcess.make('git', ['clone', '--quiet', '--bare', seed, origin], { stdin: 'ignore' }))
+
+    const unit: VerificationWorkUnit = {
+      kind: 'verification',
+      resourceClass: 'compute',
+      workspaceId: 'workspace-1',
+      id: 'verification-1',
+      teamId: 'team-1',
+      runId: 'run-1',
+      stepKey: 'verify-head',
+      lease: {
+        leaseOwnerId: 'runner-1',
+        runnerReplicaId: 'replica-1',
+        leaseId: 'lease-1',
+        attempt: 1,
+        fencingToken: '1',
+        capacitySlot: 'slot-1',
+        leaseExpiresAt: '2999-01-01T00:00:00.000Z',
+        lastHeartbeatAt: '2999-01-01T00:00:00.000Z'
+      },
+      repoBinding: {
+        id: 'repo-1',
+        provider: 'github',
+        host: 'github.com',
+        owner: 'kitman',
+        name: 'demo',
+        repositoryUrl: origin,
+        defaultTargetBranch: 'main'
+      },
+      revision,
+      checks: []
+    }
+
+    return { rootDir, unit }
+  })
+
+const servingCommand = (markerFile: string, value: string) =>
+  `printf %s ${encodeJsonStringSync(value)} > ${encodeJsonStringSync(markerFile)}; exec ${encodeJsonStringSync(process.execPath)} -e "Bun.serve({ port: Number(process.env.PORT), fetch: () => new Response('ok') })"`
+
+describe('KITMAN_APPROVED_PROFILE', () => {
+  it.live('uses the approved profile for surface up instead of the checkout kitman.config.ts', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const marker = `${root}/up-source`
+
+        const baseProfile = `{
+          surfaces: {
+            web: {
+              up: { command: ${encodeJsonStringSync(servingCommand(marker, 'base'))} },
+              ports: ['PORT'],
+              address: 'http://localhost:$PORT/',
+              paths: ['src/**']
+            }
+          }
+        }`
+
+        const headProfile = `{
+          surfaces: {
+            web: {
+              up: { command: ${encodeJsonStringSync(servingCommand(marker, 'head'))} },
+              ports: ['PORT'],
+              address: 'http://localhost:$PORT/',
+              paths: ['src/**']
+            }
+          }
+        }`
+
+        const approvedFile = yield* writeApprovedProfileFile(root, 'up', baseProfile)
+        const repo = yield* checkout(`${root}/repo`, headProfile, {})
+
+        const handle = yield* startKitman(repo, ['surface', 'up', 'web', '--json'], {
+          [approvedProfileVariable]: approvedFile
+        })
+
+        const { address } = yield* decodeUp(yield* firstJson(handle))
+
+        expect((yield* HttpClient.get(address).pipe(Effect.provide(FetchHttpClient.layer))).status).toBe(200)
+        expect(yield* read(marker)).toBe('base')
+
+        process.kill(handle.pid, 'SIGINT')
+        expect(Number(yield* handle.exitCode)).toBe(130)
+      })
+    )
+  )
+
+  it.live('uses the approved profile for surface capture instead of the checkout kitman.config.ts', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const marker = `${root}/capture-source`
+
+        const captureProfile = (source: string) => `{
+          surfaces: {
+            web: {
+              up: { command: ${encodeJsonStringSync(servingCommand(marker, source))} },
+              ports: ['PORT'],
+              address: 'http://localhost:$PORT/',
+              capture: { command: 'sh capture.sh' },
+              paths: ['src/**']
+            }
+          }
+        }`
+
+        const captureScript = `input=$(cat)
+out=$(printf %s "$input" | sed 's/.*"outDir":"\\([^"]*\\)".*/\\1/')
+variant=$(printf %s "$input" | sed 's/.*"variant":\\({[^}]*}\\).*/\\1/')
+printf ok > "$out/home.txt"
+echo '{"captures":[{"target":"home","variant":'"$variant"',"status":"captured","file":"home.txt","mediaType":"text/plain"}],"problems":[]}'`
+
+        const approvedFile = yield* writeApprovedProfileFile(root, 'capture', captureProfile('base'))
+        const repo = yield* checkout(`${root}/repo`, captureProfile('head'), { 'capture.sh': captureScript })
+
+        const ran = yield* kitman(
+          repo,
+          ['surface', 'capture', 'web', '--targets', '[{"id":"home","locator":{"path":"/"}}]', '--out', 'shots'],
+          { [approvedProfileVariable]: approvedFile }
+        )
+
+        expect(ran.code).toBe(0)
+        expect(yield* read(marker)).toBe('base')
+      })
+    )
+  )
+
+  it.live('fails closed when KITMAN_APPROVED_PROFILE is null or invalid without reading the checkout config', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const repo = yield* web(root)
+        const nullFile = `${root}/null-profile.json`
+
+        yield* fs.writeFileString(nullFile, 'null', { mode: 0o600 })
+
+        const fromNull = yield* kitman(repo, ['surface', 'run', 'web', '--', 'true'], {
+          [approvedProfileVariable]: nullFile
+        })
+
+        expect(fromNull.code).toBe(1)
+        expect(fromNull.stderr).toContain('it declares none')
+
+        const missing = yield* kitman(repo, ['surface', 'run', 'web', '--', 'true'], {
+          [approvedProfileVariable]: `${root}/does-not-exist.json`
+        })
+
+        expect(missing.code).toBe(1)
+        expect(missing.stderr).toContain(approvedProfileVariable)
+
+        const empty = yield* kitman(repo, ['surface', 'run', 'web', '--', 'true'], {
+          [approvedProfileVariable]: ''
+        })
+
+        expect(empty.code).toBe(1)
+        expect(empty.stderr).toContain(approvedProfileVariable)
+      })
+    )
+  )
+})
+
+describe('nested Surface commands in verification checks', () => {
+  it.live(
+    'brings up the surface with the base up command when the head edits kitman.config.ts, and cleans up the temp profile',
+    () =>
+      cliTest(root =>
+        Effect.gen(function* () {
+          const upMarker = `${root}/up-source`
+          const profilePathMarker = `${root}/profile-path`
+
+          const checkCommand = `printf %s "$KITMAN_APPROVED_PROFILE" > ${encodeJsonStringSync(profilePathMarker)} && ${encodeJsonStringSync(process.execPath)} ${encodeJsonStringSync(cli)} surface run web -- cat ${encodeJsonStringSync(upMarker)}`
+
+          const profileWithUp = (source: string) => `{
+          surfaces: {
+            web: {
+              up: { command: ${encodeJsonStringSync(servingCommand(upMarker, source))} },
+              ports: ['PORT'],
+              address: 'http://localhost:$PORT/',
+              paths: ['src/**']
+            }
+          },
+          checks: {
+            e2e: ${encodeJsonStringSync(checkCommand)}
+          }
+        }`
+
+          const { rootDir, unit } = yield* surfaceForgeRepo(root, {
+            main: profileWithUp('base'),
+            feature: profileWithUp('head')
+          })
+
+          const outcome = yield* verificationExecutor({
+            rootDir,
+            known: () => Effect.succeed([]),
+            resolveChecks: (_work, profile) => Effect.succeed<ResolvedChecks>({ checks: profile?.checks ?? [] })
+          })(unit).pipe(Effect.provide(BunServices.layer))
+
+          expect(outcome.status).toBe('completed')
+          expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'e2e', status: 'passed', outputTail: 'base' }])
+          expect(yield* read(upMarker)).toBe('base')
+
+          const profilePath = yield* read(profilePathMarker)
+
+          expect(profilePath).not.toBe('')
+          expect(yield* exists(profilePath)).toBe(false)
+        })
+      )
+  )
+
+  it.live('passes a check-declared Secret into nested kitman surface run without exporting it in any shell', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const upMarker = `${root}/up-source`
+        const secretMarker = `${root}/secret-seen`
+        const prepareMarker = `${root}/prepare-seen`
+        const checkSecretValue = 'check-secret-value-987'
+        const prepareSecretValue = 'prepare-secret-value-654'
+
+        const checkCommand = `${encodeJsonStringSync(process.execPath)} ${encodeJsonStringSync(cli)} surface run web -- sh -c 'printf "%s|%s" "$CHECK_TOKEN" "\${QA_PASSWORD-unset}" > ${secretMarker}; printf ok'`
+
+        const profile = `{
+          surfaces: {
+            web: {
+              up: { command: ${encodeJsonStringSync(servingCommand(upMarker, 'base'))} },
+              ports: ['PORT'],
+              address: 'http://localhost:$PORT/',
+              prepare: {
+                command: 'sh prepare.sh',
+                secrets: ['QA_PASSWORD']
+              },
+              paths: ['src/**']
+            }
+          },
+          checks: {
+            e2e: {
+              command: ${encodeJsonStringSync(checkCommand)},
+              secrets: ['CHECK_TOKEN', 'QA_PASSWORD']
+            },
+            skipped: {
+              command: 'true',
+              secrets: ['UNUSED_SECRET']
+            }
+          }
+        }`
+
+        const { rootDir, unit } = yield* surfaceForgeRepo(
+          root,
+          { main: profile, feature: profile },
+          { 'prepare.sh': `printf %s "$QA_PASSWORD" > ${encodeJsonStringSync(prepareMarker)}; echo '{"problems":[]}'` }
+        )
+
+        const selectedNames: string[][] = []
+
+        const outcome = yield* verificationExecutor({
+          rootDir,
+          known: () => Effect.succeed([]),
+          resolveChecks: (_work, profile) => {
+            const selected = (profile?.checks ?? []).filter(check => check.name === 'e2e')
+
+            selectedNames.push([...new Set(selected.flatMap(check => check.secrets ?? []))])
+
+            return Effect.succeed<ResolvedChecks>({
+              checks: selected,
+              secretValues: { CHECK_TOKEN: checkSecretValue, QA_PASSWORD: prepareSecretValue },
+              secretDestinations: {
+                CHECK_TOKEN: { scope: 'team', hosts: ['api.example.test'], version: 'v1' },
+                QA_PASSWORD: { scope: 'team', hosts: ['qa.example.test'], version: 'v1' }
+              }
+            })
+          }
+        })(unit).pipe(Effect.provide(BunServices.layer))
+
+        expect(selectedNames).toEqual([['CHECK_TOKEN', 'QA_PASSWORD']])
+        expect(outcome.status).toBe('completed')
+        expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'e2e', status: 'passed', outputTail: 'ok' }])
+        expect(yield* read(prepareMarker)).toBe(prepareSecretValue)
+        expect(yield* read(secretMarker)).toBe(`${checkSecretValue}|unset`)
+        expect(checkCommand).not.toContain('export')
+        expect(checkCommand).not.toContain(checkSecretValue)
+        expect(checkCommand).not.toContain(prepareSecretValue)
       })
     )
   )
