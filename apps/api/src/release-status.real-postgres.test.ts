@@ -133,7 +133,9 @@ contract('Release status of the seeded Workspace', () => {
     Effect.gen(function* () {
       const rows = yield* statuses
 
-      expect([...rows.keys()]).toEqual(['docs', 'empty', 'imports', 'search'].map(name => `kitman-qa/${name}`))
+      expect([...rows.keys()]).toEqual(
+        ['docs', 'empty', 'imports', 'search', 'storefront'].map(name => `kitman-qa/${name}`)
+      )
 
       const docs = yield* qa.owner.listReleases(qa.workspaceId, { repoBindingId: qa.repositoryId('docs') })
 
@@ -203,6 +205,15 @@ contract('Release status of the seeded Workspace', () => {
         since: null,
         facts: { changesWaiting: 0 }
       })
+
+      expect(rows.get('kitman-qa/storefront')?.projectedStatus).toEqual({
+        entity: 'repository',
+        kind: 'never-released',
+        role: 'stopped',
+        word: 'Never released',
+        since: null,
+        facts: { changesWaiting: 0 }
+      })
     })
   )
 
@@ -261,7 +272,8 @@ contract('Release status of the seeded Workspace', () => {
         ['kitman-qa/docs', 'up-to-date', 0],
         ['kitman-qa/empty', 'never-released', 0],
         ['kitman-qa/imports', 'never-released', 1],
-        ['kitman-qa/search', 'changes-waiting', 2]
+        ['kitman-qa/search', 'changes-waiting', 2],
+        ['kitman-qa/storefront', 'never-released', 0]
       ])
       expect(items.filter(item => item.projectedStatus.action !== undefined)).toEqual([])
     })
