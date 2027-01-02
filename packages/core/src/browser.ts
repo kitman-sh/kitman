@@ -271,3 +271,11 @@ export type {
   RoutingPreviewCell,
   RoutingPreviewMatrix
 } from './model-routing'
+
+export {
+  QuotaAccountIdentityUnavailable,
+  QuotaAccountLabel,
+  QuotaEstimateLabel,
+  estimateQuotaWindow,
+  formatQuotaWindowDuration
+} from './quota'

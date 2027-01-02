@@ -3024,6 +3024,16 @@ const operationSpecs: readonly OperationSpec[] = [
       'For each Harness, the union of models offered by online Runners eligible for the Workspace or `options.teamId`, with which Runners offer each model and where the list is unknown.'
   },
   {
+    name: 'viewQuota',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['quota', 'view'],
+    tags: ['quota'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Per-Runner, per-bucket (harness, model) quota holds, reported reset events, median estimated window length, and token / price.usd usage over readable attempts since the last reported reset. Runners are counted as in `runners.models`.'
+  },
+  {
     name: 'listModelProfiles',
     parameters: ['workspaceId', ['options', false]],
     namespacePath: ['profiles', 'list'],

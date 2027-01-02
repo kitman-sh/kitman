@@ -55,6 +55,8 @@ import type {
   ModelPriceHistory,
   ModelPriceList,
   ModelPriceShow,
+  QuotaBucketView,
+  QuotaView,
   Classifier,
   ClassifierDeleted,
   ClassifierCorrectionResult,
@@ -187,6 +189,7 @@ import {
   ExperimentErrorRateHelp,
   ExperimentUpdate,
   formatExperimentVerdictLines,
+  formatQuotaWindowDuration,
   formatAgentRuleFlags,
   formatAgentRuleMatch,
   isBranchName,
@@ -776,6 +779,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'profile') return yield* profileCommand(args)
 
     if (command === 'price') return yield* priceCommand(args)
+
+    if (command === 'quota') return yield* quotaCommand(rest)
 
     if (command === 'classifier') return yield* classifierCommand(args)
 
@@ -1929,6 +1934,135 @@ function isHttpUrl(value: string) {
   const { protocol, hostname } = new URL(value)
 
   return (protocol === 'http:' || protocol === 'https:') && hostname !== ''
+}
+
+function parseQuotaArgs(args: readonly string[]):
+  | {
+      readonly ok: true
+      readonly options: {
+        readonly harness?: string
+        readonly team?: string
+        readonly workspace?: string
+        readonly apiUrl?: string
+        readonly json: boolean
+      }
+    }
+  | { readonly ok: false; readonly message: string } {
+  let harness: string | undefined
+  let team: string | undefined
+  let workspace: string | undefined
+  let apiUrl: string | undefined
+  let json = false
+
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]
+
+    if (arg === undefined) continue
+
+    if (arg === '--json') {
+      json = true
+      continue
+    }
+
+    if (arg === '--harness' || arg === '--team' || arg === '--workspace' || arg === '--api-url') {
+      const value = args[index + 1]
+
+      if (value === undefined || value.startsWith('--')) return { ok: false, message: `${arg} requires a value.` }
+      index += 1
+
+      if (arg === '--harness') harness = value
+      else if (arg === '--team') team = value
+      else if (arg === '--workspace') workspace = value
+      else apiUrl = value
+      continue
+    }
+
+    return {
+      ok: false,
+      message: `Unknown argument "${arg}". Usage: kitman quota [--harness <h>] [--team <team>] [--json]`
+    }
+  }
+
+  return {
+    ok: true,
+    options: {
+      json,
+      ...(harness === undefined ? undefined : { harness }),
+      ...(team === undefined ? undefined : { team }),
+      ...(workspace === undefined ? undefined : { workspace }),
+      ...(apiUrl === undefined ? undefined : { apiUrl })
+    }
+  }
+}
+
+function formatQuotaRow(item: QuotaBucketView) {
+  const usage = item.usageSinceLastReset
+
+  const price =
+    usage === null
+      ? '—'
+      : usage.priceUsd === null
+        ? usage.unpricedAttempts > 0
+          ? `unknown (${usage.unpricedAttempts} unpriced)`
+          : '—'
+        : usage.unpricedAttempts > 0
+          ? `$${usage.priceUsd.toFixed(4)} (${usage.unpricedAttempts} unpriced)`
+          : `$${usage.priceUsd.toFixed(4)}`
+
+  return {
+    runner: item.runnerName,
+    account: `${item.account.label} (${item.account.identity})`,
+    harness: item.harness,
+    model: item.model ?? 'all (harness-wide)',
+    hold: item.currentHold === null ? 'none' : `${item.currentHold.reason} until ${item.currentHold.until}`,
+    lastReset: item.recentResets[0]?.reportedResetAt ?? 'none',
+    estimatedWindow:
+      item.estimatedWindow === null
+        ? '—'
+        : `${formatQuotaWindowDuration(item.estimatedWindow.lengthMs)} ${item.estimatedWindow.label}`,
+    tokens: usage === null ? '—' : String(usage.totalTokens),
+    priceUsd: price
+  }
+}
+
+function quotaCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const parsed = parseQuotaArgs(args)
+
+    if (!parsed.ok) return yield* new CliError({ message: parsed.message })
+
+    const { harness, team, workspace, apiUrl: apiUrlFlag, json } = parsed.options
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+
+    const workspaceId = yield* activeWorkspaceId({
+      ...(apiUrlFlag === undefined ? undefined : { apiUrl: apiUrlFlag }),
+      ...(workspace === undefined ? undefined : { workspace })
+    })
+
+    const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
+
+    const view: QuotaView = yield* client.viewQuota(workspaceId, {
+      ...(teamId === undefined ? undefined : { teamId }),
+      ...(harness === undefined ? undefined : { harness })
+    })
+
+    if (json) return yield* printJson(view)
+
+    if (view.items.length === 0)
+      return yield* Console.log(
+        harness === undefined
+          ? 'No quota holds or reset events found.'
+          : `No quota holds or reset events found for Harness "${harness}".`
+      )
+
+    return yield* printRows(view.items.map(formatQuotaRow), false)
+  })
 }
 
 function routingCommand(args: readonly string[]) {

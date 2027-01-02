@@ -1,5 +1,6 @@
 import type {
   DetectedHarnessId,
+  QuotaView,
   Runner,
   RunnerCreate,
   RunnerActivityList,
@@ -109,6 +110,24 @@ export function useRunnerHarnessHoldsQuery(runnerId: Ref<string>) {
 
 export function runnerHarnessHoldsQueryKey(runnerId: string) {
   return ['kitman', 'runners', 'harness-holds', runnerId] as const
+}
+
+export function useQuotaViewQuery(workspaceId: Ref<string>) {
+  const config = useRuntimeConfig()
+  const client = createKitmanClient(config.public.kitmanApiBaseUrl)
+
+  return useQuery<QuotaView>({
+    queryKey: computed(() => quotaViewQueryKey(workspaceId.value)),
+    enabled: useHydratedQueryEnabled(() => workspaceId.value.length > 0),
+    queryFn: ({ signal }) => kitmanRequest('viewQuota', client.viewQuota(workspaceId.value), signal),
+    retry: false,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false
+  })
+}
+
+export function quotaViewQueryKey(workspaceId: string) {
+  return ['kitman', 'quota', workspaceId] as const
 }
 
 export function runnerSettingsHistoryQueryKey(runnerId: string) {

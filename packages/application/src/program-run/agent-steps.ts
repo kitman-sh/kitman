@@ -74,6 +74,7 @@ import {
   questions,
   repoBindings,
   runJournalDeferreds,
+  harnessResetEvents,
   runnerHarnessHolds,
   runners,
   runnerWorkspaceAttachments,
@@ -2660,7 +2661,7 @@ export const agentStepsStore = ({
                 ? undefined
                 : yield* holdHarness(
                     tx,
-                    { runnerId: lease.leaseOwnerId, launch: attempt.launchJson },
+                    { runnerId: lease.leaseOwnerId, launch: attempt.launchJson, attemptId: attempt.id },
                     { ...harnessHold, reason },
                     now
                   )
@@ -3631,7 +3632,7 @@ const harnessLiveOn = (tx: Transaction, runnerId: string, harness: string, model
 
 export const holdHarness = (
   tx: Transaction,
-  at: { readonly runnerId: string; readonly launch: ProgramStepLaunch | null },
+  at: { readonly runnerId: string; readonly launch: ProgramStepLaunch | null; readonly attemptId?: string },
   hold: HarnessHold,
   now: Date
 ) =>
@@ -3642,6 +3643,7 @@ export const holdHarness = (
     const reported = plausibleEnd(hold, now)
     const until = reported ?? toDate(now.getTime() + defaultHoldMillis)
     const quotaResetsAt = hold.reason === 'out_of_quota' ? (reported ?? null) : null
+    const model = at.launch?.model ?? ''
 
     // A refusal with no reset leaves a hold that knows its quota's alone, rather than outlast it.
     const end =
@@ -3656,7 +3658,7 @@ export const holdHarness = (
         // The Runner's own Workspace: it may have run a Step of a Workspace its owner attached it to.
         workspaceId: sql`(SELECT ${runners.workspaceId} FROM ${runners} WHERE ${runners.id} = ${at.runnerId})`,
         harness,
-        model: at.launch?.model ?? '',
+        model,
         wayIn: at.launch?.wayIn ?? null,
         reason: hold.reason,
         until,
@@ -3682,6 +3684,26 @@ export const holdHarness = (
         }
       })
       .returning()
+
+    // Record only resets reported by the Harness itself; never the 30-minute stand-in or other hold reasons.
+    if (held !== undefined && hold.reason === 'out_of_quota' && reported !== undefined && at.attemptId !== undefined) {
+      const trimmedModel = model.trim()
+
+      yield* tx
+        .insert(harnessResetEvents)
+        .values({
+          id: createId(),
+          runnerId: at.runnerId,
+          workspaceId: held.workspaceId,
+          harness,
+          model: trimmedModel.length === 0 ? null : trimmedModel,
+          reason: hold.reason,
+          reportedResetAt: reported,
+          reportedAt: now,
+          attemptId: at.attemptId
+        })
+        .onConflictDoNothing()
+    }
 
     if (held !== undefined) {
       const attached = yield* tx

@@ -20,10 +20,9 @@ const heartbeatLive = (lastHeartbeatAt: Date | null, now: Date) =>
   now.getTime() - lastHeartbeatAt.getTime() <= DefaultRunnerHeartbeatStaleAfterSeconds * 1000
 
 /**
- * The union of models offered by online Runners eligible for the Workspace or Team,
- * plus Harnesses whose list is unknown. Shared by `runners.models` and Model Profile validation.
+ * Online Runners eligible for the Workspace or Team (shared by `runners.models` and `quota.view`).
  */
-export const ownerRunnerModelsList = (
+export const eligibleRunnerRowsForOwner = (
   db: Reader,
   input: {
     readonly workspaceId: string
@@ -31,7 +30,7 @@ export const ownerRunnerModelsList = (
     readonly userId: string
     readonly now: Date
   }
-): Effect.Effect<RunnerModelsList, Error> =>
+) =>
   Effect.gen(function* () {
     const { workspaceId, teamId, userId, now } = input
 
@@ -61,7 +60,7 @@ export const ownerRunnerModelsList = (
               )).map(grant => grant.runnerId)
           )
 
-    const eligibleRows = onlineRows.filter(row => {
+    return onlineRows.filter(row => {
       const ownership = runnerOwnershipFromStorage(row)
 
       if (ownership.kind === 'workspace')
@@ -75,6 +74,24 @@ export const ownerRunnerModelsList = (
 
       return teamId === undefined ? ownsPersonal : ownsPersonal && ownership.teamAccess === 'all'
     })
+  })
+
+/**
+ * The union of models offered by online Runners eligible for the Workspace or Team,
+ * plus Harnesses whose list is unknown. Shared by `runners.models` and Model Profile validation.
+ */
+export const ownerRunnerModelsList = (
+  db: Reader,
+  input: {
+    readonly workspaceId: string
+    readonly teamId?: string | undefined
+    readonly userId: string
+    readonly now: Date
+  }
+): Effect.Effect<RunnerModelsList, Error> =>
+  Effect.gen(function* () {
+    const { workspaceId, teamId } = input
+    const eligibleRows = yield* eligibleRunnerRowsForOwner(db, input)
 
     type MutableModel = {
       readonly id: string
