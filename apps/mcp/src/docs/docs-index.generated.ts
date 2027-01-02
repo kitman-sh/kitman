@@ -1337,7 +1337,7 @@ const sections = [
 "",
 "In the web app, open **Loops → Agents → Prices** (`/loops/-/agents?tab=prices`). It shows three sections: **Effective prices by Profile**, **Active overrides**, and **Catalogue**. Click **New override** or **Override** (or **Edit override** / **Edit**), enter USD per 1M tokens for **Input ($ / 1M)**, **Output ($ / 1M)**, or **Cache ($ / 1M)** (leave blank to inherit, or clear a field with its clear button), and click **Save override**. Click **History** to inspect prior override revisions.",
 "",
-"`PUT /v1/workspaces/:workspaceId/prices/:model` requires a `human` or `delegated_agent` actor and rejects bare `agent` actors. Workspace overrides require a Workspace owner or admin. Team overrides require Team content access (any member who can open the Team).",
+"`PUT /v1/workspaces/:workspaceId/prices/:model` requires a `human` or `delegated_agent` actor (not a bare `agent`). Workspace scope requires an owner or admin. Team scope requires content access (any member who can open it).",
 ]},
 { section: {"title":"Roll out › The `price.usd` Signal and dollar verdicts","path":"choose-and-measure-models/roll-out#the-priceusd-signal-and-dollar-verdicts","level":2,"link":"https://kitman.sh/docs/choose-and-measure-models/roll-out#the-priceusd-signal-and-dollar-verdicts"}, text: [
 "## The `price.usd` Signal and dollar verdicts",
