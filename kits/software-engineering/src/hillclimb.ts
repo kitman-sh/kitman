@@ -19,6 +19,7 @@ import * as Schema from 'effect/Schema'
 import { implementer, investigator } from './agents'
 import { taskBased } from './blockers'
 import { notVerifiedSection, scopeFindings, withoutOutput } from './change-request-body'
+import { decisionTable } from './decision-table'
 import { baseOf, TargetBranchField } from './delivery'
 import { opened } from './opened'
 import { Halted, rallied, type Settled } from './rallied'
@@ -421,17 +422,42 @@ export const external = step('external', {
   success: Schema.Union([Filed, Unfiled]),
   run: ({ opportunities }) =>
     Effect.gen(function* () {
+      const externals = opportunities.filter(entry => entry.external === true)
+
       const file = yield* ask('file', {
-        prompt: `Only other repositories can make these improvements: ${externalTitles(opportunities).join('; ')}. File them as Tasks?`,
-        options: ['File as Tasks', 'Leave them'],
-        recommended: 'File as Tasks',
-        recommendationReason:
-          'Filed as Tasks, the improvements wait in the repositories that can make them instead of being lost.',
-        default: 'Leave them',
-        timeout: '1 hour'
+        question: `Only other repositories can make these improvements: ${externals.map(entry => entry.title).join('; ')}. File them as Tasks?`,
+        body: [
+          decisionTable(
+            ['Improvement', 'Evidence', 'Detail'],
+            externals.map(entry => [entry.title, entry.evidence, entry.detail])
+          )
+        ],
+        options: [
+          {
+            id: 'file_as_tasks',
+            label: 'File as Tasks',
+            action: 'File Tasks',
+            consequence: 'Creates a Task for each external improvement so it is tracked in the right repository.'
+          },
+          {
+            id: 'leave_them',
+            label: 'Leave them',
+            consequence: 'Leaves them in the findings report without filing Tasks.'
+          }
+        ],
+        recommendation: {
+          option: 'file_as_tasks',
+          why: 'Filed as Tasks, the improvements wait in the repositories that can make them instead of being lost.'
+        },
+        unanswered: { applies: 'leave_them', on: '1 hour' }
       })
 
-      if (file !== 'File as Tasks') return new Unfiled()
+      switch (file) {
+        case 'leave_them':
+          return new Unfiled()
+        case 'file_as_tasks':
+          break
+      }
 
       yield* createTasks('tasks', {
         tickets: opportunities.flatMap((entry, index) =>

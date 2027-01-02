@@ -5,6 +5,7 @@ import type { JsonValue } from './runtime-type'
 import * as RuntimeType from './runtime-type'
 import type { FactPredicate } from './facts'
 import { ActorType, Id, Timestamp } from './common'
+import { DecisionScopeType } from './decision'
 import { AgentEfforts } from './loop-layers'
 import { isDate } from './schema'
 
@@ -366,9 +367,7 @@ export const ProposalPayload = Schema.Struct({
 export const ProposalTargetRef = Schema.Struct({
   type: ProposalTargetType,
   id: Schema.optionalKey(Id),
-  scopeType: Schema.optionalKey(
-    Schema.Union([Schema.Literal('workspace'), Schema.Literal('team'), Schema.Literal('task'), Schema.Literal('kit')])
-  ),
+  scopeType: Schema.optionalKey(DecisionScopeType),
   scopeId: Schema.optionalKey(Id)
 })
 
@@ -528,6 +527,7 @@ export const ProposalApplication = Schema.Struct({
       Schema.isPattern(new RegExp(ProposalSafeStringPattern, 'u'))
     )
   ),
+  reason: Schema.optionalKey(ProposalSafeString),
   appliedAt: Timestamp
 })
 

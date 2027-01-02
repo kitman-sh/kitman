@@ -229,6 +229,7 @@ describe('tidy', () => {
         const run = yield* testLoop(tidy, {
           input: { words: 'src/orders' },
           outputs: { 'surveyed/survey': survey() },
+          answers: { chosen: 'done' },
           activities
         })
 
@@ -237,6 +238,12 @@ describe('tidy', () => {
           summary: `Top: ${candidate.title}`,
           reportArtifactId: 'Tidy report'
         })
+        expect(run.questions[0]?.decision?.options?.map(option => option.id)).toEqual([
+          'plan_it',
+          'tidy_top_now',
+          'done'
+        ])
+        expect(run.questions[0]?.decision?.blocks).toHaveLength(1)
         expect(run.steps.map(step => step.name)).toEqual(['surveyed/survey', 'report', 'chosen'])
         expect(run.agentLaunches[0]).toMatchObject({ agent: 'surveyor', skill: 'improve-codebase-architecture' })
         expect(run.agentLaunches[0]?.prompt).toContain('this area: src/orders')
@@ -253,6 +260,7 @@ describe('tidy', () => {
         yield* testLoop(tidy, {
           input: {},
           outputs: { 'surveyed/survey': { ...survey(), htmlReport: { runFile: 'file-report' } } },
+          answers: { chosen: 'done' },
           activities: {
             artifact: {
               run: request =>
@@ -281,12 +289,48 @@ describe('tidy', () => {
             ),
             'surveyed/survey:answered': survey()
           },
-          answers: { 'surveyed/question:1': 'No, it was retired in March' },
+          answers: {
+            'surveyed/question:1': JSON.stringify({ answer: 'No, it was retired in March' }),
+            chosen: 'done'
+          },
           activities: host().activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'reported' })
+        expect(run.questions[0]?.decision?.options?.map(option => option.id)).toEqual(['use_assumed', 'go_by_code'])
         expect(run.agentLaunches[1]?.prompt).toContain('Is the legacy importer still used? No, it was retired in March')
+      })
+    ))
+
+  it('answers per-finding survey questions by option id, keeping their order and names', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(tidy, {
+          input: {},
+          outputs: {
+            'surveyed/survey': survey(
+              [],
+              [
+                { question: 'Is the legacy importer still used?', recommended: 'Yes', why: 'It is still wired in.' },
+                { question: 'Keep the v1 endpoint?', recommended: 'No', why: 'Traffic dropped to zero.' }
+              ]
+            ),
+            'surveyed/survey:answered': survey()
+          },
+          answers: {
+            'surveyed/question:1': 'use_assumed',
+            'surveyed/question:2': 'go_by_code',
+            chosen: 'done'
+          },
+          activities: host().activities
+        })
+
+        expect(run.questions.slice(0, 2).map(question => question.step)).toEqual([
+          'surveyed/question:1',
+          'surveyed/question:2'
+        ])
+        expect(run.agentLaunches[1]?.prompt).toContain('Is the legacy importer still used? Yes')
+        expect(run.agentLaunches[1]?.prompt).toContain('Keep the v1 endpoint? No answer; go by the code.')
       })
     ))
 
@@ -296,7 +340,7 @@ describe('tidy', () => {
         const planned = yield* testLoop(tidy, {
           input: {},
           outputs: { 'surveyed/survey': survey() },
-          answers: { chosen: 'Plan it' },
+          answers: { chosen: 'plan_it' },
           children: {
             plan: {
               title: 'Tidy orders',
@@ -325,7 +369,7 @@ describe('tidy', () => {
             sync: { status: 'merged', settled: [] },
             'tidied/tidy': improved
           },
-          answers: { chosen: 'Tidy the top one now' },
+          answers: { chosen: 'tidy_top_now' },
           verifications: { verify: verified('r1') },
           children: { review: review() },
           activities

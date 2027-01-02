@@ -6,6 +6,7 @@ import {
   evidenceGate,
   failsOn,
   followUp,
+  isBlocking,
   LoopOutcome,
   note,
   phase,
@@ -35,6 +36,7 @@ import {
   brokenChecks,
   changeRequestBody,
   codeFindings,
+  isCheckFinding,
   laterLine,
   type Minor,
   minorCriterion,
@@ -45,6 +47,7 @@ import { currentCriteria, reanswered, sameCriteria } from './current-criteria'
 import { deliverable } from './deliverable'
 import { epicOf, ownDeliveryTarget } from './delivery'
 import { implemented, proofsOf, type Implemented } from './implemented'
+import { type SettledFinding } from './conductor-input'
 import { unlanded } from './conductor-output'
 import { landed } from './landed'
 import { opened } from './opened'
@@ -1008,8 +1011,87 @@ const build = defineLoop({
             }
           }
 
+          const builtLook = built.look ?? []
+          const lookFindingIds = new Set(builtLook.flatMap(entry => entry.findings).map(finding => finding.id))
+
+          const sourceOf = (finding: {
+            readonly id: string
+            readonly subject?: { readonly kind?: string }
+          }): 'look' | 'review' =>
+            finding.subject?.kind === 'surface' || lookFindingIds.has(finding.id) ? 'look' : 'review'
+
+          const minorNote = built.followUp === undefined ? 'minor (left open)' : `filed in ${built.followUp.taskKey}`
+          const openSeen = new Set<string>()
+          const fromCurrentRally = built.revision === last.head.revision
+
+          const settledFindings: SettledFinding[] = fromCurrentRally
+            ? [
+                ...last.settled.open.flatMap(finding => {
+                  if (isCheckFinding(finding.id) || openSeen.has(finding.id)) return []
+                  openSeen.add(finding.id)
+
+                  return [
+                    {
+                      id: finding.id,
+                      severity: finding.severity,
+                      source: sourceOf(finding),
+                      detail: finding.detail,
+                      settlement: isBlocking(finding) ? 'open' : minorNote
+                    }
+                  ]
+                }),
+                ...last.settled.withdrawn.map(({ finding }) => ({
+                  id: finding.id,
+                  severity: finding.severity,
+                  source: sourceOf(finding),
+                  detail: finding.detail,
+                  settlement: 'withdrawn'
+                })),
+                ...last.settled.standing.map(({ finding }) => ({
+                  id: finding.id,
+                  severity: finding.severity,
+                  source: sourceOf(finding),
+                  detail: finding.detail,
+                  settlement: 'dispute stands'
+                })),
+                ...last.outOfScope.map(finding => ({
+                  id: finding.id,
+                  severity: finding.severity,
+                  source: sourceOf(finding),
+                  detail: finding.detail,
+                  settlement: 'out of scope'
+                }))
+              ]
+            : [
+                ...(built.findings ?? []).flatMap(finding => {
+                  if (isCheckFinding(finding.id) || openSeen.has(finding.id)) return []
+                  openSeen.add(finding.id)
+
+                  return [
+                    {
+                      id: finding.id,
+                      severity: finding.severity,
+                      source: sourceOf(finding),
+                      detail: finding.detail,
+                      settlement: isBlocking(finding) ? 'open' : minorNote
+                    }
+                  ]
+                }),
+                ...(built.outOfScopeFindings ?? []).map(finding => ({
+                  id: finding.id,
+                  severity: finding.severity,
+                  source: sourceOf(finding),
+                  detail: finding.detail,
+                  settlement: 'out of scope'
+                }))
+              ]
+
           const conducted = yield* landed({
             changeRequestId: changeRequest.id,
+            changeRequestNumber: changeRequest.number,
+            builtHead: built.revision,
+            ...(built.look === undefined ? undefined : { look: built.look }),
+            ...(settledFindings.length === 0 ? undefined : { findings: settledFindings }),
             notRun: built.notRun,
             taskId,
             branch: input.branch,

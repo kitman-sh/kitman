@@ -790,7 +790,7 @@ describe('Conductor in line for its target', () => {
     const fallback = `${inLine}/carLanded/merge-grant-fallback`
     const handed = { riders: [two, three], targetHead, evicted: [] }
 
-    const refusedThen = (answer: 'Merge' | 'Wait', reason = 'The grant was revoked') =>
+    const refusedThen = (answer: 'merge' | 'wait', reason = 'The grant was revoked') =>
       conducting(two, {
         handed,
         merge: [
@@ -801,17 +801,15 @@ describe('Conductor in line for its target', () => {
       })
 
     it('passes the turn with no train, asks a person alone, and merges the head alone once they say Merge', async () => {
-      const run = await refusedThen('Merge')
+      const run = await refusedThen('merge')
       const order = names(run)
 
       expect(run.questions).toEqual([
-        {
+        expect.objectContaining({
           step: fallback,
           prompt: expect.stringContaining('The grant was revoked'),
-          default: 'Wait',
-          humanOnly: true,
-          evidence: { head: two.head }
-        }
+          humanOnly: true
+        })
       ])
       expect(run.hands[0]).toBeUndefined()
       expect(order.indexOf(`${inLine}/carLanded/pass-turn`)).toBeGreaterThan(-1)
@@ -824,7 +822,7 @@ describe('Conductor in line for its target', () => {
     })
 
     it('leaves it to a person on Wait, and merges nothing', async () => {
-      const run = await refusedThen('Wait')
+      const run = await refusedThen('wait')
 
       expect(run.merges).toHaveLength(1)
       expect(run.visits.map(({ name }) => name)).toContain(`${inLine}/carLanded/targetWatched`)
@@ -839,16 +837,14 @@ describe('Conductor in line for its target', () => {
       const crossMissionWhy =
         "This merge needs a person's approval or a live delivery grant: it also merges work outside this Mission (Tasks: 1 in another Mission)"
 
-      const run = await refusedThen('Wait', crossMissionWhy)
+      const run = await refusedThen('wait', crossMissionWhy)
 
       expect(run.questions).toEqual([
-        {
+        expect.objectContaining({
           step: fallback,
           prompt: expect.stringContaining('this merge brings work outside this Mission'),
-          default: 'Wait',
-          humanOnly: true,
-          evidence: { head: two.head }
-        }
+          humanOnly: true
+        })
       ])
       expect(run.questions[0]?.prompt).toContain(crossMissionWhy)
       expect(run.questions[0]?.prompt).not.toContain('no longer covers the merge')
@@ -924,14 +920,11 @@ describe('Conductor in line for its target', () => {
     expect(names(run)).not.toContain('looked#2/pipeline')
   })
 
-  it.each([
-    ['Wait', { 'looked/merge': 'Wait' }],
-    ['nothing', undefined]
-  ])('says that one made a draft while its merge Question got %s is a draft', async (_, answers) => {
+  it('says that one made a draft while its merge Question got wait is a draft', async () => {
     const run = await conducting(one, {
       input: { merge: false },
       hostSteps: { 'looked/targetWatched/draft': draft },
-      ...(answers === undefined ? undefined : { answers })
+      answers: { 'looked/merge': 'wait' }
     })
 
     expect(names(run)).toContain('looked/merge')
@@ -942,6 +935,7 @@ describe('Conductor in line for its target', () => {
   it('leaves the merge to a person when the draft state cannot be read after the Question', async () => {
     const run = await conducting(one, {
       input: { merge: false },
+      answers: { 'looked/merge': 'wait' },
       hostSteps: { 'looked/targetWatched/draft': scriptedFailure('GitHub answered 502') }
     })
 
@@ -951,7 +945,11 @@ describe('Conductor in line for its target', () => {
   it('stops watching the target for one a person made a draft', async () => {
     const read = { ...readyAt(one.head), targetChecks: ['quality'] }
 
-    const run = await conducting(one, { input: { merge: false }, reads: [read, { ...read, draft: true }] })
+    const run = await conducting(one, {
+      input: { merge: false },
+      answers: { 'looked/merge': 'wait' },
+      reads: [read, { ...read, draft: true }]
+    })
 
     expect(names(run)).toContain('looked/targetWatched/targetLooked/watch-read')
     expect(names(run)).not.toContain('looked/targetWatched/targetLooked#2/watch')
@@ -969,6 +967,7 @@ describe('Conductor in line for its target', () => {
   it('asks to merge when the draft state cannot be read before the Question', async () => {
     const run = await conducting(one, {
       input: { merge: false },
+      answers: { 'looked/merge': 'wait' },
       hostSteps: { 'looked/draft': scriptedFailure('GitHub answered 502') }
     })
 
@@ -1305,7 +1304,7 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     const fallback = `${landing}/merge-grant-fallback`
     const again = 'looked#2/mergedOnTurn'
 
-    const refusedThen = (answer: 'Merge' | 'Wait', reason = 'The grant was revoked') =>
+    const refusedThen = (answer: 'merge' | 'wait', reason = 'The grant was revoked') =>
       conducting(own, {
         hostSteps: {
           [queue]: available,
@@ -1322,17 +1321,15 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     const entry = { changeRequestId: own.changeRequestId, head: own.head }
 
     it('passes the turn, asks a person alone, and queues the head once they say Merge', async () => {
-      const run = await refusedThen('Merge')
+      const run = await refusedThen('merge')
       const order = names(run)
 
       expect(run.questions).toEqual([
-        {
+        expect.objectContaining({
           step: fallback,
           prompt: expect.stringContaining('The grant was revoked'),
-          default: 'Wait',
-          humanOnly: true,
-          evidence: { head: own.head }
-        }
+          humanOnly: true
+        })
       ])
       expect(order.indexOf(`${landing}/pass-turn`)).toBeGreaterThan(-1)
       expect(order.indexOf(`${landing}/pass-turn`)).toBeLessThan(order.indexOf(fallback))
@@ -1341,7 +1338,7 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     })
 
     it('leaves it to a person on Wait, and queues nothing', async () => {
-      const run = await refusedThen('Wait')
+      const run = await refusedThen('wait')
 
       expect(enqueued(run)).toEqual([entry])
       expect(run.visits.map(({ name }) => name)).toContain(`${landing}/targetWatched`)
@@ -1356,16 +1353,14 @@ describe("Conductor where the target lands through the forge's merge queue", () 
       const crossMissionWhy =
         "This merge needs a person's approval or a live delivery grant: it also merges work outside this Mission (Tasks: 1 in another Mission)"
 
-      const run = await refusedThen('Wait', crossMissionWhy)
+      const run = await refusedThen('wait', crossMissionWhy)
 
       expect(run.questions).toEqual([
-        {
+        expect.objectContaining({
           step: fallback,
           prompt: expect.stringContaining('this merge brings work outside this Mission'),
-          default: 'Wait',
-          humanOnly: true,
-          evidence: { head: own.head }
-        }
+          humanOnly: true
+        })
       ])
       expect(run.questions[0]?.prompt).toContain(crossMissionWhy)
       expect(run.questions[0]?.prompt).not.toContain('no longer covers the merge')

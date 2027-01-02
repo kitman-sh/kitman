@@ -1863,6 +1863,7 @@ function memoryResponse(overrides: Partial<Memory> = {}): Memory {
     workspaceId: 'ws_1',
     scopeType: 'team',
     scopeId: 'team-1',
+    kind: 'rule',
     content: 'Use team vocabulary.',
     status: 'accepted',
     confidence: 'medium',

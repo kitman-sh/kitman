@@ -31,6 +31,7 @@ const proposalRow = {
   summary: 'A task update needs review.',
   status: 'proposed',
   riskLevel: 'medium',
+  askerWriting: false,
   approvalPolicyJson: {
     mode: 'require_other_team_member',
     requireDifferentApprover: true,

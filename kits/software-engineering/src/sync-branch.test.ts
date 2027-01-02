@@ -85,7 +85,7 @@ describe('sync-branch', () => {
       children: {
         'settle:1': { status: 'approved', reason: 'the forge refused the merge', settledOn: 'kitman/settle-1' }
       },
-      answers: { 'unsettled:1': 'Leave it to me' }
+      answers: { 'unsettled:1': 'leave_it' }
     })
 
     expect(run.result).toMatchObject(
@@ -101,7 +101,7 @@ describe('sync-branch', () => {
         'settle:1': { status: 'conflict', reason: 'src/a.ts means two things', files: ['src/a.ts'] },
         'settle:2': { status: 'nothing', reason: 'It has everything', base: 'main-3' }
       },
-      answers: { 'unsettled:1': 'Try again' }
+      answers: { 'unsettled:1': 'try_again' }
     })
 
     expect(run.result).toEqual(Exit.succeed({ status: 'synced', reason: 'It has everything', base: 'main-3' }))
@@ -110,7 +110,11 @@ describe('sync-branch', () => {
         step: 'unsettled:1',
         to: 'user-lead',
         humanOnly: true,
-        prompt: expect.stringContaining('src/a.ts means two things')
+        prompt: expect.stringContaining('src/a.ts means two things'),
+        decision: {
+          options: [expect.objectContaining({ id: 'try_again' }), expect.objectContaining({ id: 'leave_it' })],
+          unanswered: { waits: true }
+        }
       }
     ])
   })
@@ -119,7 +123,7 @@ describe('sync-branch', () => {
     const run = await started({
       outputs: { sync: conflicted },
       children: { 'settle:1': { status: 'needs_you', reason: 'Its ChangeRequest did not merge' } },
-      answers: { 'unsettled:1': 'Leave it to me' }
+      answers: { 'unsettled:1': 'leave_it' }
     })
 
     expect(run.result).toEqual(
@@ -135,7 +139,7 @@ describe('sync-branch', () => {
     const run = await started({
       outputs: { sync: conflicted },
       children: { 'settle:1': scriptedFailure('its checks could not run') },
-      answers: { 'unsettled:1': 'Leave it to me' }
+      answers: { 'unsettled:1': 'leave_it' }
     })
 
     expect(run.result).toMatchObject(
@@ -151,7 +155,7 @@ describe('sync-branch', () => {
       input: { branch: 'epic/kit-1', base: 'main' },
       outputs: { sync: conflicted },
       refusedChildren: { 'settle:1': { code: 'loop_not_published', reason: 'Loop "settle-branch" is not published' } },
-      answers: { 'unsettled:1:unaddressed': 'Leave it to me' }
+      answers: { 'unsettled:1:unaddressed': 'leave_it' }
     })
 
     expect(run.result).toMatchObject(Exit.succeed({ status: 'left' }))

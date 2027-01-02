@@ -1,5 +1,6 @@
 import type { ReviewQueueItem } from '@kitman/core'
 import { LiveEventTypes } from '@kitman/core/browser'
+import { answerLabel } from '@kitman/core/question-choices'
 import { reviewedRevision } from './plan-review'
 import { questionView } from './questionnaire'
 
@@ -81,12 +82,15 @@ const questionActions = (item: ReviewQueueItem): Pick<ReviewActions, 'approve' |
   const view = questionView(item.question)
   const recommended = view.preselected ?? view.suggestion
 
-  const refines = item.kind === 'plan' && view.options.some(option => option.label === refine)
+  const refineOption =
+    item.kind === 'plan'
+      ? view.options.find(option => option.answer === 'refine' || option.answer === refine)
+      : undefined
 
   const reviewsPlan =
     item.kind === 'plan' &&
     reviewedRevision(item.question.stepKey) !== undefined &&
-    item.question.answerSchema !== undefined
+    (item.question.decision !== undefined || item.question.answerSchema !== undefined)
 
   return {
     approve:
@@ -98,14 +102,19 @@ const questionActions = (item: ReviewQueueItem): Pick<ReviewActions, 'approve' |
               ? 'This Question recommends no answer; pick one'
               : 'This Question recommends no answer; answer it in your own words'
           }
-        : { label: reviewsPlan ? 'Approve plan' : recommended, enabled: true, answer: recommended },
-    changes: refines
-      ? { label: refine, enabled: true, answer: refine }
-      : reviewsPlan
-        ? { label: 'Request changes', enabled: false, reason: 'Comment on the plan on its Run page' }
-        : view.freeText
-          ? { label: view.accepts === undefined ? 'Answer in your own words' : 'Answer in JSON', enabled: true }
-          : { label: 'Request changes', enabled: false, reason: 'This Question takes only its options' }
+        : {
+            label: reviewsPlan ? 'Approve plan' : answerLabel(item.question, recommended),
+            enabled: true,
+            answer: recommended
+          },
+    changes:
+      refineOption !== undefined
+        ? { label: refine, enabled: true, answer: refineOption.answer }
+        : reviewsPlan
+          ? { label: 'Request changes', enabled: false, reason: 'Comment on the plan on its Run page' }
+          : view.freeText
+            ? { label: view.accepts === undefined ? 'Answer in your own words' : 'Answer in JSON', enabled: true }
+            : { label: 'Request changes', enabled: false, reason: 'This Question takes only its options' }
   }
 }
 

@@ -34,7 +34,6 @@ import {
   runMessages,
   notifications,
   organizations,
-  pushOutbox,
   pushSubscriptions,
   kitVersions,
   teamMembers,
@@ -61,7 +60,7 @@ import {
   users,
   workUnits
 } from '@kitman/db'
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { TeamReader } from '@kitman/db/team-reader'
 import { seededStateId, seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TestFailure } from '@kitman/core/test-failure'
@@ -559,8 +558,8 @@ contract('ProgramRunStore journal against Postgres', () => {
         const expected = {
           children: { [built.runId]: 'canceled', [kept.runId]: 'running' },
           asked: [
-            { prompt: 'Ship?', status: 'cancelled' },
-            { prompt: 'Which plan?', status: 'cancelled' }
+            { prompt: 'Ship?', status: 'no_longer_needed' },
+            { prompt: 'Which plan?', status: 'no_longer_needed' }
           ],
           verifications: [{ status: 'canceled', unit: 'canceled' }],
           attempts: [
@@ -583,7 +582,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
         expect(resumed).toMatchObject({
           children: { [built.runId]: 'canceled' },
-          asked: [{ status: 'cancelled' }, { status: 'cancelled' }],
+          asked: [{ status: 'no_longer_needed' }, { status: 'no_longer_needed' }],
           verifications: [{ status: 'canceled' }]
         })
         expect(resumed.attempts.filter(attempt => attempt.deferredName === 'agent_work/drafted')).toEqual([
@@ -6958,176 +6957,152 @@ contract('ProgramRunStore journal against Postgres', () => {
   /** Other tests ask Questions of the same person, so its devices go before and after. */
   const forgetDevices = run(withDb(db => db.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, 'user-1'))))
 
-  it.live('pushes a waiting Question to the devices that take it, once a minute per Run', () =>
-    Effect.gen(function* () {
-      const pushed: { readonly device: string; readonly message: PushMessage }[] = []
-      const goneEndpoint = `https://push.example.com/${id}/gone`
+  it.live(
+    'pushes open Questions to devices with decisions enabled, once per decision per device, skipping answered ones',
+    () =>
+      Effect.gen(function* () {
+        const pushed: { readonly device: string; readonly message: PushMessage }[] = []
+        const goneEndpoint = `https://push.example.com/${id}/gone`
 
-      const sender = PushSender.of({
-        send: (target, message) =>
-          Effect.sync(() => {
-            // Other files ask Questions of the same person; only this Run's pushes count.
-            if (message.tag.includes(admitted.id)) pushed.push({ device: target.endpoint, message })
+        const sender = PushSender.of({
+          send: (target, message) =>
+            Effect.sync(() => {
+              if (
+                message.url === `/inbox/${first.id}` ||
+                message.url === `/inbox/${second.id}` ||
+                message.url === `/inbox/${third.id}` ||
+                message.url === `/inbox/${fourth.id}`
+              )
+                pushed.push({ device: target.endpoint, message })
 
-            return target.endpoint === goneEndpoint ? ('gone' as const) : ('sent' as const)
-          })
-      })
+              return target.endpoint === goneEndpoint ? ('gone' as const) : ('sent' as const)
+            })
+        })
 
-      const dispatch = run(dispatchPushes.pipe(Effect.provideService(PushSender, sender)))
+        const dispatch = run(dispatchPushes.pipe(Effect.provideService(PushSender, sender)))
 
-      const device = (name: string, input: { readonly events?: readonly PushEvent[] } = {}) =>
-        run(
-          pushDevices.register('user-1', {
-            endpoint: name.startsWith('https:') ? name : `https://push.example.com/${id}/${name}`,
-            keys: { p256dh: 'p256dh', auth: 'auth' },
-            label: name,
-            ...input
-          })
-        )
+        const device = (
+          name: string,
+          input: { readonly decisions?: boolean; readonly events?: readonly PushEvent[] } = {}
+        ) =>
+          run(
+            pushDevices.register('user-1', {
+              endpoint: name.startsWith('https:') ? name : `https://push.example.com/${id}/${name}`,
+              keys: { p256dh: 'p256dh', auth: 'auth' },
+              label: name,
+              ...input
+            })
+          )
 
-      yield* forgetDevices
-      yield* device('phone')
-      const off = yield* device('off')
-      yield* run(pushDevices.change('user-1', off.id, { enabled: false }))
-      yield* device('failures-only', { events: ['run_failed'] })
-      yield* device(goneEndpoint)
+        let first = { id: '__pending__' }
+        let second = { id: '__pending__' }
+        let third = { id: '__pending__' }
+        let fourth = { id: '__pending__' }
 
-      const admitted = yield* run(
-        withStore(store =>
-          store.admit({
-            workspaceId,
-            teamId,
-            loop: loopSlug,
-            input: { name: 'Ada' },
-            actor: { actorType: 'human', actorId: 'user-1' },
-            requestedByUserId: 'user-1'
-          })
-        )
-      )
+        yield* forgetDevices
+        yield* device('phone', { events: ['run_failed'] })
+        const off = yield* device('off')
+        yield* run(pushDevices.change('user-1', off.id, { enabled: false }))
+        yield* device('decisions-off', { decisions: false, events: ['question_asked', 'run_failed', 'run_done'] })
+        yield* device(goneEndpoint)
 
-      const lease = leaseOf(yield* run(claimRun(admitted.id)))
-
-      const ask = (step: string) =>
-        run(
+        const admitted = yield* run(
           withStore(store =>
-            store.putQuestion(lease, {
-              step,
-              prompt: `Ship ${step}?\nThe details stay on the page.`,
-              options: ['yes', 'no'],
-              default: 'yes',
-              deferredName: `ask/${step}`
+            store.admit({
+              workspaceId,
+              teamId,
+              loop: loopSlug,
+              input: { name: 'Ada' },
+              actor: { actorType: 'human', actorId: 'user-1' },
+              requestedByUserId: 'user-1'
             })
           )
         )
 
-      const first = yield* ask('scope')
-      yield* ask('plan')
-      yield* dispatch
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
 
-      // Two Questions before the first push are one push, to the one device on for Questions.
-      expect(pushed).toHaveLength(2)
-      expect(pushed).toEqual(
-        expect.arrayContaining([
+        const ask = (step: string) =>
+          run(
+            withStore(store =>
+              store.putQuestion(lease, {
+                step,
+                prompt: `Ship ${step}?\nThe details stay on the page.`,
+                options: ['yes', 'no'],
+                default: 'yes',
+                deferredName: `ask/${step}`
+              })
+            )
+          )
+
+        first = yield* ask('scope')
+        second = yield* ask('plan')
+        yield* dispatch
+
+        // Only enabled devices with decisions=true receive pushes; per-kind events are ignored.
+        expect(pushed).toHaveLength(4)
+        expect(pushed).toEqual(
+          expect.arrayContaining([
+            {
+              device: `https://push.example.com/${id}/phone`,
+              message: {
+                title: 'Ship scope?',
+                body: 'Holds 0 Tasks',
+                tag: `decision:question:${first.id}`,
+                url: `/inbox/${first.id}`
+              }
+            },
+            {
+              device: `https://push.example.com/${id}/phone`,
+              message: {
+                title: 'Ship plan?',
+                body: 'Holds 0 Tasks',
+                tag: `decision:question:${second.id}`,
+                url: `/inbox/${second.id}`
+              }
+            },
+            expect.objectContaining({
+              device: goneEndpoint,
+              message: expect.objectContaining({ url: `/inbox/${first.id}` })
+            }),
+            expect.objectContaining({
+              device: goneEndpoint,
+              message: expect.objectContaining({ url: `/inbox/${second.id}` })
+            })
+          ])
+        )
+
+        // The push service no longer knew that subscription.
+        const devices = yield* run(pushDevices.list('user-1'))
+
+        expect(devices.map(listed => listed.label)).toEqual(expect.arrayContaining(['phone', 'off', 'decisions-off']))
+        expect(devices.map(listed => listed.label)).not.toContain(goneEndpoint)
+
+        // Dispatching again does not re-send already sent decision pushes.
+        pushed.length = 0
+        yield* dispatch
+        expect(pushed).toEqual([])
+
+        // Answered before its push, a Question is not pushed.
+        third = yield* ask('verify')
+        yield* run(answer(admitted.id, 'yes', 'verify'))
+        yield* dispatch
+        expect(pushed).toEqual([])
+
+        // A new open Question pushes once to the remaining enabled device with decisions=true.
+        fourth = yield* ask('next')
+        yield* dispatch
+        expect(pushed).toEqual([
           {
             device: `https://push.example.com/${id}/phone`,
             message: {
-              title: `${loopSlug} has 2 Questions for you`,
-              body: 'Ship scope?\nRecommended: yes',
-              tag: `run:${admitted.id}`,
-              url: `/runs/${admitted.id}?question=${first.id}`,
-              accept: { runId: admitted.id, questionId: first.id, value: 'yes' }
+              title: 'Ship next?',
+              body: 'Holds 0 Tasks',
+              tag: `decision:question:${fourth.id}`,
+              url: `/inbox/${fourth.id}`
             }
-          },
-          expect.objectContaining({ device: goneEndpoint })
+          }
         ])
-      )
-
-      // The push service no longer knew that subscription.
-      const devices = yield* run(pushDevices.list('user-1'))
-
-      expect(devices.map(listed => listed.label).filter(label => label !== goneEndpoint)).toEqual(
-        expect.arrayContaining(['phone', 'off', 'failures-only'])
-      )
-      expect(devices.map(listed => listed.label)).not.toContain(goneEndpoint)
-
-      pushed.length = 0
-      yield* ask('verify')
-      yield* dispatch
-
-      // Within the minute it waits for the minute to end.
-      expect(pushed).toEqual([])
-
-      const [held] = yield* run(
-        withDb(db =>
-          db
-            .select({ dueAt: pushOutbox.dueAt })
-            .from(pushOutbox)
-            .innerJoin(notifications, eq(notifications.id, pushOutbox.notificationId))
-            .where(and(eq(pushOutbox.subjectId, admitted.id), isNull(pushOutbox.sentAt)))
-        )
-      )
-
-      expect(held?.dueAt.getTime()).toBeGreaterThan(wallClockMillis() + 50_000)
-
-      // The minute passes.
-      yield* run(
-        withDb(db =>
-          db
-            .update(pushOutbox)
-            .set({
-              dueAt: sql`${pushOutbox.dueAt} - interval '61 seconds'`,
-              sentAt: sql`${pushOutbox.sentAt} - interval '61 seconds'`,
-              createdAt: sql`${pushOutbox.createdAt} - interval '61 seconds'`
-            })
-            .where(eq(pushOutbox.subjectId, admitted.id))
-        )
-      )
-      yield* dispatch
-
-      // It updates the notification the minute began with, so the device does not alert again.
-      expect(pushed.map(push => [push.device, push.message.title, push.message.quiet])).toEqual([
-        [`https://push.example.com/${id}/phone`, `${loopSlug} has 3 Questions for you`, true]
-      ])
-
-      // Answered before its push, a Question is not pushed.
-      pushed.length = 0
-      yield* run(answer(admitted.id, 'yes', 'scope'))
-      yield* run(answer(admitted.id, 'yes', 'plan'))
-      yield* run(answer(admitted.id, 'yes', 'verify'))
-      yield* ask('again')
-      yield* run(answer(admitted.id, 'no', 'again'))
-      yield* run(
-        withDb(db =>
-          db
-            .update(pushOutbox)
-            .set({ dueAt: sql`${pushOutbox.dueAt} - interval '61 seconds'` })
-            .where(and(eq(pushOutbox.subjectId, admitted.id), isNull(pushOutbox.sentAt)))
-        )
-      )
-      yield* dispatch
-
-      expect(pushed).toEqual([])
-
-      // A minute after the last push, one answered before its push does not hold the next.
-      yield* run(
-        withDb(db =>
-          db
-            .update(pushOutbox)
-            .set({ sentAt: sql`${pushOutbox.sentAt} - interval '61 seconds'` })
-            .where(and(eq(pushOutbox.subjectId, admitted.id), isNotNull(pushOutbox.sentAt)))
-        )
-      )
-      yield* ask('quick')
-      yield* run(answer(admitted.id, 'yes', 'quick'))
-      yield* dispatch
-      const next = yield* ask('next')
-      yield* dispatch
-
-      // Past the minute, it alerts again even if the last notification is still on the device.
-      expect(pushed.map(push => [push.device, push.message.url, push.message.quiet])).toEqual([
-        [`https://push.example.com/${id}/phone`, `/runs/${admitted.id}?question=${next.id}`, undefined]
-      ])
-    }).pipe(Effect.ensuring(Effect.ignore(forgetDevices)))
+      }).pipe(Effect.ensuring(Effect.ignore(forgetDevices)))
   )
 
   it.live('writes a Run’s Notification in the transaction of its cause', () =>

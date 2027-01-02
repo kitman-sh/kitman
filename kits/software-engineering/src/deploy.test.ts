@@ -11,7 +11,20 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import deploy from './deploy'
+
+const waits = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(effect)
+
+    yield* Effect.sleep('20 millis')
+    const polled = running.pollUnsafe()
+
+    if (polled === undefined) yield* Fiber.interrupt(running)
+
+    return polled === undefined
+  })
 
 const value = <A, E>(exit: Exit.Exit<A, E>) => {
   if (Exit.isFailure(exit)) throw new Error(`The Run failed: ${String(exit.cause)}`)
@@ -101,9 +114,9 @@ describe('deploy', () => {
           },
           comparisons: { 'guard/compare': comparison() },
           answers: {
-            'recover/ask:1': 'Retry the deploy',
-            'recover/ask:2': 'Roll back to v1.3.2',
-            'recover/ask:3': 'Leave it'
+            'recover/ask:1': 'retry',
+            'recover/ask:2': 'rollback',
+            'recover/ask:3': 'leave'
           },
           events: { 'run/event': { type: 'deploy', payload: { tag: 'v1.4.0', status: 'failed' } } }
         })
@@ -250,7 +263,7 @@ describe('deploy', () => {
           input: { tag: 'v1.3.3' },
           hostSteps: runs('v1.4.0'),
           comparisons: { 'guard/compare': comparison([change('41', 'Faster totals'), change('42', 'Refunds')]) },
-          answers: { 'guard/take-away': 'Deploy anyway' },
+          answers: { 'guard/take-away': 'deploy_anyway' },
           commands: { 'run/command': exited(0, 'done') }
         })
 
@@ -260,6 +273,17 @@ describe('deploy', () => {
         expect(question?.prompt).toContain('production runs v1.4.0, which has 2 ChangeRequests v1.3.3 lacks')
         expect(question?.prompt).toContain('!41 Faster totals (KIT-41)')
         expect(question?.prompt).toContain('!42 Refunds (KIT-42)')
+        expect(question?.decision?.unanswered).toEqual({ waits: true })
+        expect(question?.decision?.blocks).toEqual([
+          {
+            kind: 'table',
+            columns: ['ChangeRequest', 'Title', 'Tasks'],
+            rows: [
+              ['!41', 'Faster totals', 'KIT-41'],
+              ['!42', 'Refunds', 'KIT-42']
+            ]
+          }
+        ])
         expect(value(run.result)).toMatchObject({
           status: 'deployed',
           takesAway: [expect.objectContaining({ number: '41' }), expect.objectContaining({ number: '42' })]
@@ -267,14 +291,26 @@ describe('deploy', () => {
       })
     ))
 
-  it('deploys nothing, saying why, when nobody answers, even in a full-auto Team', () =>
+  it('deploys nothing, saying why, when nobody answers or chooses not to deploy, even in a full-auto Team', () =>
     Effect.runPromise(
       Effect.gen(function* () {
+        expect(
+          yield* waits(
+            deployRun({
+              input: { tag: 'v1.3.3' },
+              fullAuto: true,
+              hostSteps: runs('v1.4.0'),
+              comparisons: { 'guard/compare': comparison([change('41', 'Faster totals')]) }
+            })
+          )
+        ).toBe(true)
+
         const run = yield* deployRun({
           input: { tag: 'v1.3.3' },
           fullAuto: true,
           hostSteps: runs('v1.4.0'),
-          comparisons: { 'guard/compare': comparison([change('41', 'Faster totals')]) }
+          comparisons: { 'guard/compare': comparison([change('41', 'Faster totals')]) },
+          answers: { 'guard/take-away': 'dont_deploy' }
         })
 
         expect(value(run.result)).toMatchObject({
@@ -282,7 +318,9 @@ describe('deploy', () => {
           reason: 'production runs a ChangeRequest v1.3.3 lacks (!41), and nobody chose to deploy over them',
           takesAway: [{ number: '41', title: 'Faster totals', url: expect.any(String) }]
         })
-        expect(run.answers).toEqual([{ step: 'guard/take-away', value: "Don't deploy" }])
+        expect(run.questions[0]?.decision?.unanswered).toEqual({ waits: true })
+        expect(run.questions[0]?.decision?.auto).toBeUndefined()
+        expect(run.answers).toEqual([{ step: 'guard/take-away', value: 'dont_deploy' }])
         expect(run.commandLaunches).toEqual([])
       })
     ))
@@ -293,7 +331,8 @@ describe('deploy', () => {
         const run = yield* deployRun({
           input: { tag: 'v1.3.3' },
           hostSteps: runs('v1.4.0'),
-          comparisons: { 'guard/compare': comparison([change('41', 'Faster totals')]) }
+          comparisons: { 'guard/compare': comparison([change('41', 'Faster totals')]) },
+          answers: { 'guard/take-away': 'dont_deploy' }
         })
 
         const names = run.steps.map(step => step.name)
@@ -310,7 +349,8 @@ describe('deploy', () => {
           input: { tag: 'v1.4.0' },
           hostSteps: runs('v1.3.2', sha('a'), running('v1.4.1', sha('d'))),
           comparisons: { 'guard/compare': comparison(), 'guard#2/compare': comparison([change('43', 'Hotfix')]) },
-          commands: { 'run/command': exited(0, 'done') }
+          commands: { 'run/command': exited(0, 'done') },
+          answers: { 'guard#2/take-away': 'dont_deploy' }
         })
 
         const names = run.steps.map(step => step.name)
@@ -339,17 +379,17 @@ describe('deploy', () => {
   it('has no full-auto answer: a full-auto Run a person attends waits for them', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* deployRun({
-          input: { tag: 'v1.3.3' },
-          fullAuto: true,
-          attended: true,
-          hostSteps: runs('v1.4.0'),
-          comparisons: { 'guard/compare': comparison([change('41', 'Faster totals')]) }
-        })
-
-        expect(Exit.isFailure(run.result)).toBe(true)
-        expect(run.answers).toEqual([])
-        expect(run.commandLaunches).toEqual([])
+        expect(
+          yield* waits(
+            deployRun({
+              input: { tag: 'v1.3.3' },
+              fullAuto: true,
+              attended: true,
+              hostSteps: runs('v1.4.0'),
+              comparisons: { 'guard/compare': comparison([change('41', 'Faster totals')]) }
+            })
+          )
+        ).toBe(true)
       })
     ))
 
@@ -563,7 +603,7 @@ describe('deploy', () => {
         const reporting = (status: string) =>
           deployRun({
             input: { tag: 'v1.4.0' },
-            answers: { 'recover/ask:1': 'Leave it' },
+            answers: { 'recover/ask:1': 'leave' },
             events: { 'run/event': { type: 'deploy', payload: { tag: 'v1.4.0', status } } }
           })
 
@@ -596,16 +636,17 @@ describe('deploy', () => {
         const run = yield* deployRun({
           input: { tag: 'v1.4.0' },
           hostSteps: runs('v1.4.0'),
-          answers: { 'recover/ask:1': 'Roll back to v1.4.0' },
+          answers: { 'recover/ask:1': 'rollback' },
           events: { 'recover/rollback:1': { type: 'deploy', payload: { tag: 'v1.4.0', status: 'succeeded' } } }
         })
 
         expect(run.questions.map(question => question.step)).toEqual(['recover/ask:1'])
+        expect(run.questions[0]?.decision?.unanswered).toEqual({ waits: true })
         expect(value(run.result)).toMatchObject({ status: 'rolled_back', reason: 'Rolled back to v1.4.0' })
 
         const left = yield* deployRun({
           input: { tag: 'v1.4.0' },
-          answers: { 'recover/ask:1': 'Leave it' },
+          answers: { 'recover/ask:1': 'leave' },
           events: { 'run/event': { type: 'deploy', payload: { tag: 'v1.4.0', status: 'failed' } } }
         })
 
@@ -614,7 +655,7 @@ describe('deploy', () => {
         // A retry whose Event says rolled_back of the tag leaves the target running it, as Kitman records.
         const retried = yield* deployRun({
           input: { tag: 'v1.4.0' },
-          answers: { 'recover/ask:1': 'Retry the deploy' },
+          answers: { 'recover/ask:1': 'retry' },
           events: {
             'run/event': { type: 'deploy', payload: { tag: 'v1.4.0', status: 'failed' } },
             'recover/retry:1': { type: 'deploy', payload: { tag: 'v1.4.0', status: 'rolled_back' } }
@@ -630,7 +671,7 @@ describe('deploy', () => {
 
         const rolledBackRetry = yield* deployRun({
           input: { tag: 'v1.3.2', rollback: true },
-          answers: { 'recover/ask:1': 'Retry the deploy' },
+          answers: { 'recover/ask:1': 'retry' },
           events: {
             'run/event': { type: 'deploy', payload: { tag: 'v1.3.2', status: 'failed' } },
             'recover/retry:1': { type: 'deploy', payload: { tag: 'v1.3.2', status: 'succeeded' } }
@@ -665,7 +706,7 @@ describe('deploy', () => {
         ] as const) {
           const retry = yield* deployRun({
             input: { tag: 'v1.3.2', rollback },
-            answers: { 'recover/ask:1': 'Retry the deploy' },
+            answers: { 'recover/ask:1': 'retry' },
             events: {
               'run/event': { type: 'deploy', payload: { tag: 'v1.3.2', status: 'failed' } },
               'recover/retry:1': { type: 'deploy', payload: { tag: 'v1.3.2', status } }
@@ -679,7 +720,7 @@ describe('deploy', () => {
         // A retry or rollback whose Event says rollback_failed ends as Kitman records it, with no further Question.
         const retryRollbackFailed = yield* deployRun({
           input: { tag: 'v1.4.0' },
-          answers: { 'recover/ask:1': 'Retry the deploy' },
+          answers: { 'recover/ask:1': 'retry' },
           events: {
             'run/event': { type: 'deploy', payload: { tag: 'v1.4.0', status: 'failed' } },
             'recover/retry:1': { type: 'deploy', payload: { tag: 'v1.4.0', status: 'rollback_failed' } }
@@ -692,7 +733,7 @@ describe('deploy', () => {
         const rollbackRollbackFailed = yield* deployRun({
           input: { tag: 'v1.4.0' },
           hostSteps: runs('v1.3.2'),
-          answers: { 'recover/ask:1': 'Roll back to v1.3.2' },
+          answers: { 'recover/ask:1': 'rollback' },
           comparisons: { 'guard/compare': comparison() },
           events: {
             'run/event': { type: 'deploy', payload: { tag: 'v1.4.0', status: 'failed' } },
@@ -702,13 +743,15 @@ describe('deploy', () => {
 
         expect(value(rollbackRollbackFailed.result)).toMatchObject({ status: 'rollback_failed' })
 
-        // With no default, nobody answering leaves no choice made for them.
-        const unanswered = yield* deployRun({
-          input: { tag: 'v1.4.0' },
-          events: { 'run/event': { type: 'deploy', payload: { tag: 'v1.4.0', status: 'failed' } } }
-        })
-
-        expect(Exit.isFailure(unanswered.result)).toBe(true)
+        // With unanswered: { waits: true }, nobody answering leaves no choice made for them.
+        expect(
+          yield* waits(
+            deployRun({
+              input: { tag: 'v1.4.0' },
+              events: { 'run/event': { type: 'deploy', payload: { tag: 'v1.4.0', status: 'failed' } } }
+            })
+          )
+        ).toBe(true)
       })
     ))
 
@@ -874,10 +917,15 @@ describe('deploy', () => {
       }
 
       it('asks a person alone and deploys on their word', async () => {
-        const { run, recorded, launched } = await deploying({ [question]: 'Deploy to production' })
+        const { run, recorded, launched } = await deploying({ [question]: 'deploy' })
 
-        expect(run.questions.filter(({ step }) => step !== 'promote:production')).toEqual([
-          { step: question, prompt: expect.stringContaining(why), humanOnly: true }
+        expect(run.questions.filter(({ step }) => step !== 'promote:production')).toMatchObject([
+          {
+            step: question,
+            prompt: expect.stringContaining(why),
+            humanOnly: true,
+            decision: { unanswered: { waits: true } }
+          }
         ])
         expect(launched.slice(-2)).toEqual([`${at}/command`, `${at}/command:2`])
         expect(value(run.result)).toMatchObject({
@@ -889,7 +937,7 @@ describe('deploy', () => {
       })
 
       it('deploys nothing there on Stop here, and goes no further', async () => {
-        const { run, recorded, launched } = await deploying({ [question]: 'Stop here' })
+        const { run, recorded, launched } = await deploying({ [question]: 'stop' })
 
         expect(launched.at(-1)).toBe(`${at}/command`)
         expect(value(run.result)).toMatchObject({
@@ -901,15 +949,12 @@ describe('deploy', () => {
       })
 
       it('waits for a person, in full auto too', async () => {
-        const { run, recorded } = await deploying({})
-
-        expect(run.answers.map(({ step }) => step)).not.toContain(question)
-        expect(recorded).toHaveLength(first.length)
+        expect(await Effect.runPromise(waits(Effect.promise(() => deploying({}))))).toBe(true)
       })
 
       it('still runs a cut-off deploy up to 3 times, not counting the refused one', async () => {
         const { run, launched } = await deploying(
-          { [question]: 'Deploy to production' },
+          { [question]: 'deploy' },
           {
             [`${at}/command:2`]: { status: 'interrupted' },
             [`${at}/command:3`]: { status: 'interrupted' },
@@ -926,7 +971,7 @@ describe('deploy', () => {
 
       it('asks when the grant ends before a cut-off deploy runs again', async () => {
         const { run } = await deploying(
-          { [question]: 'Deploy to production' },
+          { [question]: 'deploy' },
           {
             [`${at}/command`]: { status: 'interrupted' },
             [`${at}/command:2`]: refused,
@@ -942,7 +987,7 @@ describe('deploy', () => {
       })
 
       it('fails when Kitman refuses the approved deploy again, asking only once', async () => {
-        const { run } = await deploying({ [question]: 'Deploy to production' }, { [`${at}/command:2`]: refused })
+        const { run } = await deploying({ [question]: 'deploy' }, { [`${at}/command:2`]: refused })
 
         expect(Exit.isFailure(run.result)).toBe(true)
         expect(run.questions.filter(({ step }) => step.includes('grant-fallback'))).toHaveLength(1)
@@ -1495,13 +1540,13 @@ describe('deploy', () => {
     it('deploys to each target in order up to `target`, asking before each after the first', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const repository = listing(['staging', 'production', 'edge'])
+          const repository = listing(['staging', 'production', 'edge'], { production: 'v1.3.2' })
 
           const run = yield* deployRun({
             input: { tag: 'v1.4.0', target: 'production', promote: true },
             activities: repository.activities,
             commands: deploys('staging', 'production'),
-            answers: { 'promote:production': 'Deploy to production' }
+            answers: { 'promote:production': 'deploy' }
           })
 
           expect(run.commandLaunches.map(launch => launch.env)).toEqual([
@@ -1510,6 +1555,20 @@ describe('deploy', () => {
           ])
           expect(run.questions.map(question => question.step)).toEqual(['promote:production'])
           expect(run.questions[0]?.prompt).toBe('v1.4.0 deployed to staging. Deploy it to production next?')
+          expect(run.questions[0]?.decision?.unanswered).toEqual({ waits: true })
+          expect(run.questions[0]?.decision?.blocks).toEqual([
+            {
+              kind: 'table',
+              columns: ['Field', 'Value'],
+              rows: [
+                ['Target', 'production'],
+                ['Release to deploy', 'v1.4.0'],
+                ['Replaces', 'v1.3.2'],
+                ['Previous target', 'staging'],
+                ['Last deploy result', 'deployed: done on staging']
+              ]
+            }
+          ])
           expect(repository.recorded).toEqual([
             expect.objectContaining({ target: 'staging', tag: 'v1.4.0', status: 'deployed' }),
             expect.objectContaining({ target: 'production', tag: 'v1.4.0', status: 'deployed' })
@@ -1566,8 +1625,8 @@ describe('deploy', () => {
           ])
 
           expect(run.answers).toEqual([
-            { step: 'promote:staging', value: 'Deploy to staging', byAuto: true },
-            { step: 'promote:production', value: 'Deploy to production', byAuto: true }
+            { step: 'promote:staging', value: 'deploy', byAuto: true },
+            { step: 'promote:production', value: 'deploy', byAuto: true }
           ])
           expect(repository.recorded.map(deploy => deploy.target)).toEqual(['dev', 'staging', 'production'])
           expect(value(run.result)).toMatchObject({ status: 'deployed', target: 'production' })
@@ -1583,7 +1642,7 @@ describe('deploy', () => {
             input: { tag: 'v1.4.0', target: 'production', promote: true },
             activities: repository.activities,
             commands: deploys('staging', 'production'),
-            answers: { 'promote:production': 'Stop here' }
+            answers: { 'promote:production': 'stop' }
           })
 
           expect(repository.recorded.map(deploy => deploy.target)).toEqual(['staging'])
@@ -1603,16 +1662,16 @@ describe('deploy', () => {
         Effect.gen(function* () {
           const repository = listing(['staging', 'production'])
 
-          const run = yield* deployRun({
-            input: { tag: 'v1.4.0', target: 'production', promote: true },
-            activities: repository.activities,
-            commands: deploys('staging', 'production')
-          })
-
-          expect(run.questions.map(question => question.step)).toEqual(['promote:production'])
-          expect(run.answers).toEqual([])
+          expect(
+            yield* waits(
+              deployRun({
+                input: { tag: 'v1.4.0', target: 'production', promote: true },
+                activities: repository.activities,
+                commands: deploys('staging', 'production')
+              })
+            )
+          ).toBe(true)
           expect(repository.recorded.map(deploy => deploy.target)).toEqual(['staging'])
-          expect(Exit.isFailure(run.result)).toBe(true)
         })
       ))
 
@@ -1625,7 +1684,7 @@ describe('deploy', () => {
             input: { tag: 'v1.4.0', target: 'production', promote: true },
             activities: repository.activities,
             commands: deploys('production'),
-            answers: { 'promote:production': 'Deploy to production' }
+            answers: { 'promote:production': 'deploy' }
           })
 
           expect(run.questions.map(question => question.prompt)).toEqual([
@@ -1647,7 +1706,7 @@ describe('deploy', () => {
           const stopped = yield* deployRun({
             input: { tag: 'v1.4.0', target: 'production', promote: true },
             activities: declined.activities,
-            answers: { 'promote:production': 'Stop here' }
+            answers: { 'promote:production': 'stop' }
           })
 
           expect(stopped.commandLaunches).toEqual([])
@@ -1705,7 +1764,7 @@ describe('deploy', () => {
               ...deploys('staging'),
               'promote[production]/run/command': exited(1, 'kitman-deploy: failed health check')
             },
-            answers: { 'promote:production': 'Deploy to production' }
+            answers: { 'promote:production': 'deploy' }
           })
 
           expect(later.running.get('staging')).toBe('v1.4.0')
@@ -1732,10 +1791,24 @@ describe('deploy', () => {
             input: { tag: 'v1.4.0', target: 'production', promote: true },
             activities: repository.activities,
             commands: { 'promote[staging]/run/command': failedExport('staging'), ...deploys('production') },
-            answers: { 'promote:production': 'Deploy to production' }
+            answers: { 'promote:production': 'deploy' }
           })
 
           expect(run.questions[0]?.prompt).toBe('v1.4.0 deployed to staging. Deploy it to production next?')
+          expect(run.questions[0]?.decision?.unanswered).toEqual({ waits: true })
+          expect(run.questions[0]?.decision?.blocks).toEqual([
+            {
+              kind: 'table',
+              columns: ['Field', 'Value'],
+              rows: [
+                ['Target', 'production'],
+                ['Release to deploy', 'v1.4.0'],
+                ['Replaces', 'none'],
+                ['Previous target', 'staging'],
+                ['Last deploy result', 'export_failed: v1.4.0 deployed to staging, but its export failed']
+              ]
+            }
+          ])
           expect(repository.running.get('production')).toBe('v1.4.0')
           expect(value(run.result)).toMatchObject({
             status: 'deployed',
@@ -1765,7 +1838,7 @@ describe('deploy', () => {
             input: { tag: 'v1.4.0', target: 'production', promote: true },
             activities: listing(['staging', 'production']).activities,
             commands: { 'promote[staging]/run/command': failedExport('staging') },
-            answers: { 'promote:production': 'Stop here' }
+            answers: { 'promote:production': 'stop' }
           })
 
           expect(value(stopped.result)).toMatchObject({

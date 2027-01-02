@@ -1231,7 +1231,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         withDb(db => db.select({ status: questions.status }).from(questions).where(eq(questions.id, questionId)))
       )
 
-      expect(question).toEqual({ status: 'cancelled' })
+      expect(question).toEqual({ status: 'no_longer_needed' })
     })
   )
 
@@ -1325,7 +1325,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         withDb(db => db.select({ status: questions.status }).from(questions).where(eq(questions.id, questionId)))
       )
 
-      expect(question).toEqual({ status: 'cancelled' })
+      expect(question).toEqual({ status: 'no_longer_needed' })
     })
   )
 

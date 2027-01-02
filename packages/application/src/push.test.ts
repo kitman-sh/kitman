@@ -1,3 +1,4 @@
+import { decisionPushMessage } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
 import { describe, expect, it } from '@effect/vitest'
 import * as Deferred from 'effect/Deferred'
@@ -102,6 +103,8 @@ describe('planPushes', () => {
 })
 
 describe('pushMessageOf', () => {
+  const yes = { answer: 'Yes', label: 'Yes' }
+
   const asked = {
     kind: 'question_waiting' as const,
     subjectKind: 'run',
@@ -114,7 +117,7 @@ describe('pushMessageOf', () => {
     expect(
       pushMessageOf({
         notifications: [asked],
-        questions: [{ id: 'q1', prompt: 'Merge now?\nSECRET details below', defaultValue: 'Yes' }]
+        questions: [{ id: 'q1', prompt: 'Merge now?\nSECRET details below', recommended: yes }]
       })
     ).toEqual({
       title: 'KIT-184 needs your answer',
@@ -125,13 +128,25 @@ describe('pushMessageOf', () => {
     })
   })
 
+  it("shows a decision's recommended option by its label, and accepts it by its id", () => {
+    expect(
+      pushMessageOf({
+        notifications: [asked],
+        questions: [{ id: 'q1', prompt: 'Which ships?', recommended: { answer: 'new', label: 'New layout' } }]
+      })
+    ).toMatchObject({
+      body: 'Which ships?\nRecommended: New layout',
+      accept: { runId: 'run-1', questionId: 'q1', value: 'new' }
+    })
+  })
+
   it('counts several Questions, and offers no recommendation without a default', () => {
     expect(
       pushMessageOf({
         notifications: [asked, asked],
         questions: [
-          { id: 'q1', prompt: 'Which branch?', defaultValue: null },
-          { id: 'q2', prompt: 'Merge?', defaultValue: 'Yes' }
+          { id: 'q1', prompt: 'Which branch?' },
+          { id: 'q2', prompt: 'Merge?', recommended: yes }
         ]
       })
     ).toEqual({
@@ -145,7 +160,9 @@ describe('pushMessageOf', () => {
   it('leaves out Accept recommendation when the whole answer would not fit in one push', () => {
     const message = pushMessageOf({
       notifications: [asked],
-      questions: [{ id: 'q1', prompt: 'Which plan?', defaultValue: 'ø'.repeat(4000) }]
+      questions: [
+        { id: 'q1', prompt: 'Which plan?', recommended: { answer: 'ø'.repeat(4000), label: 'ø'.repeat(4000) } }
+      ]
     })
 
     expect(message?.accept).toBeUndefined()
@@ -234,4 +251,22 @@ describe('webPushSender', () => {
       expect(yield* Fiber.join(fiber)).toBe('failed')
     })
   )
+})
+
+describe('decisionPushMessage', () => {
+  it('truncates long titles and builds an /inbox/<decision> link', () => {
+    const built = decisionPushMessage({
+      ref: 'proposal',
+      id: 'prop-1',
+      title: 'A'.repeat(200),
+      heldCount: 1
+    })
+
+    expect(built.title.length).toBeLessThanOrEqual(120)
+    expect(built.title.endsWith('…')).toBe(true)
+    expect(built.body).toBe('Holds 1 Task')
+    expect(built.tag).toBe('decision:proposal:prop-1')
+    expect(built.url).toBe('/inbox/prop-1')
+    expect(pushMessageBytes(built)).toBeLessThanOrEqual(maxPushMessageBytes)
+  })
 })

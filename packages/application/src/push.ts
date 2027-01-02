@@ -1,8 +1,11 @@
 import {
   createId,
+  decisionPushMessage,
   defaultPushEvents,
-  pushEventOf,
+  firstSentence,
+  questionChoices,
   renderNotification,
+  type DecisionRef,
   type NotificationKind,
   type PushDevice,
   type PushDeviceChange,
@@ -12,9 +15,25 @@ import {
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { redactCredentials } from '@kitman/core/redaction'
 import { currentDate, toDate } from '@kitman/core/time'
-import { notifications, pushOutbox, pushSubscriptions, questions } from '@kitman/db'
-import { and, asc, eq, inArray, isNotNull, isNull, lt, lte, max, sql } from 'drizzle-orm'
+import {
+  decisionPushOutbox,
+  members,
+  type notifications,
+  proposalRevisions,
+  proposals,
+  pushOutbox,
+  pushSubscriptions,
+  questions,
+  runs,
+  tasks,
+  teamMembers,
+  teams,
+  visions
+} from '@kitman/db'
+import { readableRun, readableTeam, readableVision } from '@kitman/db/team-reader'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm'
 import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -24,7 +43,9 @@ import * as HttpClientRequest from 'effect/http/HttpClientRequest'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
-import { KitmanDb } from './db'
+import { KitmanDb, type KitmanDbValue } from './db'
+import { heldTasks } from './held-tasks'
+import { decisionFromRow } from './program-run/decision-questions'
 import { encryptPush, vapidAuthorization, type VapidKeys } from './web-push'
 
 /** Several pushes about one Run within this long become one. */
@@ -190,7 +211,30 @@ type GroupNotification = {
 type OpenQuestion = {
   readonly id: string
   readonly prompt: string
-  readonly defaultValue: string | null
+  /** The answer Accept recommendation gives, and the words it is read as. */
+  readonly recommended?: { readonly answer: string; readonly label: string }
+}
+
+/** The answer a push offers for a Question: none when only a person may answer it. */
+export const pushedQuestion = (row: typeof questions.$inferSelect): OpenQuestion => {
+  const { id, prompt, defaultValue } = row
+  const asked = { id, prompt }
+
+  if (row.contract === 'legacy')
+    return defaultValue === null ? asked : { ...asked, recommended: { answer: defaultValue, label: defaultValue } }
+
+  const decision = row.humanOnly ? undefined : decisionFromRow(row)
+
+  if (decision === undefined) return asked
+
+  const { recommended, suggestion } = questionChoices({
+    decision,
+    ...(row.answerSchemaJson === null ? undefined : { answerSchema: row.answerSchemaJson })
+  })
+
+  if (recommended !== undefined) return { ...asked, recommended }
+
+  return suggestion === undefined ? asked : { ...asked, recommended: { answer: suggestion, label: suggestion } }
 }
 
 /**
@@ -213,7 +257,7 @@ export const pushMessageOf = (input: {
 
     if (question === undefined) return undefined
     const count = input.questions.length
-    const recommended = question.defaultValue === null ? undefined : shortened(question.defaultValue, 120)
+    const recommended = question.recommended === undefined ? undefined : shortened(question.recommended.label, 120)
 
     const message: PushMessage = {
       title: shortened(count === 1 ? `${who} needs your answer` : `${who} has ${count} Questions for you`, 120),
@@ -224,11 +268,11 @@ export const pushMessageOf = (input: {
       url: `/runs/${encodeURIComponent(latest.subjectId)}?question=${encodeURIComponent(question.id)}`
     }
 
-    if (question.defaultValue === null) return message
+    if (question.recommended === undefined) return message
 
     const withAccept = {
       ...message,
-      accept: { runId: latest.subjectId, questionId: question.id, value: question.defaultValue }
+      accept: { runId: latest.subjectId, questionId: question.id, value: question.recommended.answer }
     }
 
     // Too long to accept from the notification; the answer page still can.
@@ -274,172 +318,285 @@ export const pruneSentPushes = Effect.gen(function* () {
   return deleted.length
 })
 
+type DecisionPushClaim = {
+  readonly deviceId: string
+  readonly workspaceId: string
+  readonly recipientUserId: string
+  readonly decisionRef: DecisionRef['ref']
+  readonly decisionId: string
+}
+
+const isAdminRole = (role: string | undefined) => role === 'owner' || role === 'admin'
+
+const memberRoleIn = (db: KitmanDbValue, workspaceId: string, userId: string) =>
+  db
+    .select({ role: members.role })
+    .from(members)
+    .where(and(eq(members.organizationId, workspaceId), eq(members.userId, userId)))
+    .limit(1)
+    .pipe(Effect.map(([row]) => row?.role))
+
+const proposalTeamIdIn = (db: KitmanDbValue, proposal: typeof proposals.$inferSelect) =>
+  proposal.teamId !== null
+    ? Effect.succeed(proposal.teamId)
+    : db
+        .select({ teamId: sql<string | null>`${proposalRevisions.payloadJson} -> 'task' ->> 'teamId'` })
+        .from(proposalRevisions)
+        .where(eq(proposalRevisions.proposalId, proposal.id))
+        .orderBy(desc(proposalRevisions.revisionNumber))
+        .limit(1)
+        .pipe(Effect.map(([row]) => row?.teamId ?? null))
+
+const aloneInProposalTeamIn = (db: KitmanDbValue, workspaceId: string, teamId: string | null, userId: string) =>
+  db
+    .select({ userId: members.userId })
+    .from(members)
+    .where(
+      and(
+        eq(members.organizationId, workspaceId),
+        ne(members.userId, userId),
+        teamId === null
+          ? undefined
+          : sql`NOT EXISTS (SELECT 1 FROM ${teams} WHERE ${teams.id} = ${teamId} AND ${teams.visibility} = 'private' AND NOT EXISTS (SELECT 1 FROM ${teamMembers} WHERE ${teamMembers.teamId} = ${teams.id} AND ${teamMembers.userId} = ${members.userId}))`
+      )
+    )
+    .limit(1)
+    .pipe(Effect.map(others => others.length === 0))
+
+const resolveQuestionPush = (db: KitmanDbValue, claim: DecisionPushClaim) =>
+  Effect.gen(function* () {
+    const reader = { person: claim.recipientUserId }
+    const role = yield* memberRoleIn(db, claim.workspaceId, claim.recipientUserId)
+
+    if (role === undefined) return undefined
+    const admin = isAdminRole(role)
+
+    const [row] = yield* db
+      .select({ question: questions, runTaskId: runs.taskId })
+      .from(questions)
+      .innerJoin(runs, eq(runs.id, questions.runId))
+      .where(
+        and(
+          eq(questions.id, claim.decisionId),
+          eq(questions.workspaceId, claim.workspaceId),
+          eq(runs.workspaceId, claim.workspaceId),
+          eq(questions.status, 'open'),
+          or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId), isNotNull(questions.overturnsJson)),
+          or(isNull(questions.pmTurn), eq(questions.pmTurn, 'ended')),
+          readableRun(reader),
+          or(
+            sql`${questions.responderPolicyJson}->'eligibleMemberIds' @> jsonb_build_array(${claim.recipientUserId}::text)`,
+            admin ? sql`(${questions.responderPolicyJson}->>'allowWorkspaceAdmins')::boolean` : sql`false`
+          )
+        )
+      )
+      .limit(1)
+
+    if (row === undefined) return undefined
+
+    const taskId = row.question.taskId ?? row.runTaskId
+
+    const [task] =
+      taskId === null
+        ? []
+        : yield* db
+            .select({ title: tasks.title })
+            .from(tasks)
+            .where(
+              and(eq(tasks.id, taskId), eq(tasks.workspaceId, claim.workspaceId), readableTeam(tasks.teamId, reader))
+            )
+            .limit(1)
+
+    const held = yield* heldTasks(db, [row.question.id], reader)
+    const heldCount = held.get(row.question.id)?.heldCount ?? 0
+    const title = task?.title ?? firstSentence(redactCredentials(row.question.prompt))
+
+    return decisionPushMessage({
+      ref: 'question',
+      id: row.question.id,
+      title,
+      heldCount
+    })
+  })
+
+const resolveProposalPush = (db: KitmanDbValue, claim: DecisionPushClaim) =>
+  Effect.gen(function* () {
+    const reader = { person: claim.recipientUserId }
+    const role = yield* memberRoleIn(db, claim.workspaceId, claim.recipientUserId)
+
+    if (role === undefined) return undefined
+    const admin = isAdminRole(role)
+
+    const [proposal] = yield* db
+      .select()
+      .from(proposals)
+      .where(
+        and(
+          eq(proposals.id, claim.decisionId),
+          eq(proposals.workspaceId, claim.workspaceId),
+          inArray(proposals.status, ['proposed', 'in_review']),
+          or(ne(proposals.targetType, 'mission'), readableVision(proposals.targetId, reader)),
+          or(eq(proposals.targetType, 'mission'), isNull(proposals.teamId), readableTeam(proposals.teamId, reader))
+        )
+      )
+      .limit(1)
+
+    if (proposal === undefined) return undefined
+
+    if (proposal.targetType === 'mission') {
+      const [vision] =
+        proposal.targetId === null
+          ? []
+          : yield* db
+              .select({ ownerId: visions.ownerId })
+              .from(visions)
+              .where(and(eq(visions.id, proposal.targetId), eq(visions.workspaceId, claim.workspaceId)))
+              .limit(1)
+
+      if (!admin && vision?.ownerId !== claim.recipientUserId) return undefined
+    } else if (proposal.approvalPolicyJson.mode === 'require_workspace_owner_or_admin') {
+      if (!admin) return undefined
+    } else {
+      const authoredByRecipient =
+        (proposal.proposedByActorType === 'human' && proposal.proposedByActorId === claim.recipientUserId) ||
+        proposal.delegatedByUserId === claim.recipientUserId
+
+      if (authoredByRecipient) {
+        const soleCandidate =
+          proposal.targetType === 'task' &&
+          proposal.approvalPolicyJson.mode === 'require_other_team_member' &&
+          proposal.proposedByActorType === 'delegated_agent' &&
+          proposal.proposedByActorId.startsWith('run:') &&
+          proposal.delegatedByUserId === claim.recipientUserId
+
+        if (!soleCandidate) return undefined
+        const teamId = yield* proposalTeamIdIn(db, proposal)
+
+        if (!(yield* aloneInProposalTeamIn(db, proposal.workspaceId, teamId, claim.recipientUserId))) return undefined
+      }
+    }
+
+    return decisionPushMessage({
+      ref: 'proposal',
+      id: proposal.id,
+      title: redactCredentials(proposal.title),
+      heldCount: 0
+    })
+  })
+
+const resolveDecisionPush = (db: KitmanDbValue, claim: DecisionPushClaim) =>
+  claim.decisionRef === 'question' ? resolveQuestionPush(db, claim) : resolveProposalPush(db, claim)
+
+const deleteClaimedPush = (db: KitmanDbValue, claim: DecisionPushClaim) =>
+  Effect.asVoid(
+    db
+      .delete(decisionPushOutbox)
+      .where(
+        and(
+          eq(decisionPushOutbox.deviceId, claim.deviceId),
+          eq(decisionPushOutbox.decisionRef, claim.decisionRef),
+          eq(decisionPushOutbox.decisionId, claim.decisionId)
+        )
+      )
+  )
+
 export const dispatchPushes = Effect.gen(function* () {
   const db = yield* KitmanDb
   const sender = yield* PushSender
   const now = yield* currentDate
 
   const [anyDue] = yield* db
-    .select({ notificationId: pushOutbox.notificationId })
-    .from(pushOutbox)
-    .where(and(isNull(pushOutbox.sentAt), lte(pushOutbox.dueAt, now)))
+    .select({ deviceId: decisionPushOutbox.deviceId })
+    .from(decisionPushOutbox)
+    .where(and(isNull(decisionPushOutbox.sentAt), lte(decisionPushOutbox.dueAt, now)))
     .limit(1)
 
   if (anyDue === undefined) return
 
-  const toSend = yield* db.transaction(tx =>
+  const claimed = yield* db.transaction(tx =>
     Effect.gen(function* () {
       const due = yield* tx
         .select({
-          notificationId: pushOutbox.notificationId,
-          recipientUserId: pushOutbox.recipientUserId,
-          kind: pushOutbox.kind,
-          subjectKind: pushOutbox.subjectKind,
-          subjectId: pushOutbox.subjectId,
-          createdAt: pushOutbox.createdAt,
-          resolved: isNotNull(notifications.resolvedAt)
+          deviceId: decisionPushOutbox.deviceId,
+          workspaceId: decisionPushOutbox.workspaceId,
+          recipientUserId: decisionPushOutbox.recipientUserId,
+          decisionRef: decisionPushOutbox.decisionRef,
+          decisionId: decisionPushOutbox.decisionId
         })
-        .from(pushOutbox)
-        .innerJoin(notifications, eq(notifications.id, pushOutbox.notificationId))
-        .where(and(isNull(pushOutbox.sentAt), lte(pushOutbox.dueAt, now)))
-        .orderBy(asc(pushOutbox.dueAt))
+        .from(decisionPushOutbox)
+        .where(and(isNull(decisionPushOutbox.sentAt), lte(decisionPushOutbox.dueAt, now)))
+        .orderBy(asc(decisionPushOutbox.dueAt))
         .limit(claimLimit)
-        .for('update', { of: pushOutbox, skipLocked: true })
+        .for('update', { skipLocked: true })
 
-      // Resolved before their push went out: nothing to say, and no reason to hold the Run's next push.
-      const resolved = due.filter(push => push.resolved).map(push => push.notificationId)
-
-      if (resolved.length > 0) yield* tx.delete(pushOutbox).where(inArray(pushOutbox.notificationId, resolved))
-      const pending = due.filter(push => !push.resolved)
-
-      if (pending.length === 0) return []
-
-      const sent = yield* tx
-        .select({
-          recipientUserId: pushOutbox.recipientUserId,
-          kind: pushOutbox.kind,
-          subjectKind: pushOutbox.subjectKind,
-          subjectId: pushOutbox.subjectId,
-          at: max(pushOutbox.sentAt)
-        })
-        .from(pushOutbox)
-        .where(
-          and(
-            inArray(pushOutbox.recipientUserId, [...new Set(pending.map(push => push.recipientUserId))]),
-            inArray(pushOutbox.subjectId, [...new Set(pending.map(push => push.subjectId))]),
-            isNotNull(pushOutbox.sentAt)
+      for (const row of due)
+        yield* tx
+          .update(decisionPushOutbox)
+          .set({ sentAt: now })
+          .where(
+            and(
+              eq(decisionPushOutbox.deviceId, row.deviceId),
+              eq(decisionPushOutbox.decisionRef, row.decisionRef),
+              eq(decisionPushOutbox.decisionId, row.decisionId)
+            )
           )
-        )
-        .groupBy(pushOutbox.recipientUserId, pushOutbox.kind, pushOutbox.subjectKind, pushOutbox.subjectId)
 
-      const plan = planPushes({
-        pending,
-        lastSent: new Map(sent.flatMap(row => (row.at === null ? [] : [[pushGroupKey(row), row.at] as const]))),
-        now
-      })
-
-      for (const { group, until } of plan.hold)
-        yield* tx
-          .update(pushOutbox)
-          .set({ dueAt: until })
-          .where(inArray(pushOutbox.notificationId, [...group.notificationIds]))
-
-      const claimed = plan.send.flatMap(group => group.notificationIds)
-
-      if (claimed.length > 0)
-        yield* tx
-          .update(pushOutbox)
-          .set({ dueAt: toDate(now.getTime() + pushBatchWindowMs) })
-          .where(inArray(pushOutbox.notificationId, claimed))
-
-      return plan.send
+      return due
     })
   )
 
   yield* Effect.forEach(
-    toSend,
-    group =>
-      // One group's failure must not stop the others; its lease on dueAt lets a later run retry it.
-      pushGroup(group, now).pipe(
-        Effect.andThen(() =>
-          db
-            .update(pushOutbox)
-            .set({ sentAt: now })
-            .where(and(inArray(pushOutbox.notificationId, [...group.notificationIds]), isNull(pushOutbox.sentAt)))
-        ),
-        Effect.catch(error => Effect.logWarning('push_group_failed', group.subjectId, error)),
-        Effect.catchDefect(defect => Effect.logWarning('push_group_failed', group.subjectId, defect))
+    claimed,
+    claim =>
+      pushDecision(claim, now).pipe(
+        Effect.catch(error => Effect.logWarning('decision_push_failed', claim.decisionId, error)),
+        Effect.catchDefect(defect => Effect.logWarning('decision_push_failed', claim.decisionId, defect))
       ),
     { discard: true, concurrency: 4 }
   )
 
-  function pushGroup(group: PushGroup, at: Date) {
+  function pushDecision(claim: DecisionPushClaim, at: Date) {
     return Effect.gen(function* () {
-      const event = pushEventOf(group.kind)
-
-      if (event === undefined) return
-
-      const devices = yield* db
+      const [device] = yield* db
         .select({
           id: pushSubscriptions.id,
+          userId: pushSubscriptions.userId,
           endpoint: pushSubscriptions.endpoint,
           p256dh: pushSubscriptions.p256dh,
-          auth: pushSubscriptions.auth
+          auth: pushSubscriptions.auth,
+          enabled: pushSubscriptions.enabled,
+          decisions: pushSubscriptions.decisions
         })
         .from(pushSubscriptions)
-        .where(
-          and(
-            eq(pushSubscriptions.userId, group.recipientUserId),
-            eq(pushSubscriptions.enabled, true),
-            sql`${event} = ANY(${pushSubscriptions.events})`
-          )
-        )
+        .where(eq(pushSubscriptions.id, claim.deviceId))
+        .limit(1)
 
-      if (devices.length === 0) return
+      if (device === undefined || device.userId !== claim.recipientUserId || !device.enabled || !device.decisions) {
+        yield* deleteClaimedPush(db, claim)
 
-      const open = yield* db
-        .select({
-          kind: notifications.kind,
-          subjectKind: notifications.subjectKind,
-          subjectId: notifications.subjectId,
-          cause: notifications.cause,
-          payload: notifications.payloadJson
-        })
-        .from(notifications)
-        .where(and(inArray(notifications.id, [...group.notificationIds]), isNull(notifications.resolvedAt)))
-        .orderBy(asc(notifications.createdAt))
+        return
+      }
 
-      const asked =
-        group.kind === 'question_waiting' && open.length > 0
-          ? yield* db
-              .select({ id: questions.id, prompt: questions.prompt, defaultValue: questions.defaultValue })
-              .from(questions)
-              .where(and(eq(questions.runId, group.subjectId), eq(questions.status, 'open')))
-              .orderBy(asc(questions.createdAt))
-          : []
+      const message = yield* resolveDecisionPush(db, claim)
 
-      const summary = pushMessageOf({ notifications: open, questions: asked })
+      if (message === undefined) {
+        yield* deleteClaimedPush(db, claim)
 
-      if (summary === undefined) return
-      const message: PushMessage = group.quiet ? { ...summary, quiet: true } : summary
+        return
+      }
 
-      yield* Effect.forEach(
-        devices,
-        device =>
-          Effect.flatMap(sender.send(device, message), result => {
-            switch (result) {
-              case 'gone':
-                return Effect.asVoid(db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, device.id)))
-              case 'sent':
-                return Effect.asVoid(
-                  db.update(pushSubscriptions).set({ lastPushedAt: at }).where(eq(pushSubscriptions.id, device.id))
-                )
-              case 'failed':
-                return Effect.void
-            }
-          }),
-        { discard: true, concurrency: 4 }
-      )
+      const result = yield* sender.send(device, message)
+
+      switch (result) {
+        case 'gone':
+          yield* db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, device.id))
+          break
+        case 'sent':
+          yield* db.update(pushSubscriptions).set({ lastPushedAt: at }).where(eq(pushSubscriptions.id, device.id))
+          break
+        case 'failed':
+          break
+      }
     })
   }
 })
@@ -493,6 +650,7 @@ const deviceOf = (row: DeviceRow): PushDevice => ({
   id: row.id,
   label: row.label,
   enabled: row.enabled,
+  decisions: row.decisions,
   events: row.events,
   endpointHash: endpointHash(row.endpoint),
   createdAt: row.createdAt.toISOString(),
@@ -528,6 +686,7 @@ export const pushDevices = {
           p256dh: input.keys.p256dh,
           auth: input.keys.auth,
           label: input.label ?? 'A browser',
+          decisions: input.decisions ?? true,
           events: events ?? [...defaultPushEvents],
           createdAt: now,
           updatedAt: now
@@ -540,6 +699,7 @@ export const pushDevices = {
             auth: input.keys.auth,
             enabled: true,
             ...(input.label === undefined ? undefined : { label: input.label }),
+            ...(input.decisions === undefined ? undefined : { decisions: input.decisions }),
             ...(events === undefined ? undefined : { events }),
             updatedAt: now
           }
@@ -559,6 +719,7 @@ export const pushDevices = {
         .update(pushSubscriptions)
         .set({
           ...(change.enabled === undefined ? undefined : { enabled: change.enabled }),
+          ...(change.decisions === undefined ? undefined : { decisions: change.decisions }),
           ...(change.events === undefined ? undefined : { events: uniqueEvents(change.events) }),
           updatedAt: yield* currentDate
         })

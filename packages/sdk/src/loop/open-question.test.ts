@@ -1,6 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Schema from 'effect/Schema'
 import {
   ask,
@@ -11,7 +13,9 @@ import {
   QuestionSettled,
   questionSettledEvent,
   type RecordedEvent,
-  testLoop
+  testLoop,
+  withdraw,
+  WithdrawStep
 } from './index'
 
 const missionChanged: RecordedEvent = {
@@ -66,7 +70,7 @@ const asker = (question: OpenQuestion) =>
 
             const settled = yield* Effect.orDie(Schema.decodeUnknownEffect(QuestionSettled)(event.data))
 
-            handled.push(`settled ${settled.status} ${settled.status === 'canceled' ? '' : settled.answer}`)
+            handled.push(`settled ${settled.status} ${settled.status === 'no_longer_needed' ? '' : settled.answer}`)
 
             return { opened, handled, settled: event.data, correlation: event.correlation }
           }
@@ -175,6 +179,158 @@ describe('ask to', () => {
 
       expect(ran.result).toEqual(Exit.succeed('Yes'))
       expect(ran.questions).toMatchObject([{ step: 'deploy', to: 'user-lead' }])
+    })
+  )
+})
+
+describe('withdraw', () => {
+  const decision = {
+    question: 'Merge this change?',
+    options: [
+      { id: 'merge', label: 'Merge', consequence: 'Lands on main.' },
+      { id: 'hold', label: 'Hold', consequence: 'Waits.' }
+    ],
+    recommendation: { option: 'merge', why: 'Checks passed.' }
+  } as const
+
+  it.effect('closes the Run’s own open ask and fails ask with QuestionClosed carrying withdrawn', () =>
+    Effect.gen(function* () {
+      const ran = yield* testLoop(
+        defineLoop({
+          id: 'withdraw-ask',
+          title: 'Withdraw Ask',
+          agents: {},
+          checkout: 'none',
+          capabilities: ['ask'],
+          input: Schema.Struct({}),
+          output: Schema.Unknown,
+          run: () =>
+            Effect.gen(function* () {
+              const fiber = yield* Effect.forkChild(
+                ask('confirm', decision).pipe(
+                  Effect.catchTag('QuestionClosed', error =>
+                    Effect.succeed({ closed: error._tag, step: error.step, closedBecause: error.closedBecause })
+                  )
+                )
+              )
+
+              yield* Effect.yieldNow
+              const withdrawn = yield* withdraw('confirm')
+              const outcome = yield* Fiber.join(fiber)
+
+              return { withdrawn, outcome }
+            })
+        }),
+        { input: {}, attended: true }
+      )
+
+      expect(ran.result).toEqual(
+        Exit.succeed({
+          withdrawn: { name: 'confirm', withdrawn: true },
+          outcome: { closed: 'QuestionClosed', step: 'confirm', closedBecause: 'withdrawn' }
+        })
+      )
+    })
+  )
+
+  it.effect('closes an openQuestion with question.settled no_longer_needed and withdrawn', () =>
+    Effect.gen(function* () {
+      const ran = yield* testLoop(
+        defineLoop({
+          id: 'withdraw-open',
+          title: 'Withdraw Open',
+          agents: {},
+          checkout: 'none',
+          capabilities: ['ask'],
+          input: Schema.Struct({}),
+          output: Schema.Unknown,
+          run: () =>
+            Effect.gen(function* () {
+              const opened = yield* openQuestion('deploy', deploy)
+              const first = yield* withdraw('deploy')
+              const second = yield* WithdrawStep.step('withdraw:deploy:2', { name: 'deploy' })
+
+              const read = yield* nextEvents('settled', {
+                types: [questionSettledEvent],
+                correlate: { runId: opened.runId },
+                after: 0
+              })
+
+              const decoded = yield* Effect.forEach(read.events, event =>
+                Effect.orDie(Schema.decodeUnknownEffect(QuestionSettled)(event.data))
+              )
+
+              return { first, second, decoded }
+            })
+        }),
+        { input: {}, attended: true }
+      )
+
+      expect(ran.result).toEqual(
+        Exit.succeed({
+          first: { name: 'deploy', withdrawn: true },
+          second: { name: 'deploy', withdrawn: false },
+          decoded: [
+            {
+              questionId: 'test-question/deploy',
+              runId: 'test-run',
+              name: 'deploy',
+              status: 'no_longer_needed',
+              closedBecause: 'withdrawn'
+            }
+          ]
+        })
+      )
+    })
+  )
+
+  it.effect('refuses to withdraw a Question belonging to another Run', () =>
+    Effect.gen(function* () {
+      const ran = yield* testLoop(
+        defineLoop({
+          id: 'withdraw-other',
+          title: 'Withdraw Other',
+          agents: {},
+          checkout: 'none',
+          capabilities: ['ask'],
+          input: Schema.Struct({}),
+          output: Schema.Unknown,
+          run: () => withdraw('other-runs-question')
+        }),
+        { input: {}, attended: true }
+      )
+
+      expect(Exit.isFailure(ran.result)).toBe(true)
+
+      const failed = Exit.isFailure(ran.result) ? Cause.squash(ran.result.cause) : undefined
+
+      expect(failed).toMatchObject({ step: 'withdraw:other-runs-question', code: 'not_found' })
+    })
+  )
+
+  it.effect('returns withdrawn: false for an ask that already settled', () =>
+    Effect.gen(function* () {
+      const ran = yield* testLoop(
+        defineLoop({
+          id: 'withdraw-settled-ask',
+          title: 'Withdraw Settled Ask',
+          agents: {},
+          checkout: 'none',
+          capabilities: ['ask'],
+          input: Schema.Struct({}),
+          output: Schema.Unknown,
+          run: () =>
+            Effect.gen(function* () {
+              const answer = yield* ask('confirm', decision)
+              const withdrawn = yield* withdraw('confirm')
+
+              return { answer, withdrawn }
+            })
+        }),
+        { input: {}, attended: true, answers: { confirm: 'merge' } }
+      )
+
+      expect(ran.result).toEqual(Exit.succeed({ answer: 'merge', withdrawn: { name: 'confirm', withdrawn: false } }))
     })
   )
 })

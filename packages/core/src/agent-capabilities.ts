@@ -7,7 +7,15 @@ import {
   ContextPackRetrievalInput,
   ContextPackRetrievedContext
 } from './context-pack'
-import { MaxMemoryListLimit, Memory, MemoryConfidence, MemoryList, MemoryScope, MemoryStatus } from './memory'
+import {
+  MaxMemoryListLimit,
+  Memory,
+  MemoryConfidence,
+  MemoryKind,
+  MemoryList,
+  MemoryScope,
+  MemoryStatus
+} from './memory'
 import { TeamReference, TeamReferenceList } from './team-context'
 import {
   RepoBinding,
@@ -283,6 +291,7 @@ export const KitmanAgentCapabilities = [
     input: Schema.Struct({
       workspaceId: Schema.optionalKey(Id),
       status: Schema.optionalKey(MemoryStatus),
+      kind: Schema.optionalKey(MemoryKind),
       scopeType: Schema.optionalKey(MemoryScope),
       scopeId: Schema.optionalKey(Id),
       limit: Schema.optionalKey(
@@ -428,6 +437,7 @@ export const KitmanAgentCapabilities = [
     input: Schema.Struct({
       scopeType: MemoryScope,
       scopeId: Id,
+      kind: Schema.optionalKey(MemoryKind),
       content: Schema.String.check(Schema.isMinLength(1)),
       confidence: Schema.optionalKey(MemoryConfidence),
       source: Schema.optionalKey(

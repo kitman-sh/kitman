@@ -1,3 +1,4 @@
+import { DecisionRules, KitOutdated } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { ApplicationError, StorageQuotaExceeded } from '@kitman/application'
 import { surfaceAddressRefused, SurfaceRefusals } from '@kitman/core'
@@ -83,6 +84,13 @@ const ApplicationConflictCodes = new Set([
   'deferred_already_resolved',
   'activity_already_recorded',
   'question_not_open',
+  'question_answer_pending',
+  'decision_superseded',
+  'decision_not_active',
+  'decision_already_being_overturned',
+  'AnswerSettled',
+  'no_pending_answer',
+  'drafts_not_accepted',
   'too_many_network_host_questions',
   'question_name_required',
   'run_not_resumable',
@@ -124,7 +132,8 @@ const ApplicationConflictCodes = new Set([
   'relation_suggestion_already_decided'
 ])
 
-const ApplicationBadRequestCodes = new Set([
+const ApplicationBadRequestCodes = new Set<string>([
+  ...DecisionRules,
   'output_invalid',
   'schedule_not_offered',
   'schedule_scope_workspace',
@@ -155,6 +164,27 @@ const ApplicationBadRequestCodes = new Set([
   'pm_turn_not_open',
   'pm_reason_required',
   'pm_recommendation_required',
+  'pm_answer_hand_on_kind',
+  'pm_answer_taste_needs_precedent',
+  'pm_answer_precedent_not_visible',
+  'pm_answer_decision_not_visible',
+  'pm_answer_decision_not_active',
+  'pm_answer_taste_memory_not_visible',
+  'pm_answer_taste_memory_not_taste',
+  'pm_answer_taste_memory_not_accepted',
+  'pm_answer_guide_repo_not_in_mission',
+  'pm_answer_guide_not_declared',
+  'pm_answer_mission_not_visible',
+  'pm_answer_mission_part_unset',
+  'write_back_warrant_required',
+  'write_back_not_person_decision',
+  'write_back_decision_not_active',
+  'write_back_not_visible',
+  'write_back_empty',
+  'decision_not_pm',
+  'no_mission_team',
+  'no_task_type',
+  'question_contracts_mixed',
   'question_not_pm_interruption',
   'question_not_answered',
   'question_declaration_invalid',
@@ -283,6 +313,7 @@ function applicationErrorStatus(error: ApplicationError) {
     error.code === 'forbidden' ||
     error.code === 'capability_denied' ||
     error.code === 'not_the_pm' ||
+    error.code === 'not_pending_answer_owner' ||
     error.code === 'question_rating_not_addressee' ||
     error.code === 'question_responder_refused' ||
     error.code === 'HumanOnly'
@@ -545,6 +576,8 @@ export function errorStatus<ErrorType>(error: ErrorType) {
   if (error instanceof ApplicationError) return applicationErrorStatus(error)
 
   if (Schema.is(StorageQuotaExceeded)(error)) return 413
+
+  if (Schema.is(KitOutdated)(error)) return 400
 
   const oversight = oversightError(error)
 

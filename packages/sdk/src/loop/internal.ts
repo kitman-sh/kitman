@@ -14,6 +14,8 @@ export {
   type ProfileChangeLaunch,
   type TrainLaunch,
   type ConversationLaunch,
+  type DecisionAsked,
+  decisionDeferred,
   type DeployLaunch,
   effectUnconfirmed,
   eventDeferred,
@@ -46,6 +48,8 @@ export {
 } from './steps'
 
 export { conversationDeferred, OpenConversationStep } from './converse'
+
+export { AskerReplyStep, AskerWritingStep, fallbackReplyWords } from './question-reply'
 
 export { fitActivity } from './fit-activity'
 

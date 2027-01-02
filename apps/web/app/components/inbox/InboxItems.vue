@@ -445,7 +445,7 @@ const answer = async (row: InboxRow, action: InboxRowAction) => {
   }
 
   markAnswered(chosen.questionId)
-  toast.add({ title: `Answered “${chosen.value}”`, description: 'The Run carries on.', icon: 'i-lucide-check' })
+  toast.add({ title: `Answered “${chosen.label}”`, description: 'The Run carries on.', icon: 'i-lucide-check' })
   await nextTick()
 
   if (next !== undefined && !keys.value.includes(row.key)) rowLink(next)?.focus()

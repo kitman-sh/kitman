@@ -30,6 +30,7 @@ import type { KitmanDb } from './db'
 import { awaitsPersonApproval, waitedChangeRequest } from './event-waits'
 import { runManifests } from './loop-catalog'
 import { deliveryOwnerOf } from './notifications'
+import { readQuestions } from './held-tasks'
 import { runDisplays, type RunWaits } from './run-displays'
 import { questionFromRow, runFromRow } from './run.service'
 
@@ -336,14 +337,20 @@ export const readReviewQueue = (
       { concurrency: 'unbounded' }
     ).pipe(Effect.provideService(TeamReader, reader))
 
+    const asked = yield* readQuestions(
+      db,
+      open.map(({ question, runTaskId }) =>
+        questionFromRow({ ...question, taskId: question.taskId ?? runTaskId }, input.userId)
+      ),
+      reader
+    )
+
     return buildReviewQueue({
       tasks: taskRows,
       runs: queueRuns,
       statuses: { tasks: taskStatuses, runs: runStatuses },
       people,
-      questions: open.map(({ question, runTaskId }) =>
-        questionFromRow({ ...question, taskId: question.taskId ?? runTaskId })
-      ),
+      questions: asked,
       planRunIds: planned.map(row => row.runId),
       changeRequests: awaiting,
       memories: input.memories

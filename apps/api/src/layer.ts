@@ -46,6 +46,7 @@ import {
   makeSimilarService,
   makeTaskSimilarHandler,
   ConfirmedFeedbackFiler,
+  TasteMemoryProposer,
   RunLauncherLive,
   RunOperationsLive,
   SecretKeyringLive,
@@ -126,7 +127,7 @@ import { RunChangeSignalLive } from './services/run-change-signal'
 import { HostedMcpApprovalServiceLive } from './services/hosted-mcp-approval.service'
 import { GlobalSearchServiceLive } from './services/global-search.service'
 import { LiveEventServiceLive } from './services/live-event.service'
-import { MemoryServiceLive } from './services/memory.service'
+import { MemoryService, MemoryServiceLive } from './services/memory.service'
 import { NeverBlockedHostsLive } from './services/never-blocked-hosts'
 import { SessionServiceLive } from './services/session.service'
 import { TaskServiceLive } from './services/task.service'
@@ -262,8 +263,20 @@ const GlobalSearchServiceAppLive = GlobalSearchServiceLive.pipe(Layer.provide(In
 
 const LiveEventFanoutAppLive = LiveEventFanoutPostgresLive.pipe(Layer.provide(AppConfigLive))
 
+const ForgeContentAccessAppLive = ForgeContentAccessLive.pipe(Layer.provide(WorkspaceAccessAppLive))
+
+const CitedProposalAccessAppLive = CitedProposalAccessLive.pipe(Layer.provide(ApplicationDbLive))
+
 const LiveEventServiceAppLive = LiveEventServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, LiveEventFanoutAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      InfraLive,
+      WorkspaceAccessAppLive,
+      LiveEventFanoutAppLive,
+      ForgeContentAccessAppLive,
+      CitedProposalAccessAppLive
+    )
+  )
 )
 
 const ObjectStorageAppLive = ObjectStorageLive.pipe(Layer.provide(AppConfigLive), Layer.provide(BunServices.layer))
@@ -342,11 +355,18 @@ const RepoBindingServiceAppLive = RepoBindingServiceLive.pipe(
 )
 
 const ProposalServiceAppLive = ProposalServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, TasksAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      InfraLive,
+      WorkspaceAccessAppLive,
+      TasksAppLive,
+      Layer.suspend(() => MemoryServiceAppLive)
+    )
+  )
 )
 
 const DecisionServiceAppLive = DecisionServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(InfraLive, ProposalServiceAppLive))
+  Layer.provide(Layer.mergeAll(InfraLive, ProposalServiceAppLive, WorkspaceAccessAppLive))
 )
 
 const TaskServiceAppLive = TaskServiceLive.pipe(Layer.provide(Layer.merge(InfraLive, TasksAppLive)))
@@ -472,8 +492,6 @@ const PersonErasureAppLive = PersonErasureLive.pipe(
 
 const MemberDepartureAppLive = MemberDepartureLive.pipe(Layer.provide(Layer.merge(BetterAuthLive, TasksAppLive)))
 
-const ForgeContentAccessAppLive = ForgeContentAccessLive.pipe(Layer.provide(WorkspaceAccessAppLive))
-
 const MarketplaceServiceAppLive = MarketplaceServiceLive.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -497,6 +515,35 @@ const ConfirmedFeedbackFilerAppLive = Layer.effect(
     return (yield* KitmanFeedbackService).confirmedFiler
   })
 ).pipe(Layer.provide(KitmanFeedbackServiceAppLive))
+
+const TasteMemoryProposerAppLive = Layer.effect(
+  TasteMemoryProposer,
+  Effect.gen(function* () {
+    const memories = yield* MemoryService
+
+    return TasteMemoryProposer.of({
+      propose: ({ runId, workspaceId, actsFor, subject, decisionId, content }) =>
+        memories
+          .propose(
+            {
+              actorType: 'delegated_agent',
+              actorId: `run:${runId}`,
+              delegatedByUserId: actsFor,
+              toolName: 'loop'
+            },
+            workspaceId,
+            { ...subject, kind: 'taste', content, sourceType: 'decision', sourceId: decisionId }
+          )
+          .pipe(
+            Effect.map(memory =>
+              memory.status === 'already_proposed'
+                ? { status: memory.status }
+                : { status: 'proposed' as const, memoryId: memory.id }
+            )
+          )
+    })
+  })
+).pipe(Layer.provide(MemoryServiceAppLive))
 
 const RelationSuggestionsServiceAppLive = Layer.effect(
   RelationSuggestionsService,
@@ -527,6 +574,7 @@ const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
       TasksAppLive,
       ObjectStorageAppLive,
       ConfirmedFeedbackFilerAppLive,
+      TasteMemoryProposerAppLive,
       ApiEmbeddingSourceRegistryLive,
       QueryEmbeddingWaitersAppLive,
       SimilarServiceAppLive,
@@ -773,7 +821,7 @@ const AppServices = Layer.mergeAll(
   MissionReleasesLive.pipe(Layer.provide(NotifyingDbLive)),
   DeliveryTargetsLive.pipe(Layer.provide(ApplicationDbLive)),
   ForgeContentAccessAppLive,
-  CitedProposalAccessLive.pipe(Layer.provide(ApplicationDbLive)),
+  CitedProposalAccessAppLive,
   MarketplaceServiceAppLive,
   RepositoryReadinessServiceLive,
   ReleaseCommandReaderLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))

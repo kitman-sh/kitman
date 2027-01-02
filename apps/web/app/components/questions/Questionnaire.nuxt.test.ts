@@ -17,6 +17,8 @@ const question = (id: string, extra: Partial<Question> = {}): Question => ({
   optionDescriptions: { 'Keep working': 'Another round of review.' },
   recommended: 'Open a ChangeRequest',
   recommendationReason: 'Every check passed.',
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'open',
   createdAt: '2026-11-01T00:00:00.000Z',
@@ -70,6 +72,38 @@ describe('Questionnaire', () => {
 
     expect(wrapper.findAll('[role="radio"] kbd')).toEqual([])
     expect(wrapper.get('[role="radio"]').attributes('aria-keyshortcuts')).toBe('1')
+    wrapper.unmount()
+  })
+
+  test('shows a decision by its labels and consequences, and answers with the id of the option picked', async () => {
+    const { wrapper, submit } = await mountWith([
+      question('a', {
+        options: undefined,
+        optionDescriptions: undefined,
+        recommended: undefined,
+        recommendationReason: undefined,
+        decision: {
+          options: [
+            { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+            { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+          ],
+          recommendation: { option: 'new', why: 'It fits a phone.' }
+        }
+      })
+    ])
+
+    const cards = wrapper.findAll('[role="radio"]')
+
+    expect(cards.map(card => card.attributes('aria-checked'))).toEqual(['true', 'false'])
+    expect(cards[0]?.text()).toContain('New layout')
+    expect(cards[0]?.text()).toContain('It fits a phone.')
+    expect(cards[1]?.text()).toContain('Nothing changes.')
+    expect(wrapper.text()).toContain('Answer “New layout”')
+    expect(wrapper.find('textarea').exists()).toBe(false)
+
+    await cards[1]?.trigger('click')
+
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'old')
     wrapper.unmount()
   })
 
@@ -220,6 +254,41 @@ describe('Questionnaire', () => {
 
     expect(wrapper.get(`label[for="${box.attributes('id')}"]`).text()).toBe('Answer in JSON')
     expect(hint.text()).toBe('Answer in JSON: JSON like {"approve":true}')
+    wrapper.unmount()
+  })
+
+  test('shows a decision’s options by label, beside its structured answer, and sends the picked id', async () => {
+    const { wrapper, submit } = await mountWith([
+      question('a', {
+        options: undefined,
+        optionDescriptions: undefined,
+        recommended: undefined,
+        recommendationReason: undefined,
+        answerSchema: Answer.struct({ approve: Answer.literal(true) }),
+        decision: {
+          options: [
+            { id: 'approve', label: 'Approve', consequence: 'Approves its head.', action: 'Approve !42' },
+            { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes on it.' }
+          ],
+          recommendation: { option: 'approve', why: 'Every check passed.' }
+        }
+      })
+    ])
+
+    const cards = wrapper.findAll('[data-question-option]')
+
+    expect(cards.map(card => card.get('.kitman-question-option-label').text())).toEqual([
+      expect.stringContaining('Approve'),
+      'Request changes'
+    ])
+    expect(cards[0]?.text()).toContain('Every check passed.')
+    expect(wrapper.text()).toContain('Answer “Approve”')
+    expect(wrapper.text()).toContain('Or answer in JSON: ')
+
+    await cards[1]?.trigger('click')
+    await flushPromises()
+
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'request_changes')
     wrapper.unmount()
   })
 

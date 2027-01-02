@@ -137,6 +137,7 @@ const controlPlane = <Input, Output, Failure>(
       }),
     startCapture: unexpected,
     putQuestion: unexpected,
+    putDecisionQuestion: unexpected,
     startVerification: unexpected,
     awaitEvent: unexpected,
     claimResource: unexpected,

@@ -36,6 +36,8 @@ const question = (prompt: string): Question => ({
   stepKey: 'ask/standing/unsettled',
   waitId: 'wait-1',
   prompt,
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'open',
   createdAt: enteredAt,

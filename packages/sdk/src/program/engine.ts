@@ -41,11 +41,15 @@ import {
   capabilitiesOf
 } from '../loop'
 import {
+  AskerReplyStep,
+  AskerWritingStep,
   type CommandLaunch,
   type CompareLaunch,
   type SurfacesLaunch,
   type ProfileChangeLaunch,
   type TrainLaunch,
+  type DecisionAsked,
+  decisionDeferred,
   type DeployLaunch,
   effectUnconfirmed,
   type LoopHost,
@@ -145,6 +149,10 @@ export type ProgramCapabilities = {
       readonly to?: string
     }
   ) => Effect.Effect<{ readonly questionId: string }, Error>
+  /** Asks in the decision schema; without `deferredName`, its settling is recorded as `question.settled`. */
+  readonly putDecisionQuestion: (
+    question: DecisionAsked & { readonly deferredName?: string }
+  ) => Effect.Effect<{ readonly questionId: string; readonly runId: string }, Error>
   readonly startVerification: (verification: {
     readonly step: string
     readonly deferredName: string
@@ -655,6 +663,19 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.to === undefined ? undefined : { to: launch.to })
       })
     ).pipe(Effect.asVoid),
+  putDecision: ({ token: _token, ...asked }) =>
+    requested(
+      asked.step,
+      capabilities.putDecisionQuestion({ ...asked, deferredName: decisionDeferred(asked.step).name })
+    ),
+  recordAskerReply: ({ step, ...reply }) =>
+    hostStepCall(AskerReplyStep, payload => requested(payload.step, capabilities.runHostStep(payload)))(reply, step),
+  recordAskerWriting: ({ step, ...writing }) =>
+    hostStepCall(AskerWritingStep, payload => requested(payload.step, capabilities.runHostStep(payload)))(
+      writing,
+      step
+    ).pipe(Effect.asVoid),
+  openDecision: asked => requested(asked.step, capabilities.putDecisionQuestion(asked)),
   startVerification: ({ command: commandLaunch, ...launch }) => {
     const { revision: commandRevision, ...command } = commandLaunch ?? {}
     const revision = commandRevision ?? launch.revision
@@ -1114,6 +1135,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...(question.questions === undefined ? undefined : { questions: question.questions }),
         ...(question.to === undefined ? undefined : { to: question.to })
       }),
+    putDecisionQuestion: question => rpc.putDecisionQuestion({ lease, ...question }),
     startVerification: verification =>
       rpc.startVerification({
         lease,

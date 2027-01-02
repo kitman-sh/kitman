@@ -6338,7 +6338,7 @@ contract('Evidence against Postgres', () => {
           )
         )
 
-        expect((yield* askedOf(runId)).map(({ status }) => status)).toEqual(['answered', 'cancelled'])
+        expect((yield* askedOf(runId)).map(({ status }) => status)).toEqual(['answered', 'no_longer_needed'])
       })
     )
 
@@ -6346,7 +6346,7 @@ contract('Evidence against Postgres', () => {
       Effect.gen(function* () {
         const { runId } = yield* heldCommand
         yield* run(withStore(store => store.stop(runId)))
-        expect((yield* askedOf(runId)).map(({ status }) => status)).toEqual(['cancelled'])
+        expect((yield* askedOf(runId)).map(({ status }) => status)).toEqual(['no_longer_needed'])
 
         yield* run(Effect.flatMap(RunOperations, operations => operations.resume(runId)))
         expect((yield* askedOf(runId)).map(({ status }) => status)).toEqual(['open'])

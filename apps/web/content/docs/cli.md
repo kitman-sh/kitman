@@ -78,11 +78,15 @@ kitman run start build ENG-142 --sandbox vm
 
 The Run's page and `kitman run show` say which sandbox each Step used.
 
-Read and act on your Inbox:
+Read and act on your Decision Inbox:
 
 ```sh
-kitman inbox --unread
-kitman inbox my-teams
+kitman inbox
+kitman inbox --progress
+kitman inbox --closed --filter pm
+kitman decide question:<id> <option id>
+kitman decide question:<id> --reply "Why is this needed?"
+kitman decide <decision> --overturn
 ```
 
 Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks, commands, Surfaces, constraints, network hosts, image or Dockerfile, platform and sandbox services it resolves to, each with the config it comes from and a `build` command with its platforms, and exits 1 naming the key path of each error. `--json` prints the resolved value:

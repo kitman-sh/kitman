@@ -786,10 +786,10 @@ contract("An agent's request for a host, against Postgres", () => {
         yield* step.request('settled.example.com')
         yield* ProgramRunStore.use(store => store.stop(step.runId))
 
-        expect(yield* onlyQuestionOf(step.runId)).toMatchObject({ status: 'cancelled' })
+        expect(yield* onlyQuestionOf(step.runId)).toMatchObject({ status: 'no_longer_needed' })
 
         yield* RunOperations.use(operations => operations.resume(step.runId))
-        expect(yield* onlyQuestionOf(step.runId)).toMatchObject({ status: 'cancelled' })
+        expect(yield* onlyQuestionOf(step.runId)).toMatchObject({ status: 'no_longer_needed' })
         yield* ProgramRunStore.use(store => store.stop(step.runId))
       })
     )

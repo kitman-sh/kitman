@@ -1,4 +1,11 @@
-import { createId, safeFailureSummary, type Redact, type Run, type WorkUnitLeaseInput } from '@kitman/core'
+import {
+  createId,
+  safeFailureSummary,
+  SessionKeptHarnessIds,
+  type Redact,
+  type Run,
+  type WorkUnitLeaseInput
+} from '@kitman/core'
 import { poolClasses, type ResourcePool } from '@kitman/core/resource-class'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
 import {
@@ -17,6 +24,7 @@ import {
   changeRequests,
   kits,
   kitVersions,
+  questionMessages,
   questions,
   releaseDrainMerges,
   repoBindings,
@@ -75,6 +83,7 @@ import type { Transaction } from '../program-journal'
 import { ObjectStorage } from '../object-storage'
 import { SecretStore } from '../secret.store'
 import { ConfirmedFeedbackFiler } from '../confirmed-feedback-filer'
+import { TasteMemoryProposer } from '../taste-memory-proposer'
 import { DeployFileReader } from '../deploy-file-reader'
 import { EmbeddingSourceRegistry, emptyEmbeddingSourceRegistry, QueryEmbeddingWaiters } from '../embedding-work-units'
 import { SimilarService } from '../similar'
@@ -96,6 +105,7 @@ export const storeContext = Effect.gen(function* () {
   const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
   const objects = Option.getOrUndefined(yield* Effect.serviceOption(ObjectStorage))
   const feedbackFiler = Option.getOrUndefined(yield* Effect.serviceOption(ConfirmedFeedbackFiler))
+  const tasteMemoryProposer = Option.getOrUndefined(yield* Effect.serviceOption(TasteMemoryProposer))
   const deployFiles = Option.getOrUndefined(yield* Effect.serviceOption(DeployFileReader))
 
   const embeddingSourceRegistry = Option.getOrElse(
@@ -138,6 +148,7 @@ export const storeContext = Effect.gen(function* () {
     storedFailureSummary,
     objects,
     feedbackFiler,
+    tasteMemoryProposer,
     deployFiles,
     embeddingSourceRegistry,
     queryEmbeddingWaiters,
@@ -703,7 +714,18 @@ export const claimUrgency = (now: Date) =>
  * an unpaused running Run, and, as an agent Step, waiting and not parked on an open Question.
  */
 export const queuedForSlot = (unit: string, run: string, now: Date) => {
-  const [queued, queuedRun, attempt, question] = [unit, run, `${unit}_attempt`, `${unit}_question`].map(sql.raw)
+  const [queued, queuedRun, attempt, question, reply] = [
+    unit,
+    run,
+    `${unit}_attempt`,
+    `${unit}_question`,
+    `${unit}_reply`
+  ].map(sql.raw)
+
+  const keptHarnesses = sql.join(
+    SessionKeptHarnessIds.map(harness => sql`${harness}`),
+    sql`, `
+  )
 
   return sql<boolean>`(
     ${queued}.status = 'active'
@@ -724,6 +746,18 @@ export const queuedForSlot = (unit: string, run: string, now: Date) => {
               AND ${question}.status = 'open'
               AND ${question}.step_key = ${attempt}.step_key
               AND ${question}.step_attempt_id IS NOT NULL
+              AND ${question}.refused_push IS DISTINCT FROM 'working'
+              AND NOT (
+                ${question}.refused_push IS NULL
+                AND ${attempt}.started_at IS NOT NULL
+                AND ${attempt}.launch_json->>'harness' IN (${keptHarnesses})
+                AND EXISTS (
+                  SELECT 1 FROM ${questionMessages} AS ${reply}
+                  WHERE ${reply}.question_id = ${question}.id
+                    AND ${reply}.user_id IS NOT NULL
+                    AND ${reply}.sequence > ${question}.reply_handled_sequence
+                )
+              )
           )
       `)}
     )

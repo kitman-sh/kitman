@@ -18,6 +18,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { pm } from './agents'
 import build from './build'
+import { decisionTable } from './decision-table'
 import { action, refusedCause } from './pm-action'
 import { pmAsk, PmQuestionKind } from './pm-ask'
 import { type AskedKitmanBugs, fileKitmanFault, reportKitmanBug } from './pm-kitman-fault'
@@ -586,6 +587,18 @@ const optionWords = (option: DiagnosisOption, { keep, splitOff, dropped }: Narro
   }
 }
 
+const optionIds = {
+  [narrowOption]: 'narrow',
+  [takeOverOption]: 'take_over',
+  [parkOption]: 'park'
+} as const satisfies Record<DiagnosisOption, 'narrow' | 'take_over' | 'park'>
+
+const optionActions = {
+  [narrowOption]: 'Narrow & rebuild',
+  [takeOverOption]: 'Take over',
+  [parkOption]: 'Park Task'
+} as const satisfies Record<DiagnosisOption, string>
+
 /** Asks the lead how the Task goes on, and parks it when Kitman refuses the Question. */
 const ask = (stuck: Stuck, { task }: DiagnosisGrounds, asking: Asking, asked: AskedDiagnoses) =>
   Effect.gen(function* () {
@@ -593,13 +606,31 @@ const ask = (stuck: Stuck, { task }: DiagnosisGrounds, asking: Asking, asked: As
     const { kind, narrowing, options } = asking
     const recommendation = options.find(option => option === asking.recommendation) ?? options[0] ?? parkOption
     const reason = clipped(asking.reason)
+    const taskLabel = task.withheld === true ? `Task ${task.id}` : `${task.key} ${task.title}`
 
     const opened = yield* pmAsk(`ask_diagnosis:${key}`, {
       kind,
-      prompt: `${task.withheld === true ? `Task ${task.id}` : `${task.key} ${task.title}`} does not converge: Run ${runId}: ${why}. How should its work go on?\n\n${asking.reason}`,
-      options: options.map(option => ({ value: option, description: optionWords(option, narrowing) })),
-      recommendation,
-      reason,
+      question: `${taskLabel} does not converge: Run ${runId}: ${why}. How should its work go on?\n\n${asking.reason}`,
+      body: [
+        decisionTable(
+          ['Field', 'Value'],
+          [
+            ['Task', taskLabel],
+            ['Run', runId],
+            ['Why', why],
+            ['Kind', kind]
+          ]
+        )
+      ],
+      options: options.map(option => ({
+        id: optionIds[option],
+        label: option,
+        action: optionActions[option],
+        consequence: optionWords(option, narrowing)
+      })),
+      recommendation: { option: optionIds[recommendation], why: reason },
+      unanswered: { waits: true },
+      holds: [stuck.needed.taskId],
       subject: taskOf(stuck),
       missionId,
       ...(kind === 'mission_scope' ? { humanOnly: true as const } : undefined)
@@ -836,23 +867,25 @@ export const followDiagnosisAnswer = (settled: QuestionSettled, at: string, aske
 
     const answer = settled.status === 'answered' ? settled.answer : undefined
 
-    if (answer === narrowOption)
-      return yield* carryOut(
-        stuck,
-        grounds.narrowed === undefined
-          ? { _tag: 'Narrow', narrowing, approvedByQuestionId: settled.questionId }
-          : afterRebuild(stuck, grounds, steer)
-      )
-
-    if (answer === takeOverOption)
-      return yield* carryOut(stuck, {
-        _tag: 'TakeOver',
-        steer: steerOf(steer),
-        because: `the lead chose "${takeOverOption}"`
-      })
-
-    return yield* carryOut(stuck, {
-      _tag: 'Park',
-      note: `${answer === undefined ? 'Nobody answered how it goes on' : `The lead chose "${answer}"`}: ${stuck.why}. ${steer}`
-    })
+    switch (answer) {
+      case 'narrow':
+        return yield* carryOut(
+          stuck,
+          grounds.narrowed === undefined
+            ? { _tag: 'Narrow', narrowing, approvedByQuestionId: settled.questionId }
+            : afterRebuild(stuck, grounds, steer)
+        )
+      case 'take_over':
+        return yield* carryOut(stuck, {
+          _tag: 'TakeOver',
+          steer: steerOf(steer),
+          because: `the lead chose "${takeOverOption}"`
+        })
+      case 'park':
+      default:
+        return yield* carryOut(stuck, {
+          _tag: 'Park',
+          note: `${answer === undefined ? 'Nobody answered how it goes on' : `The lead chose "${answer}"`}: ${stuck.why}. ${steer}`
+        })
+    }
   })

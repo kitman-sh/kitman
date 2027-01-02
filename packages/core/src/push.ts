@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
+import type { DecisionRef } from './decision-ref'
 import type { NotificationKind } from './notification'
 
 /** What a device can be pushed about; a Question is on by default, the others are opt-in. */
@@ -52,6 +53,8 @@ export const PushDeviceInput = Schema.Struct({
   keys: Schema.Struct({ p256dh: P256dh, auth: Auth }),
   /** How the person tells their devices apart, such as the browser and platform. */
   label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  /** Whether this device receives decision pushes; defaults to `true`. */
+  decisions: Schema.optionalKey(Schema.Boolean),
   events: Schema.optionalKey(Events)
 })
 
@@ -59,6 +62,7 @@ export type PushDeviceInput = (typeof PushDeviceInput)['Type']
 
 export const PushDeviceChange = Schema.Struct({
   enabled: Schema.optionalKey(Schema.Boolean),
+  decisions: Schema.optionalKey(Schema.Boolean),
   events: Schema.optionalKey(Events)
 })
 
@@ -69,6 +73,7 @@ export const PushDevice = Schema.Struct({
   id: Id,
   label: Schema.String,
   enabled: Schema.Boolean,
+  decisions: Schema.Boolean,
   events: Events,
   /** Lets a browser find its own device among the person's. */
   endpointHash: Schema.String,
@@ -90,7 +95,7 @@ export type PushSettings = (typeof PushSettings)['Type']
 export type PushMessage = {
   readonly title: string
   readonly body: string
-  /** Same tag, same notification: a later push about the Run replaces the earlier one on the device. */
+  /** Same tag, same notification: a later push about the same item replaces the earlier one on the device. */
   readonly tag: string
   /** The page that tapping opens, relative to the web app. */
   readonly url: string
@@ -99,3 +104,25 @@ export type PushMessage = {
   /** Offered as "Accept recommendation" where the platform shows notification actions. */
   readonly accept?: { readonly runId: string; readonly questionId: string; readonly value: string }
 }
+
+const shortenedText = (value: string, length: number) =>
+  value.length <= length ? value : `${value.slice(0, length - 1).trimEnd()}…`
+
+/** Formats how many open Tasks a decision holds. */
+export const formatHeldTasks = (count: number): string => (count === 1 ? 'Holds 1 Task' : `Holds ${count} Tasks`)
+
+/** The web app link for a decision waiting in Needs you. */
+export const decisionPushUrl = (decisionId: string): string => `/inbox/${encodeURIComponent(decisionId)}`
+
+/** Builds the Web Push message for a decision that entered a person's Needs you. */
+export const decisionPushMessage = (input: {
+  readonly ref: DecisionRef['ref']
+  readonly id: string
+  readonly title: string
+  readonly heldCount: number
+}): PushMessage => ({
+  title: shortenedText(input.title, 120),
+  body: formatHeldTasks(input.heldCount),
+  tag: `decision:${input.ref}:${input.id}`,
+  url: decisionPushUrl(input.id)
+})

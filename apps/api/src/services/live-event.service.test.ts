@@ -139,6 +139,7 @@ const memoryRow = (overrides: Partial<typeof memories.$inferSelect> = {}): typeo
   workspaceId: 'ws_1',
   scopeType: 'team',
   scopeId: 'team-1',
+  kind: 'rule',
   content: 'Use the existing API boundary.',
   status: 'accepted',
   confidence: 'medium',
@@ -187,6 +188,8 @@ const liveEventRow = (overrides: Partial<typeof liveEvents.$inferSelect> = {}): 
   stepAttemptId: null,
   agentIdentityId: null,
   memoryId: null,
+  decisionId: null,
+  decisionRef: null,
   recipientUserId: null,
   contextPackId: null,
   type: LiveEventTypes.TaskUpdated,
@@ -322,6 +325,10 @@ function comparableValue<ColumnType>(row: FakeSelectRow, column: ColumnType) {
   if (column === liveEvents.memoryId) return objectProperty(row, 'memoryId')
 
   if (column === liveEvents.contextPackId) return objectProperty(row, 'contextPackId')
+
+  if (column === liveEvents.decisionRef) return objectProperty(row, 'decisionRef')
+
+  if (column === liveEvents.decisionId) return objectProperty(row, 'decisionId')
 
   if (column === liveEvents.recipientUserId) return objectProperty(row, 'recipientUserId')
 

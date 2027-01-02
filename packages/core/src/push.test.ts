@@ -1,6 +1,14 @@
 import * as Schema from 'effect/Schema'
 import { describe, expect, it } from 'vitest'
-import { PushDeviceInput, pushEventOf } from './push'
+import {
+  decisionPushMessage,
+  decisionPushUrl,
+  formatHeldTasks,
+  PushDevice,
+  PushDeviceChange,
+  PushDeviceInput,
+  pushEventOf
+} from './push'
 
 // RFC 8291 section 5.
 const keys = {
@@ -59,5 +67,56 @@ describe('pushEventOf', () => {
     expect(pushEventOf('question_waiting')).toBe('question_asked')
     expect(pushEventOf('review_ready')).toBe('run_done')
     expect(pushEventOf('assigned')).toBeUndefined()
+  })
+})
+
+describe('decisions push toggle and message helpers', () => {
+  it('accepts decisions boolean on PushDeviceInput, PushDeviceChange, and requires it on PushDevice', () => {
+    expect(
+      Schema.is(PushDeviceInput)({ endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys, decisions: false })
+    ).toBe(true)
+    expect(Schema.is(PushDeviceChange)({ decisions: false })).toBe(true)
+    expect(Schema.is(PushDeviceChange)({ decisions: true })).toBe(true)
+    expect(
+      Schema.is(PushDevice)({
+        id: 'd1',
+        label: 'Chrome',
+        enabled: true,
+        decisions: true,
+        events: ['question_asked'],
+        endpointHash: 'hash',
+        createdAt: '2026-12-31T12:00:00.000Z'
+      })
+    ).toBe(true)
+    expect(
+      Schema.is(PushDevice)({
+        id: 'd1',
+        label: 'Chrome',
+        enabled: true,
+        events: ['question_asked'],
+        endpointHash: 'hash',
+        createdAt: '2026-12-31T12:00:00.000Z'
+      })
+    ).toBe(false)
+  })
+
+  it('formats held Tasks count and decision push link and message', () => {
+    expect(formatHeldTasks(0)).toBe('Holds 0 Tasks')
+    expect(formatHeldTasks(1)).toBe('Holds 1 Task')
+    expect(formatHeldTasks(3)).toBe('Holds 3 Tasks')
+    expect(decisionPushUrl('q/1 2')).toBe('/inbox/q%2F1%202')
+    expect(
+      decisionPushMessage({
+        ref: 'question',
+        id: 'q-1',
+        title: 'Choose deploy target',
+        heldCount: 2
+      })
+    ).toEqual({
+      title: 'Choose deploy target',
+      body: 'Holds 2 Tasks',
+      tag: 'decision:question:q-1',
+      url: '/inbox/q-1'
+    })
   })
 })

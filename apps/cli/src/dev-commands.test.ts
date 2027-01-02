@@ -36,6 +36,8 @@ const question = {
   optionDescriptions: { tired: 'Stops for the day.' },
   recommended: 'good',
   recommendationReason: 'The work is going well.',
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'open',
   createdAt: '2026-10-13T00:00:00.000Z',

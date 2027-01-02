@@ -8,8 +8,11 @@ import {
   type ChangeRequestResult,
   type VerifyResult
 } from '@kitman-sh/sdk/loop'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
+import { TestClock } from 'effect/testing'
 import { BuildInput } from './build'
 import errand, { Blocked, Done, done } from './errand'
 
@@ -46,6 +49,25 @@ const value = <A>(result: Exit.Exit<A, unknown>) => {
   return result.value
 }
 
+/** Advances `TestClock` hour by hour until `effect` finishes so `unanswered` rules apply. */
+const timed = <A, E>(effect: Effect.Effect<A, E>, hours = 5) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(effect)
+
+    for (let hour = 0; hour < hours && running.pollUnsafe() === undefined; hour++) {
+      yield* Effect.provideService(Effect.sleep(1), Clock.Clock, Clock.Clock.defaultValue())
+      yield* TestClock.adjust('1 hour')
+    }
+
+    const done = running.pollUnsafe()
+
+    if (done !== undefined) return yield* done
+
+    return yield* Fiber.interrupt(running).pipe(
+      Effect.andThen(Effect.die(new Error(`Errand test did not settle within ${hours} hours`)))
+    )
+  }).pipe(Effect.provide(TestClock.layer()))
+
 describe('errand', () => {
   it('runs one agent Step with no review, verifies, and opens a ChangeRequest marked unreviewed by default', () =>
     Effect.runPromise(
@@ -56,10 +78,17 @@ describe('errand', () => {
           input: words,
           outputs: { 'done/errand': renamed },
           verifications: { verify: passing },
+          answers: { chosen: 'open_cr' },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'opened', changeRequest: { id: 'cr-1' } })
+        expect(run.questions[0]?.decision?.options?.map(option => option.id)).toEqual([
+          'open_cr',
+          'hand_to_build',
+          'discard'
+        ])
+        expect(run.questions[0]?.decision?.blocks).toHaveLength(1)
         expect(run.agentLaunches.map(launch => launch.step)).toEqual(['done/errand'])
         expect(run.agentLaunches[0]?.skill).toBe('implement')
         expect(run.agentLaunches[0]?.prompt).toContain('fetch no ticket')
@@ -85,7 +114,7 @@ describe('errand', () => {
           input: words,
           outputs: { 'done/errand': renamed },
           verifications: { verify: passing },
-          answers: { chosen: 'Hand to Build for a full review' },
+          answers: { chosen: 'hand_to_build' },
           children: {
             build: {
               status: 'nothing_to_do',
@@ -112,7 +141,7 @@ describe('errand', () => {
           input: words,
           outputs: { 'done/errand': renamed },
           verifications: { verify: passing },
-          answers: { chosen: 'Hand to Build for a full review' },
+          answers: { chosen: 'hand_to_build' },
           children: {
             build: {
               status: 'nothing_to_do',
@@ -140,7 +169,7 @@ describe('errand', () => {
           input: words,
           outputs: { 'done/errand': renamed },
           verifications: { verify: passing },
-          answers: { chosen: 'Hand to Build for a full review' },
+          answers: { chosen: 'hand_to_build' },
           children: {
             build: {
               changeRequest: { id: 'cr-2', number: '2', url: 'https://code.example/pull/2' },
@@ -174,7 +203,7 @@ describe('errand', () => {
           input: words,
           outputs: { 'done/errand': renamed },
           verifications: { verify: passing },
-          answers: { chosen: 'Discard' },
+          answers: { chosen: 'discard' },
           activities
         })
 
@@ -291,7 +320,7 @@ describe('errand', () => {
           )
         })
 
-        const run = yield* testLoop(forked, { input: words, verifications: { verify: passing }, activities })
+        const run = yield* timed(testLoop(forked, { input: words, verifications: { verify: passing }, activities }))
 
         expect(value(run.result)).toMatchObject({
           status: 'opened',

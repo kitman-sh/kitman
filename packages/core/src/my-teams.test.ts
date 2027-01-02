@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { buildMyTeams, type MyTeamsSnapshot } from './my-teams'
-import type { Question, Run } from './loop'
+import type { ReadQuestion, Run } from './loop'
 import { shownRunStatus } from './run-status.test-support'
 
 type MyTeamsRun = MyTeamsSnapshot['runs'][number]
@@ -29,7 +29,12 @@ const run = (
   ...fields
 })
 
-const question = (id: string, runId: string, taskId: string, status: Question['status'] = 'open'): Question => ({
+const question = (
+  id: string,
+  runId: string,
+  taskId: string,
+  status: ReadQuestion['status'] = 'open'
+): ReadQuestion => ({
   id,
   workspaceId: 'workspace-1',
   teamId: 'team-1',
@@ -38,8 +43,12 @@ const question = (id: string, runId: string, taskId: string, status: Question['s
   stepKey: 'scope',
   waitId: id,
   prompt: 'Which scope?',
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status,
+  heldTasks: [],
+  heldCount: 0,
   createdAt: '2026-10-09T11:30:00.000Z',
   updatedAt: '2026-10-09T11:30:00.000Z'
 })

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ReviewQueueItem } from '@kitman/core'
+import { answerLabel } from '@kitman/core/question-choices'
 import { taskPath } from '~~/shared/types/canonical-routes'
 import { answerRunAtom } from '~/utils/inbox-atoms'
 import { reviewMemoryAtom } from '~/utils/knowledge'
@@ -32,7 +33,7 @@ const answerWith = async (value: string) => {
   if (question === undefined || answer.pending.value) return
 
   if (await answer.run({ userId: props.userId, runId: question.runId, question: question.id, value })) {
-    toast.add({ title: `Answered “${value}”`, description: 'The Run carries on.', icon: 'i-lucide-check' })
+    toast.add({ title: `Answered “${answerLabel(question, value)}”`, description: 'The Run carries on.', icon: 'i-lucide-check' })
     emit('resolved')
   } else if (answer.failureTag.value === 'question_not_open') {
     toast.add({ title: 'Already settled', description: 'That Question was answered elsewhere.', icon: 'i-lucide-info' })

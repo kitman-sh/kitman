@@ -8,6 +8,7 @@ import {
   choiceLack,
   createId,
   CuratedModelCatalogue,
+  defaultCaughtUpDays,
   DefaultKitmanHosting,
   DefaultRunnerHeartbeatStaleAfterSeconds,
   EmbedderOptOutDisclosure,
@@ -69,7 +70,8 @@ import {
   takesWork,
   workspaceModelRouting,
   workspaceNotificationPreferences,
-  workspaceReleaseChannel
+  workspaceReleaseChannel,
+  workspaceDecisionLimits
 } from '@kitman/application'
 import {
   embedderKindEnumerations,
@@ -182,6 +184,7 @@ type OrganizationRecord = {
   readonly createdAt: Date | string
   readonly updatedAt?: Date | string | null
   readonly metadata?: unknown
+  readonly caughtUpDays?: number | null | undefined
 }
 
 type FullOrganizationRecord = OrganizationRecord & {
@@ -233,6 +236,7 @@ type UpdateWorkspaceDeps = WorkspaceLookupDeps & {
     readonly slug?: string
     readonly logo?: string | null
     readonly settings?: ParsedMetadata
+    readonly caughtUpDays?: number
   }) => Effect.Effect<OrganizationRecord, Error>
 }
 
@@ -280,6 +284,8 @@ function organizationToWorkspace(organization: OrganizationRecord): Workspace {
     notificationPreferences: workspaceNotificationPreferences(organization.metadata),
     releaseChannel: workspaceReleaseChannel(organization.metadata),
     modelRouting: workspaceModelRouting(organization.metadata),
+    decisionLimits: workspaceDecisionLimits(organization.metadata),
+    caughtUpDays: organization.caughtUpDays ?? defaultCaughtUpDays,
     createdAt: toIsoTimestamp(organization.createdAt, wallClockDate()),
     updatedAt: toIsoTimestamp(organization.updatedAt, organization.createdAt)
   }
@@ -407,12 +413,19 @@ export function updateWorkspaceForActor(
         ? undefined
         : { notificationPreferences: input.notificationPreferences }),
       ...(input.releaseChannel === undefined ? undefined : { releaseChannel: input.releaseChannel }),
-      ...(input.modelRouting === undefined ? undefined : { modelRouting: input.modelRouting })
+      ...(input.modelRouting === undefined ? undefined : { modelRouting: input.modelRouting }),
+      ...(input.decisionLimits === undefined ? undefined : { decisionLimits: input.decisionLimits })
     }
 
-    if (!name && !slug && input.logo === undefined && Object.keys(settings).length === 0)
+    if (
+      !name &&
+      !slug &&
+      input.logo === undefined &&
+      input.caughtUpDays === undefined &&
+      Object.keys(settings).length === 0
+    )
       return yield* new BadRequestError(
-        'Workspace update requires details, a logo, notification preferences, a release channel or a model routing policy'
+        'Workspace update requires details, a logo, notification preferences, a release channel, a model routing policy, decision limits or caught-up days'
       )
 
     if (slug !== undefined && slug.length === 0) return yield* new BadRequestError('Workspace slug cannot be empty')
@@ -422,6 +435,7 @@ export function updateWorkspaceForActor(
       ...(name ? { name } : undefined),
       ...(slug ? { slug } : undefined),
       ...(input.logo === undefined ? undefined : { logo: input.logo }),
+      ...(input.caughtUpDays === undefined ? undefined : { caughtUpDays: input.caughtUpDays }),
       ...(Object.keys(settings).length === 0 ? undefined : { settings })
     })
 
@@ -1751,6 +1765,17 @@ export function deleteWorkspaceForActor(
   })
 }
 
+/** Stored settings with `settings` over them; decision limits merge limit by limit, so a change to one keeps the others. */
+const mergedSettings = (stored: ParsedMetadata, settings: ParsedMetadata) => {
+  const limits = parsedJsonObject(settings.decisionLimits)
+
+  return {
+    ...stored,
+    ...settings,
+    ...(limits === undefined ? undefined : { decisionLimits: { ...workspaceDecisionLimits(stored), ...limits } })
+  }
+}
+
 /** Updates an organization, merging `settings` into its metadata under a row lock so concurrent updates keep each other's. */
 export const updateOrganizationIn = (
   db: DbValue,
@@ -1774,8 +1799,13 @@ export const updateOrganizationIn = (
             ...(updateInput.name ? { name: updateInput.name } : undefined),
             ...(updateInput.slug ? { slug: updateInput.slug } : undefined),
             ...(updateInput.logo === undefined ? undefined : { logo: updateInput.logo }),
+            ...(updateInput.caughtUpDays === undefined ? undefined : { caughtUpDays: updateInput.caughtUpDays }),
             ...(updateInput.settings
-              ? { metadata: encodeJsonStringSync({ ...parseMetadata(stored[0]?.metadata), ...updateInput.settings }) }
+              ? {
+                  metadata: encodeJsonStringSync(
+                    mergedSettings(parseMetadata(stored[0]?.metadata), updateInput.settings)
+                  )
+                }
               : undefined)
           })
           .where(eq(organizations.id, updateInput.organizationId))
@@ -1823,10 +1853,34 @@ export const WorkspaceServiceLive = Layer.effect(
               Effect.mapError(toError)
             )
 
-    const withFeedbackPolicies = (workspaces: readonly Workspace[]) =>
-      Effect.map(storedFeedback(workspaces.map(workspace => workspace.id)), stored =>
-        workspaces.map(workspace => ({ ...workspace, ...feedbackPolicy(hosting, stored.get(workspace.id)) }))
+    const storedCaughtUpDays = (workspaceIds: readonly string[]) =>
+      workspaceIds.length === 0
+        ? Effect.succeed(new Map<string, number>())
+        : db
+            .select({ id: organizations.id, caughtUpDays: organizations.caughtUpDays })
+            .from(organizations)
+            .where(inArray(organizations.id, [...workspaceIds]))
+            .pipe(
+              Effect.map(rows => new Map(rows.map(row => [row.id, row.caughtUpDays]))),
+              Effect.mapError(toError)
+            )
+
+    const withFeedbackPolicies = (workspaces: readonly Workspace[]) => {
+      const workspaceIds = workspaces.map(workspace => workspace.id)
+
+      return Effect.all(
+        { stored: storedFeedback(workspaceIds), caughtUp: storedCaughtUpDays(workspaceIds) },
+        { concurrency: 'unbounded' }
+      ).pipe(
+        Effect.map(({ stored, caughtUp }) =>
+          workspaces.map(workspace => ({
+            ...workspace,
+            ...feedbackPolicy(hosting, stored.get(workspace.id)),
+            caughtUpDays: caughtUp.get(workspace.id) ?? defaultCaughtUpDays
+          }))
+        )
       )
+    }
 
     const withFeedbackPolicyOf = (workspace: Workspace) =>
       Effect.map(withFeedbackPolicies([workspace]), ([withPolicy]) => withPolicy ?? workspace)

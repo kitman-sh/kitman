@@ -1,6 +1,6 @@
 import {
+  KitOutdated,
   programCredentialWorkUnitId,
-  questionAdvice,
   runnerUpdate,
   type WorkUnit,
   type WorkUnitClaimInput,
@@ -27,7 +27,7 @@ import {
   Steer,
   UpdateAvailable,
   WorkAvailable,
-  type ProgramLease,
+  ProgramLease,
   type RunnerSignal
 } from '@kitman/live/rpc/runner'
 import { servedProtocolVersions, type ProgramRunStoreValue } from '@kitman/application'
@@ -41,6 +41,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
 import * as Queue from 'effect/Queue'
 import * as Schema from 'effect/Schema'
 import type * as Scope from 'effect/Scope'
@@ -970,46 +971,34 @@ export const runnerRpcLayer = Effect.gen(function* () {
   }: Head) => head
 
   const capabilityHandlers = RunnerCapabilityRpcs.toLayer({
-    PutQuestion: (
-      {
-        lease,
-        step,
-        prompt,
-        options,
-        answerSchema,
-        verification,
-        humanOnly,
-        default: fallback,
-        auto,
-        unattendedAuto,
-        evidence,
-        timeoutMillis,
-        deferredName,
-        questions: policy,
-        to,
-        ...advice
-      },
-      { client }
-    ) =>
-      journal(client.id, lease, store =>
-        store
-          .putQuestion(lease, {
-            step,
-            prompt,
-            deferredName,
-            ...questionAdvice(advice),
-            ...(options === undefined ? undefined : { options }),
-            ...(answerSchema === undefined ? undefined : { answerSchema }),
-            ...(fallback === undefined ? undefined : { default: fallback }),
-            ...(auto === undefined ? undefined : { auto }),
-            ...(unattendedAuto === undefined ? undefined : { unattendedAuto }),
-            ...(evidence === undefined ? undefined : { evidence }),
-            ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
-            ...(humanOnly === true || verification !== undefined ? { humanOnly: true } : undefined),
-            ...(policy === undefined ? undefined : { questions: policy }),
-            ...(to === undefined ? undefined : { to })
+    PutQuestion: (payload, { client, headers }) =>
+      Effect.gen(function* () {
+        const sent = headers[RunnerHeaders.protocolVersion]
+        const protocolVersion = sent !== undefined && /^\d+$/u.test(sent) ? Number(sent) : undefined
+        const decoded = Schema.decodeUnknownOption(Schema.Struct({ lease: ProgramLease }))(payload)
+
+        if (Option.isNone(decoded)) {
+          const outdated = new KitOutdated({
+            kit: 'this Kit',
+            builtWith: protocolVersion ?? 0,
+            updateTo: null
           })
-          .pipe(Effect.map(question => ({ questionId: question.id })))
+
+          return yield* new RunnerRpcError({ code: outdated.code, message: outdated.message, status: 400 })
+        }
+
+        const { lease } = decoded.value
+
+        return yield* journal(client.id, lease, store => store.refuseOutdatedQuestion(lease, protocolVersion))
+      }),
+    PutDecisionQuestion: ({ lease, step, deferredName, ...question }, { client }) =>
+      journal(client.id, lease, store =>
+        deferredName === undefined
+          ? store.openQuestion(lease, step, question)
+          : Effect.map(store.putQuestion(lease, { ...question, step, deferredName }), ({ id, runId }) => ({
+              questionId: id,
+              runId
+            }))
       ),
     StartAgentStep: ({ lease, ...step }, { client }) =>
       journal(client.id, lease, store => store.startAgentStep(lease, step)),

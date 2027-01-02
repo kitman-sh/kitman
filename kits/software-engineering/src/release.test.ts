@@ -290,7 +290,7 @@ describe('release', () => {
           outputs: { 'notes/draft': drafted },
           // The branch may move after the gate; the tag still goes on the commit the gate proved.
           verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           activities
         })
 
@@ -435,7 +435,7 @@ describe('release', () => {
         input: { revision: 'abc123' },
         outputs: { 'notes/draft': drafted },
         verifications,
-        answers: { 'approve/ask': 'Approve' },
+        answers: { 'approve/ask': 'release' },
         activities
       })
 
@@ -774,7 +774,7 @@ describe('release', () => {
               environment: environment(true, 0, 1)
             }
           },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           activities
         })
 
@@ -798,7 +798,7 @@ describe('release', () => {
       })
     ))
 
-  it('redrafts the notes from an edit and asks again, with no extra approval round', () =>
+  it('redrafts the notes from a structured edit answer and puts them in the Release, with no extra approval round', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { released, activities } = host()
@@ -809,11 +809,19 @@ describe('release', () => {
             'notes/draft': drafted,
             'notes#2/draft': { ...drafted, notes: '- Faster order totals' }
           },
-          answers: { 'approve/ask': 'Edit notes', 'approve/edit': 'Drop the refund line', 'approve#2/ask': 'Approve' },
+          answers: {
+            'approve/ask': 'edit',
+            'approve/edit': JSON.stringify({ notes: 'Drop the refund line' }),
+            'approve#2/ask': 'release'
+          },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'deployed' })
+        expect(run.questions.find(question => question.step === 'approve/edit')?.decision?.answerSchema).toBeDefined()
+        expect(run.questions.find(question => question.step === 'approve/edit')?.decision?.unanswered).toEqual({
+          waits: true
+        })
         expect(run.agentLaunches.find(launch => launch.step === 'notes#2/draft')?.prompt).toContain(
           'Drop the refund line'
         )
@@ -821,7 +829,86 @@ describe('release', () => {
       })
     ))
 
-  it('asks why on Reject, keeps the draft and tags nothing', () =>
+  it('returns to the release decision when keep_notes is chosen on edit, and releases with the original notes', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          input: {},
+          outputs: { 'notes/draft': drafted },
+          answers: {
+            'approve/ask': 'edit',
+            'approve/edit': 'keep_notes',
+            'approve/ask:2': 'release'
+          },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed' })
+        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft'])
+        expect(released[0]?.notes).toBe(drafted.notes)
+      })
+    ))
+
+  it('carries a table of the Tasks and ChangeRequests it ships, the version, and a Release vX action with no applies rule', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+
+        const run = yield* releaseRun({
+          input: {
+            releaseScope: {
+              kind: 'milestone',
+              missionId: 'm-1',
+              missionName: 'Billing',
+              milestoneId: 'ms-1',
+              milestoneName: 'M1',
+              tasks: [
+                { id: 't-1', key: 'KIT-1', title: 'Faster order totals', outcome: 'feature' },
+                { id: 't-2', key: 'KIT-2', title: 'Invoice PDF export' },
+                { id: 't-3', key: 'KIT-3', title: 'Release checklist' }
+              ]
+            }
+          },
+          verifications: { 'gate/verify': { ...failing, revision: 'abc123', passed: true, checks: [] } },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'release' },
+          activities
+        })
+
+        const question = run.questions.find(entry => entry.step === 'approve/ask')
+
+        expect(question?.decision?.options?.find(option => option.id === 'release')?.action).toBe('Release v1.4.0')
+        expect(question?.decision?.unanswered).toEqual({ waits: true })
+        expect(question?.decision?.blocks).toEqual([
+          {
+            kind: 'table',
+            columns: ['Field', 'Value'],
+            rows: [
+              ['Version', 'v1.4.0'],
+              ['Head', 'abc123'],
+              ['Previous tag', 'v1.3.2']
+            ]
+          },
+          {
+            kind: 'table',
+            columns: ['Task', 'ChangeRequest', 'Title'],
+            rows: [
+              ['KIT-1', '!41', 'Task KIT-1'],
+              ['KIT-2', '!42', 'Task KIT-2'],
+              ['KIT-3', '—', 'Release checklist']
+            ]
+          }
+        ])
+
+        for (const entry of run.questions) {
+          expect(entry.decision?.unanswered).not.toHaveProperty('applies')
+        }
+      })
+    ))
+
+  it('asks why on reject, accepts a structured reason or no_reason, keeps the draft and tags nothing', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { released, stored, activities } = host()
@@ -829,7 +916,10 @@ describe('release', () => {
         const run = yield* releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Reject', 'approve/reject-why': 'Wait for the billing fix' },
+          answers: {
+            'approve/ask': 'reject',
+            'approve/reject-why': JSON.stringify({ reason: 'Wait for the billing fix' })
+          },
           activities
         })
 
@@ -843,6 +933,18 @@ describe('release', () => {
         })
         expect(stored.map(artifact => artifact.text)).toEqual([drafted.notes])
         expect(released).toEqual([])
+        expect(
+          run.questions.find(question => question.step === 'approve/reject-why')?.decision?.answerSchema
+        ).toBeDefined()
+
+        const noReason = yield* releaseRun({
+          input: {},
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'reject', 'approve/reject-why': 'no_reason' },
+          activities: host().activities
+        })
+
+        expect(value(noReason.result)).toMatchObject({ status: 'rejected', reason: 'No reason given' })
       })
     ))
 
@@ -852,7 +954,7 @@ describe('release', () => {
         const left = yield* releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           children: {
             'deploy/deploy': {
               ...deployed('v1.4.0', 'deploy_failed', 'v1.4.0 was left undeployed'),
@@ -873,7 +975,7 @@ describe('release', () => {
         const rolledBack = yield* releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           children: { 'deploy/deploy': deployed('v1.4.0', 'rolled_back', 'Rolled back to v1.3.2') },
           activities
         })
@@ -924,10 +1026,19 @@ describe('release', () => {
         expect(run.agentLaunches.map(launch => launch.step)).not.toContain('deploy')
         expect(released).toHaveLength(1)
         expect(stored.map(artifact => artifact.title)).toEqual(['Release 1.4.0', 'v1.4.0 deployed'])
-        // Full auto's approval records the review it was given and the commit the gate proved.
-        expect(run.answers).toEqual([
-          { step: 'approve/ask', value: 'Approve', byAuto: true, evidence: { review: 'review-9', head: 'gated-1' } }
-        ])
+        // Full auto's approval records the review it was given and the commit the gate proved in the decision body.
+        expect(run.answers).toEqual([{ step: 'approve/ask', value: 'release', byAuto: true }])
+        expect(run.questions[0]?.decision?.blocks).toContainEqual(
+          expect.objectContaining({
+            kind: 'table',
+            columns: ['Field', 'Value'],
+            rows: expect.arrayContaining([
+              ['Version', 'v1.4.0'],
+              ['Head', 'gated-1'],
+              ['Review', 'review-9']
+            ])
+          })
+        )
       })
     ))
 
@@ -999,15 +1110,18 @@ describe('release', () => {
   it('waits for a person to approve when the Team is gated', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* releaseRun({
-          input: {},
-          outputs: { 'notes/draft': drafted },
-          verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-          activities: host().activities
-        })
+        const running = yield* Effect.forkChild(
+          releaseRun({
+            input: {},
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+            activities: host().activities
+          })
+        )
 
-        expect(Exit.isFailure(run.result)).toBe(true)
-        expect(run.steps.map(step => step.name)).not.toContain('publish/tag')
+        yield* Effect.sleep('20 millis')
+        expect(running.pollUnsafe()).toBeUndefined()
+        yield* Fiber.interrupt(running)
       })
     ))
 
@@ -1019,7 +1133,7 @@ describe('release', () => {
         const run = yield* releaseRun({
           input: { deploy: false },
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           activities
         })
 
@@ -1083,7 +1197,7 @@ describe('release', () => {
         releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve', ...answers },
+          answers: { 'approve/ask': 'release', ...answers },
           activities: {
             ...activities,
             deploy: {
@@ -1161,13 +1275,13 @@ describe('release', () => {
 
         const picked = await underGrant(at, {
           input,
-          answers: { 'grant-deploy-target': 'Deploy to production' }
+          answers: { 'grant-deploy-target': 'deploy_to_production' }
         })
 
         const question = picked.run.questions.find(({ step }) => step === 'grant-deploy-target')
 
         expect(question?.humanOnly).toBe(true)
-        expect(question).not.toHaveProperty('default')
+        expect(question?.decision?.unanswered).toEqual({ waits: true })
         expect(question?.prompt).toContain(says)
         expect(question?.prompt).toContain(grant.deployTargets.join(', '))
         expect(value(picked.run.result)).toMatchObject({ status: 'deployed' })
@@ -1176,7 +1290,7 @@ describe('release', () => {
 
         const published = await underGrant(at, {
           input,
-          answers: { 'grant-deploy-target': 'Publish without deploying' }
+          answers: { 'grant-deploy-target': 'publish_only' }
         })
 
         expect(value(published.run.result)).toMatchObject({
@@ -1421,7 +1535,7 @@ describe('release', () => {
       const { run, names } = await underGrant(
         {},
         {
-          answers: { 'grant-deploy-target': 'Publish without deploying' },
+          answers: { 'grant-deploy-target': 'publish_only' },
           activities: {
             ...activities,
             deploy: {
@@ -1553,7 +1667,7 @@ describe('release', () => {
             },
             versions: { 'version:tag:2': afterTaken, 'cut#2/version': afterTaken },
             comparisons: { 'cut#2/contents': ahead(bug) },
-            answers: { 'approve#2/ask': 'Approve', ...answers },
+            answers: { 'approve#2/ask': 'release', ...answers },
             activities: {
               ...activities,
               deploy: {
@@ -1604,7 +1718,7 @@ describe('release', () => {
 
       it('keeps where a person said to deploy, asking nothing again', async () => {
         const again = await approvedAgain(deploysTo('production'), true, {
-          'grant-deploy-target': 'Publish without deploying'
+          'grant-deploy-target': 'publish_only'
         })
 
         expect(value(again.run.result)).toMatchObject({ status: 'published', tag: 'v1.4.1' })
@@ -1649,14 +1763,26 @@ describe('release', () => {
     }
 
     it('asks a person alone about that tag at that revision, and publishes it on Approve', async () => {
-      const { run, released, asked } = await ungranted({ 'publish/grant-fallback:v1.4.0': 'Approve' })
+      const { run, released, asked } = await ungranted({ 'publish/grant-fallback:v1.4.0': 'approve' })
       const [question] = run.questions.filter(({ step }) => step !== 'approve/ask')
 
-      expect(question).toEqual({
+      expect(question).toMatchObject({
         step: 'publish/grant-fallback:v1.4.0',
         prompt: expect.stringContaining(why),
-        evidence: { head: 'gated-1' },
-        humanOnly: true
+        humanOnly: true,
+        decision: {
+          unanswered: { waits: true },
+          blocks: [
+            {
+              kind: 'table',
+              columns: ['Field', 'Value'],
+              rows: [
+                ['Tag', 'v1.4.0'],
+                ['Head', 'gated-1']
+              ]
+            }
+          ]
+        }
       })
       expect(asked).toEqual(['publish/tag', 'publish/tag:2'])
       expect(released.map(({ tag, revision }) => ({ tag, revision }))).toEqual([{ tag: 'v1.4.0', revision: 'gated-1' }])
@@ -1664,7 +1790,7 @@ describe('release', () => {
     })
 
     it('ends rejected on Reject, with the notes kept and nothing tagged or deployed', async () => {
-      const { run, released, asked } = await ungranted({ 'publish/grant-fallback:v1.4.0': 'Reject' })
+      const { run, released, asked } = await ungranted({ 'publish/grant-fallback:v1.4.0': 'reject' })
 
       expect(value(run.result)).toMatchObject({
         status: 'rejected',
@@ -1679,14 +1805,24 @@ describe('release', () => {
     })
 
     it('waits for a person, in full auto too', async () => {
-      const { run, released } = await ungranted({})
+      const waits = await Effect.runPromise(
+        Effect.gen(function* () {
+          const running = yield* Effect.forkChild(Effect.promise(() => ungranted({})))
 
-      expect(run.answers.map(({ step }) => step)).toEqual(['approve/ask'])
-      expect(released).toEqual([])
+          yield* Effect.sleep('20 millis')
+          const polled = running.pollUnsafe()
+
+          if (polled === undefined) yield* Fiber.interrupt(running)
+
+          return polled === undefined
+        })
+      )
+
+      expect(waits).toBe(true)
     })
 
     it('fails when Kitman refuses the approved tag again, asking only once', async () => {
-      const { run, asked } = await ungranted({ 'publish/grant-fallback:v1.4.0': 'Approve' }, 2)
+      const { run, asked } = await ungranted({ 'publish/grant-fallback:v1.4.0': 'approve' }, 2)
 
       expect(Exit.isFailure(run.result)).toBe(true)
       expect(asked).toHaveLength(2)
@@ -1743,7 +1879,7 @@ describe('release', () => {
         releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           activities: { ...activities, deploy: targets([{}, {}, {}, empty]).deploy }
         })
       )
@@ -1810,7 +1946,7 @@ describe('release', () => {
         releaseRun({
           input: { deployPromote: false },
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           activities: { ...activities, deploy: read.deploy }
         })
       )
@@ -1844,7 +1980,7 @@ describe('release', () => {
         releaseRun({
           input: { deploy: false },
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           activities: { ...activities, deploy: read.deploy }
         })
       )
@@ -1869,7 +2005,7 @@ describe('release', () => {
         const run = yield* releaseRun({
           input: { deployTarget: 'staging', deployEvent: 'shipped', deployTimeoutMinutes: 5 },
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           activities: host().activities
         })
 
@@ -1892,7 +2028,7 @@ describe('release', () => {
         const run = yield* releaseRun({
           input: { deployTarget: 'staging', deployPromote: true },
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           activities: host().activities,
           claimed: request =>
             Effect.sync(() => {
@@ -1919,7 +2055,7 @@ describe('release', () => {
         const run = yield* releaseRun({
           input: { deployTarget: 'production', deployPromote: false },
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           activities: host().activities
         })
 
@@ -1933,7 +2069,7 @@ describe('release', () => {
         const run = yield* releaseRun({
           input: { deployTarget: 'production' },
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           activities: host().activities
         })
 
@@ -1953,7 +2089,7 @@ describe('release', () => {
         const run = yield* releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           claimed: ({ step, resource, action }) => Effect.sync(() => void claims.push({ step, resource, action })),
           activities: host().activities
         })
@@ -2021,7 +2157,7 @@ describe('release', () => {
             input: { tag: '0.11.0', bumpPolicy: 'counting' },
             outputs: { 'notes/draft': drafted },
             verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             children: { 'deploy/deploy': deployed('0.11.0') },
             activities
           },
@@ -2157,7 +2293,7 @@ describe('release', () => {
         const run = yield* releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           claims: {
             repository: { status: 'kept', resource: 'release:repo-1', holder },
             'repository-take-over': { status: 'granted', resource: 'release:repo-1', takenOverFrom: holder }
@@ -2185,7 +2321,7 @@ describe('release', () => {
         const run = yield* releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           claims: {
             'deploy-target': { status: 'kept', resource: 'deploy:deploy', holder },
             'deploy-target-take-over': { status: 'granted', resource: 'deploy:deploy', takenOverFrom: holder }
@@ -2209,7 +2345,7 @@ describe('release', () => {
         const script = {
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' }
+          answers: { 'approve/ask': 'release' }
         }
 
         const ran = yield* releaseRun({ ...script, activities: first.activities })
@@ -2274,7 +2410,7 @@ describe('release', () => {
             input: candidate,
             outputs: { 'notes/draft': drafted },
             verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2320,7 +2456,7 @@ describe('release', () => {
             outputs: { 'notes/draft': { title: 'Release 0.11.0-rc.3', notes: '0.11.0-rc.3 notes' } },
             verifications: gatedAt,
             versions: { 'cut/version': candidates(2) },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2358,7 +2494,7 @@ describe('release', () => {
             versions: { 'cut/version': candidates(2) },
             // Nothing merged since 0.10.3 is still released, so the Milestone's Tasks are published.
             comparisons: { 'cut/contents': ahead() },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2392,7 +2528,7 @@ describe('release', () => {
               'version:tag:2': candidates(3),
               'version:tag:3': candidates(4)
             },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2422,7 +2558,7 @@ describe('release', () => {
             input: candidate,
             outputs: { 'notes/draft': { ...drafted, tag: 'v1.4.0' } },
             verifications: gatedAt,
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2441,7 +2577,7 @@ describe('release', () => {
             input: { closesMission: true, releaseScope: scope },
             outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2464,7 +2600,7 @@ describe('release', () => {
             outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
             versions: laterPatch,
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities: host().activities
           })
 
@@ -2475,7 +2611,7 @@ describe('release', () => {
             input: closing,
             outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities: host().activities
           })
 
@@ -2494,7 +2630,7 @@ describe('release', () => {
             outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
             versions: { 'version:tag:2': plain },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2515,7 +2651,7 @@ describe('release', () => {
             input: {},
             outputs: { 'notes/draft': drafted },
             verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2596,7 +2732,7 @@ describe('release', () => {
             input: { closesMission: true, releaseScope: hidden },
             outputs: { 'notes/draft': drafted },
             verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2630,7 +2766,7 @@ describe('release', () => {
             input: { closesMission: false, releaseScope: hidden, scheme: 'mission-version' },
             outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2675,7 +2811,7 @@ describe('release', () => {
             },
             outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2698,7 +2834,7 @@ describe('release', () => {
               input: { releaseScope },
               outputs: { 'notes/draft': drafted },
               verifications: gatedAt,
-              answers: { 'approve/ask': 'Approve' },
+              answers: { 'approve/ask': 'release' },
               children: { 'deploy/deploy': deployed(tag) },
               activities: host().activities
             })
@@ -2723,7 +2859,7 @@ describe('release', () => {
             outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
             comparisons: { 'cut/contents': ahead() },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2747,7 +2883,7 @@ describe('release', () => {
             outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
             versions: { 'cut/version': beta(), 'version:tag:2': beta(1) },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2768,7 +2904,7 @@ describe('release', () => {
             versions: {
               'version:tag:2': { ...tags, next: { major: 'v2.0.0', patch: 'v1.3.3' }, taken: { minor: 'v1.4.0' } }
             },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2820,8 +2956,8 @@ describe('release', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const { run, released, stored } = yield* recutRun({
-            'approve/ask': 'Approve',
-            'approve#2/ask': 'Approve'
+            'approve/ask': 'release',
+            'approve#2/ask': 'release'
           })
 
           const output = value(run.result)
@@ -2855,9 +2991,9 @@ describe('release', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const { run, released } = yield* recutRun({
-            'approve/ask': 'Approve',
-            'approve#2/ask': 'Reject',
-            'approve#2/reject-why': 'Not this week'
+            'approve/ask': 'release',
+            'approve#2/ask': 'reject',
+            'approve#2/reject-why': JSON.stringify({ reason: 'Not this week' })
           })
 
           expect(value(run.result)).toMatchObject({
@@ -2900,7 +3036,7 @@ describe('release', () => {
               outputs: { 'notes/draft': drafted },
               verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
               versions: { 'cut/version': beforeTaken, 'version:tag:2': afterTaken, 'cut#2/version': afterTaken },
-              answers: { 'approve/ask': 'Approve' },
+              answers: { 'approve/ask': 'release' },
               activities
             },
             releaseWith({ versionScheme: calverOn })
@@ -2938,7 +3074,7 @@ describe('release', () => {
             },
             verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
             versions: { 'cut/version': candidates(1), 'version:tag:2': candidates(2) },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -2977,7 +3113,7 @@ describe('release', () => {
             outputs: { 'notes/draft': drafted },
             verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
             versions: { 'cut/version': candidates(1), 'version:tag:2': candidates(2) },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -3005,7 +3141,7 @@ describe('release', () => {
               outputs: { 'notes/draft': drafted },
               verifications: gatedAt,
               comparisons: { 'cut/contents': contents },
-              answers: { 'approve/ask': 'Approve' },
+              answers: { 'approve/ask': 'release' },
               activities: host().activities
             })
 
@@ -3074,7 +3210,7 @@ describe('release', () => {
             input: { revision: 'merge-1' },
             outputs: { 'notes/draft': drafted },
             verifications: { 'gate/verify': { ...failing, revision: 'merge-1', passed: true, checks: [] } },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -3094,7 +3230,7 @@ describe('release', () => {
             input: { revision: 'merge-1' },
             outputs: { 'notes/draft': drafted },
             verifications: { 'gate/verify': { ...failing, revision: 'merge-1', passed: true, checks: [] } },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -3128,7 +3264,7 @@ describe('release', () => {
             input: { repoBindingId: 'repo-1' },
             outputs: { 'notes/draft': drafted },
             verifications: { 'gate/verify': { ...failing, revision: 'merge-1', passed: true, checks: [] } },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -3171,7 +3307,7 @@ describe('release', () => {
             input: { revision: 'merge-1', releaseTrigger: 'merge' },
             outputs: { 'notes/draft': drafted },
             verifications: { 'gate/verify': { ...failing, revision: 'merge-1', passed: true, checks: [] } },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -3221,7 +3357,7 @@ describe('release', () => {
             input: { revision: 'merge-1', deliversTo, epic: { ...epic, done: true } },
             outputs: { 'notes/draft': drafted },
             verifications: { 'gate/verify': { ...failing, revision: 'merge-1', passed: true, checks: [] } },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             activities
           })
 
@@ -3237,7 +3373,7 @@ describe('release', () => {
     const deploying = (tag: string) => ({
       outputs: { 'notes/draft': drafted },
       verifications: gated,
-      answers: { 'approve/ask': 'Approve' },
+      answers: { 'approve/ask': 'release' },
       children: { 'deploy/deploy': deployed(tag) }
     })
 
@@ -3432,7 +3568,7 @@ describe('release', () => {
                 notes: '- Fix refund rounding in v1.3.3 (!42), first in v1.3.3-rc.1'
               }
             },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             comparisons: {
               'cut/contents': ahead(bug),
               'cut#2/contents': ahead(bug, releasing),
@@ -3485,7 +3621,7 @@ describe('release', () => {
                 notes: '- Fix refund rounding (!42)\n- Hotfix pushed to main'
               }
             },
-            answers: { 'approve/ask': 'Approve', 'approve#2/ask': 'Approve' },
+            answers: { 'approve/ask': 'release', 'approve#2/ask': 'release' },
             comparisons: {
               'cut/contents': ahead(bug),
               'cut#2/contents': {
@@ -3549,7 +3685,7 @@ describe('release', () => {
               'notes/draft': { title: 'Release v1.3.3', notes: '- Fix refund rounding (!42)' },
               'notes#2/draft': { title: 'Release v1.3.3', notes: '- Fix refund rounding (!42)' }
             },
-            answers: { 'approve/ask': 'Approve', 'approve#2/ask': 'Approve' },
+            answers: { 'approve/ask': 'release', 'approve#2/ask': 'release' },
             comparisons: { 'cut/contents': ahead(bug), 'cut#2/contents': ahead(bug, releasing), ...added },
             children: { ...landing.children, 'deploy/deploy': deployed('v1.3.3') },
             activities
@@ -3572,7 +3708,7 @@ describe('release', () => {
             ...landing,
             input: { ...landing.input, tag: 'v1.3.3' },
             outputs: { 'notes/draft': { title: 'Release v1.3.3', notes: '- Fix refund rounding (!42)' } },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             comparisons: {
               'cut/contents': ahead(bug),
               'cut#2/contents': ahead(bug, releasing),
@@ -3602,7 +3738,7 @@ describe('release', () => {
             outputs: {
               'notes/draft': { title: 'Release release-$$', notes: '- Fix refund rounding in release-$$ (!42)' }
             },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             comparisons: { 'merge:added': ahead(mergedChange(9, 'chore', 'KIT-9')) },
             children: { ...landing.children, 'deploy/deploy': deployed('release-$$') },
             activities
@@ -3629,7 +3765,7 @@ describe('release', () => {
             ...landing,
             input: { ...landing.input, tag: 'v1.3.3' },
             outputs: { 'notes/draft': { title: 'Release v1.3.3', notes: '- Fix refund rounding (!42)' } },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             comparisons: {
               'cut/contents': ahead(bug),
               'cut#2/contents': ahead(bug, releasing),
@@ -3683,7 +3819,7 @@ describe('release', () => {
                 notes: '- Fix refund rounding (!42)\n- Fix tax display (!43)'
               }
             },
-            answers: { 'approve/ask': 'Approve', 'approve#2/ask': 'Approve' },
+            answers: { 'approve/ask': 'release', 'approve#2/ask': 'release' },
             versions: { 'cut#2/version': atMerge },
             comparisons: { 'cut/contents': ahead(feature, bug), 'cut#2/contents': ahead(bug, later) },
             children: { ...landing.children, 'deploy/deploy': deployed('v1.4.1') },
@@ -3732,7 +3868,11 @@ describe('release', () => {
             ...landing,
             input: { ...landing.input },
             outputs: { 'notes/draft': drafted, 'notes#2/draft': drafted },
-            answers: { 'approve/ask': 'Approve', 'approve#2/ask': 'Reject', 'approve#2/reject-why': 'Not this week' },
+            answers: {
+              'approve/ask': 'release',
+              'approve#2/ask': 'reject',
+              'approve#2/reject-why': JSON.stringify({ reason: 'Not this week' })
+            },
             versions: {
               'cut#2/version': {
                 revision: 'merge-1',
@@ -3839,7 +3979,7 @@ describe('release', () => {
             ...landing,
             input: { ...landing.input },
             outputs: { 'notes/draft': drafted },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             versions: {
               'cut#2/version': {
                 ...tags,
@@ -4043,7 +4183,7 @@ describe('release with land', () => {
           ...landing,
           outputs: { 'notes/draft': drafted },
           verifications: gatedAt,
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           claimed: ({ step, action }) => Effect.sync(() => void claims.push(`${action} ${step}`)),
           activities
         })
@@ -4092,7 +4232,7 @@ describe('release with land', () => {
           ...landing,
           outputs: { 'notes/draft': drafted },
           verifications: gatedAt,
-          answers: { 'approve/ask': 'Approve' }
+          answers: { 'approve/ask': 'release' }
         }
 
         const into = yield* releaseRun({
@@ -4118,23 +4258,28 @@ describe('release with land', () => {
       Effect.gen(function* () {
         const { released, activities } = host()
 
-        const waiting = yield* releaseRun({
-          ...landing,
-          outputs: { 'notes/draft': drafted },
-          verifications: gatedAt,
-          activities: host().activities
-        })
+        const waiting = yield* Effect.forkChild(
+          releaseRun({
+            ...landing,
+            outputs: { 'notes/draft': drafted },
+            verifications: gatedAt,
+            activities: host().activities
+          })
+        )
 
         // The approval waits for a person, and nothing lands meanwhile.
-        expect(Exit.isFailure(waiting.result)).toBe(true)
-        expect(waiting.questions.map(question => question.step)).toEqual(['approve/ask'])
-        expect(waiting.childLaunches).toEqual([])
+        yield* Effect.sleep('20 millis')
+        expect(waiting.pollUnsafe()).toBeUndefined()
+        yield* Fiber.interrupt(waiting)
 
         const run = yield* releaseRun({
           ...landing,
           outputs: { 'notes/draft': drafted },
           verifications: gatedAt,
-          answers: { 'approve/ask': 'Reject', 'approve/reject-why': 'Not before the freeze' },
+          answers: {
+            'approve/ask': 'reject',
+            'approve/reject-why': JSON.stringify({ reason: 'Not before the freeze' })
+          },
           activities
         })
 
@@ -4159,9 +4304,14 @@ describe('release with land', () => {
         })
 
         expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'merge-1' })
-        expect(run.answers).toEqual([
-          { step: 'approve/ask', value: 'Approve', byAuto: true, evidence: { head: 'gated-1' } }
-        ])
+        expect(run.answers).toEqual([{ step: 'approve/ask', value: 'release', byAuto: true }])
+        expect(run.questions[0]?.decision?.blocks).toContainEqual(
+          expect.objectContaining({
+            kind: 'table',
+            columns: ['Field', 'Value'],
+            rows: expect.arrayContaining([['Head', 'gated-1']])
+          })
+        )
         expect(run.childLaunches.map(launch => launch.loop)).toEqual(['land', 'deploy'])
         expect(released).toHaveLength(1)
       })
@@ -4249,8 +4399,14 @@ describe('release with land', () => {
         expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: head })
         expect(run.visits.map(visit => [visit.name, visit.outcome])).toContainEqual(['land', 'NothingToLand'])
         expect(released.map(entry => [entry.tag, entry.revision])).toEqual([['v1.4.0', head]])
-        // The approval after the cut at main's head names that head, and lands nothing more.
-        expect(run.answers.at(-1)?.evidence).toEqual({ head })
+        // The approval after the cut at main's head names that head in its decision body, and lands nothing more.
+        expect(run.questions.at(-1)?.decision?.blocks).toContainEqual(
+          expect.objectContaining({
+            kind: 'table',
+            columns: ['Field', 'Value'],
+            rows: expect.arrayContaining([['Head', head]])
+          })
+        )
         expect(run.questions.at(-1)?.prompt).not.toContain('Approving lands')
       })
     ))
@@ -4558,7 +4714,7 @@ describe('a fork of Release', () => {
           {
             input: {},
             outputs: { 'notes/draft': drafted },
-            answers: { 'approve/ask': 'Approve' },
+            answers: { 'approve/ask': 'release' },
             verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
             children: { 'deploy/deploy': deployed('build-gated-1') },
             activities
@@ -4683,12 +4839,12 @@ describe("Release's Steps alone", () => {
 
         const edit = yield* testLoop(loop, {
           input,
-          answers: { 'approve/ask': 'Edit notes', 'approve/edit': 'Drop the refund line' }
+          answers: { 'approve/ask': 'edit', 'approve/edit': JSON.stringify({ notes: 'Drop the refund line' }) }
         })
 
         const rejected = yield* testLoop(loop, {
           input,
-          answers: { 'approve/ask': 'Reject', 'approve/reject-why': 'Not now' }
+          answers: { 'approve/ask': 'reject', 'approve/reject-why': JSON.stringify({ reason: 'Not now' }) }
         })
 
         expect(ended(approved.result)).toEqual({ _tag: 'Approved' })
@@ -4810,7 +4966,7 @@ describe("Release's Steps alone", () => {
         const succeeded = yield* releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           verifications: { 'gate/verify': { revision: 'gated-1', tree: 't1', passed: true, checks: [] } },
           children: {
             'deploy/deploy': {
@@ -4846,7 +5002,7 @@ describe("Release's Steps alone", () => {
         const failed = yield* releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           verifications: { 'gate/verify': { revision: 'gated-1', tree: 't1', passed: true, checks: [] } },
           children: {
             'deploy/deploy': {
@@ -4954,7 +5110,7 @@ describe('release in two halves', () => {
         const run = yield* releaseRun({
           input: { drafted: draft, approvedByCaller: true },
           context: { startedBy: { kind: 'person', userId: 'user-1', attended: true } },
-          answers: { 'approve/ask': 'Approve' },
+          answers: { 'approve/ask': 'release' },
           verifications: gatedAt,
           activities
         })
@@ -5046,7 +5202,7 @@ describe('commands.release inside publish', () => {
       const run = yield* releaseRun({
         input: options.input ?? {},
         outputs: { 'notes/draft': drafted },
-        answers: { 'approve/ask': 'Approve' },
+        answers: { 'approve/ask': 'release' },
         verifications: { 'gate/verify': { revision: proved, tree: 't1', passed: true, checks: [] } },
         commands: options.command === undefined ? {} : { 'publish/release': options.command },
         activities: {
@@ -5123,7 +5279,7 @@ describe('commands.release inside publish', () => {
         const run = yield* releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve', 'publish/grant-fallback:v1.4.0': 'Approve' },
+          answers: { 'approve/ask': 'release', 'publish/grant-fallback:v1.4.0': 'approve' },
           verifications: { 'gate/verify': { revision: proved, tree: 't1', passed: true, checks: [] } },
           commands: {
             'publish/release': scriptedFailure('grant required', 'DeliveryGrantRequired'),

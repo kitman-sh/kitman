@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { Activity } from 'effect/workflow'
+import { decisionTable } from './decision-table'
 import { action } from './pm-action'
 import { pmAsk } from './pm-ask'
 import { clipped } from './pm-reason'
@@ -11,9 +12,9 @@ import { clipped } from './pm-reason'
 /** How long the PM waits between looks for a newer version of a Loop that keeps failing. */
 const newerVersionCheckMillis = 30 * 60 * 1000
 
-export const startAgain = 'Start it again now'
+export const startAgain = 'start_again'
 
-export const waitForVersion = 'Wait for a new version'
+export const waitForVersion = 'wait_for_version'
 
 /** An active Mission's Child Run that failed, with no other started in its place. */
 export type FailedDriver = {
@@ -156,16 +157,38 @@ export const giveUpOnDriver = (
 
     const questionId = yield* pmAsk(`ask_child_failed:${key}`, {
       kind: 'person_approval',
-      prompt:
+      question:
         `Mission ${name} has no running PM: ${why}. The cause: ${cause}. The PM starts it again by itself once a newer ` +
         "version of its Loop is released. Until then, Questions of the Mission's Runs come to a person, and nobody " +
         'retries its failed Runs. Start it again now, or wait?',
-      options: [
-        { value: waitForVersion, description: 'Leaves the Mission without a PM until a release that may fix it.' },
-        { value: startAgain, description: 'Helps when you removed the cause; otherwise it fails the same way.' }
+      body: [
+        decisionTable(
+          ['Field', 'Value'],
+          [
+            ['Mission', name],
+            ['Why', why],
+            ['Cause', cause]
+          ]
+        )
       ],
-      recommendation: waitForVersion,
-      reason: 'It got no further, so starting the same version once more most likely fails too.',
+      options: [
+        {
+          id: waitForVersion,
+          label: 'Wait for a new version',
+          consequence: 'Leaves the Mission without a PM until a release that may fix it.'
+        },
+        {
+          id: startAgain,
+          label: 'Start it again now',
+          action: 'Start PM',
+          consequence: 'Helps when you removed the cause; otherwise it fails the same way.'
+        }
+      ],
+      recommendation: {
+        option: waitForVersion,
+        why: 'It got no further, so starting the same version once more most likely fails too.'
+      },
+      unanswered: { waits: true },
       subject
     }).pipe(
       Effect.map(opened => opened.questionId),

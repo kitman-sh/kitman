@@ -1,6 +1,6 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import { encodeJsonStringSync } from '@kitman/core/json'
-import type { Question, RunShow } from '@kitman/core'
+import type { ReadQuestion, RunShow } from '@kitman/core'
 import type * as RuntimeType from '@kitman/core/runtime-type'
 import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
@@ -673,7 +673,7 @@ const shown: RunShow = {
 }
 
 describe('ProgramRunView with a Child Run’s open Question', () => {
-  const childQuestion: Question = {
+  const childQuestion: ReadQuestion = {
     id: 'question-child',
     workspaceId: 'ws-1',
     teamId: 'team-1',
@@ -685,8 +685,12 @@ describe('ProgramRunView with a Child Run’s open Question', () => {
     optionDescriptions: { '8,000': 'Fits fewer Harnesses.' },
     recommended: '4,000',
     recommendationReason: 'No Output came near it.',
+    acceptsDrafts: false,
+    askerWriting: false,
     responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
     status: 'open',
+    heldTasks: [],
+    heldCount: 0,
     createdAt: timelineAt,
     updatedAt: timelineAt
   }
@@ -793,7 +797,10 @@ describe('ProgramRunView with a Child Run’s open Question', () => {
   test('offers no answer in the Timeline to a settled Question', async () => {
     const answer = { value: '8,000', answeredAt: timelineAt, idempotencyKey: 'key' }
 
-    for (const settled of [{ status: 'answered' as const, answer }, { status: 'cancelled' as const }]) {
+    for (const settled of [
+      { status: 'answered' as const, answer },
+      { status: 'no_longer_needed' as const, closedBecause: 'run_ended' as const }
+    ]) {
       const ended: RunShow = {
         ...shown,
         run: { ...shown.run, id: `run-${settled.status}` },

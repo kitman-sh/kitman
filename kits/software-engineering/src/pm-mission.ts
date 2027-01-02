@@ -11,10 +11,12 @@ import {
   nextEvents,
   passTurn,
   pmAnswer,
+  PmAnswerKind,
   type PmQuestionGrounds,
   pmQuestionGrounds,
   pmRunOf,
   parkTask,
+  Precedent,
   QuestionSettled,
   questionSettledEvent,
   type RecordedEvent,
@@ -33,6 +35,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { action, refusedCause } from './pm-action'
 import { applyMove, askAboutDeadline, type AskedDeadlines, followDeadlineAnswer } from './pm-deadline'
+import { clipDecisionText, decisionTable, maxDecisionActionLength } from './decision-table'
 import { hostFailureOf, recordHostFailure } from './pm-host-outage'
 import { pm } from './agents'
 import build from './build'
@@ -64,6 +67,7 @@ import { earliest, type ReportCause, reportHealth, type Reporting, standingToRep
 import conductor from './conductor'
 import release from './release'
 import { stuckLandings } from './pm-stuck-landing'
+import { writeBackDecision } from './pm-write-back'
 import {
   conductorLoop,
   pmConductorAgainPurpose,
@@ -93,7 +97,8 @@ export const missionEventTypes = [
   'run.idle',
   'run.partial',
   'run.question_asked',
-  questionSettledEvent
+  questionSettledEvent,
+  'decision.recorded'
 ] as const
 
 /** The reason the PM recovers an idle Run with; a Run whose record holds it was already recovered once. */
@@ -227,25 +232,87 @@ const leftToUnsettledRun = (step: string, stalled: Stalled, refused: StepFailed)
     fact: { kind: 'not_needed', ...aboutStalled(stalled), cause: refusedCause(refused) }
   })
 
+/** What the PM does on a person's answer about stalled work. */
+export const AnswerAction = Schema.Literals(['park', 'shepherd', 'again', 'hand_on'])
+
+export type AnswerAction = typeof AnswerAction.Type
+
+type StalledRecommendation = { readonly option: AnswerAction; readonly why?: string }
+
 /**
  * Asks a person how a Run's stalled work goes on, remembering the Question in `asked`, and journals `asked`, or
  * `not_asked` when Kitman refuses. `situation` tells the person what `cause` tells the PM's readers.
  */
-const askAboutStalled = (stalled: Stalled, situation: string, cause: PmCause, asked: Asked, recommendation?: string) =>
+const askAboutStalled = (
+  stalled: Stalled,
+  situation: string,
+  cause: PmCause,
+  asked: Asked,
+  recommended?: StalledRecommendation
+) =>
   Effect.gen(function* () {
     const { runId, taskId, changeRequestId, why, at } = stalled
     const subject = stalledSubject(stalled)
     const ended = stalled.ended.kind
+    const defaultOption: AnswerAction = taskId === undefined ? 'hand_on' : 'park'
+    const option: AnswerAction = recommended?.option ?? defaultOption
+    const reason = clipped(recommended?.why ?? `${situation}, so a person decides how its work goes on`)
+
+    const options = [
+      {
+        id: 'park',
+        label: 'Park it',
+        action: 'Park Task',
+        consequence:
+          taskId === undefined
+            ? 'No Task is linked to park; records a finding.'
+            : `Moves Task ${taskId} to Backlog with a finding${changeRequestId === undefined ? '' : `, leaving ChangeRequest ${changeRequestId} open`}.`
+      },
+      ...(changeRequestId === undefined
+        ? []
+        : [
+            {
+              id: 'shepherd',
+              label: 'Shepherd it',
+              action: clipDecisionText(`Shepherd ${changeRequestId}`, maxDecisionActionLength),
+              consequence: `Starts a Conductor on ChangeRequest ${changeRequestId} to land it.`
+            } as const
+          ]),
+      {
+        id: 'again',
+        label: 'Start it again',
+        action: 'Retry Run',
+        consequence: `Retries ${stalled.what} ${runId} once.`
+      },
+      {
+        id: 'hand_on',
+        label: 'Hand it on',
+        action: 'Hand on',
+        consequence:
+          taskId === undefined ? 'Records the hand-on for diagnosis.' : `Hands Task ${taskId} on to diagnosis.`
+      }
+    ] as const
 
     const opened = yield* pmAsk(`ask_${ended}:${stalled.key}`, {
       kind: 'person_approval',
-      prompt: `${stalled.what} ${runId}${taskId === undefined ? '' : ` for Task ${taskId}`} ended ${ended}: ${why}. ${situation}. How should its work go on? Answer "park it", "conductor it", "start it again" or "hand it on", or say what to do.`,
-      recommendation:
-        recommendation ??
-        (taskId === undefined
-          ? `Hand it on to diagnosis`
-          : `Park it: move its Task to Backlog with a finding${changeRequestId === undefined ? '' : `, leaving ChangeRequest ${changeRequestId} open`}`),
-      reason: clipped(`${situation}, so a person decides how its work goes on`),
+      question: `${stalled.what} ${runId}${taskId === undefined ? '' : ` for Task ${taskId}`} ended ${ended}: ${why}. ${situation}. How should its work go on?`,
+      body: [
+        decisionTable(
+          ['Field', 'Value'],
+          [
+            ['Run', `${stalled.what} ${runId}`],
+            ...(taskId === undefined ? [] : [['Task', taskId]]),
+            ...(changeRequestId === undefined ? [] : [['ChangeRequest', changeRequestId]]),
+            ['Ended', ended],
+            ['Why', why],
+            ['Situation', situation]
+          ]
+        )
+      ],
+      options,
+      recommendation: { option, why: reason },
+      unanswered: { waits: true },
+      ...(taskId === undefined ? undefined : { holds: [taskId] }),
       subject,
       missionId: stalled.missionId
     }).pipe(
@@ -470,7 +537,10 @@ const followFailedRun = (
         { kind: pmConductor ? 'conductor-failed' : 'not-automatic' }
       )
 
-    const again = `Start it again: ${infraClass} is a failure of its infrastructure, which may well pass on another attempt`
+    const again: StalledRecommendation = {
+      option: 'again',
+      why: `${infraClass} is a failure of its infrastructure, which may well pass on another attempt`
+    }
 
     if (!pmConductor && !landingLoops.has(loop ?? '')) return yield* retryOnce(data, stalled, infraClass, ask)
 
@@ -517,9 +587,25 @@ const followFailedRun = (
       })
   })
 
+const refusedAnswerCause = ({
+  reason,
+  code
+}: {
+  readonly reason: string
+  readonly code?: string | undefined
+}): PmCause => ({
+  kind: 'refused',
+  detail: clipped(reason),
+  ...(code === undefined ? undefined : { rule: code })
+})
+
 const stepFailedCause = (detail: string): PmCause => ({ kind: 'step-failed', detail: clipped(detail) })
 
-type Ask = (situation: string, cause: PmCause, recommendation?: string) => ReturnType<typeof askAboutStalled>
+type Ask = (
+  situation: string,
+  cause: PmCause,
+  recommendation?: StalledRecommendation
+) => ReturnType<typeof askAboutStalled>
 
 type FailedRun = {
   readonly stalled: Stalled
@@ -545,11 +631,10 @@ const retryOnce = (data: RecordedEvent['data'], stalled: Stalled, cause: string,
     const retried = yield* retryRun(`retry:${key}`, runId, retryRunReason(reason, data)).pipe(
       Effect.as(true),
       Effect.catchTag('StepFailed', refused =>
-        ask(
-          `Kitman refused its retry: ${refused.reason}`,
-          refusedCause(refused),
-          `Start it again: ${cause} is a failure of its infrastructure, which may well pass on another attempt`
-        ).pipe(Effect.as(false))
+        ask(`Kitman refused its retry: ${refused.reason}`, refusedCause(refused), {
+          option: 'again',
+          why: `${cause} is a failure of its infrastructure, which may well pass on another attempt`
+        }).pipe(Effect.as(false))
       )
     )
 
@@ -654,13 +739,15 @@ const settledCodes: ReadonlySet<string> = new Set(['question_not_open', 'pm_turn
 
 const isSettled = ({ code }: StepFailed) => code !== undefined && settledCodes.has(code)
 
-/** The PM answers the Question itself, with why. */
+/** The PM answers the Question itself, with why, its kind (`routine` or `taste`), and a checked precedent. */
 export const PmAnswer = Schema.TaggedStruct('Answer', {
   value: Schema.String.check(Schema.isMinLength(1)).annotate({
     description:
       'The answer: one of its options when it has them; else JSON text its answer schema accepts, such as "\\"Keep\\"" for a string, when it has one; else plain text.'
   }),
-  reason: Reason
+  reason: Reason,
+  kind: PmAnswerKind,
+  precedent: Precedent
 })
 
 /** The PM hands the Question on to a person, as one of the decisions it never takes itself. */
@@ -688,8 +775,8 @@ const mergeQuestionName = /(^|\/)merge$/
 export const mergeReservedBecause = ({ question, changeRequest, mission, deliveryGrant }: PmQuestionGrounds) => {
   if (changeRequest === undefined) return 'Kitman could not say which branch it merges into'
 
-  // Conductor recommends `Wait` only on a head with tests verify never ran.
-  if (question.recommended !== 'Merge')
+  // Conductor recommends `wait` only on a head with tests verify never ran.
+  if (question.recommended !== 'merge')
     return 'its Run does not recommend it, as when verify never ran some of its tests'
 
   if (deliveryGrant !== undefined) return undefined
@@ -706,9 +793,12 @@ export const mergeReservedBecause = ({ question, changeRequest, mission, deliver
   return undefined
 }
 
+const recommendedLabel = ({ recommended, optionDetails }: PmQuestionGrounds['question']) =>
+  optionDetails?.find(option => option.id === recommended)?.label ?? recommended
+
 const mergeHandOff = (grounds: PmQuestionGrounds, because: string) => ({
   kind: 'irreversible' as const,
-  recommendation: grounds.question.recommended ?? 'Wait',
+  recommendation: recommendedLabel(grounds.question) ?? 'Wait',
   reason: `Handed on: a merge is a person's to make when ${because}; no earlier answer approves it.`
 })
 
@@ -746,25 +836,37 @@ const deliveryDecisionOf = (grounds: PmQuestionGrounds, name: string): DeliveryD
 
 /** The answer prompt's lines on whether the Question is the PM's own to answer, and by whose leave. */
 const decideLines = (decision: Extract<DeliveryDecision, { by: 'pm' }> | undefined) => {
+  const precedentRules = [
+    'Every answer states its `kind` (`routine` or `taste`) and cites a `precedent` Kitman checks before accepting it: an active Decision (`{ decision }`), an accepted Taste Memory (`{ tasteMemory }`), a Surface guide path in a repository the Mission works in (`{ guide: { repoBindingId, path, section } }`), or a set part of the Mission (`{ mission: { missionId, part } }` where `part` is `problem`, `promise`, or `scope`).',
+    '`direction` is always handed on; never answer a `direction` Question yourself.',
+    '`taste` only with precedent: a `taste` answer must cite a Decision, a Taste Memory, or a Surface guide, never the Mission text alone.'
+  ]
+
   if (decision?.leave === undefined)
     return [
-      "Hand it on, with its kind, the answer you recommend and why, when the decision changes the Mission's scope (mission_scope), cannot be undone (irreversible), needs a person's approval (person_approval) or moves a deadline (deadline). Never answer one of those yourself."
+      "Hand it on, with its kind, the answer you recommend and why, when the decision changes the Mission's scope (mission_scope), cannot be undone (irreversible), needs a person's approval (person_approval), moves a deadline (deadline), is a matter of taste with no Decision, Taste Memory, or guide covering it (taste), or sets direction (direction). Never answer one of those yourself.",
+      ...precedentRules
     ]
 
   const { act, leave } = decision
 
   if (leave.under === 'settings')
     return [
-      `A person switched automatic delivery on for this work: ${leave.because}. So releasing and deploying it, to production too, is yours to decide, and it cannot be handed on.`
+      `A person switched automatic delivery on for this work: ${leave.because}. So releasing and deploying it, to production too, is yours to decide, and it cannot be handed on.`,
+      ...precedentRules
     ]
 
   const granted = `A person gave you leave to deliver this Mission's work: ${leave.because}.`
 
   return act === 'release'
-    ? [`${granted} It covers what this Question decides, so it is yours to decide, and it cannot be handed on.`]
+    ? [
+        `${granted} It covers what this Question decides, so it is yours to decide, and it cannot be handed on.`,
+        ...precedentRules
+      ]
     : [
         `${granted} It covers this merge, into the default branch too, so that it cannot be undone or needs a person's approval is no reason to hand it on.`,
-        "Hand it on, with its kind, the answer you recommend and why, only when it changes the Mission's scope (mission_scope) or moves a deadline (deadline)."
+        "Hand it on, with its kind, the answer you recommend and why, only when it changes the Mission's scope (mission_scope), moves a deadline (deadline), is a matter of taste with no precedent (taste), or sets direction (direction).",
+        ...precedentRules
       ]
 }
 
@@ -775,38 +877,142 @@ const changeRequestLine = ({ changeRequest, mission }: PmQuestionGrounds) =>
         changeRequest.targetBranch === mission.targetBranch ? ", the Mission's integration branch" : ''
       }; the repository's default branch is ${changeRequest.defaultBranch}.`
 
+const quoted = (text: string) => text.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/u).map(line => `  > ${line}`)
+
+/** The most characters of a Question's blocks the answer Step's prompt carries. */
+const blocksCap = 12_000
+
+const optionLines = ({ options, optionDetails }: PmQuestionGrounds['question']) => {
+  if (optionDetails !== undefined)
+    return [
+      'Options. Answer with the id alone; when you hand it on, recommend one by its label:',
+      ...optionDetails.map(({ id, label, consequence }) => `- ${id}: ${label}. ${consequence}`)
+    ].join('\n')
+
+  return options === undefined ? undefined : `Options: ${options.map(option => `"${option}"`).join(', ')}`
+}
+
+const blockLines = ({ blocks }: PmQuestionGrounds['question']) => {
+  if (blocks === undefined || blocks.length === 0) return undefined
+  const shown = JSON.stringify(blocks)
+
+  return shown.length <= blocksCap
+    ? `It shows these blocks as evidence:\n${shown}`
+    : `It shows these blocks as evidence, cut to ${blocksCap} of ${shown.length} characters:\n${shown.slice(0, blocksCap)}`
+}
+
+const recommendationLine = (question: PmQuestionGrounds['question']) => {
+  const { recommended, recommendationReason: reason } = question
+
+  if (recommended === undefined) return reason === undefined ? undefined : `The Run recommends no answer: ${reason}`
+
+  return `The Run recommends "${recommended}"${reason === undefined ? '' : `: ${reason}`}`
+}
+
+const conversationLines = (conversation: NonNullable<PmQuestionGrounds['question']['conversation']>) =>
+  conversation.flatMap(({ by, words, drafted }) => [
+    `- ${by === 'person' ? 'A person' : 'The Run that asked'}:`,
+    ...quoted(words),
+    ...(drafted === undefined
+      ? []
+      : [
+          `  It drafted an option, answered with "${drafted.optionId}":`,
+          ...quoted(`${drafted.label}: ${drafted.consequence}`)
+        ])
+  ])
+
 /**
  * The answer Step's prompt: the Question, the Run that asked it and its Task, the Mission's Promise, and a person's steer;
  * and, for a merge or release that is the PM's by the delivery settings or a delivery grant, that leave.
  */
 export const answerPrompt = (grounds: PmQuestionGrounds, name: string, steer?: string) => {
-  const { question, run, task, mission } = grounds
+  const { question, run, task, mission, vision, visionDecisions, handedOn } = grounds
   const delivery = deliveryDecisionOf(grounds, name)
   const decision = delivery?.by === 'pm' ? delivery : undefined
   const mayHandOn = decision?.act !== 'release'
+  const isVisionTurn = handedOn !== undefined && handedOn.some(entry => entry.level === 'mission')
 
   return [
-    `A Run of the Mission ${mission.name} (${mission.id}) asks a Question, and you have the first turn on it. ${mayHandOn ? 'Answer it, or hand it on to a person.' : 'Answer it yourself.'}`,
+    isVisionTurn
+      ? `The Mission PM handed on a Question of the Mission ${mission.name} (${mission.id}) to you as the Vision PM. ${mayHandOn ? 'Answer it, or hand it on to a person.' : 'Answer it yourself.'}`
+      : `A Run of the Mission ${mission.name} (${mission.id}) asks a Question, and you have the first turn on it. ${mayHandOn ? 'Answer it, or hand it on to a person.' : 'Answer it yourself.'}`,
+    ...(vision === undefined
+      ? []
+      : [
+          '## Vision',
+          `${vision.name} (${vision.id})${vision.description === undefined ? '' : `\n\n${vision.description}`}`
+        ]),
     '## Mission',
-    mission.promise === undefined ? 'Its Promise is not set.' : `Its Promise: ${mission.promise}`,
+    [
+      mission.problem === undefined ? 'Its Problem is not set.' : `Its Problem: ${mission.problem}`,
+      mission.promise === undefined ? 'Its Promise is not set.' : `Its Promise: ${mission.promise}`,
+      mission.scope === undefined
+        ? 'Its Scope is not set.'
+        : [
+            'Its Scope:',
+            ...mission.scope.in.map(item => `- in: ${item}`),
+            ...mission.scope.out.map(item => `- out: ${item}`)
+          ].join('\n')
+    ].join('\n\n'),
+    '## Decisions',
+    grounds.decisions === undefined || grounds.decisions.length === 0
+      ? 'No active Decisions are recorded on this Mission.'
+      : grounds.decisions
+          .map(
+            decision =>
+              `- ${decision.id}${decision.kind === undefined ? '' : ` (${decision.kind})`}: ${decision.title} — ${decision.decision}`
+          )
+          .join('\n'),
+    ...(visionDecisions === undefined || visionDecisions.length === 0
+      ? []
+      : [
+          '## Vision Decisions',
+          visionDecisions
+            .map(
+              decision =>
+                `- ${decision.id}${decision.kind === undefined ? '' : ` (${decision.kind})`}: ${decision.title} — ${decision.decision}`
+            )
+            .join('\n')
+        ]),
+    ...(handedOn === undefined || handedOn.length === 0
+      ? []
+      : [
+          '## Handed On',
+          handedOn
+            .map(
+              entry =>
+                `- ${entry.level === 'vision' ? 'Vision PM' : 'Mission PM'} (${entry.kind}), recommending "${entry.recommendation}": ${entry.reason}`
+            )
+            .join('\n')
+        ]),
+    '## Taste Memories',
+    grounds.tasteMemories === undefined || grounds.tasteMemories.length === 0
+      ? 'No accepted Taste Memories are available.'
+      : grounds.tasteMemories.map(memory => `- ${memory.id}: ${memory.content}`).join('\n'),
+    ...(grounds.guides === undefined || grounds.guides.length === 0
+      ? []
+      : [
+          '## Surface Guides',
+          grounds.guides.map(guide => `- ${guide.repoBindingId} ${guide.path} (Surface ${guide.surface})`).join('\n')
+        ]),
     '## Question',
     [
       question.prompt,
-      question.options === undefined
-        ? undefined
-        : `Options: ${question.options.map(option => `"${option}"`).join(', ')}`,
+      optionLines(question),
       question.options === undefined && question.answerSchema === undefined
         ? 'It takes a plain-text answer, not JSON.'
         : undefined,
       question.answerSchema === undefined
         ? undefined
-        : `Its answer must be JSON text matching this schema, so a string is quoted, as "\\"Keep\\"":\n${['```json', JSON.stringify(question.answerSchema, null, 2), '```'].join('\n')}`,
-      question.recommended === undefined
-        ? undefined
-        : `The Run recommends "${question.recommended}"${question.recommendationReason === undefined ? '' : `: ${question.recommendationReason}`}`
+        : `${question.options === undefined ? 'Its answer must be' : 'Besides its options, it takes'} JSON text matching this schema, so a string is quoted, as "\\"Keep\\"":\n${['```json', JSON.stringify(question.answerSchema, null, 2), '```'].join('\n')}`,
+      recommendationLine(question),
+      blockLines(question)
     ]
       .filter(line => line !== undefined)
       .join('\n\n'),
+    ...(question.conversation === undefined
+      ? []
+      : ['## Conversation on the Question', conversationLines(question.conversation).join('\n')]),
     '## Task',
     task === undefined
       ? 'The Run works for no Task.'
@@ -916,19 +1122,41 @@ type AskedQuestion = {
 export const decideWorkQuestion = (event: RecordedEvent, decided: Decided = new Map()) => {
   const questionId = text(event.data.questionId)
 
-  return questionId === undefined
-    ? Effect.void
-    : decideQuestion(
-        {
-          questionId,
-          humanOnly: event.data.humanOnly === true,
-          loop: text(event.data.loop),
-          name: text(event.data.name),
-          at: event.occurredAt,
-          ...(event.data.reopened === true ? { reopenedBy: event.sequence } : undefined)
-        },
-        decided
-      )
+  if (questionId === undefined || event.data.handedOnTo === 'vision') return Effect.void
+
+  return decideQuestion(
+    {
+      questionId,
+      humanOnly: event.data.humanOnly === true,
+      loop: text(event.data.loop),
+      name: text(event.data.name),
+      at: event.occurredAt,
+      ...(event.data.reopened === true ? { reopenedBy: event.sequence } : undefined)
+    },
+    decided
+  )
+}
+
+/**
+ * Decides a work Run's Question that a Mission PM handed on to its Vision PM via `run.question_asked` with
+ * `handedOnTo: 'vision'`.
+ */
+export const decideVisionQuestion = (event: RecordedEvent, decided: Decided = new Map()) => {
+  const questionId = text(event.data.questionId)
+
+  if (questionId === undefined || event.data.handedOnTo !== 'vision') return Effect.void
+
+  return decideQuestion(
+    {
+      questionId,
+      humanOnly: event.data.humanOnly === true,
+      loop: text(event.data.loop),
+      name: text(event.data.name),
+      at: event.occurredAt,
+      reopenedBy: event.sequence
+    },
+    decided
+  )
 }
 
 /**
@@ -980,9 +1208,14 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
         Effect.catchTag('StepFailed', skipped)
       )
 
-    /** Settled or ended: skipped; any other refusal passes the turn with it. */
+    /** Settled or ended: skipped; any other refusal passes the turn with the rule named. */
     const refusedWith = (what: string) => (refused: StepFailed) =>
-      isSettled(refused) ? skipped(refused) : pass(`Kitman refused ${what}: ${refused.reason}`, refusedCause(refused))
+      isSettled(refused)
+        ? skipped(refused)
+        : pass(
+            `Kitman refused ${what}${refused.code === undefined ? '' : ` (${refused.code})`}: ${refused.reason}`,
+            refusedAnswerCause(refused)
+          )
 
     const refusedRead = (refused: StepFailed) => Effect.asVoid(refusedWith('its read of the Question')(refused))
 
@@ -1020,8 +1253,8 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
     if (delivery?.by === 'person') return yield* handOnAs(delivery.handOff)
 
-    const answerWith = (value: string, reason: string) =>
-      pmAnswer(`decide:${key}`, questionId, value, reason).pipe(
+    const answerWith = (value: string, reason: string, answerKind: PmAnswerKind, precedent: Precedent) =>
+      pmAnswer(`decide:${key}`, questionId, value, reason, answerKind, precedent).pipe(
         Effect.andThen(journal('answered', { kind: 'answered', questionId, runId }, reason)),
         Effect.catchTag('StepFailed', refusedWith('its answer'))
       )
@@ -1031,7 +1264,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
      * still leave it to the PM.
      */
     const answerDelivery = (
-      { value, reason }: typeof PmAnswer.Type,
+      { value, reason, kind: answerKind, precedent }: typeof PmAnswer.Type,
       { act, leave }: Extract<DeliveryDecision, { by: 'pm' }>
     ) =>
       Effect.gen(function* () {
@@ -1050,7 +1283,9 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
         yield* answerWith(
           value,
-          still.leave === undefined ? reason : clipped(`Answered, as ${still.leave.because}: ${reason}`)
+          still.leave === undefined ? reason : clipped(`Answered, as ${still.leave.because}: ${reason}`),
+          answerKind,
+          precedent
         )
       })
 
@@ -1076,7 +1311,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     if (decision._tag === 'Answer') {
       if (delivery !== undefined) return yield* answerDelivery(decision, delivery)
 
-      return yield* answerWith(decision.value, decision.reason)
+      return yield* answerWith(decision.value, decision.reason, decision.kind, decision.precedent)
     }
 
     const { kind, recommendation, reason } = decision
@@ -1552,33 +1787,6 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
     return round
   })
 
-/** What the PM does on a person's answer about stalled work. */
-export const AnswerAction = Schema.Literals(['park', 'conductor', 'again', 'hand_on'])
-
-export type AnswerAction = typeof AnswerAction.Type
-
-/** The pm agent's reading of a person's free-text answer: one action, or none when the answer asks for no such action. */
-export const PmAnswerReading = Schema.Struct({
-  action: Schema.Union([AnswerAction, Schema.Literal('none')]),
-  reason: Reason
-})
-
-const readAnswerPrompt = (stalled: Stalled, answer: string) =>
-  [
-    `You asked a person how the work of ${stalled.what} ${stalled.runId}${stalled.taskId === undefined ? '' : ` for Task ${stalled.taskId}`} goes on, after it ended ${stalled.ended.kind}: ${stalled.why}.`,
-    '## Their answer',
-    answer,
-    '## Decide',
-    [
-      'Read the one action their answer asks for:',
-      '- park: move its Task to Backlog and write a finding',
-      `- conductor: start a Conductor on its ChangeRequest${stalled.changeRequestId === undefined ? ' (it has none)' : ` ${stalled.changeRequestId}`}`,
-      `- again: start ${stalled.what} ${stalled.runId} again`,
-      '- hand_on: hand its Task on to diagnosis',
-      '- none: it asks for none of these, or you cannot tell which; say why in one sentence.'
-    ].join('\n')
-  ].join('\n\n')
-
 /** The actions the PM journals on a person's answer about stalled work, at least one for each answer it followed. */
 const answerOutcomes = ['finding', 'parked', 'conductor_started', 'retried', 'handed_on'] as const
 
@@ -1586,10 +1794,9 @@ type AnswerOutcome = (typeof answerOutcomes)[number]
 
 /**
  * Carries out a person's answer to the PM's Question about stalled work, on the turn its `question.settled` is read:
- * parks the Task in Backlog with a finding, starts a Conductor, starts the Run again, or hands the Task on to diagnosis,
- * journaling each. The pm agent reads which one the answer asks for; one the PM cannot carry out is journaled as a
- * finding with why, and asked again unless another unsettled Run has the Task. A Question of another Run, or one canceled,
- * is left alone.
+ * parks the Task in Backlog with a finding, starts a Conductor to shepherd its ChangeRequest, starts the Run again, or
+ * hands the Task on to diagnosis, journaling each. One the PM cannot carry out is journaled as a finding with why, and
+ * asked again unless another unsettled Run has the Task. A Question of another Run, or one canceled, is left alone.
  */
 const followAnswer = (event: RecordedEvent, asked: Asked) =>
   Effect.gen(function* () {
@@ -1606,7 +1813,7 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
 
     asked.stalled.delete(settled.questionId)
 
-    if (settled.status === 'canceled') return
+    if (settled.status === 'no_longer_needed') return
 
     const { questionId, answer } = settled
     const { runId, taskId, changeRequestId, missionId } = stalled
@@ -1634,7 +1841,6 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
       ...found
     })
 
-    /** `reason` is what the pm agent said of the answer, when it is why. */
     const notCarriedOut = (why: string, reason?: string) =>
       Effect.gen(function* () {
         const outcome = 'not-carried-out'
@@ -1671,25 +1877,11 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
     if (taskClosed(standingNow))
       return yield* journal('finding', finding({ outcome: 'not-carried-out', settled: settledCause(standingNow) }))
 
-    const reading = yield* pm(`read_answer:${questionId}`, {
-      prompt: readAnswerPrompt(stalled, answer),
-      output: PmAnswerReading
-    }).pipe(
-      Effect.catchTags({
-        StepFailed: failed =>
-          Effect.succeed({ action: 'unread' as const, why: `its reading of the answer failed: ${failed.reason}` }),
-        OutputInvalid: invalid =>
-          Effect.succeed({ action: 'unread' as const, why: `its reading of the answer gave none: ${invalid.message}` })
-      })
-    )
+    const chosen = Option.getOrUndefined(Schema.decodeUnknownOption(AnswerAction)(answer))
 
-    switch (reading.action) {
-      case 'unread':
-        return yield* notCarriedOut(reading.why)
+    if (chosen === undefined) return yield* notCarriedOut(`"${firstSentence(answer)}" is not one of the options`)
 
-      case 'none':
-        return yield* notCarriedOut(reading.reason, reading.reason)
-
+    switch (chosen) {
       case 'park': {
         if (taskId === undefined) return yield* notCarriedOut(`${stalled.what} ${runId} works for no Task to park`)
 
@@ -1711,7 +1903,7 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
         return
       }
 
-      case 'conductor': {
+      case 'shepherd': {
         if (changeRequestId === undefined)
           return yield* notCarriedOut(`${stalled.what} ${runId} left no open ChangeRequest for a Conductor`)
 
@@ -2250,6 +2442,12 @@ export default defineLoop({
           if (event.type === 'mission.land_merged') yield* releaseLanded(missionId, event, releasedRevisions)
 
           if (event.type === 'run.question_asked') yield* decideWorkQuestion(event, decided)
+
+          if (event.type === 'decision.recorded' && text(event.data.scopeType) === 'mission') {
+            const decisionId = text(event.data.decisionId)
+
+            if (decisionId !== undefined) yield* writeBackDecision(decisionId, 'mission', event.occurredAt)
+          }
 
           if (event.type === 'mission.gate_ready' || (event.type === 'mission.lead_changed' && gate === 'refused'))
             gate = yield* startReadyGate(`gate:${event.sequence}`, missionId, event.occurredAt)

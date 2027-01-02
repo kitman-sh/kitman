@@ -56,6 +56,9 @@ import {
   type CheckTestFailuresOptions,
   type MarketplaceListOptions,
   type InboxListOptions,
+  type DecisionInboxNeedsYouOptions,
+  type DecisionInboxDecisionOptions,
+  type DecisionInboxClosedOptions,
   type LoopScopeOptions,
   type SetLoopScheduleInput,
   type SetScheduleVersionEnabledInput,
@@ -171,7 +174,8 @@ import {
   type NetworkHostScopeOptions,
   type NetworkHostListOptions,
   type KitScopeOptions,
-  type KitOwnerOptions
+  type KitOwnerOptions,
+  type ProposalMessagesOptions
 } from './effect'
 import { createKitmanSdkNamespaces, type KitmanSdkNamespaces } from './namespaces.generated'
 import type {
@@ -296,7 +300,17 @@ import type {
   Run,
   StepAttempt,
   Question,
+  QuestionMessage,
+  QuestionMessagePage,
+  QuestionReplyCreate,
+  ReadQuestion,
   QuestionAnswerCreate,
+  PushDevice,
+  PushDeviceChange,
+  PushDeviceInput,
+  PushSettings,
+  UserPreferences,
+  UserPreferencesUpdate,
   Memory,
   MemoryEdit,
   MemoryPropose,
@@ -306,6 +320,12 @@ import type {
   OwnerChange,
   OwnerMoved,
   Proposal,
+  ProposalDecisionInput,
+  ProposalDecisionResult,
+  ProposalDecisionView,
+  ProposalMessage,
+  ProposalMessagePage,
+  ProposalReplyCreate,
   ProposalRevision,
   RepoBinding,
   RepoBindingCreate,
@@ -380,6 +400,13 @@ import type {
   RunList,
   MyTeams,
   ReviewQueue,
+  DecisionInboxClosed,
+  DecisionInboxCount,
+  DecisionInboxDecision,
+  DecisionInboxInProgress,
+  DecisionInboxNeedsYou,
+  DecisionInboxShipped,
+  DecisionRef,
   LatestLoopRuns,
   LatestTaskRuns,
   TaskLoopAssignment,
@@ -733,6 +760,30 @@ export class KitmanClient {
 
   whoami(options: WorkspaceContextOptions = {}): Promise<Whoami> {
     return this.run(this.effectClient.whoami(options))
+  }
+
+  getMyPreferences(): Promise<UserPreferences> {
+    return this.run(this.effectClient.getMyPreferences())
+  }
+
+  updateMyPreferences(input: UserPreferencesUpdate): Promise<UserPreferences> {
+    return this.run(this.effectClient.updateMyPreferences(input))
+  }
+
+  getPushSettings(): Promise<PushSettings> {
+    return this.run(this.effectClient.getPushSettings())
+  }
+
+  registerPushDevice(input: PushDeviceInput): Promise<PushDevice> {
+    return this.run(this.effectClient.registerPushDevice(input))
+  }
+
+  updatePushDevice(deviceId: string, input: PushDeviceChange): Promise<PushDevice> {
+    return this.run(this.effectClient.updatePushDevice(deviceId, input))
+  }
+
+  removePushDevice(deviceId: string): Promise<{ readonly removed: boolean }> {
+    return this.run(this.effectClient.removePushDevice(deviceId))
   }
 
   listWorkspaces(): Promise<WorkspaceList> {
@@ -1193,6 +1244,10 @@ export class KitmanClient {
 
   listMissionDrafts(workspaceId: string, missionId: string): Promise<ProjectUpdateDraftList> {
     return this.run(this.effectClient.listMissionDrafts(workspaceId, missionId))
+  }
+
+  getMissionDraftDecision(workspaceId: string, missionId: string, draftId: string): Promise<ProposalDecisionView> {
+    return this.run(this.effectClient.getMissionDraftDecision(workspaceId, missionId, draftId))
   }
 
   postMissionDraft(
@@ -1910,8 +1965,24 @@ export class KitmanClient {
     return this.run(this.effectClient.rejectProposal(proposalId, input))
   }
 
+  getProposalDecision(proposalId: string): Promise<ProposalDecisionView> {
+    return this.run(this.effectClient.getProposalDecision(proposalId))
+  }
+
+  decideProposal(proposalId: string, input: ProposalDecisionInput): Promise<ProposalDecisionResult> {
+    return this.run(this.effectClient.decideProposal(proposalId, input))
+  }
+
+  listProposalMessages(proposalId: string, options: ProposalMessagesOptions = {}): Promise<ProposalMessagePage> {
+    return this.run(this.effectClient.listProposalMessages(proposalId, options))
+  }
+
+  replyOnProposal(proposalId: string, input: ProposalReplyCreate): Promise<ProposalMessage> {
+    return this.run(this.effectClient.replyOnProposal(proposalId, input))
+  }
+
   listDecisions(
-    scopeType: 'workspace' | 'team',
+    scopeType: 'workspace' | 'team' | 'mission' | 'vision',
     scopeId: string,
     options: DecisionListOptions = {}
   ): Promise<DecisionList> {
@@ -1920,6 +1991,10 @@ export class KitmanClient {
 
   getDecision(decisionId: string): Promise<Decision> {
     return this.run(this.effectClient.getDecision(decisionId))
+  }
+
+  overturnDecision(decisionId: string): Promise<Question> {
+    return this.run(this.effectClient.overturnDecision(decisionId))
   }
 
   getRun(runId: string): Promise<ProjectedRun> {
@@ -2443,6 +2518,38 @@ export class KitmanClient {
     return this.run(this.effectClient.showReviewQueue(workspaceId))
   }
 
+  getDecisionInboxNeedsYou(
+    workspaceId: string,
+    options: DecisionInboxNeedsYouOptions = {}
+  ): Promise<DecisionInboxNeedsYou> {
+    return this.run(this.effectClient.getDecisionInboxNeedsYou(workspaceId, options))
+  }
+
+  getDecisionInboxDecision(
+    workspaceId: string,
+    ref: DecisionRef['ref'],
+    id: string,
+    options: DecisionInboxDecisionOptions = {}
+  ): Promise<DecisionInboxDecision> {
+    return this.run(this.effectClient.getDecisionInboxDecision(workspaceId, ref, id, options))
+  }
+
+  getDecisionInboxCount(workspaceId: string): Promise<DecisionInboxCount> {
+    return this.run(this.effectClient.getDecisionInboxCount(workspaceId))
+  }
+
+  getDecisionInboxInProgress(workspaceId: string): Promise<DecisionInboxInProgress> {
+    return this.run(this.effectClient.getDecisionInboxInProgress(workspaceId))
+  }
+
+  getDecisionInboxClosed(workspaceId: string, options: DecisionInboxClosedOptions = {}): Promise<DecisionInboxClosed> {
+    return this.run(this.effectClient.getDecisionInboxClosed(workspaceId, options))
+  }
+
+  getDecisionInboxShipped(workspaceId: string): Promise<DecisionInboxShipped> {
+    return this.run(this.effectClient.getDecisionInboxShipped(workspaceId))
+  }
+
   markInboxRead(workspaceId: string, input: InboxSubjects): Promise<InboxCounts> {
     return this.run(this.effectClient.markInboxRead(workspaceId, input))
   }
@@ -2635,8 +2742,24 @@ export class KitmanClient {
     return this.run(this.effectClient.answerRun(runId, input))
   }
 
+  listQuestionMessages(
+    runId: string,
+    questionId: string,
+    options: { readonly cursor?: string; readonly limit?: number } = {}
+  ): Promise<QuestionMessagePage> {
+    return this.run(this.effectClient.listQuestionMessages(runId, questionId, options))
+  }
+
+  replyToQuestion(runId: string, questionId: string, input: QuestionReplyCreate): Promise<QuestionMessage> {
+    return this.run(this.effectClient.replyToQuestion(runId, questionId, input))
+  }
+
   rateQuestion(questionId: string, input: QuestionRating): Promise<Question> {
     return this.run(this.effectClient.rateQuestion(questionId, input))
+  }
+
+  undoAnswer(questionId: string): Promise<Question> {
+    return this.run(this.effectClient.undoAnswer(questionId))
   }
 
   listRunActions(runId: string): Promise<RunActionList> {
@@ -2711,7 +2834,7 @@ export class KitmanClient {
     return this.run(this.effectClient.listTaskStepAttempts(taskId))
   }
 
-  listQuestions(taskId: string): Promise<{ readonly items: readonly Question[] }> {
+  listQuestions(taskId: string): Promise<{ readonly items: readonly ReadQuestion[] }> {
     return this.run(this.effectClient.listQuestions(taskId))
   }
 

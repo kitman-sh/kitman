@@ -39,6 +39,7 @@ import {
   first,
   integrationBranch,
   note,
+  openQuestion,
   runContext,
   step,
   waitFor
@@ -276,6 +277,10 @@ const controlPlane = () => {
       write({ kind: 'question', name: question.step, detail: question.options }).pipe(
         Effect.as({ questionId: `question-${question.step}` })
       ),
+    putDecisionQuestion: ({ step, deferredName, decision }) =>
+      write({ kind: 'decision', name: step, detail: { deferredName, decision } }).pipe(
+        Effect.as({ questionId: `question-${step}`, runId: 'run-1' })
+      ),
     startAgentStep: step =>
       write({ kind: 'agent_step', name: step.step, detail: { agentId: step.agentId, prompt: step.prompt } }).pipe(
         Effect.as({ stepAttemptId: `attempt-${step.step}` })
@@ -367,6 +372,7 @@ describe('program ports', () => {
     >()
     expectTypeOf<keyof ProgramCapabilities>().toEqualTypeOf<
       | 'putQuestion'
+      | 'putDecisionQuestion'
       | 'startVerification'
       | 'startAgentStep'
       | 'startCapture'
@@ -438,6 +444,52 @@ describe('runProgram', () => {
         { kind: 'finish', detail: { status: 'completed', output: { greeting: 'Hello, Ada', proceed: 'yes' } } }
       ])
       expect(greeted).toEqual(['Ada'])
+    })
+  )
+
+  it.effect('asks and opens a decision through PutDecisionQuestion, and gives ask the option id chosen', () =>
+    Effect.gen(function* () {
+      const decision = {
+        question: 'Merge it?',
+        options: [
+          { id: 'merge', label: 'Merge it', consequence: 'It lands.' },
+          { id: 'wait', label: 'Wait', consequence: 'Nothing lands.' }
+        ],
+        recommendation: { option: 'merge', why: 'The checks pass.' },
+        holds: ['task-1']
+      } as const
+
+      const deciding = defineLoop({
+        id: 'deciding',
+        title: 'Deciding',
+        input: Schema.Struct({ name: Schema.String }),
+        output: Schema.Struct({ opened: Schema.String, chosen: Schema.Literals(['merge', 'wait']) }),
+        agents: {},
+        checkout: 'none',
+        capabilities: ['ask'],
+        run: () =>
+          Effect.gen(function* () {
+            const { questionId } = yield* openQuestion('later', decision)
+
+            return { opened: questionId, chosen: yield* ask('merge', decision) }
+          })
+      })
+
+      const { question: _question, ...declared } = decision
+      const plane = controlPlane()
+
+      expect(yield* runProgram(deciding, work(plane.journal), plane.port)).toBe('suspended')
+      expect(plane.writes.filter(({ kind }) => kind === 'decision' || kind === 'question')).toEqual([
+        { kind: 'decision', name: 'later', detail: { deferredName: undefined, decision: declared } },
+        { kind: 'decision', name: 'merge', detail: { deferredName: 'ask/merge', decision: declared } }
+      ])
+
+      plane.resolve('ask/merge', 'wait')
+      plane.writes.length = 0
+      expect(yield* runProgram(deciding, work(plane.journal), plane.port)).toBe('completed')
+      expect(plane.writes).toEqual([
+        { kind: 'finish', detail: { status: 'completed', output: { opened: 'question-later', chosen: 'wait' } } }
+      ])
     })
   )
 

@@ -80,6 +80,7 @@ import { sendSteer } from '../steering'
 import { defaultedInput, loopInputProblem } from '../input-defaults'
 import { releaseSetChildStart } from '../release-set-child'
 import { type ProgramLease, type StoreContext, requireGranted, unsettledStatuses } from './shared'
+import { closeReplacedQuestionsIn } from './close-questions'
 
 export interface AdmissionStore {
   /**
@@ -1542,6 +1543,10 @@ export const admitIn = (
     const similar = options?.similar ?? taskSimilarIn(tx)
 
     yield* insertOrchestration(tx, run, now)
+
+    if (input.parent === undefined && input.taskId !== undefined)
+      yield* closeReplacedQuestionsIn(tx, run, input.taskId, now)
+
     yield* triggerRunClassificationsIn(tx, run, {
       now,
       similar,

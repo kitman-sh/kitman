@@ -1,16 +1,16 @@
-import type { Question, RunArtifact, RunShow } from '@kitman/core'
+import type { Question, QuestionAnswer, RunArtifact, RunShow } from '@kitman/core'
+import { answerWords } from '@kitman/core/decision-question'
 import {
   PlanAddressed,
-  PlanApproval,
   PlanDeclined,
   PlanReview,
   PlanReviewAnswerLimit,
-  planDecisionAnswer,
   planReviewAnswer,
+  planReviewNotesAnswer,
   planReviewSummary,
-  readPlanDecision,
   type PlanReviewComment
 } from '@kitman/core/plan-review'
+import { answerLabel } from '@kitman/core/question-choices'
 import * as Schema from 'effect/Schema'
 
 /** One revision of a Plan Run's plan, as the Plan Loop stores it whole. */
@@ -93,16 +93,24 @@ export const reviewedRevision = (stepKey: string) => {
 /** What a Plan Loop before 5.0.0 approves on, its review Question declaring no answer schema. */
 const pinnedApprovals: readonly string[] = ['approve plan', 'approve plan, unattended']
 
-/** The answer that approves the revision a review Question asks about, as the Loop that asked it reads one. */
-export const planApprovalAnswer = (question: Pick<Question, 'answerSchema'>) =>
-  question.answerSchema === undefined ? 'Approve plan' : planDecisionAnswer(PlanApproval)
+const LegacyApproval = Schema.Struct({ approve: Schema.Literal(true) })
 
-const approves = (question: Pick<Question, 'answerSchema' | 'stepKey'>, answer: string) => {
+const decodeLegacyApproval = Schema.decodeUnknownOption(Schema.fromJsonString(LegacyApproval))
+
+/** The answer that approves the revision a review Question asks about, as the Loop that asked it reads one. */
+export const planApprovalAnswer = (question: Pick<Question, 'decision' | 'answerSchema'>) =>
+  question.decision !== undefined
+    ? 'approve'
+    : question.answerSchema === undefined
+      ? 'Approve plan'
+      : '{"approve":true}'
+
+const approves = (question: Pick<Question, 'decision' | 'answerSchema' | 'stepKey'>, answer: string) => {
+  if (question.decision !== undefined) return answer === 'approve'
+
   if (question.answerSchema === undefined) return pinnedApprovals.includes(answer.trim().toLowerCase())
 
-  const decision = readPlanDecision(answer, reviewedRevision(question.stepKey))
-
-  return decision !== undefined && 'approve' in decision
+  return decodeLegacyApproval(answer)._tag === 'Some'
 }
 
 const ongoing: readonly string[] = ['pending', 'running', 'blocked']
@@ -130,11 +138,17 @@ export const planReviewState = (
     : { kind: 'idle' }
 }
 
-export const reviewFits = (review: PlanReview) => planReviewAnswer(review).length <= PlanReviewAnswerLimit
+export const reviewFits = (review: PlanReview, question?: Pick<Question, 'decision'>) =>
+  (question?.decision !== undefined ? planReviewNotesAnswer(review) : planReviewAnswer(review)).length <=
+  PlanReviewAnswerLimit
 
 /** Whether the Run page opens on its Plan tab: while a revision waits for its review or is being revised from it. */
 export const opensOnPlan = (state: PlanReviewState) => state.kind === 'reviewing' || state.kind === 'revising'
 
-/** An answer to `question` as a Run shows it: a Plan's review decision in words, not its encoding. */
-export const shownAnswer = (question: Pick<Question, 'stepKey'>, answer: string) =>
-  (reviewedRevision(question.stepKey) === undefined ? undefined : planReviewSummary(answer)) ?? answer
+/** An answer to `question` as a Run shows it: a Plan's review decision in words, an option by its label or draft. */
+export const shownAnswer = (
+  question: Pick<Question, 'stepKey' | 'decision'>,
+  answer: Pick<QuestionAnswer, 'value' | 'drafted'>
+) =>
+  (reviewedRevision(question.stepKey) === undefined ? undefined : planReviewSummary(answer.value)) ??
+  (answer.drafted === undefined ? answerLabel(question, answer.value) : answerWords(answer))

@@ -10,6 +10,7 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { decisionTable } from './decision-table'
 import settleBranch from './settle-branch'
 
 export const SyncBranchInput = Schema.Struct({
@@ -45,29 +46,40 @@ export const SyncBranchOutput = Schema.Struct({
 
 type Output = typeof SyncBranchOutput.Type
 
-const tryAgain = 'Try again'
-
-const leaveIt = 'Leave it to me'
-
 /** Asks the lead what to do about a branch Kitman could not sync, or whom the Run acts for when the lead cannot see it. */
-const askedAbout = (attempt: number, prompt: string, lead: string | undefined) => {
+const askedAbout = (attempt: number, branch: string, base: string, reason: string, lead: string | undefined) => {
   const question = {
-    prompt,
+    question: `Kitman could not take ${base} into ${branch}: ${reason}. Work that starts from ${branch} waits until it has the recent work of ${base}. Merge ${base} into it by hand, or fix what is named, and try again.`,
+    body: [
+      decisionTable(
+        ['Field', 'Value'],
+        [
+          ['Branch', branch],
+          ['Base', base],
+          ['Reason', reason]
+        ]
+      )
+    ],
     options: [
       {
-        value: tryAgain,
-        description: 'Kitman reads both branches afresh, as after you merged them by hand, and syncs what is left.'
+        id: 'try_again',
+        label: 'Try again',
+        action: 'Sync again',
+        consequence: 'Kitman reads both branches afresh, as after you merged them by hand, and syncs what is left.'
       },
       {
-        value: leaveIt,
-        description: 'Kitman stops and does not ask again. Work that starts from the branch waits until you merged it.'
+        id: 'leave_it',
+        label: 'Leave it to me',
+        consequence: 'Kitman stops and does not ask again. Work that starts from the branch waits until you merged it.'
       }
     ],
-    recommended: tryAgain,
-    recommendationReason: 'Once the conflict is merged by hand, this lets the waiting work start at once.',
+    recommendation: {
+      option: 'try_again',
+      why: 'Once the conflict is merged by hand, this lets the waiting work start at once.'
+    },
     // Either answer taken for a person would repeat the failure or leave work waiting with nobody told.
     humanOnly: true,
-    default: null
+    unanswered: { waits: true }
   } as const
 
   const unaddressed = ask(`unsettled:${attempt}:unaddressed`, question)
@@ -164,17 +176,19 @@ const syncBranch = defineLoop({
 
         const left = (why: string) => ({ status: 'left', reason: why, unsettled: [why] }) satisfies Output
 
-        const asked = yield* askedAbout(
-          attempt,
-          `Kitman could not take ${base} into ${branch}: ${reason}. Work that starts from ${branch} waits until it has the recent work of ${base}. Merge ${base} into it by hand, or fix what is named, and try again.`,
-          lead
-        ).pipe(
+        const asked = yield* askedAbout(attempt, branch, base, reason, lead).pipe(
           Effect.map(answer => ({ answer, unasked: undefined })),
-          Effect.catchTag('StepFailed', refused => Effect.succeed({ answer: leaveIt, unasked: refused.reason }))
+          Effect.catchTag('StepFailed', refused =>
+            Effect.succeed({ answer: 'leave_it' as const, unasked: refused.reason })
+          )
         )
 
-        if (asked.answer === leaveIt)
-          return left(asked.unasked === undefined ? reason : `${reason}; Kitman could ask nobody: ${asked.unasked}`)
+        switch (asked.answer) {
+          case 'leave_it':
+            return left(asked.unasked === undefined ? reason : `${reason}; Kitman could ask nobody: ${asked.unasked}`)
+          case 'try_again':
+            break
+        }
       }
     })
 })

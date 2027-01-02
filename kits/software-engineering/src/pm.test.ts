@@ -384,12 +384,12 @@ describe('pm on a Vision', () => {
     expect(startsOf(ran)).toEqual([drivenFrom(0), drivenFrom(42)])
     expect(questionsOf(ran)).toHaveLength(1)
 
-    const asked = ran.hostRequests.filter(({ kind }) => kind === 'open_question').map(({ request }) => request)
-
-    expect(asked).toEqual([
+    expect(ran.openedDecisions).toEqual([
       expect.objectContaining({
         prompt: expect.stringContaining('Its program crashed 5 times: a Step was too large to keep'),
-        recommended: 'Wait for a new version'
+        decision: expect.objectContaining({
+          recommendation: expect.objectContaining({ option: 'wait_for_version' })
+        })
       })
     ])
     expect(actionKinds(ran.journal.activities)).toContain('child_given_up m-1')
@@ -655,7 +655,7 @@ describe('pm on a Vision', () => {
       input: { visionId },
       hostSteps: { missions: active, 'events:4': { events: [end], cursor: end.sequence } },
       childSettlements: { 'mission:m-1': crashed(), 'mission:m-1#2': crashed() },
-      answers: { [`ask_child_failed:${childOf('m-1', 'mission:m-1#2')}`]: 'Start it again now' }
+      answers: { [`ask_child_failed:${childOf('m-1', 'mission:m-1#2')}`]: 'start_again' }
     })
 
     expect(startsOf(ran)).toEqual([drivenFrom(0), drivenFrom(0), drivenFrom(0)])
@@ -996,8 +996,8 @@ describe('pm and Runs that fail on a Runner host', () => {
 
   const twoMissions = listed(mission('m-1', 'active', { visionId }), mission('m-2', 'active', { visionId }))
 
-  const prompts = (ran: { readonly openedQuestions: readonly { readonly request: { readonly prompt: string } }[] }) =>
-    ran.openedQuestions.map(opened => opened.request.prompt)
+  const prompts = (ran: { readonly openedDecisions: readonly { readonly prompt: string }[] }) =>
+    ran.openedDecisions.map(opened => opened.prompt)
 
   const retried = (ran: { readonly steps: readonly StepRecord[] }) =>
     ran.steps.flatMap(step =>
@@ -1036,8 +1036,11 @@ describe('pm and Runs that fail on a Runner host', () => {
       recordedEvents: failures
     })
 
-    expect(ran.openedQuestions).toHaveLength(1)
-    expect(ran.openedQuestions[0]?.request).toMatchObject({ humanOnly: true, recommended: hostFixed })
+    expect(ran.openedDecisions).toHaveLength(1)
+    expect(ran.openedDecisions[0]).toMatchObject({
+      humanOnly: true,
+      decision: { recommendation: { option: hostFixed } }
+    })
     expect(prompts(ran)[0]).toContain('Runner build-box failed 3 Runs on its host: its disk is full')
     expect(prompts(ran)[0]).toContain('build-1, conductor-1, land-1')
     expect(retried(ran)).toEqual([])
@@ -1066,7 +1069,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       recordedEvents: [first, second, later]
     })
 
-    expect(ran.openedQuestions.map(opened => opened.step)).toEqual([askedAbout(first)])
+    expect(ran.openedDecisions.map(opened => opened.step)).toEqual([askedAbout(first)])
     expect(prompts(ran)[0]).toContain('build-1, build-2, build-3')
   })
 
@@ -1088,7 +1091,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       recordedEvents: [first, at(hostFailed('build-2', 'm-2'), '2026-12-10T10:01:00.000Z')]
     })
 
-    expect(ran.openedQuestions.map(opened => opened.step)).toEqual([askedAbout(first)])
+    expect(ran.openedDecisions.map(opened => opened.step)).toEqual([askedAbout(first)])
     expect(retried(ran).map(([name]) => name)).toEqual([
       'retry:build-1:1',
       'retry:build-2:1',
@@ -1118,7 +1121,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       recordedEvents: [first, hostFailed('build-2', 'm-2')]
     })
 
-    expect(ran.openedQuestions.map(opened => opened.step)).toEqual([askedAbout(first), askedAbout(next)])
+    expect(ran.openedDecisions.map(opened => opened.step)).toEqual([askedAbout(first), askedAbout(next)])
   })
 
   it('starts one Conductor on the ChangeRequest a partial Run left open once a person says the host is fixed', async () => {
@@ -1174,7 +1177,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       recordedEvents: [hostFailed('review-1', 'm-1', { parentRunId: 'build-1' }), hostFailed('build-1', 'm-1')]
     })
 
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
   })
 
   it('asks about Runs a host failed before the PM was turned on, that still need it', async () => {
@@ -1316,7 +1319,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       recordedEvents: [hostFailed('build-1', 'm-1'), hostFailed('build-2', 'm-2'), left]
     })
 
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
   })
 
   it('waits for another before it asks about a single failure, and about those of Runners that share a name', async () => {
@@ -1326,7 +1329,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       recordedEvents: [hostFailed('build-1', 'm-1'), hostFailed('build-2', 'm-2', { runnerId: 'runner-2' })]
     })
 
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
   })
 
   it('asks about a lone failure once its window passed with no other', async () => {
@@ -1380,7 +1383,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       })
 
       expect(Exit.isSuccess(ran.result)).toBe(true)
-      expect(ran.openedQuestions).toEqual([])
+      expect(ran.openedDecisions).toEqual([])
       expect(ran.steps.filter(step => step.kind === 'park_task')).toEqual([])
       expect(notNeeded(ran)).toEqual([['review-1', becauseOf('review-1', cause)]])
     })
@@ -1447,10 +1450,10 @@ describe('pm and Runs that fail on a Runner host', () => {
       const open = await run(script({}))
       const closed = await run(script({ [asking('review-2', 2)]: done }))
 
-      expect(beforeWindow.openedQuestions).toEqual([])
+      expect(beforeWindow.openedDecisions).toEqual([])
       expect(prompts(open)).toHaveLength(1)
       expect(prompts(open)[0]).toContain('failed a Run on its host')
-      expect(closed.openedQuestions).toEqual([])
+      expect(closed.openedDecisions).toEqual([])
       expect(notNeeded(closed).map(([id]) => id)).toEqual(['review-1', 'review-2'])
     })
 
@@ -1502,7 +1505,7 @@ describe('pm and Runs that fail on a Runner host', () => {
         recordedEvents: [hostFailed('build-1', 'm-1'), hidden]
       })
 
-      expect(ran.openedQuestions).toEqual([])
+      expect(ran.openedDecisions).toEqual([])
       expect(notNeeded(ran).map(([id]) => id)).toEqual(['m-2'])
       expect(JSON.stringify(actionsOfJournal(ran.journal.activities))).not.toContain('hidden')
     })
@@ -1641,7 +1644,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       ]
     })
 
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
   })
 
   it('asks about, and retries, a Run some reader of its own may not read, and names it nowhere', async () => {
@@ -1673,7 +1676,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       recordedEvents: [first, hidden, hiddenPartial]
     })
 
-    expect(ran.openedQuestions.map(opened => opened.step)).toEqual([asked])
+    expect(ran.openedDecisions.map(opened => opened.step)).toEqual([asked])
     expect(prompts(ran)[0]).toContain('failed 4 Runs on its host: its disk is full')
     expect(prompts(ran)[0]).toContain('build-1, 3 Runs of Mission m-2 that not every reader here may open')
     expect(retried(ran).map(([, result]) => result)).toEqual([
@@ -1719,7 +1722,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       ]
     })
 
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
   })
 })
 
@@ -1779,12 +1782,19 @@ describe('pm planning an accepted Mission', () => {
     ran.steps.filter(step => step.kind === 'activate_mission').map(step => step.name)
 
   const asks = (ran: {
-    readonly openedQuestions: readonly { readonly request: { readonly pm?: unknown; readonly options?: unknown } }[]
-  }) => ran.openedQuestions.map(question => ({ pm: question.request.pm, options: question.request.options }))
+    readonly openedDecisions: readonly {
+      readonly pm?: unknown
+      readonly decision: { readonly options?: readonly { readonly id: string }[] }
+    }[]
+  }) =>
+    ran.openedDecisions.map(question => ({
+      pm: question.pm,
+      options: question.decision.options?.map(option => option.id)
+    }))
 
   const askedToPlanAgain = (recommendation: string) => ({
     pm: { kind: 'mission_scope', recommendation, reason: expect.any(String), missionId: 'm-1' },
-    options: ['Plan again', 'I will plan it']
+    options: ['plan_again', 'plan_myself']
   })
 
   it("starts one Plan Run in file mode in the accepted revision's Team, and sets the Mission active once it filed Tasks and a gate", async () => {
@@ -1890,7 +1900,7 @@ describe('pm planning an accepted Mission', () => {
     const failedActions = workActionsOf(ran.journal.activities).filter(({ entry }) => entry.kind === 'plan_failed')
 
     const published = [
-      ...ran.openedQuestions.map(question => question.request.prompt),
+      ...ran.openedDecisions.map(question => question.prompt),
       ...failedActions.map(({ entry }) => JSON.stringify(entry))
     ]
 
@@ -1949,7 +1959,7 @@ describe('pm planning an accepted Mission', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(startedSteps(ran)).toEqual([])
     expect(asks(ran)).toEqual([askedToPlanAgain('I will plan it')])
-    expect(ran.openedQuestions.map(question => question.request.pm?.reason)).toEqual([
+    expect(ran.openedDecisions.map(question => question.pm?.reason)).toEqual([
       expect.stringContaining('Plan Run filed its Tasks')
     ])
   })
@@ -1995,7 +2005,7 @@ describe('pm planning an accepted Mission', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(activations(ran)).toEqual([])
     expect(asks(ran)).toEqual([askedToPlanAgain('I will plan it')])
-    expect(ran.openedQuestions.map(question => question.request.prompt)).toEqual([
+    expect(ran.openedDecisions.map(question => question.prompt)).toEqual([
       expect.stringContaining('Kitman refused to start its Plan Run (repo_binding_not_found)')
     ])
   })
@@ -2015,7 +2025,7 @@ describe('pm planning an accepted Mission', () => {
     expect(starts(ran)).toEqual([])
     expect(startedSteps(ran)).toEqual(['mission:m-2'])
     expect(asks(ran)).toEqual([askedToPlanAgain('I will plan it')])
-    expect(ran.openedQuestions.map(question => question.request.prompt)).toEqual([
+    expect(ran.openedDecisions.map(question => question.prompt)).toEqual([
       expect.stringContaining('Kitman could not read its accepted Proposal (not_found)')
     ])
   })
@@ -2076,7 +2086,7 @@ describe('pm planning an accepted Mission', () => {
         ...withGate(retryRunId),
         ...endingAt(4)
       },
-      answers: { 'plan_again:m-1#1': 'Plan again' },
+      answers: { 'plan_again:m-1#1': 'plan_again' },
       childSettlements: { 'plan:m-1#2': filed },
       recordedEvents: [acceptance]
     })
@@ -2105,7 +2115,7 @@ describe('pm planning an accepted Mission', () => {
         ...endingAt(5),
         ...hostSteps
       },
-      answers: { [question]: 'Plan again' },
+      answers: { [question]: 'plan_again' },
       childSettlements: {
         'plan:m-1#1': { status: 'failed', failure: { summary: `${code}: Still raised: ${openConcern}`, code } }
       },
@@ -2169,7 +2179,7 @@ describe('pm planning an accepted Mission', () => {
   const keptPlanStep = (runId: string) => `keptPlanRead[${runId}]/kept-plan`
 
   const reasonsGiven = (ran: Awaited<ReturnType<typeof run>>) =>
-    ran.openedQuestions.map(question => question.request.pm?.reason)
+    ran.openedDecisions.map(question => question.pm?.reason)
 
   const goesOn = 'A new Plan Run goes on from the last plan kept and any concerns still open on it.'
 
@@ -2216,7 +2226,7 @@ describe('pm planning an accepted Mission', () => {
     })
   }
 
-  const prompted = (ran: Awaited<ReturnType<typeof run>>) => ran.openedQuestions.map(({ request }) => request.prompt)
+  const prompted = (ran: Awaited<ReturnType<typeof run>>) => ran.openedDecisions.map(({ prompt }) => prompt)
 
   const plannedFrom = (ran: Awaited<ReturnType<typeof run>>) => planInputs(ran).map(input => input.fromPlanRunId)
 
@@ -2261,14 +2271,11 @@ describe('pm planning an accepted Mission', () => {
       'Planning Mission m-1 failed again: its Plan Run plan-run-2 failed: its plan review did not converge, so the reviewer still held concerns about the last revised plan, and nothing shows it came closer than the Plan before it that failed so. It stays planned. Plan it again, or will you plan it?'
     ])
 
-    expect(ran.openedQuestions[0]?.request.pm?.reason).toBe(
+    expect(ran.openedDecisions[0]?.pm?.reason).toBe(
       `Plan review did not converge again, and no plan the PM could read left fewer concerns open, so a new Plan Run would likely end the same. ${now === undefined ? startsOver : goesOn}`
     )
 
-    const shown = JSON.stringify([
-      ran.openedQuestions.map(question => question.request),
-      workActionsOf(ran.journal.activities)
-    ])
+    const shown = JSON.stringify([ran.openedDecisions, workActionsOf(ran.journal.activities)])
 
     expect(shown).not.toContain(openConcern)
     expect(shown).not.toContain('Still raised')
@@ -2279,7 +2286,7 @@ describe('pm planning an accepted Mission', () => {
 
     expect(planInputs(ran)).toHaveLength(2)
     expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
-    expect(ran.openedQuestions[0]?.request.pm?.reason).toContain('check the Runners first')
+    expect(ran.openedDecisions[0]?.pm?.reason).toContain('check the Runners first')
     expect(prompted(ran)).toEqual([
       expect.stringContaining('failed again: its Plan Run plan-run-2 failed: its Runner stopped responding')
     ])
@@ -2289,14 +2296,14 @@ describe('pm planning an accepted Mission', () => {
     const ran = await failingPlans(
       [notConverging(2), notConverging(2), notConverging(2)],
       {
-        answers: { 'plan_again:m-1:plan-run-2': 'Plan again' },
+        answers: { 'plan_again:m-1:plan-run-2': 'plan_again' },
         hostSteps: { 'replan:test-question/plan_again:m-1:plan-run-2': read('m-1') }
       },
       6
     )
 
     expect(plannedFrom(ran)).toEqual([undefined, 'plan-run-1', 'plan-run-2'])
-    expect(ran.openedQuestions.map(({ step }) => step)).toEqual([
+    expect(ran.openedDecisions.map(({ step }) => step)).toEqual([
       'plan_again:m-1:plan-run-2',
       'plan_again:m-1:plan-run-3'
     ])
@@ -2322,7 +2329,7 @@ describe('pm planning an accepted Mission', () => {
         'proposal:m-1#2': revision,
         ...endingAt(3)
       },
-      answers: { [question]: 'Plan again' }
+      answers: { [question]: 'plan_again' }
     })
 
     expect(plannedFrom(ran)).toEqual(['plan-run-0'])
@@ -2336,7 +2343,7 @@ describe('pm planning an accepted Mission', () => {
 
       expect(planInputs(ran)).toHaveLength(1)
       expect(asks(ran)).toEqual([askedToPlanAgain('I will plan it')])
-      expect(ran.openedQuestions[0]?.request.pm?.reason).toContain('would refuse it again')
+      expect(ran.openedDecisions[0]?.pm?.reason).toContain('would refuse it again')
       expect(prompted(ran)).toEqual([expect.stringContaining('Plan refused the Input it was given')])
     }
   )
@@ -2578,7 +2585,7 @@ describe('pm planning an accepted Mission', () => {
         },
         ...endingAt(8)
       },
-      answers: { [first ?? '']: 'Plan again', [second ?? '']: 'Plan again' },
+      answers: { [first ?? '']: 'plan_again', [second ?? '']: 'plan_again' },
       childSettlements: { 'plan:m-1#1': failed, 'plan:m-1#2': failed },
       recordedEvents: [acceptance]
     })
@@ -2826,7 +2833,7 @@ describe('pm planning an accepted Mission', () => {
         }
       })
 
-    it.each([undefined, 'I will plan it'])(
+    it.each([undefined, 'plan_myself'])(
       'is asked about and not planned again when the lead answers %s',
       async answer => {
         const ran = await turnedOnAgain(answer === undefined ? {} : { answers: { [question]: answer } })
@@ -2842,7 +2849,7 @@ describe('pm planning an accepted Mission', () => {
     it('counts, so the Plan the lead then has it start is asked about when it fails so and comes no closer', async () => {
       const ran = await turnedOnAgain(
         {
-          answers: { [question]: 'Plan again' },
+          answers: { [question]: 'plan_again' },
           hostSteps: {
             [`replan:test-question/${question}`]: read('m-1'),
             'proposal:m-1#2': revision,
@@ -2856,7 +2863,7 @@ describe('pm planning an accepted Mission', () => {
       )
 
       expect(starts(ran)).toHaveLength(1)
-      expect(ran.openedQuestions.map(({ step }) => step)).toEqual([question, 'plan_again:m-1:plan-run-2'])
+      expect(ran.openedDecisions.map(({ step }) => step)).toEqual([question, 'plan_again:m-1:plan-run-2'])
       expect(prompted(ran)[1]).toContain('failed again')
       expect(prompted(ran)[1]).not.toContain('An earlier PM')
     })
@@ -2931,7 +2938,15 @@ describe('pm steered while it waits on Events', () => {
       recordedEvents: [visionStatus('active', 'canceled')],
       outputs: {
         'steered:1': { steer: 'Take both Builds over.', reply: 'I hand each on.' },
-        'answer:question-1': { decision: { _tag: 'Answer', value: 'Taken over', reason: 'The person steered it' } }
+        'answer:question-1': {
+          decision: {
+            _tag: 'Answer',
+            value: 'Taken over',
+            reason: 'The person steered it',
+            kind: 'routine',
+            precedent: { mission: { missionId: 'mission-1', part: 'promise' } }
+          }
+        }
       }
     })
 
@@ -2940,5 +2955,95 @@ describe('pm steered while it waits on Events', () => {
     expect(workLaunchesOf(ran.agentLaunches)[1]?.prompt).toContain('Take both Builds over.')
     expect(ran.steps.filter(step => step.kind === 'pm_answer').map(step => step.name)).toEqual(['decide:question-1'])
     expect(actionKinds(ran.journal.activities)).toContain('steered vision-1')
+  })
+
+  it('wakes on a Mission PM hand-on, reads Vision Decisions and prior reason, and hands a direction question on to a person with both reasons', async () => {
+    const missionReason = 'This changes the long-term product direction beyond the Mission.'
+    const visionReason = 'Direction decisions always go to a person.'
+
+    const handedOnEvent = event('run.question_asked', {
+      runId: 'work-run-1',
+      loop: 'build',
+      questionId: 'q-direction-1',
+      name: 'ask/direction',
+      humanOnly: false,
+      missionId: 'active-1',
+      visionId,
+      handedOnTo: 'vision'
+    })
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...listed(mission('active-1', 'active', { visionId })),
+        [`grounds:q-direction-1:${handedOnEvent.sequence}`]: {
+          question: {
+            id: 'q-direction-1',
+            prompt: 'Should we pivot the product from teams to solo builders?',
+            options: ['Pivot', 'Stay the course'],
+            recommended: 'Stay the course',
+            recommendationReason: 'Current Promise targets teams.'
+          },
+          run: { id: 'work-run-1', loop: 'build', steps: [] },
+          mission: { id: 'active-1', name: 'Builds that finish', promise: 'Help teams ship safely.' },
+          vision: { id: visionId, name: 'Calm delivery', description: 'Reliable software delivery for teams.' },
+          visionDecisions: [
+            {
+              id: 'vd-1',
+              title: 'Focus on teams',
+              decision: 'Serve engineering teams first.',
+              kind: 'direction'
+            }
+          ],
+          handedOn: [
+            {
+              level: 'mission',
+              kind: 'direction',
+              recommendation: 'Stay the course',
+              reason: missionReason
+            }
+          ]
+        }
+      },
+      recordedEvents: [handedOnEvent, visionStatus('active', 'canceled')],
+      outputs: {
+        [`answer:q-direction-1:${handedOnEvent.sequence}`]: {
+          decision: {
+            _tag: 'HandOn',
+            kind: 'direction',
+            recommendation: 'Stay the course',
+            reason: visionReason
+          }
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+
+    const [launch] = workLaunchesOf(ran.agentLaunches)
+
+    expect(launch?.prompt).toContain('## Vision')
+    expect(launch?.prompt).toContain('Calm delivery')
+    expect(launch?.prompt).toContain('## Vision Decisions')
+    expect(launch?.prompt).toContain('vd-1')
+    expect(launch?.prompt).toContain('## Handed On')
+    expect(launch?.prompt).toContain(missionReason)
+    expect(launch?.prompt).toContain('Stay the course')
+
+    const handOnSteps = ran.steps.filter(step => step.kind === 'hand_on')
+
+    expect(handOnSteps.map(step => step.name)).toEqual([`decide:q-direction-1:${handedOnEvent.sequence}`])
+
+    const handedActions = workActionsOf(ran.journal.activities).filter(({ entry }) => entry.kind === 'handed_on')
+
+    expect(handedActions).toHaveLength(1)
+    expect(handedActions[0]?.entry.reason).toBe(visionReason)
+    expect(handedActions[0]?.entry.fact).toMatchObject({
+      kind: 'handed_on',
+      to: 'person',
+      questionId: 'q-direction-1',
+      decision: 'direction',
+      recommendation: 'Stay the course'
+    })
   })
 })

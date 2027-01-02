@@ -1,11 +1,17 @@
 import {
   type CheckTestFailuresResult,
+  createId,
   isStoredCompressed,
   type NetworkHostRequested,
+  OptionDraft,
+  type QuestionMessage,
   type QuestionOption,
+  readStepDecisionAsk,
   recommendationProblem,
   type RunFileSearchResult,
+  splitDecisionProblem,
   splitEntriesProblem,
+  answerWords,
   type SplitEntry,
   runFileContentType,
   type RunnerExecutionBackend,
@@ -18,6 +24,7 @@ import {
   runFileContentBytes,
   runFileTryWords,
   type StepBrief,
+  StepDecisionAsk,
   type StepCheckOutput,
   type StepFailedCheck,
   type StepFailedChecks,
@@ -30,8 +37,9 @@ import {
 } from '@kitman/core'
 import { makeCompression, sniffCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
-import { encodeJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
 import { loginBytesRedaction, loginRedaction, loginTextsIn } from '@kitman/core/login-redaction'
+import { jsonSchema } from '@kitman/core/schema'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { CallToolResult } from '@modelcontextprotocol/server'
@@ -68,6 +76,10 @@ export type StepToolsInput = {
   readonly fittingSkills?: readonly string[]
   /** The subscription login the Harness runs on, which is kept out of what these tools send. */
   readonly loginFile?: string
+  /** The open Question whose person reply started this reply turn, if any. */
+  readonly questionId?: string
+  /** The person's reply message id that started this reply turn, used as the default idempotency key. */
+  readonly replyMessageId?: string
 }
 
 class StepToolRequestError extends Data.TaggedError('StepToolRequestError')<{ readonly message: string }> {}
@@ -130,53 +142,63 @@ const SessionUpdateArguments: JsonObject = {
   additionalProperties: false
 }
 
+// SAFETY: `jsonSchema` writes plain JSON; the schema is a struct, so it has `properties`.
+const decisionProperties = jsonSchema(StepDecisionAsk).properties as Readonly<Record<string, JsonObject>>
+
+const describedArgument = (name: string, description: string): JsonObject => ({
+  ...decisionProperties[name],
+  description
+})
+
 const AskArguments: JsonObject = {
   type: 'object',
   properties: {
-    prompt: {
-      type: 'string',
-      description:
-        'One question: the context the person needs, then the decision. Put trade-offs in the options, not here.'
-    },
+    question: describedArgument(
+      'question',
+      'One question: the context the person needs, then the decision. Put what each choice does in the options, not here.'
+    ),
     options: {
       type: 'array',
       items: {
         anyOf: [
-          { type: 'string' },
           {
             type: 'object',
             properties: {
-              value: { type: 'string', description: 'The answer as the person picks it.' },
-              description: { type: 'string', description: 'Its trade-off, in a short sentence.' }
+              id: { type: 'string', description: 'A short slug, unique in the Question; the answer you get back.' },
+              label: { type: 'string', description: 'The choice as the person reads it.' },
+              consequence: { type: 'string', description: 'What choosing it does, in one or two sentences.' },
+              preview: { type: 'object', description: 'One block, as in body, that shows this choice.' },
+              action: { type: 'string', description: "The button's words, such as Merge, at most 60 characters." }
             },
+            required: ['id', 'label', 'consequence'],
+            additionalProperties: false
+          },
+          { type: 'string' },
+          {
+            type: 'object',
+            properties: { value: { type: 'string' }, description: { type: 'string' } },
             required: ['value'],
             additionalProperties: false
           }
         ]
       },
-      minItems: 2,
-      maxItems: 10,
-      description: 'The answers to choose from, each with an optional description; leave out for a free-text answer.'
+      description: 'The answers to choose from; leave out only for an answer your answerSchema takes.'
     },
-    freeText: {
-      type: 'boolean',
-      description:
-        'Set when the person may also answer in their own words instead of picking an option; the answer is then the option or their words. Without it, only an option is taken, so never offer words in the prompt. Not with split.'
-    },
-    recommended: {
-      type: 'string',
-      description: 'The answer you would pick: one of the options, or a suggested free-text answer.'
-    },
-    recommendationReason: {
-      type: 'string',
-      description:
-        'Why you recommend it, in one or two sentences. For an informationOnly Question, why you cannot suggest an answer.'
-    },
-    informationOnly: {
-      type: 'boolean',
-      description:
-        'Set only when the Question purely asks for information you cannot guess, such as a secret name, so it recommends nothing.'
-    },
+    recommendation: describedArgument(
+      'recommendation',
+      'What you would pick and why: { option, why }, { value, why } for an answer your answerSchema takes, or { informationOnly: true, why } when you ask for something you cannot guess.'
+    ),
+    body: describedArgument('body', 'What the person sees beside the question, as typed blocks.'),
+    unanswered: describedArgument(
+      'unanswered',
+      'What happens while nobody answers: { waits: true }, or { applies: option id, on: a future time }.'
+    ),
+    kind: describedArgument('kind', 'What kind of decision it is, when one fits.'),
+    holds: describedArgument('holds', 'Ids of Tasks that wait on the answer.'),
+    answerSchema: describedArgument(
+      'answerSchema',
+      'A JSON Schema for an answer that is not one of the options, such as { "type": "string" } for a name.'
+    ),
     humanOnly: {
       type: 'boolean',
       description:
@@ -202,15 +224,89 @@ const AskArguments: JsonObject = {
         additionalProperties: false
       },
       description:
-        "Asks the person to approve splitting the Run's Task: each entry is one promise that would move to a new Task. Kitman checks it against the Task and shows it to the person. The options must be exactly Split and Build it whole, and only a person answers it."
-    }
+        "Asks the person to approve splitting the Run's Task: each entry is one promise that would move to a new Task. Kitman checks it against the Task and shows it to the person. The options must be exactly `split`, labelled Split, and `whole`, labelled Build it whole. Kitman adds a table of the new Tasks, and only a person answers it."
+    },
+    prompt: {
+      type: 'string',
+      description: 'Old shape, in place of question: takes the four fields below, not those above.'
+    },
+    recommended: { type: 'string', description: 'Old shape: the answer you would pick.' },
+    recommendationReason: { type: 'string', description: 'Old shape: why you recommend it.' },
+    informationOnly: { type: 'boolean', description: 'Old shape: it asks for information you cannot guess.' }
   },
-  required: ['prompt'],
   additionalProperties: false
 }
 
-/** The `ask` arguments as Kitman takes them: anything malformed is left out, for Kitman to refuse. */
-const askBody = (args: JsonObject) => {
+const askExample = (example: JsonObject) => encodeJsonStringSync(example)
+
+/** One of each block kind an ask's body may show, as the tool's description teaches it. */
+export const blockExamples: readonly JsonObject[] = [
+  { kind: 'image', runFileId: 'file-1', caption: 'The page at 390 px' },
+  { kind: 'table', columns: ['Library', 'Size'], rows: [['A', '12 kB']] },
+  {
+    kind: 'chart',
+    type: 'bar',
+    unit: 'ms',
+    series: [
+      {
+        name: 'p95',
+        points: [
+          { x: 'before', y: 480 },
+          { x: 'after', y: 210 }
+        ]
+      }
+    ]
+  },
+  { kind: 'before-after', pairs: [{ target: 'Inbox', variant: 'phone', before: 'file-1', after: 'file-2' }] },
+  { kind: 'diff', changeRequestId: 'change-request-1', paths: ['src/inbox.ts'] },
+  { kind: 'artifact', runFileId: 'file-3', title: 'Interactive prototype' }
+]
+
+const ReplyToQuestionArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    words: {
+      type: 'string',
+      minLength: 1,
+      description: 'Your answer to the person in plain words.'
+    },
+    draft: {
+      // SAFETY: `jsonSchema` writes plain JSON; OptionDraft is a struct schema.
+      ...(jsonSchema(OptionDraft) as JsonObject),
+      description: 'An optional new option to draft for the person to choose, when the Question accepts drafts.'
+    },
+    questionId: {
+      type: 'string',
+      minLength: 1,
+      description: 'The open Question to reply to; defaults to the Question whose reply started this turn.'
+    }
+  },
+  required: ['words'],
+  additionalProperties: false
+}
+
+const AskDescription = [
+  'Ask the person who started this Run one question and wait for the answer: the id of the option they pick, or the value your answerSchema takes. It reaches them in their Inbox, the CLI and the Run page. Ask one question at a time. To wait, await this call and nothing else: Kitman may stop you meanwhile, and starts you again in this conversation with the answer. If the call moves to the background, first do the work that does not depend on the answer, then only sleep, in calls that do nothing else and last as long as one call allows, until you are told the answer. Do not poll for it, and do not end your turn.',
+  `Example: ${askExample({
+    question: 'The old and new layouts both pass. Which ships?',
+    options: [
+      { id: 'new', label: 'New layout', consequence: 'Every page changes on the next release.' },
+      { id: 'old', label: 'Old layout', consequence: 'Nothing changes, and the new one is deleted.' }
+    ],
+    recommendation: { option: 'new', why: 'It fits a phone without scrolling.' }
+  })}`,
+  `To ask for a value you cannot guess, such as a name: ${askExample({
+    question: 'Which Secret holds the token?',
+    answerSchema: { type: 'string' },
+    recommendation: { informationOnly: true, why: 'Only you know its name.' }
+  })}`,
+  'A Question with neither options nor an answerSchema is refused, and so is one without a recommendation.',
+  `Show evidence in body rather than describe it. Its blocks, one example per kind:\n${blockExamples.map(askExample).join('\n')}`,
+  'A runFileId is the id attach_file returned; an artifact is an HTML file.'
+].join('\n')
+
+/** The old shape's `ask` arguments as Kitman takes them: anything malformed is left out, for Kitman to refuse. */
+const legacyAskBody = (args: JsonObject) => {
   const options = Array.isArray(args.options)
     ? args.options.flatMap((option: JsonValue): QuestionOption[] => {
         if (RuntimeType.isString(option)) return [option]
@@ -255,6 +351,39 @@ const splitEntries = (split: JsonValue): SplitEntry[] =>
           : { title: '', promise: '', criteria: [] }
       )
     : []
+
+/** The body an `ask` posts, or why it is not one Kitman takes. */
+const askBody = (args: JsonObject): { readonly body: JsonValue } | { readonly refused: string } => {
+  if (args.question === undefined && args.prompt !== undefined) {
+    const body = legacyAskBody(args)
+
+    const refused =
+      recommendationProblem(body) ??
+      (body.split === undefined ? undefined : splitEntriesProblem(body.split, body.options, body.freeText))
+
+    return refused === undefined ? { body } : { refused: `Question not asked. ${refused}` }
+  }
+
+  const read = readStepDecisionAsk({
+    ...args,
+    ...(args.split === undefined ? undefined : { split: splitEntries(args.split) })
+  })
+
+  if ('rule' in read) return { refused: `Question not asked (${read.rule}). ${read.problem}.` }
+
+  const splitRefused = read.ask.split === undefined ? undefined : splitDecisionProblem(read.ask.split, read.ask)
+
+  return splitRefused === undefined ? { body: read.ask } : { refused: `Question not asked. ${splitRefused}` }
+}
+
+/** The answer an agent reads: an option, or the value a structured answer's JSON holds. */
+const answerOfQuestion = (question: Question, answer: string): JsonValue => {
+  if (question.decision === undefined || question.answerSchema === undefined) return answer
+
+  if (question.decision.options?.some(option => option.id === answer) === true) return answer
+
+  return Option.getOrElse(decodeJsonStringOption(answer), () => answer)
+}
 
 const RequestNetworkHostArguments: JsonObject = {
   type: 'object',
@@ -647,7 +776,7 @@ export function registerStepTools(
                   ...failure(
                     question.answer === undefined
                       ? `Output refused again: ${result.message}. The Question it put to a person was closed without an answer (${question.status}). Stop working.`
-                      : `Output refused again: ${result.message}. Your Step waited for a person, who answered: “${question.answer.value}” Correct the Output as they say and submit it again; you have one more submission and one repair.`
+                      : `Output refused again: ${result.message}. Your Step waited for a person, who answered: “${answerWords(question.answer)}” Correct the Output as they say and submit it again; you have one more submission and one repair.`
                   ),
                   structuredContent: { ...result, question }
                 }))
@@ -681,36 +810,120 @@ export function registerStepTools(
   )
 
   const answerOf = (question: Question): Effect.Effect<CallToolResult, StepToolRequestError, FileSystem.FileSystem> =>
-    Effect.map(closed(question), current =>
-      current.answer === undefined
-        ? failure(`The Question was closed without an answer (${current.status}). Stop and submit what you have.`)
-        : {
-            content: [
-              { type: 'text', text: encodeJsonStringSync({ answer: current.answer.value, questionId: current.id }) }
-            ],
-            structuredContent: { answer: current.answer.value, questionId: current.id }
-          }
-    )
+    Effect.map(closed(question), current => {
+      if (current.answer === undefined)
+        return failure(`The Question was closed without an answer (${current.status}). Stop and submit what you have.`)
+
+      const { value, drafted } = current.answer
+
+      const answered = {
+        answer: drafted === undefined ? answerOfQuestion(current, value) : { drafted },
+        questionId: current.id
+      }
+
+      return { content: [{ type: 'text', text: encodeJsonStringSync(answered) }], structuredContent: answered }
+    })
 
   server.registerTool(
     'ask',
     {
-      description:
-        "Ask the person who started this Run one question and wait for the answer. It reaches them in their Inbox, the CLI and the Run page. Ask one question at a time. Recommend an answer and say why: a Question without a recommendation is refused, unless it purely asks for information you cannot guess and sets informationOnly. Keep the prompt to the context and the decision, and put each trade-off in its option's description. To wait, await this call and nothing else: Kitman may stop you meanwhile, and starts you again in this conversation with the answer. If the call moves to the background, first do the work that does not depend on the answer, then only sleep, in calls that do nothing else and last as long as one call allows, until you are told the answer. Do not poll for it, and do not end your turn.",
+      description: AskDescription,
       inputSchema: adapt(AskArguments),
       outputSchema: adapt(AnyResult),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false }
     },
     args => {
-      const body = askBody(args)
+      const asked = askBody(args)
 
-      const refused =
-        recommendationProblem(body) ??
-        (body.split === undefined ? undefined : splitEntriesProblem(body.split, body.options, body.freeText))
+      return 'refused' in asked
+        ? run(Effect.succeed(failure(asked.refused)))
+        : run(Effect.flatMap(request<Question>('/questions', asked.body), answerOf))
+    }
+  )
 
-      return refused === undefined
-        ? run(Effect.flatMap(request<Question>('/questions', body), answerOf))
-        : run(Effect.succeed(failure(`Question not asked. ${refused}`)))
+  server.registerTool(
+    'reply_to_question',
+    {
+      description:
+        'Answer a person’s reply to your open Question, optionally drafting a new option for them to pick. Calling this records your reply and ends your turn; Kitman parks this Step again until the Question settles or another reply arrives.',
+      inputSchema: adapt(ReplyToQuestionArguments),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
+    },
+    args => {
+      const words = RuntimeType.isString(args.words) ? args.words : ''
+
+      if (words.trim() === '') return run(Effect.succeed(failure('words is required.')))
+
+      const questionId =
+        RuntimeType.isString(args.questionId) && args.questionId.trim() !== ''
+          ? args.questionId.trim()
+          : input.questionId
+
+      if (questionId === undefined || questionId === '')
+        return run(Effect.succeed(failure('No open Question reply turn is active; pass questionId.')))
+
+      const idempotencyKey =
+        input.replyMessageId !== undefined ? `reply:${input.replyMessageId}` : `reply:${createId()}`
+
+      const body: JsonObject = {
+        words,
+        ...(args.draft === undefined ? undefined : { draft: args.draft }),
+        idempotencyKey
+      }
+
+      return run(
+        Effect.map(request<QuestionMessage>(`/questions/${encodeURIComponent(questionId)}/replies`, body), message => ({
+          content: [
+            {
+              type: 'text',
+              text:
+                message.draftedOptionId === undefined
+                  ? `Reply recorded on Question ${message.questionId}. Your turn is ending.`
+                  : `Reply recorded on Question ${message.questionId} with drafted option ${message.draftedOptionId}. Your turn is ending.`
+            }
+          ],
+          structuredContent: message
+        }))
+      )
+    }
+  )
+
+  server.registerTool(
+    'withdraw_question',
+    {
+      description:
+        'Withdraw an open Question you asked when its answer is no longer needed. A Question of another Run is refused.',
+      inputSchema: adapt({
+        type: 'object',
+        properties: {
+          questionId: { type: 'string', minLength: 1, description: 'The id of the open Question to withdraw.' }
+        },
+        required: ['questionId'],
+        additionalProperties: false
+      }),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
+    },
+    args => {
+      const questionId = RuntimeType.isString(args.questionId) ? args.questionId.trim() : ''
+
+      if (questionId === '') return run(Effect.succeed(failure('questionId is required.')))
+
+      return run(
+        Effect.map(request<Question>(`/questions/${encodeURIComponent(questionId)}/withdraw`, {}), question => ({
+          content: [
+            {
+              type: 'text',
+              text:
+                question.status === 'no_longer_needed'
+                  ? `Question ${question.id} withdrawn (${question.closedBecause ?? 'withdrawn'}).`
+                  : `Question ${question.id} was already ${question.status}.`
+            }
+          ],
+          structuredContent: question
+        }))
+      )
     }
   )
 
@@ -1225,7 +1438,7 @@ export function registerStepTools(
     'attach_file',
     {
       description:
-        'Keep a file from your workspace or temp directory on the Run, such as a screenshot of the UI you changed, for a person to look at. Return data in your Output, not as a file. Cite the file in your Output as {"runFile": id}.',
+        'Keep a file from your workspace or temp directory on the Run, such as a screenshot of the UI you changed, for a person to look at. Return data in your Output, not as a file. Cite the file in your Output as {"runFile": id}, or in an ask block by the same id.',
       inputSchema: adapt(AttachFileArguments),
       outputSchema: adapt(AnyResult),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }

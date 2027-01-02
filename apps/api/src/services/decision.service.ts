@@ -1,4 +1,5 @@
-import { currentDate } from '@kitman/core/time'
+import { currentDate, parseDate } from '@kitman/core/time'
+import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   createId,
@@ -9,16 +10,19 @@ import {
   type ProposalApprovalPolicy,
   type ProposalSafeMetadata
 } from '@kitman/core'
-import { decisions, proposalRevisions, proposals } from '@kitman/db'
+import { decisions, missions, proposalRevisions, proposals, visions } from '@kitman/db'
 import { enqueueEmbeddingSourceIn, resolveDecisionEffectiveTeamIn, type EmbeddingDb } from '@kitman/db/embeddings'
-import { and, desc, eq } from 'drizzle-orm'
+import { readableMission, readableVision } from '@kitman/db/team-reader'
+import { and, desc, eq, isNull, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import type { ActorContext } from '../auth/actor-context'
-import { BadRequestError, NotFoundError } from '../http-error'
+import * as Option from 'effect/Option'
+import { teamReaderOf, type ActorContext } from '../auth/actor-context'
+import { BadRequestError, ForbiddenError, NotFoundError } from '../http-error'
 import { Db } from '../infra/db'
 import { ProposalService } from './proposal.service'
+import { WorkspaceAccessService } from './workspace-access.service'
 
 interface DecisionProposeCreateInput {
   readonly workspaceId: string
@@ -44,6 +48,7 @@ export interface DecisionListOptions {
   readonly status?: Decision['status']
   readonly limit?: number
   readonly offset?: number
+  readonly cursor?: string
 }
 
 interface DecisionServiceValue {
@@ -51,8 +56,16 @@ interface DecisionServiceValue {
     scopeType: DecisionScopeType,
     scopeId: string,
     options?: DecisionListOptions
-  ) => Effect.Effect<{ readonly items: readonly Decision[] }, Error>
+  ) => Effect.Effect<{ readonly items: readonly Decision[]; readonly nextCursor?: string }, Error>
   readonly get: (decisionId: string) => Effect.Effect<Decision, Error>
+  readonly requireMissionVisible: (
+    actor: ActorContext,
+    missionId: string
+  ) => Effect.Effect<{ readonly id: string; readonly workspaceId: string }, Error>
+  readonly requireVisionVisible: (
+    actor: ActorContext,
+    visionId: string
+  ) => Effect.Effect<{ readonly id: string; readonly workspaceId: string }, Error>
   readonly proposeCreate: (actor: ActorContext, input: DecisionProposeCreateInput) => Effect.Effect<Proposal, Error>
   readonly proposeUpdate: (
     actor: ActorContext,
@@ -87,7 +100,16 @@ function toDecision(row: DecisionRow): Decision {
     consequences: row.consequencesJson,
     ...(row.sourceProposalId === null ? undefined : { sourceProposalId: row.sourceProposalId }),
     ...(row.sourceTaskId === null ? undefined : { sourceTaskId: row.sourceTaskId }),
-    ...(row.supersedesDecisionId === null ? undefined : { supersedesDecisionId: row.supersedesDecisionId }),
+    ...(row.supersedesDecisionId === null
+      ? undefined
+      : { supersedesDecisionId: row.supersedesDecisionId, replacesDecisionId: row.supersedesDecisionId }),
+    ...(row.questionId === null ? undefined : { questionId: row.questionId }),
+    ...(row.choiceJson === null ? undefined : { choice: row.choiceJson }),
+    ...(row.chosenByJson === null ? undefined : { chosenBy: row.chosenByJson }),
+    ...(row.kind === null ? undefined : { kind: row.kind }),
+    ...(row.precedentJson === null ? undefined : { precedent: row.precedentJson }),
+    writeBacks: row.writeBacksJson,
+    ...(row.noPm ? { noPm: true as const } : undefined),
     approvedByActorType:
       row.approvedByActorType === 'human' ||
       row.approvedByActorType === 'delegated_agent' ||
@@ -145,7 +167,15 @@ function stringField(payload: ProposalSafeMetadata, key: string): string {
 function scopeTypeField(payload: ProposalSafeMetadata): DecisionScopeType {
   const value = stringField(payload, 'scopeType')
 
-  if (value === 'workspace' || value === 'team' || value === 'task' || value === 'kit') return value
+  if (
+    value === 'workspace' ||
+    value === 'team' ||
+    value === 'task' ||
+    value === 'kit' ||
+    value === 'mission' ||
+    value === 'vision'
+  )
+    return value
   throw new BadRequestError('Decision Proposal payload has invalid scopeType')
 }
 
@@ -202,11 +232,35 @@ function renderDecisionProposal(
   }
 }
 
+type DecisionListCursor = { readonly createdAt: string; readonly id: string }
+
+const createdAtMillis = sql<Date>`date_trunc('milliseconds', ${decisions.createdAt})`
+
+const encodeDecisionCursor = (cursor: DecisionListCursor) =>
+  Buffer.from(encodeJsonStringSync(cursor)).toString('base64url')
+
+const decodeDecisionCursor = (cursor: string) => {
+  const decoded = Option.getOrUndefined(decodeJsonStringOption(Buffer.from(cursor, 'base64url').toString('utf8')))
+  const createdAt = RuntimeType.isJsonObject(decoded) ? decoded.createdAt : undefined
+  const id = RuntimeType.isJsonObject(decoded) ? decoded.id : undefined
+  const createdAtDate = RuntimeType.isString(createdAt) ? parseDate(createdAt) : undefined
+
+  return createdAtDate !== undefined && RuntimeType.isString(id) ? { createdAt: createdAtDate, id } : undefined
+}
+
+const hideForbiddenAsNotFound = <A, R>(effect: Effect.Effect<A, Error, R>, message: string) =>
+  Effect.catchIf(
+    effect,
+    error => error instanceof ForbiddenError,
+    () => Effect.fail(new NotFoundError(message))
+  )
+
 export const DecisionServiceLive = Layer.effect(
   DecisionService,
   Effect.gen(function* () {
     const db = yield* Db
     const proposalService = yield* ProposalService
+    const workspaceAccess = yield* WorkspaceAccessService
 
     const latestRevision = (proposalId: string) =>
       Effect.gen(function* () {
@@ -259,15 +313,100 @@ export const DecisionServiceLive = Layer.effect(
 
         if (options.status !== undefined) filters.push(eq(decisions.status, options.status))
 
+        const after = options.cursor === undefined ? undefined : decodeDecisionCursor(options.cursor)
+
+        if (options.cursor !== undefined && after === undefined)
+          return yield* new BadRequestError('Invalid decision cursor')
+
+        if (after !== undefined)
+          filters.push(sql`(${createdAtMillis}, ${decisions.id}) < (${after.createdAt}, ${after.id})`)
+
+        const limit = options.limit ?? 50
+
         const rows = yield* db
           .select()
           .from(decisions)
           .where(and(...filters))
-          .orderBy(desc(decisions.createdAt), desc(decisions.id))
-          .limit(options.limit ?? 50)
-          .offset(options.offset ?? 0)
+          .orderBy(desc(createdAtMillis), desc(decisions.id))
+          .limit(limit + 1)
+          .offset(after === undefined ? (options.offset ?? 0) : 0)
 
-        return { items: rows.map(toDecision) }
+        const page = rows.slice(0, limit)
+        const last = page.at(-1)
+
+        return {
+          items: page.map(toDecision),
+          ...(rows.length > limit && last !== undefined
+            ? { nextCursor: encodeDecisionCursor({ createdAt: last.createdAt.toISOString(), id: last.id }) }
+            : undefined)
+        }
+      })
+
+    const requireMissionVisible = (actor: ActorContext, missionId: string) =>
+      Effect.gen(function* () {
+        const [found] = yield* db
+          .select({ id: missions.id, workspaceId: missions.workspaceId })
+          .from(missions)
+          .where(eq(missions.id, missionId))
+          .limit(1)
+
+        if (found === undefined) return yield* new NotFoundError('Mission not found')
+
+        yield* hideForbiddenAsNotFound(
+          workspaceAccess.requireWorkspaceMember(actor, found.workspaceId),
+          'Mission not found'
+        )
+
+        const reader = teamReaderOf(actor)
+
+        const [visible] = yield* db
+          .select({ id: missions.id })
+          .from(missions)
+          .where(
+            and(
+              eq(missions.id, found.id),
+              eq(missions.workspaceId, found.workspaceId),
+              readableMission(missions.id, reader),
+              or(isNull(missions.visionId), readableVision(missions.visionId, reader))
+            )
+          )
+          .limit(1)
+
+        if (visible === undefined) return yield* new NotFoundError('Mission not found')
+
+        return found
+      })
+
+    const requireVisionVisible = (actor: ActorContext, visionId: string) =>
+      Effect.gen(function* () {
+        const [found] = yield* db
+          .select({ id: visions.id, workspaceId: visions.workspaceId })
+          .from(visions)
+          .where(eq(visions.id, visionId))
+          .limit(1)
+
+        if (found === undefined) return yield* new NotFoundError('Vision not found')
+
+        yield* hideForbiddenAsNotFound(
+          workspaceAccess.requireWorkspaceMember(actor, found.workspaceId),
+          'Vision not found'
+        )
+
+        const [visible] = yield* db
+          .select({ id: visions.id })
+          .from(visions)
+          .where(
+            and(
+              eq(visions.id, found.id),
+              eq(visions.workspaceId, found.workspaceId),
+              readableVision(visions.id, teamReaderOf(actor))
+            )
+          )
+          .limit(1)
+
+        if (visible === undefined) return yield* new NotFoundError('Vision not found')
+
+        return found
       })
 
     const assertExpectedStatus = (decision: DecisionRow, expectedStatus: Decision['status'] | undefined) => {
@@ -281,6 +420,8 @@ export const DecisionServiceLive = Layer.effect(
         Effect.gen(function* () {
           return toDecision(yield* findDecision(decisionId))
         }),
+      requireMissionVisible,
+      requireVisionVisible,
       proposeCreate: (actor, input) => {
         const rendered = renderDecisionProposal(input, 'create')
 

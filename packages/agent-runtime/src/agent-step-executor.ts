@@ -25,6 +25,7 @@ import {
   type HarnessHold,
   type RefusedPush,
   type StepRestart,
+  type StepQuestionReply,
   type WorkUnitFailureClass,
   type WorkUnitOutcome
 } from '@kitman/core'
@@ -1417,6 +1418,8 @@ export type StepSession = {
   readonly configDir?: string
   /** What the agent is told on carrying on, after what it is told first. */
   readonly notes?: readonly string[]
+  /** Set when this turn answers a person's reply to the Step's open Question. */
+  readonly questionReply?: StepQuestionReply
   /** Asked once the agent was stopped: whether its Environment is kept, paused, until a person answered. */
   readonly parks?: Effect.Effect<boolean>
   /**
@@ -2369,6 +2372,8 @@ type AgentStepExecutorInput = {
   readonly stallAfter?: Duration.Input
   /** How often the Runner looks for an agent in `ask`; one seen at two checks in a row has its Step parked. */
   readonly parkCheckEvery?: Duration.Input
+  /** How often the Runner checks whether a reply turn recorded its reply or its Question closed; 2 seconds by default. */
+  readonly replyCheckEvery?: Duration.Input
   readonly forgeAccess?: ForgeAccess
   /** The Runner's own access to the repositories it serves, which no Work Unit's checkout limits. */
   readonly repositoryAccess?: GitCredentials
@@ -3057,14 +3062,20 @@ const stepAttempt =
               agentWork
             )
 
-      // An agent that carries on where it was has had the notes of its workspace.
-      const notes = [
-        ...(work.resumeNotes ?? []),
-        ...constraintsNote,
-        ...(forge === undefined ? [] : [forge.note]),
-        ...surfaces.notes,
-        ...(parkedIn === undefined ? [...mergeNote, ...(applied?.kind === 'conflict' ? [applied.note] : [])] : [])
-      ]
+      const isReplyTurn = work.questionReply !== undefined
+
+      // An agent that carries on where it was has had the notes of its workspace; a reply turn carries only the reply.
+      const notes = isReplyTurn
+        ? forge === undefined
+          ? []
+          : [forge.note]
+        : [
+            ...(work.resumeNotes ?? []),
+            ...constraintsNote,
+            ...(forge === undefined ? [] : [forge.note]),
+            ...surfaces.notes,
+            ...(parkedIn === undefined ? [...mergeNote, ...(applied?.kind === 'conflict' ? [applied.note] : [])] : [])
+          ]
 
       const writableSessions = adapter === undefined ? undefined : worktreeSessionDirectory(adapter, home, worktree)
 
@@ -3106,7 +3117,7 @@ const stepAttempt =
               )
             ))
 
-      let isParking = false
+      let isParking = isReplyTurn && backend === 'vm' && input.parkedStep !== undefined
       let treeInEnvironment: CheckpointTree | undefined
 
       // A paused Codex subscription VM would keep the writable auth.json mount and a stale refresh token in memory.
@@ -3120,6 +3131,7 @@ const stepAttempt =
         workspaceRestored: isRestored,
         configDir,
         ...(notes.length === 0 ? undefined : { notes }),
+        ...(work.questionReply === undefined ? undefined : { questionReply: work.questionReply }),
         ...(backend === 'vm' && input.parkedStep !== undefined && !codexSubscription
           ? { parks: Effect.sync(() => isParking), ...(revision === undefined ? undefined : { revision }) }
           : undefined),
@@ -3660,10 +3672,29 @@ const stepAttempt =
       )
 
       const parkCheckEvery = Duration.fromInputUnsafe(input.parkCheckEvery ?? '30 seconds')
+      const replyCheckEvery = Duration.fromInputUnsafe(input.replyCheckEvery ?? '2 seconds')
+
+      // During a reply turn, end as soon as `reply_to_question` recorded its reply, the Question closed, or the Step settled.
+      const replyTurnEnded = !isReplyTurn
+        ? Effect.never
+        : Effect.gen(function* () {
+            for (;;) {
+              yield* Effect.sleep(replyCheckEvery)
+              const state = yield* input.heartbeat(work).pipe(Effect.option)
+
+              if (Option.isNone(state)) continue
+
+              if (state.value.settled) return { status: 'settled' } as const
+
+              if (state.value.questionOpen !== true || state.value.replyTurnDone === true)
+                return { status: 'parked' } as const
+            }
+          })
 
       // An agent in `ask` waits on a person, who may take a day: its session is kept and the slot goes to other work.
-      const parked =
-        relay === undefined || !canPark
+      const parked = isReplyTurn
+        ? replyTurnEnded
+        : relay === undefined || !canPark
           ? Effect.never
           : Effect.gen(function* () {
               let askedByLastCheck = false
@@ -3685,136 +3716,150 @@ const stepAttempt =
               }
             })
 
-      const ran = yield* input
-        .runAgent(
-          agentWork,
-          worktree,
-          session,
-          note =>
-            relay === undefined
-              ? Effect.void
-              : relay.record([{ kind: 'steer', messageId: note.messageId, text: note.text.slice(0, 200_000) }]),
-          refusal =>
-            relay === undefined
-              ? Effect.void
-              : relay.recordOnce({
-                  kind: 'secret_refused',
-                  ...(refusal.reference === undefined ? undefined : { reference: refusal.reference.slice(0, 300) }),
-                  host: refusal.host.slice(0, 300),
-                  reason: refusal.reason.slice(0, 500)
-                }),
-          Effect.andThen(
-            Effect.sync(() => {
-              launched = true
-            }),
-            input.harnessStarted === undefined
-              ? Effect.void
-              : Effect.asVoid(
-                  Effect.forkIn(
-                    input.harnessStarted(work, backend).pipe(
-                      Effect.retry({ times: 3, schedule: Schedule.exponential('1 second') }),
-                      Effect.catch(error => Effect.logWarning('runner_harness_started_report_failed', error.message))
-                    ),
-                    attemptScope
-                  )
+      const invokeAgent = input.runAgent(
+        agentWork,
+        worktree,
+        session,
+        note =>
+          relay === undefined
+            ? Effect.void
+            : relay.record([{ kind: 'steer', messageId: note.messageId, text: note.text.slice(0, 200_000) }]),
+        refusal =>
+          relay === undefined
+            ? Effect.void
+            : relay.recordOnce({
+                kind: 'secret_refused',
+                ...(refusal.reference === undefined ? undefined : { reference: refusal.reference.slice(0, 300) }),
+                host: refusal.host.slice(0, 300),
+                reason: refusal.reason.slice(0, 500)
+              }),
+        Effect.andThen(
+          Effect.sync(() => {
+            launched = true
+          }),
+          input.harnessStarted === undefined
+            ? Effect.void
+            : Effect.asVoid(
+                Effect.forkIn(
+                  input.harnessStarted(work, backend).pipe(
+                    Effect.retry({ times: 3, schedule: Schedule.exponential('1 second') }),
+                    Effect.catch(error => Effect.logWarning('runner_harness_started_report_failed', error.message))
+                  ),
+                  attemptScope
                 )
-          ),
-          ({ command, memoryMib }) =>
-            relay === undefined
-              ? Effect.void
-              : relay.record([{ kind: 'command_out_of_memory', command: command.slice(0, 1_000), memoryMib }])
+              )
+        ),
+        ({ command, memoryMib }) =>
+          relay === undefined
+            ? Effect.void
+            : relay.record([{ kind: 'command_out_of_memory', command: command.slice(0, 1_000), memoryMib }])
+      )
+
+      const runTurn = invokeAgent.pipe(
+        Effect.map(result => (isReplyTurn ? ({ status: 'parked' as const } as const) : result)),
+        Effect.catch(error =>
+          isReplyTurn
+            ? Effect.logWarning(
+                'runner_reply_turn_failed',
+                error instanceof Error ? error.message : 'reply failed'
+              ).pipe(Effect.as({ status: 'parked' as const }))
+            : Effect.fail(error)
         )
-        .pipe(
-          Effect.raceFirst(stalled),
-          Effect.raceFirst(parked),
-          Effect.raceFirst(providerRefused),
-          Effect.raceFirst(loginLost),
-          Effect.raceFirst(surfaceLost),
-          Effect.onExit(exit =>
-            Effect.gen(function* () {
-              if (relay === undefined || relaying === undefined) return
-              yield* Fiber.interrupt(relaying)
+      )
 
-              const state: Extract<AgentEvent, { kind: 'lifecycle' }>['state'] = Exit.isSuccess(exit)
-                ? exit.value.status
-                : Exit.hasInterrupts(exit)
-                  ? 'canceled'
-                  : 'failed'
+      const ran = yield* runTurn.pipe(
+        Effect.raceFirst(stalled),
+        Effect.raceFirst(parked),
+        Effect.raceFirst(providerRefused),
+        Effect.raceFirst(loginLost),
+        Effect.raceFirst(surfaceLost),
+        Effect.onExit(exit =>
+          Effect.gen(function* () {
+            if (relay === undefined || relaying === undefined) return
+            yield* Fiber.interrupt(relaying)
 
-              // A session the agent made slow to read still gets its lifecycle entry, which has a limit of its own.
-              yield* relayed.pipe(Effect.timeout('5 seconds'), Effect.ignore)
-              yield* refreshUsage.pipe(Effect.timeout('2 seconds'), Effect.ignore)
+            const state: Extract<AgentEvent, { kind: 'lifecycle' }>['state'] = Exit.isSuccess(exit)
+              ? exit.value.status === 'settled'
+                ? 'parked'
+                : exit.value.status
+              : Exit.hasInterrupts(exit)
+                ? 'canceled'
+                : 'failed'
 
-              // Its Transcript, and what it spends, are told on by the claim that takes the Step again.
-              if (input.leftAtWork?.(work.id) === true)
-                return yield* relay.lastFlush.pipe(Effect.timeout('5 seconds'), Effect.ignore)
+            // A session the agent made slow to read still gets its lifecycle entry, which has a limit of its own.
+            yield* relayed.pipe(Effect.timeout('5 seconds'), Effect.ignore)
+            yield* refreshUsage.pipe(Effect.timeout('2 seconds'), Effect.ignore)
 
-              if (Exit.isSuccess(exit) && 'restart' in exit.value && exit.value.restart?.reason === 'harness_error') {
-                const sessionError = yield* relay.harnessError
-                const logged = yield* harnessLogErrors(adapter?.id ?? '', sessions.home)
+            // Its Transcript, and what it spends, are told on by the claim that takes the Step again.
+            if (input.leftAtWork?.(work.id) === true)
+              return yield* relay.lastFlush.pipe(Effect.timeout('5 seconds'), Effect.ignore)
 
-                loggedRefusal = loggedProviderRefusal(logged, yield* Clock.currentTimeMillis)
+            if (Exit.isSuccess(exit) && 'restart' in exit.value && exit.value.restart?.reason === 'harness_error') {
+              const sessionError = yield* relay.harnessError
+              const logged = yield* harnessLogErrors(adapter?.id ?? '', sessions.home)
 
-                harnessErrorSaid = harnessErrorDiagnosis({
-                  ...(sessionError === undefined ? undefined : { sessionError }),
-                  loggedErrors: logged
-                })
+              loggedRefusal = loggedProviderRefusal(logged, yield* Clock.currentTimeMillis)
 
-                if (harnessErrorSaid !== undefined) {
-                  yield* Effect.logWarning('agent_harness_error', { attempt: work.id, said: harnessErrorSaid })
-                  yield* relay.record([{ kind: 'harness_error', text: harnessErrorSaid }])
-                }
+              harnessErrorSaid = harnessErrorDiagnosis({
+                ...(sessionError === undefined ? undefined : { sessionError }),
+                loggedErrors: logged
+              })
+
+              if (harnessErrorSaid !== undefined) {
+                yield* Effect.logWarning('agent_harness_error', { attempt: work.id, said: harnessErrorSaid })
+                yield* relay.record([{ kind: 'harness_error', text: harnessErrorSaid }])
               }
+            }
 
-              yield* logins.tell
+            yield* logins.tell
 
-              const spentNow = yield* relay
-                .tokens(source)
-                .pipe(Effect.timeoutOrElse({ duration: '5 seconds', orElse: () => relay.tokens(undefined) }))
+            const spentNow = yield* relay
+              .tokens(source)
+              .pipe(Effect.timeoutOrElse({ duration: '5 seconds', orElse: () => relay.tokens(undefined) }))
 
-              tokens = spentNow
-              ranModel = yield* relay.ranModel
+            tokens = spentNow
+            ranModel = yield* relay.ranModel
 
-              // A release carries spend only for a Harness that ran, and Kitman takes it as proof that it did.
-              if (launched && !(Exit.isSuccess(exit) && failedToStart(exit.value)))
-                input.spending?.set(work.id, {
-                  tokens: spentNow,
-                  ...(ranModel === undefined ? undefined : { ranModel })
-                })
+            // A release carries spend only for a Harness that ran, and Kitman takes it as proof that it did.
+            if (launched && !(Exit.isSuccess(exit) && failedToStart(exit.value)))
+              input.spending?.set(work.id, {
+                tokens: spentNow,
+                ...(ranModel === undefined ? undefined : { ranModel })
+              })
 
-              // A Runner cut off from Kitman still ends the attempt.
-              yield* Effect.andThen(relay.record([{ kind: 'lifecycle', state }]), relay.lastFlush).pipe(
-                Effect.timeout('5 seconds'),
-                Effect.ignore
-              )
+            // A Runner cut off from Kitman still ends the attempt.
+            yield* Effect.andThen(relay.record([{ kind: 'lifecycle', state }]), relay.lastFlush).pipe(
+              Effect.timeout('5 seconds'),
+              Effect.ignore
+            )
 
-              yield* journal.remove
+            yield* journal.remove
 
-              // A settled Step has no later attempt to send what is left.
-              const sending = yield* Effect.forkIn(relay.sendRest, input.runnerScope ?? Scope.makeUnsafe())
-              resending.set(work.id, sending)
+            // A settled Step has no later attempt to send what is left.
+            const sending = yield* Effect.forkIn(relay.sendRest, input.runnerScope ?? Scope.makeUnsafe())
+            resending.set(work.id, sending)
 
-              // Only a parked unit comes back under its id, on a sequence read at its claim, which this send may
-              // pass after that: its next attempt needs the end of the send, however early the send finishes.
-              if (state !== 'parked') sending.addObserver(() => resending.delete(work.id))
+            // Only a parked unit comes back under its id, on a sequence read at its claim, which this send may
+            // pass after that: its next attempt needs the end of the send, however early the send finishes.
+            if (state !== 'parked') sending.addObserver(() => resending.delete(work.id))
 
-              // One found from here on, as in the last checkpoint or the push, is told once that send is done.
-              logins.tellThrough(
-                Effect.gen(function* () {
-                  yield* relay.recordOnce({ kind: 'login_removed' })
-                  yield* Fiber.await(sending)
-                  yield* relay.lastFlush
-                }).pipe(Effect.timeout('5 seconds'), Effect.ignore)
-              )
-            })
-          ),
-          // Only its Harness may have been ended for memory, and what the agent did is on this machine then.
-          Effect.tapError(error =>
-            error instanceof CheckEnvironmentLost && error.outOfMemoryMib !== undefined
-              ? Effect.andThen(endCheckpointing, lastCheckpoint)
-              : Effect.void
-          )
+            // One found from here on, as in the last checkpoint or the push, is told once that send is done.
+            logins.tellThrough(
+              Effect.gen(function* () {
+                yield* relay.recordOnce({ kind: 'login_removed' })
+                yield* Fiber.await(sending)
+                yield* relay.lastFlush
+              }).pipe(Effect.timeout('5 seconds'), Effect.ignore)
+            )
+          })
+        ),
+        // Only its Harness may have been ended for memory, and what the agent did is on this machine then.
+        Effect.tapError(error =>
+          error instanceof CheckEnvironmentLost && error.outOfMemoryMib !== undefined
+            ? Effect.andThen(endCheckpointing, lastCheckpoint)
+            : Effect.void
         )
+      )
 
       yield* endCheckpointing
 
@@ -3823,7 +3868,20 @@ const stepAttempt =
           ? undefined
           : { tokens, ...(ranModel === undefined ? undefined : { ranModel }) }
 
-      if (ran.status === 'parked') return { status: 'deferred' as const, ...spent }
+      if (ran.status === 'settled') return { status: 'settled' as const, ...spent }
+
+      if (ran.status === 'parked' || isReplyTurn) {
+        if (isReplyTurn)
+          yield* Effect.uninterruptible(checkpoint(true)).pipe(
+            Effect.catch(error =>
+              controlFailureKind(error) === 'stale_lease'
+                ? Effect.logDebug('runner_reply_checkpoint_skipped', error.message)
+                : Effect.logWarning('runner_reply_checkpoint_failed', error.message)
+            )
+          )
+
+        return { status: 'deferred' as const, ...spent }
+      }
 
       // A failed attempt whose session last said its provider refused it, such as a quota line, ends on that provider.
       const refused =

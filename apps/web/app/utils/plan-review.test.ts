@@ -1,10 +1,9 @@
-import type { Question, RunArtifact } from '@kitman/core'
+import type { ReadQuestion, RunArtifact } from '@kitman/core'
 import { Answer } from '@kitman/core/question-answer'
 import {
-  PlanApproval,
-  planDecisionAnswer,
-  planReviewDecision,
   planReviewAnswer,
+  planReviewNotes,
+  planReviewNotesAnswer,
   type PlanAddressed,
   type PlanReview
 } from '@kitman/core/plan-review'
@@ -36,7 +35,7 @@ const document = (
   createdAt: at
 })
 
-const question = (stepKey: string, fields: Partial<Question> = {}): Question => ({
+const question = (stepKey: string, fields: Partial<ReadQuestion> = {}): ReadQuestion => ({
   id: `question-${stepKey}`,
   workspaceId: 'workspace-1',
   runId: 'run-1',
@@ -44,23 +43,34 @@ const question = (stepKey: string, fields: Partial<Question> = {}): Question => 
   waitId: `wait-${stepKey}`,
   prompt: 'Review revision 1 of the plan',
   freeText: true,
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
   status: 'open',
+  heldTasks: [],
+  heldCount: 0,
   createdAt: at,
   updatedAt: at,
   ...fields
 })
 
-const answered = (stepKey: string, value: string, fields: Partial<Question> = {}) =>
+const answered = (stepKey: string, value: string, fields: Partial<ReadQuestion> = {}) =>
   question(stepKey, {
     status: 'answered',
     answer: { value, answeredByUserId: 'ada', idempotencyKey: 'key', answeredAt: at },
     ...fields
   })
 
-const declaring = (revision: number): Partial<Question> => ({
+const declaring = (revision: number): Partial<ReadQuestion> => ({
   freeText: false,
-  answerSchema: planReviewDecision(revision)
+  answerSchema: planReviewNotes(revision),
+  decision: {
+    options: [
+      { id: 'approve', label: 'Approve', action: 'Approve plan', consequence: 'Approves this revision.' },
+      { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes.' }
+    ],
+    recommendation: { option: 'approve', why: 'Looks good.' }
+  }
 })
 
 const review = {
@@ -151,15 +161,15 @@ describe('planReviewState', () => {
   })
 
   test('an approved revision is approved, and a Run that ended mid-revision is not revising', () => {
-    const approvedWith = (value: string, fields: Partial<Question> = {}) =>
+    const approvedWith = (value: string, fields: Partial<ReadQuestion> = {}) =>
       planReviewState({ status: 'running', artifacts: revisions, questions: [answered('review:2', value, fields)] })
 
-    expect(approvedWith(planDecisionAnswer(PlanApproval), declaring(2))).toEqual({ kind: 'approved', revision: 2 })
+    expect(approvedWith('approve', declaring(2))).toEqual({ kind: 'approved', revision: 2 })
     expect(approvedWith('Approve plan', declaring(2))).toEqual({ kind: 'revising', revision: 2 })
     // A Loop before 5.0.0 declared no schema and approved on these words.
     expect(approvedWith('Approve plan')).toEqual({ kind: 'approved', revision: 2 })
     expect(approvedWith('Approve plan, unattended')).toEqual({ kind: 'approved', revision: 2 })
-    expect(approvedWith(planDecisionAnswer(PlanApproval))).toEqual({ kind: 'revising', revision: 2 })
+    expect(approvedWith('{"approve":true}')).toEqual({ kind: 'revising', revision: 2 })
     expect(planReviewState({ status: 'failed', artifacts: revisions, questions: [answered('review:2', 'x')] })).toEqual(
       {
         kind: 'idle'
@@ -198,17 +208,47 @@ describe('shownAnswer', () => {
       answerSchema: Answer.struct({ approve: Answer.literal(true) })
     })
 
-    expect(shownAnswer(reviewing, planReviewAnswer(review))).toBe('Requested changes to revision 1: 2 comments')
-    expect(shownAnswer(reviewing, planDecisionAnswer(PlanApproval))).toBe('Approved the plan')
-    expect(shownAnswer(reviewing, 'Ship it')).toBe('Ship it')
-    expect(shownAnswer(other, planDecisionAnswer(PlanApproval))).toBe(planDecisionAnswer(PlanApproval))
-    expect(shownAnswer(question('notes'), planReviewAnswer(review))).toBe(planReviewAnswer(review))
+    expect(shownAnswer(reviewing, { value: planReviewNotesAnswer(review) })).toBe(
+      'Requested changes to revision 1: 2 notes'
+    )
+    expect(shownAnswer(reviewing, { value: planReviewAnswer(review) })).toBe(
+      'Requested changes to revision 1: 2 comments'
+    )
+    expect(shownAnswer(reviewing, { value: 'approve' })).toBe('Approved the plan')
+    expect(shownAnswer(reviewing, { value: 'Ship it' })).toBe('Ship it')
+    expect(shownAnswer(other, { value: '{"approve":true}' })).toBe('{"approve":true}')
+    expect(shownAnswer(question('notes'), { value: planReviewAnswer(review) })).toBe(planReviewAnswer(review))
+  })
+
+  test('shows an answer that picked a drafted option by its words, not its id', () => {
+    const drafted = { optionId: 'draft-1', label: 'Ship behind a flag', consequence: 'Nobody sees it yet' }
+
+    expect(shownAnswer(question('notes'), { value: 'draft-1', drafted })).toBe('Ship behind a flag: Nobody sees it yet')
+  })
+
+  test("shows a decision's answer by its option's label", () => {
+    const decided = question('decide', {
+      decision: {
+        options: [
+          { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+          { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+        ],
+        recommendation: { option: 'new', why: 'It fits a phone.' }
+      }
+    })
+
+    expect(shownAnswer(decided, { value: 'old' })).toBe('Old layout')
   })
 })
 
 describe('planApprovalAnswer', () => {
-  test("approves in the format the review Question's Loop reads: JSON with a schema, the old words without", () => {
-    expect(planApprovalAnswer(question('planReviewed[1]/review', declaring(1)))).toBe('{"approve":true}')
+  test("approves in the format the review Question's Loop reads: option id for decisions, legacy words without", () => {
+    expect(planApprovalAnswer(question('planReviewed[1]/review', declaring(1)))).toBe('approve')
+    expect(
+      planApprovalAnswer(
+        question('planReviewed[1]/review', { answerSchema: Answer.struct({ approve: Answer.literal(true) }) })
+      )
+    ).toBe('{"approve":true}')
     expect(planApprovalAnswer(question('planReviewed[1]/review'))).toBe('Approve plan')
   })
 })

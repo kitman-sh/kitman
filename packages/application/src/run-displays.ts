@@ -6,6 +6,7 @@ import {
   tokensSpent,
   tokenTotal,
   type AttemptTokens,
+  type Question,
   type QuestionBelow,
   type Run,
   type RunDisplay,
@@ -350,6 +351,9 @@ export const unsettledBelow = (db: KitmanDb['Service'], runIds: readonly string[
     return reported
   })
 
+/** A Question a Run below asks, before a read adds what it holds. */
+type AskedBelow = Pick<QuestionBelow, 'name'> & { readonly question: Question }
+
 const working: readonly Run['status'][] = ['pending', 'running', 'blocked']
 
 /**
@@ -375,7 +379,7 @@ export const questionsBelow = (db: KitmanDb['Service'] | Transaction, runIds: re
       .orderBy(asc(questions.createdAt), asc(questions.id))
 
     const runOf = new Map(reached.map(run => [run.id, run]))
-    const asked = new Map<string, QuestionBelow[]>(runIds.map(id => [id, []]))
+    const asked = new Map<string, AskedBelow[]>(runIds.map(id => [id, []]))
 
     for (const { id, question } of reached) {
       if (question === null) continue
@@ -384,7 +388,9 @@ export const questionsBelow = (db: KitmanDb['Service'] | Transaction, runIds: re
 
       for (let run = runOf.get(id); run !== undefined; run = runOf.get(run.parentRunId ?? '')) {
         names.unshift(run.deferredName === null ? run.loopId : run.deferredName.replace(/^call\//, ''))
-        asked.get(run.parentRunId ?? '')?.push({ name: names.join(' › '), question: questionFromRow(question) })
+        asked
+          .get(run.parentRunId ?? '')
+          ?.push({ name: names.join(' › '), question: questionFromRow(question, reader?.person) })
       }
     }
 
@@ -479,7 +485,7 @@ export const readableQuestions = (db: KitmanDb['Service'], runIds: readonly stri
       .where(and(inArray(questions.runId, [...runIds]), eq(questions.status, 'open'), readableRun(reader)))
       .orderBy(asc(questions.createdAt))
 
-    return open.map(({ question }) => questionFromRow(question))
+    return open.map(({ question }) => questionFromRow(question, reader?.person))
   })
 
 const idsOf = (shown: readonly Run[], statuses: readonly Run['status'][]) =>

@@ -193,6 +193,12 @@ import type {
   RunnerRemoveResult,
   RunnerUpdateRequested,
   Me,
+  PushDevice,
+  PushDeviceChange,
+  PushDeviceInput,
+  PushSettings,
+  UserPreferences,
+  UserPreferencesUpdate,
   ContextPackGenerate,
   ContextPackLatestQuery,
   ContextPackRetrievalRef,
@@ -239,6 +245,12 @@ import type {
   Proposal,
   ProposalCheck,
   ProposalComment,
+  ProposalDecisionInput,
+  ProposalDecisionResult,
+  ProposalDecisionView,
+  ProposalMessage,
+  ProposalMessagePage,
+  ProposalReplyCreate,
   ProposalRevision,
   ProposalStatus,
   ProposalTargetType,
@@ -310,6 +322,14 @@ import type {
   RunList,
   MyTeams,
   ReviewQueue,
+  DecisionInboxClosed,
+  DecisionInboxClosedFilter,
+  DecisionInboxCount,
+  DecisionInboxDecision,
+  DecisionInboxInProgress,
+  DecisionInboxNeedsYou,
+  DecisionInboxShipped,
+  DecisionRef,
   LatestLoopRuns,
   LatestTaskRuns,
   TaskLoopAssignment,
@@ -398,6 +418,10 @@ import type {
   StepAttempt,
   ChoiceExplainResponse,
   Question,
+  QuestionMessage,
+  QuestionMessagePage,
+  QuestionReplyCreate,
+  ReadQuestion,
   QuestionAnswerCreate,
   PairingCode,
   PairingMint,
@@ -498,6 +522,7 @@ import {
 import type { Telemetry } from '@kitman/core/observability'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
+import * as Match from 'effect/Match'
 import * as Schedule from 'effect/Schedule'
 
 export type {
@@ -1016,6 +1041,7 @@ export type ProposalApplicationInput = PersonsDecision & {
   readonly targetVersionBefore?: string
   readonly targetVersionAfter?: string
   readonly revertOfApplicationId?: string
+  readonly reason?: string
 }
 
 export type ProposalApplicationResult = {
@@ -1029,18 +1055,22 @@ export type ProposalApplicationResult = {
   readonly targetVersionBefore?: string
   readonly targetVersionAfter?: string
   readonly revertOfApplicationId?: string
+  readonly reason?: string
   /** The Mission an applied mission Proposal created. */
   readonly missionId?: string
   readonly appliedAt: string
 }
 
+export type ProposalMessagesOptions = { readonly limit?: number; readonly cursor?: string }
+
 export type DecisionListOptions = {
   readonly status?: DecisionStatus
   readonly limit?: number
   readonly offset?: number
+  readonly cursor?: string
 }
 
-export type DecisionList = { readonly items: readonly Decision[] }
+export type DecisionList = { readonly items: readonly Decision[]; readonly nextCursor?: string }
 
 export type KitmanFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
@@ -1133,6 +1163,45 @@ export class KitmanEffectClient {
 
   whoami(options: WorkspaceContextOptions = {}): Effect.Effect<Whoami, KitmanClientError> {
     return this.request('whoami', `/me${workspaceQuery(options)}`, { headers: this.headers() })
+  }
+
+  getMyPreferences(): Effect.Effect<UserPreferences, KitmanClientError> {
+    return this.request('getMyPreferences', '/me/preferences', { headers: this.headers() })
+  }
+
+  updateMyPreferences(input: UserPreferencesUpdate): Effect.Effect<UserPreferences, KitmanClientError> {
+    return this.request('updateMyPreferences', '/me/preferences', {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getPushSettings(): Effect.Effect<PushSettings, KitmanClientError> {
+    return this.request('getPushSettings', '/me/push', { headers: this.headers() })
+  }
+
+  registerPushDevice(input: PushDeviceInput): Effect.Effect<PushDevice, KitmanClientError> {
+    return this.request('registerPushDevice', '/me/push/devices', {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updatePushDevice(deviceId: string, input: PushDeviceChange): Effect.Effect<PushDevice, KitmanClientError> {
+    return this.request('updatePushDevice', `/me/push/devices/${segment(deviceId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  removePushDevice(deviceId: string): Effect.Effect<{ readonly removed: boolean }, KitmanClientError> {
+    return this.request('removePushDevice', `/me/push/devices/${segment(deviceId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
   }
 
   listWorkspaces(): Effect.Effect<WorkspaceList, KitmanClientError> {
@@ -2353,6 +2422,18 @@ export class KitmanEffectClient {
     return this.request(
       'listMissionDrafts',
       `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/drafts`,
+      { headers: this.headers() }
+    )
+  }
+
+  getMissionDraftDecision(
+    workspaceId: string,
+    missionId: string,
+    draftId: string
+  ): Effect.Effect<ProposalDecisionView, KitmanClientError> {
+    return this.request(
+      'getMissionDraftDecision',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/drafts/${segment(draftId)}/decision`,
       { headers: this.headers() }
     )
   }
@@ -3733,21 +3814,74 @@ export class KitmanEffectClient {
     })
   }
 
+  getProposalDecision(proposalId: string): Effect.Effect<ProposalDecisionView, KitmanClientError> {
+    return this.request('getProposalDecision', `/proposals/${segment(proposalId)}/decision`, {
+      headers: this.headers()
+    })
+  }
+
+  decideProposal(
+    proposalId: string,
+    input: ProposalDecisionInput
+  ): Effect.Effect<ProposalDecisionResult, KitmanClientError> {
+    return this.request('decideProposal', `/proposals/${segment(proposalId)}/decide`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listProposalMessages(
+    proposalId: string,
+    options: ProposalMessagesOptions = {}
+  ): Effect.Effect<ProposalMessagePage, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.limit !== undefined) params.set('limit', String(options.limit))
+
+    if (options.cursor !== undefined) params.set('cursor', options.cursor)
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request('listProposalMessages', `/proposals/${segment(proposalId)}/messages${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  replyOnProposal(proposalId: string, input: ProposalReplyCreate): Effect.Effect<ProposalMessage, KitmanClientError> {
+    return this.request('replyOnProposal', `/proposals/${segment(proposalId)}/replies`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
   listDecisions(
     scopeType: DecisionScopeType,
     scopeId: string,
     options: DecisionListOptions = {}
   ): Effect.Effect<DecisionList, KitmanClientError> {
-    const path =
-      scopeType === 'team'
-        ? `/teams/${segment(scopeId)}/decisions${decisionListQuery(options)}`
-        : `/workspaces/${segment(scopeId)}/decisions${decisionListQuery(options)}`
+    const scopeSegment = Match.value(scopeType).pipe(
+      Match.when('team', () => 'teams'),
+      Match.when('mission', () => 'missions'),
+      Match.when('vision', () => 'visions'),
+      Match.orElse(() => 'workspaces')
+    )
+
+    const path = `/${scopeSegment}/${segment(scopeId)}/decisions${decisionListQuery(options)}`
 
     return this.request('listDecisions', path, { headers: this.headers() })
   }
 
   getDecision(decisionId: string): Effect.Effect<Decision, KitmanClientError> {
     return this.request('getDecision', `/decisions/${segment(decisionId)}`, { headers: this.headers() })
+  }
+
+  /** Reopens an active PM-chosen Decision as a human-only overturn Question in the owning PM Run. */
+  overturnDecision(decisionId: string): Effect.Effect<Question, KitmanClientError> {
+    return this.request('overturnDecision', `/decisions/${segment(decisionId)}/overturn`, {
+      method: 'POST',
+      headers: this.headers()
+    })
   }
 
   getRun(runId: string): Effect.Effect<ProjectedRun, KitmanClientError> {
@@ -4252,6 +4386,67 @@ export class KitmanEffectClient {
     })
   }
 
+  /** Open Questions whose PM turn ended (or that had no PM), Proposals and Mission drafts waiting on you. */
+  getDecisionInboxNeedsYou(
+    workspaceId: string,
+    options: DecisionInboxNeedsYouOptions = {}
+  ): Effect.Effect<DecisionInboxNeedsYou, KitmanClientError> {
+    return this.request(
+      'getDecisionInboxNeedsYou',
+      `/workspaces/${segment(workspaceId)}/decision-inbox/needs-you${decisionInboxNeedsYouQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Reads one decision in full by DecisionRef with viewer-only pending answer and projected held Tasks. */
+  getDecisionInboxDecision(
+    workspaceId: string,
+    ref: DecisionRef['ref'],
+    id: string,
+    options: DecisionInboxDecisionOptions = {}
+  ): Effect.Effect<DecisionInboxDecision, KitmanClientError> {
+    return this.request(
+      'getDecisionInboxDecision',
+      `/workspaces/${segment(workspaceId)}/decision-inbox/decisions/${segment(ref)}/${segment(id)}${decisionInboxDecisionQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Exact Needs you count for the viewer. */
+  getDecisionInboxCount(workspaceId: string): Effect.Effect<DecisionInboxCount, KitmanClientError> {
+    return this.request('getDecisionInboxCount', `/workspaces/${segment(workspaceId)}/decision-inbox/count`, {
+      headers: this.headers()
+    })
+  }
+
+  /** Top-level Runs whose Delivery Owner is you that have not settled (plus unretried failed, canceled, or expired Runs on open Tasks). */
+  getDecisionInboxInProgress(workspaceId: string): Effect.Effect<DecisionInboxInProgress, KitmanClientError> {
+    return this.request(
+      'getDecisionInboxInProgress',
+      `/workspaces/${segment(workspaceId)}/decision-inbox/in-progress`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Settled Questions and Proposals you could have decided, newest first, with cursor pagination. */
+  getDecisionInboxClosed(
+    workspaceId: string,
+    options: DecisionInboxClosedOptions = {}
+  ): Effect.Effect<DecisionInboxClosed, KitmanClientError> {
+    return this.request(
+      'getDecisionInboxClosed',
+      `/workspaces/${segment(workspaceId)}/decision-inbox/closed${decisionInboxClosedQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Merged Tasks per day by visible Mission for the Workspace caughtUpDays window in the viewer's time zone. */
+  getDecisionInboxShipped(workspaceId: string): Effect.Effect<DecisionInboxShipped, KitmanClientError> {
+    return this.request('getDecisionInboxShipped', `/workspaces/${segment(workspaceId)}/decision-inbox/shipped`, {
+      headers: this.headers()
+    })
+  }
+
   markInboxRead(workspaceId: string, input: InboxSubjects): Effect.Effect<InboxCounts, KitmanClientError> {
     return this.request('markInboxRead', `/workspaces/${segment(workspaceId)}/inbox/read`, {
       method: 'POST',
@@ -4622,11 +4817,49 @@ export class KitmanEffectClient {
     })
   }
 
+  listQuestionMessages(
+    runId: string,
+    questionId: string,
+    options: { readonly cursor?: string; readonly limit?: number } = {}
+  ): Effect.Effect<QuestionMessagePage, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.cursor !== undefined) params.set('cursor', options.cursor)
+
+    if (options.limit !== undefined) params.set('limit', String(options.limit))
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request(
+      'listQuestionMessages',
+      `/runs/${segment(runId)}/questions/${segment(questionId)}/messages${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  replyToQuestion(
+    runId: string,
+    questionId: string,
+    input: QuestionReplyCreate
+  ): Effect.Effect<QuestionMessage, KitmanClientError> {
+    return this.request('replyToQuestion', `/runs/${segment(runId)}/questions/${segment(questionId)}/replies`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
   rateQuestion(questionId: string, input: QuestionRating): Effect.Effect<Question, KitmanClientError> {
     return this.request('rateQuestion', `/questions/${segment(questionId)}/rating`, {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
+    })
+  }
+
+  undoAnswer(questionId: string): Effect.Effect<Question, KitmanClientError> {
+    return this.request('undoAnswer', `/questions/${segment(questionId)}/undo`, {
+      method: 'POST',
+      headers: this.headers()
     })
   }
 
@@ -5555,7 +5788,7 @@ export class KitmanEffectClient {
     })
   }
 
-  listQuestions(taskId: string): Effect.Effect<{ readonly items: readonly Question[] }, KitmanClientError> {
+  listQuestions(taskId: string): Effect.Effect<{ readonly items: readonly ReadQuestion[] }, KitmanClientError> {
     return this.request('listQuestions', `/tasks/${segment(taskId)}/questions`, {
       headers: this.headers()
     })
@@ -6044,6 +6277,8 @@ function memoryQuery(options: MemoryListOptions): string {
 
   if (options.status !== undefined) search.set('status', options.status)
 
+  if (options.kind !== undefined) search.set('kind', options.kind)
+
   if (options.scopeType !== undefined) search.set('scopeType', options.scopeType)
 
   if (options.scopeId !== undefined) search.set('scopeId', options.scopeId)
@@ -6120,6 +6355,16 @@ export type RunListGraph = { readonly graph?: boolean }
 export type RunWaitOptions = { readonly until?: RunWaitUntil; readonly timeoutSeconds?: number }
 
 export type InboxListOptions = { readonly filter?: InboxFilter }
+
+export type DecisionInboxNeedsYouOptions = { readonly limit?: number; readonly cursor?: string }
+
+export type DecisionInboxDecisionOptions = { readonly messagesLimit?: number }
+
+export type DecisionInboxClosedOptions = {
+  readonly limit?: number
+  readonly cursor?: string
+  readonly filter?: DecisionInboxClosedFilter
+}
 
 export type LoopScopeOptions = { readonly teamId?: string }
 
@@ -6295,6 +6540,36 @@ function latestLoopRunsQuery({ loops, teamId }: LatestLoopRunsOptions): string {
 
 function inboxQuery(options: InboxListOptions): string {
   return options.filter === undefined ? '' : `?${new URLSearchParams({ filter: options.filter }).toString()}`
+}
+
+function decisionInboxNeedsYouQuery(options: DecisionInboxNeedsYouOptions): string {
+  const params = new URLSearchParams()
+
+  if (options.limit !== undefined) params.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) params.set('cursor', options.cursor)
+  const query = params.toString()
+
+  return query === '' ? '' : `?${query}`
+}
+
+function decisionInboxDecisionQuery(options: DecisionInboxDecisionOptions): string {
+  return options.messagesLimit === undefined
+    ? ''
+    : `?${new URLSearchParams({ messagesLimit: String(options.messagesLimit) }).toString()}`
+}
+
+function decisionInboxClosedQuery(options: DecisionInboxClosedOptions): string {
+  const params = new URLSearchParams()
+
+  if (options.limit !== undefined) params.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) params.set('cursor', options.cursor)
+
+  if (options.filter !== undefined) params.set('filter', options.filter)
+  const query = params.toString()
+
+  return query === '' ? '' : `?${query}`
 }
 
 function replacementQuery(input: WorkflowStateReplacement): string {
@@ -6586,6 +6861,8 @@ function decisionListQuery(options: DecisionListOptions): string {
   if (options.limit !== undefined) search.set('limit', String(options.limit))
 
   if (options.offset !== undefined) search.set('offset', String(options.offset))
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
 
   return search.size === 0 ? '' : `?${search.toString()}`
 }

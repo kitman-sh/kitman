@@ -755,7 +755,7 @@ describe('sweep', () => {
             },
             verifications: { 'batched/verify': passing, 'listed/earlier-verify': passing },
             refusedChildren: { land: notPublished },
-            answers: { 'relanded/unpublished': 'Taken over' },
+            answers: { 'relanded/unpublished': 'taken_over' },
             activities
           })
 

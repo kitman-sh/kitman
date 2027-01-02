@@ -6,6 +6,7 @@ import { lifecycleStore, type LifecycleStore } from './program-run/lifecycle'
 import { journalStore, type JournalStore } from './program-run/journal'
 import { eventWaitsStore, type EventWaitsStore } from './program-run/event-waits'
 import { questionsStore, type QuestionsStore } from './program-run/questions'
+import { questionThreadStore, type QuestionThreadStore } from './program-run/question-thread'
 import { agentStepsStore, type AgentStepsStore } from './program-run/agent-steps'
 import { verificationsStore, type VerificationsStore } from './program-run/verifications'
 import { artifactsStore, type ArtifactsStore } from './program-run/artifacts'
@@ -35,6 +36,8 @@ import { parkTaskStore, type ParkTaskStore } from './program-run/park-task'
 import { targetDateStore, type TargetDateStore } from './program-run/target-date'
 import { missionStandingStore, type MissionStandingStore } from './program-run/mission-standing'
 import { pmNonconvergenceStore, type PmNonconvergenceStore } from './program-run/pm-nonconvergence'
+import { decisionWriteBackStore, type DecisionWriteBackStore } from './program-run/decision-write-back'
+import { decisionOverturnsStore, type DecisionOverturnsStore } from './program-run/decision-overturns'
 import { kitmanFaultsStore, type KitmanFaultsStore } from './program-run/kitman-faults'
 import { releaseBacklogStore, type ReleaseBacklogStore } from './program-run/release-backlog'
 import { missionActivityStore, type MissionActivityStore } from './mission-event-feed'
@@ -50,6 +53,8 @@ import { suggestRelationsStore, type SuggestRelationsStore } from './program-run
 import { storeContext } from './program-run/shared'
 
 export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
+
+export { noReplyWords } from './program-run/question-thread'
 
 export { admitIn, holdForBlockers, namedTask, programDigest, worksOnRepository } from './program-run/admission'
 
@@ -96,6 +101,14 @@ export type {
   PurposedRun,
   TaskNarrowed
 } from './program-run/pm-nonconvergence'
+
+export type {
+  DecisionWriteBackGrounds,
+  TasteMemoryDraft,
+  TasteMemoryProposalResult,
+  WriteBackTasteMemory,
+  WriteBackTaskSummary
+} from './program-run/decision-write-back'
 
 export type { BlockedOnFeedback, KitmanBugFiled, KitmanBugSending, TasksUnparked } from './program-run/kitman-faults'
 
@@ -156,6 +169,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   JournalStore &
   EventWaitsStore &
   QuestionsStore &
+  QuestionThreadStore &
   AgentStepsStore &
   VerificationsStore &
   ArtifactsStore &
@@ -185,6 +199,8 @@ export type ProgramRunStoreValue = AdmissionStore &
   ParkTaskStore &
   MissionStandingStore &
   PmNonconvergenceStore &
+  DecisionWriteBackStore &
+  DecisionOverturnsStore &
   KitmanFaultsStore &
   ReleaseBacklogStore &
   PmStore &
@@ -209,6 +225,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...journalStore(context),
       ...eventWaitsStore(context),
       ...questionsStore(context),
+      ...questionThreadStore(context),
       ...agentStepsStore(context),
       ...verificationsStore(context),
       ...artifactsStore(context),
@@ -238,6 +255,8 @@ export const ProgramRunStoreLive = Layer.effect(
       ...parkTaskStore(context),
       ...missionStandingStore(context),
       ...pmNonconvergenceStore(context),
+      ...decisionWriteBackStore(context),
+      ...decisionOverturnsStore(context),
       ...kitmanFaultsStore(context),
       ...releaseBacklogStore(context),
       ...pmStore(context),

@@ -21,6 +21,7 @@ export {
   leavingSteers,
   LoopEvent,
   OutputInvalid,
+  QuestionClosed,
   QuestionRefused,
   type RefusedCall,
   type RefusedOutput,
@@ -33,7 +34,8 @@ export {
   verify,
   type VisitRecord,
   waitFor,
-  WaitTimedOut
+  WaitTimedOut,
+  withProposalWriting
 } from './steps'
 
 export {
@@ -79,15 +81,32 @@ export {
 } from './child-runs'
 
 export {
+  type BeforeAfter,
+  blocks,
+  type DecisionDrafts,
+  DraftedDecision,
+  type OptionsDecision,
+  type StructuredDecision,
+  type UnansweredDecision
+} from './decision'
+
+export {
+  type DecisionOption,
   OpenedQuestion,
   openQuestion,
   type OpenQuestion,
   OpenQuestionRequest,
   OpenQuestionStep,
+  PmQuestionRequest,
+  AskWithdrawn,
+  withdraw,
+  WithdrawStep,
   QuestionWithdrawn,
   withdrawQuestion,
   WithdrawQuestionStep,
   type QuestionOption,
+  QuestionReplied,
+  questionRepliedEvent,
   QuestionSettled,
   questionSettledEvent
 } from './open-question'
@@ -339,6 +358,7 @@ export {
   MissionWorkTask,
   moveTargetDate,
   moveTargetDateOption,
+  moveTargetDateOptionId,
   MoveTargetDateRequest,
   MoveTargetDateStep,
   TargetDateMove,
@@ -371,6 +391,13 @@ export {
   pmAnswer,
   PmAnswerStep,
   PmAnswerRequest,
+  PmAnswerKind,
+  PmAnswerKinds,
+  Precedent,
+  MissionPrecedentPart,
+  MissionPrecedentParts,
+  PmQuestionKind,
+  PmQuestionKinds,
   handOn,
   HandOnStep,
   HandOnRequest,
@@ -380,6 +407,15 @@ export {
   pmQuestionGrounds,
   PmQuestionGroundsStep,
   PmQuestionGrounds,
+  decisionWriteBackGrounds,
+  DecisionWriteBackGroundsStep,
+  DecisionWriteBackGrounds,
+  applyDecisionWriteBacks,
+  ApplyDecisionWriteBacksStep,
+  ApplyDecisionWriteBacksRequest,
+  MissionScope,
+  RecordedWriteBack,
+  WriteBackItem,
   DeliverySettings,
   DeliveryGrant,
   PmTurnDecided,
@@ -411,6 +447,13 @@ export {
   RecordProposalRoundStep,
   withdrawMissionProposal,
   WithdrawMissionProposalStep,
+  ProposalCommentEntry,
+  ProposalComments,
+  proposalComments,
+  ProposalCommentsStep,
+  proposalRepliedEvent,
+  replyToProposal,
+  ReplyToProposalStep,
   ConversationMemory,
   ConversationPm,
   MissionConversation,
@@ -517,6 +560,7 @@ export {
   type ScriptedBaseline,
   type ScriptedCaptureHook,
   type ScriptedNotUp,
+  type ScriptedReply,
   type LoopCheck,
   type LoopRuntime,
   type TestLoopResult,
@@ -616,16 +660,15 @@ export { Answer, type AnswerOf, type AnswerSchemaOf } from '@kitman/core/questio
 
 export {
   PlanAddressed,
-  PlanApproval,
   PlanDeclined,
   PlanReview,
   PlanReviewComment,
-  planReviewDecision,
-  type PlanReviewDecision,
-  planDecisionAnswer,
+  type PlanReviewNote,
+  planReviewNotes,
+  type PlanReviewNotes,
+  planReviewNotesAnswer,
   planQuotePlace,
   planReviewAnswer,
-  readPlanDecision,
   readPlanReview
 } from '@kitman/core/plan-review'
 

@@ -1,4 +1,6 @@
-import { currentDate } from '@kitman/core/time'
+import { currentDate, parseDate } from '@kitman/core/time'
+import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   AgentRuleProposalDiff,
   auditedThroughAgent,
@@ -8,6 +10,7 @@ import {
   isKitMarketplaceProposalTargetType,
   MissionProposalDiff,
   ModelProfileProposalDiff,
+  proposalDecision,
   type ActorType,
   type DecisionThroughAgent,
   type PersonsDecision,
@@ -19,8 +22,15 @@ import {
   type ProposalCheckStatus,
   type ProposalComment,
   type ProposalCommentAnchor,
+  type ProposalDecisionInput,
+  type ProposalDecisionResult,
+  type ProposalDecisionView,
+  type ProposalMessage,
+  type ProposalMessageAuthor,
+  type ProposalMessagePage,
   type ProposalPayload,
   type ProposalRenderedDiff,
+  type ProposalReplyCreate,
   type ProposalRevision,
   type ProposalRiskLevel,
   type ProposalRiskSummary,
@@ -31,6 +41,7 @@ import {
 import {
   auditEvents,
   members,
+  memories,
   missionMembers,
   proposalApplications,
   proposalChecks,
@@ -38,16 +49,19 @@ import {
   proposalRevisions,
   missions,
   proposals,
+  runs,
   teams,
   visionMeasures,
   visionMembers,
   visions
 } from '@kitman/db'
 import {
+  announceDecisionMessageIn,
   applyAgentRuleProposalIn,
   applyClassifierProposalIn,
   applyModelProfileProposalIn,
   catalogMeasuresIn,
+  proposalRepliedIn,
   recordMissionAcceptedIn,
   revertAgentRuleProposalIn,
   revertClassifierProposalIn,
@@ -58,6 +72,7 @@ import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { Notifications, TaskCommands } from '@kitman/tasks/application'
@@ -68,6 +83,7 @@ import { personDeciding } from '../auth/person-deciding'
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import { recordAuditEvent, type AuditAction } from './audit.service'
+import { MemoryService } from './memory.service'
 import {
   missionDecidedByPerson,
   modelChoiceDecidedByPerson,
@@ -125,6 +141,7 @@ export interface ProposalApplicationInput extends PersonsDecision {
   readonly targetVersionBefore?: string
   readonly targetVersionAfter?: string
   readonly revertOfApplicationId?: string
+  readonly reason?: string
 }
 
 export interface ProposalApplicationValue {
@@ -138,6 +155,7 @@ export interface ProposalApplicationValue {
   readonly targetVersionBefore?: string
   readonly targetVersionAfter?: string
   readonly revertOfApplicationId?: string
+  readonly reason?: string
   /** The Mission an applied mission Proposal created. */
   readonly missionId?: string
   readonly appliedAt: string
@@ -248,6 +266,25 @@ export interface ProposalServiceValue {
     proposalId: string,
     input: ProposalApplicationInput
   ) => Effect.Effect<ProposalApplicationValue, Error>
+  /** Reads a Proposal waiting on a person as a decision schema. */
+  readonly decision: (actor: ActorContext, proposalId: string) => Effect.Effect<ProposalDecisionView, Error>
+  /** Accepts (approves and applies) or rejects a Proposal through the existing Proposal operations and authority rules. */
+  readonly decide: (
+    actor: ActorContext,
+    proposalId: string,
+    input: ProposalDecisionInput
+  ) => Effect.Effect<ProposalDecisionResult, Error>
+  /** A Proposal's comments as conversation messages, oldest first, paged by cursor. */
+  readonly messages: (
+    proposalId: string,
+    page?: { readonly cursor?: string; readonly limit?: number }
+  ) => Effect.Effect<ProposalMessagePage, Error>
+  /** Adds a person's reply comment on an open Proposal, announces it on the Proposal's decision live scope, and records `proposal.replied` when authored by a PM Run. */
+  readonly reply: (
+    actor: ActorContext,
+    proposalId: string,
+    input: ProposalReplyCreate
+  ) => Effect.Effect<ProposalMessage, Error>
 }
 
 export class ProposalService extends Context.Service<ProposalService, ProposalServiceValue>()('ProposalService') {}
@@ -358,6 +395,7 @@ function toApplication(row: ProposalApplicationRow): ProposalApplicationValue {
     ...(row.targetVersionBefore === null ? undefined : { targetVersionBefore: row.targetVersionBefore }),
     ...(row.targetVersionAfter === null ? undefined : { targetVersionAfter: row.targetVersionAfter }),
     ...(row.revertOfApplicationId === null ? undefined : { revertOfApplicationId: row.revertOfApplicationId }),
+    ...(row.reason === null ? undefined : { reason: row.reason }),
     appliedAt: row.createdAt.toISOString()
   }
 }
@@ -418,6 +456,43 @@ const missionApprovalPolicy: ProposalApprovalPolicy = {
   deniedViolationCodes: ['autonomous_self_approval']
 }
 
+type ProposalMessageCursor = { readonly createdAt: string; readonly id: string }
+
+const commentCreatedAtMillis = sql<Date>`date_trunc('milliseconds', ${proposalComments.createdAt})`
+
+const encodeProposalMessageCursor = (cursor: ProposalMessageCursor) =>
+  Buffer.from(encodeJsonStringSync(cursor)).toString('base64url')
+
+const decodeProposalMessageCursor = (cursor: string) => {
+  const decoded = Option.getOrUndefined(decodeJsonStringOption(Buffer.from(cursor, 'base64url').toString('utf8')))
+  const createdAt = RuntimeType.isJsonObject(decoded) ? decoded.createdAt : undefined
+  const id = RuntimeType.isJsonObject(decoded) ? decoded.id : undefined
+  const createdAtDate = RuntimeType.isString(createdAt) ? parseDate(createdAt) : undefined
+
+  return createdAtDate !== undefined && RuntimeType.isString(id) ? { createdAt: createdAtDate, id } : undefined
+}
+
+const messageAuthorOf = (proposal: ProposalRow, row: ProposalCommentRow): ProposalMessageAuthor => {
+  if (row.actorType === 'human') return { kind: 'person', userId: row.actorId }
+
+  if (proposal.pmVisionId !== null && row.actorId.startsWith('run:')) {
+    return { kind: 'asker', runId: row.actorId.slice('run:'.length), visionId: proposal.pmVisionId }
+  }
+
+  return { kind: 'actor', actorType: actorType(row.actorType), actorId: row.actorId }
+}
+
+const toMessage = (proposal: ProposalRow, row: ProposalCommentRow): ProposalMessage => ({
+  id: row.id,
+  proposalId: row.proposalId,
+  ...(row.revisionId === null ? undefined : { revisionId: row.revisionId }),
+  author: messageAuthorOf(proposal, row),
+  words: row.body,
+  createdAt: row.createdAt.toISOString()
+})
+
+const defaultMessagePageSize = 50
+
 export const ProposalServiceLive = Layer.effect(
   ProposalService,
   Effect.gen(function* () {
@@ -425,6 +500,7 @@ export const ProposalServiceLive = Layer.effect(
     const workspaceAccess = yield* WorkspaceAccessService
     const notifications = yield* Notifications
     const taskCommands = yield* TaskCommands
+    const memoryServiceOption = yield* Effect.serviceOption(MemoryService)
 
     /** Tells the Workspace members who may approve a new Proposal that it waits on them. */
     const notifyDeciders = (database: Pick<DbValue, 'select'>, actor: ActorContext, proposal: ProposalRow) =>
@@ -884,6 +960,7 @@ export const ProposalServiceLive = Layer.effect(
                 ? (input.targetVersionAfter ?? null)
                 : overrides.targetVersionAfter,
             revertOfApplicationId: input.revertOfApplicationId ?? null,
+            reason: action === 'rejected' ? (input.reason ?? null) : null,
             actorType: actor.actorType,
             actorId: actor.actorId,
             createdAt: now
@@ -899,7 +976,12 @@ export const ProposalServiceLive = Layer.effect(
           action: auditActionForApplication(action),
           entityType: 'proposal',
           entityId: proposal.id,
-          metadata: { ...audited.metadata, revisionId: input.revisionId, applicationId: application.id }
+          metadata: {
+            ...audited.metadata,
+            revisionId: input.revisionId,
+            applicationId: application.id,
+            ...(action === 'rejected' && input.reason !== undefined ? { reason: input.reason } : undefined)
+          }
         })
 
         return application
@@ -1840,7 +1922,438 @@ export const ProposalServiceLive = Layer.effect(
           proposal.targetType === 'classifier'
             ? revertModelChoiceProposal(actor, proposal, input)
             : applyApplicationAction(actor, proposalId, 'reverted', input)
-        )
+        ),
+      decision: (actor, proposalId) =>
+        Effect.gen(function* () {
+          const proposal = yield* findProposal(proposalId)
+
+          const [latestRevision] = yield* db
+            .select()
+            .from(proposalRevisions)
+            .where(eq(proposalRevisions.proposalId, proposalId))
+            .orderBy(desc(proposalRevisions.revisionNumber), desc(proposalRevisions.id))
+            .limit(1)
+
+          let visionName: string | undefined
+          let measureNames: Record<string, string> | undefined
+          let visionOwnerId: string | null = null
+
+          if (proposal.targetType === 'mission' && proposal.targetId !== null) {
+            const [vision] = yield* db
+              .select({ name: visions.name, ownerId: visions.ownerId })
+              .from(visions)
+              .where(eq(visions.id, proposal.targetId))
+              .limit(1)
+
+            if (vision !== undefined) {
+              visionName = vision.name
+              visionOwnerId = vision.ownerId
+            }
+
+            const measureIds = latestRevision?.payloadJson.mission?.measureIds ?? []
+
+            if (measureIds.length > 0) {
+              const rows = yield* db
+                .select({ id: visionMeasures.id, name: visionMeasures.name })
+                .from(visionMeasures)
+                .where(and(eq(visionMeasures.visionId, proposal.targetId), inArray(visionMeasures.id, [...measureIds])))
+
+              measureNames = Object.fromEntries(rows.map(row => [row.id, row.name]))
+            }
+          }
+
+          const access = yield* workspaceAccess.requireWorkspaceMember(actor, proposal.workspaceId).pipe(
+            Effect.catchIf(
+              error => error instanceof ForbiddenError,
+              () => Effect.succeed({ workspaceRole: undefined })
+            )
+          )
+
+          const canDecide = proposalActionAuthority({
+            actor,
+            ...(access.workspaceRole === undefined ? undefined : { workspaceRole: access.workspaceRole }),
+            action: 'approve',
+            status: proposal.status,
+            policyMode: proposal.approvalPolicyJson.mode,
+            proposedByActorType: proposal.proposedByActorType,
+            proposedByActorId: proposal.proposedByActorId,
+            delegatedByUserId: proposal.delegatedByUserId,
+            targetType: proposal.targetType,
+            nobodyElseCanApprove: yield* nobodyElseCanApprove(db, proposal),
+            visionOwnerId
+          }).available
+
+          return proposalDecision(
+            {
+              kind: 'proposal',
+              proposal: toProposal(proposal),
+              ...(latestRevision === undefined ? undefined : { revision: toRevision(latestRevision) }),
+              ...(visionName === undefined ? undefined : { visionName }),
+              ...(measureNames === undefined ? undefined : { measureNames }),
+              askerWriting: proposal.askerWriting
+            },
+            {
+              ...(actor.actorType === 'human' ? { userId: actor.userId } : undefined),
+              canDecide
+            }
+          )
+        }),
+      decide: (actor, proposalId, input) =>
+        Effect.gen(function* () {
+          const proposal = yield* findProposal(proposalId)
+
+          const revisionId =
+            input.revisionId ??
+            (yield* db
+              .select({ id: proposalRevisions.id })
+              .from(proposalRevisions)
+              .where(eq(proposalRevisions.proposalId, proposalId))
+              .orderBy(desc(proposalRevisions.revisionNumber), desc(proposalRevisions.id))
+              .limit(1)
+              .pipe(Effect.map(([row]) => row?.id)))
+
+          if (revisionId === undefined) return yield* new BadRequestError('This Proposal has no revision to decide')
+
+          const personsDecision: PersonsDecision =
+            input.personsWords === undefined ? {} : { personsWords: input.personsWords }
+
+          const proposedMemoryTarget =
+            proposal.targetType === 'memory' && proposal.targetId !== null
+              ? yield* db
+                  .select({ id: memories.id, status: memories.status })
+                  .from(memories)
+                  .where(and(eq(memories.id, proposal.targetId), eq(memories.workspaceId, proposal.workspaceId)))
+                  .limit(1)
+                  .pipe(Effect.map(([row]) => (row?.status === 'proposed' ? row.id : undefined)))
+              : undefined
+
+          if (input.decision === 'reject') {
+            if (proposedMemoryTarget !== undefined) {
+              if (Option.isNone(memoryServiceOption)) {
+                return yield* new BadRequestError('MemoryService is required to reject a proposed Memory')
+              }
+
+              const through = yield* assertActorMayAct(actor, proposal, 'reject', personsDecision)
+              yield* requireCurrentRevision(proposalId, revisionId)
+              const now = yield* currentDate
+              let rejectedApp: ProposalApplicationRow | undefined
+              let updatedProposal: ProposalRow | undefined
+
+              yield* memoryServiceOption.value.reject(actor, proposedMemoryTarget, tx =>
+                Effect.gen(function* () {
+                  const [locked] = yield* tx
+                    .select()
+                    .from(proposals)
+                    .where(eq(proposals.id, proposalId))
+                    .for('update')
+                    .limit(1)
+
+                  if (!locked) return yield* new NotFoundError('Proposal not found')
+
+                  if (locked.status !== 'proposed' && locked.status !== 'in_review')
+                    return yield* new ConflictError('Proposal state changed before the rejection was recorded')
+
+                  rejectedApp = yield* recordApplication(
+                    tx,
+                    actor,
+                    locked,
+                    'rejected',
+                    {
+                      ...personsDecision,
+                      revisionId,
+                      ...(input.reason === undefined ? undefined : { reason: input.reason })
+                    },
+                    now,
+                    through
+                  )
+
+                  const [after] = yield* tx.select().from(proposals).where(eq(proposals.id, proposalId)).limit(1)
+
+                  updatedProposal = after
+                })
+              )
+
+              if (rejectedApp === undefined || updatedProposal === undefined)
+                return yield* new ConflictError('Proposal state changed before the rejection was recorded')
+
+              return {
+                proposal: toProposal(updatedProposal),
+                decision: 'reject' as const,
+                revisionId,
+                applicationId: rejectedApp.id,
+                ...(rejectedApp.reason === null ? undefined : { reason: rejectedApp.reason })
+              }
+            }
+
+            const application = yield* service.reject(actor, proposalId, {
+              ...personsDecision,
+              revisionId,
+              ...(input.reason === undefined ? undefined : { reason: input.reason })
+            })
+
+            const updated = yield* findProposal(proposalId)
+
+            return {
+              proposal: toProposal(updated),
+              decision: 'reject' as const,
+              revisionId,
+              applicationId: application.id,
+              ...(application.reason === undefined ? undefined : { reason: application.reason })
+            }
+          }
+
+          if (proposal.targetType === 'mission') {
+            if (proposal.status === 'proposed' || proposal.status === 'in_review') {
+              yield* service.approve(actor, proposalId, { ...personsDecision, revisionId })
+            }
+
+            const applied = yield* service.applyMission(actor, proposalId, { ...personsDecision, revisionId })
+            const updated = yield* findProposal(proposalId)
+
+            return {
+              proposal: toProposal(updated),
+              decision: 'accept' as const,
+              revisionId,
+              applicationId: applied.id,
+              ...(applied.missionId === undefined ? undefined : { missionId: applied.missionId })
+            }
+          }
+
+          if (proposal.targetType === 'task') {
+            const approved = yield* service.approve(actor, proposalId, {
+              ...personsDecision,
+              revisionId,
+              ...(input.teamId === undefined ? undefined : { teamId: input.teamId })
+            })
+
+            return { proposal: approved, decision: 'accept' as const, revisionId }
+          }
+
+          if (proposedMemoryTarget !== undefined) {
+            if (Option.isNone(memoryServiceOption)) {
+              return yield* new BadRequestError('MemoryService is required to accept a proposed Memory')
+            }
+
+            const through = yield* assertActorMayAct(
+              actor,
+              proposal,
+              proposal.status === 'approved' ? 'apply' : 'approve',
+              personsDecision
+            )
+
+            yield* requireCurrentRevision(proposalId, revisionId)
+            const now = yield* currentDate
+            let appliedApp: ProposalApplicationRow | undefined
+            let updatedProposal: ProposalRow | undefined
+
+            yield* memoryServiceOption.value.approve(actor, proposedMemoryTarget, tx =>
+              Effect.gen(function* () {
+                const [locked] = yield* tx
+                  .select()
+                  .from(proposals)
+                  .where(eq(proposals.id, proposalId))
+                  .for('update')
+                  .limit(1)
+
+                if (!locked) return yield* new NotFoundError('Proposal not found')
+
+                if (locked.status !== 'proposed' && locked.status !== 'in_review' && locked.status !== 'approved')
+                  return yield* new ConflictError('Proposal state changed before acceptance was recorded')
+
+                let ready = locked
+
+                if (locked.status === 'proposed' || locked.status === 'in_review') {
+                  const [approved] = yield* tx
+                    .update(proposals)
+                    .set({ status: 'approved', updatedAt: now })
+                    .where(
+                      and(
+                        eq(proposals.id, locked.id),
+                        eq(proposals.updatedAt, locked.updatedAt),
+                        inArray(proposals.status, ['proposed', 'in_review'])
+                      )
+                    )
+                    .returning()
+
+                  if (!approved) return yield* new ConflictError('Proposal state changed before approval was recorded')
+
+                  yield* resolveDecision(locked.id)
+                  yield* recordAuditEvent(tx, {
+                    ...auditedDecision(actor, locked, through),
+                    workspaceId: locked.workspaceId,
+                    action: 'proposal_approved',
+                    entityType: 'proposal',
+                    entityId: locked.id
+                  })
+
+                  ready = approved
+                }
+
+                appliedApp = yield* recordApplication(
+                  tx,
+                  actor,
+                  ready,
+                  'applied',
+                  { ...personsDecision, revisionId },
+                  now,
+                  through
+                )
+
+                const [after] = yield* tx.select().from(proposals).where(eq(proposals.id, proposalId)).limit(1)
+
+                updatedProposal = after
+              })
+            )
+
+            if (appliedApp === undefined || updatedProposal === undefined)
+              return yield* new ConflictError('Proposal state changed before acceptance was recorded')
+
+            return {
+              proposal: toProposal(updatedProposal),
+              decision: 'accept' as const,
+              revisionId,
+              applicationId: appliedApp.id
+            }
+          }
+
+          if (proposal.status === 'proposed' || proposal.status === 'in_review') {
+            yield* service.approve(actor, proposalId, { ...personsDecision, revisionId })
+          }
+
+          const applied = yield* service.apply(actor, proposalId, { ...personsDecision, revisionId })
+          const updated = yield* findProposal(proposalId)
+
+          return {
+            proposal: toProposal(updated),
+            decision: 'accept' as const,
+            revisionId,
+            applicationId: applied.id
+          }
+        }),
+      messages: (proposalId, page = {}) =>
+        Effect.gen(function* () {
+          const proposal = yield* findProposal(proposalId)
+          const limit = page.limit ?? defaultMessagePageSize
+          const after = page.cursor === undefined ? undefined : decodeProposalMessageCursor(page.cursor)
+
+          if (page.cursor !== undefined && after === undefined)
+            return yield* new BadRequestError('The cursor is not one a page of messages returned')
+
+          const rows = yield* db
+            .select()
+            .from(proposalComments)
+            .where(
+              and(
+                eq(proposalComments.proposalId, proposalId),
+                after === undefined
+                  ? undefined
+                  : sql`(${commentCreatedAtMillis}, ${proposalComments.id}) > (${after.createdAt}, ${after.id})`
+              )
+            )
+            .orderBy(asc(commentCreatedAtMillis), asc(proposalComments.id))
+            .limit(limit + 1)
+
+          const items = rows.slice(0, limit)
+          const last = rows.length > limit ? items.at(-1) : undefined
+
+          return {
+            items: items.map(row => toMessage(proposal, row)),
+            ...(last === undefined
+              ? undefined
+              : { nextCursor: encodeProposalMessageCursor({ createdAt: last.createdAt.toISOString(), id: last.id }) })
+          }
+        }),
+      reply: (actor, proposalId, input) =>
+        Effect.gen(function* () {
+          if (actor.actorType !== 'human')
+            return yield* new ForbiddenError("Only a person may reply in a Proposal's conversation")
+
+          const proposal = yield* findProposal(proposalId)
+          yield* requireProposalAccess(actor, proposal)
+
+          if (proposal.status !== 'proposed' && proposal.status !== 'in_review')
+            return yield* new ConflictError('The Proposal is decided, so its conversation is closed')
+
+          yield* assertActorMayAct(actor, proposal, 'approve', {})
+
+          if (input.revisionId !== undefined) yield* findRevision(proposalId, input.revisionId)
+          const now = yield* currentDate
+
+          const result = yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              const [locked] = yield* tx
+                .select()
+                .from(proposals)
+                .where(eq(proposals.id, proposalId))
+                .for('update')
+                .limit(1)
+
+              if (!locked) return yield* new NotFoundError('Proposal not found')
+
+              if (locked.status !== 'proposed' && locked.status !== 'in_review')
+                return yield* new ConflictError('The Proposal is decided, so its conversation is closed')
+
+              const [inserted] = yield* tx
+                .insert(proposalComments)
+                .values({
+                  id: createId(),
+                  proposalId,
+                  revisionId: input.revisionId ?? null,
+                  body: input.words,
+                  anchorJson: null,
+                  actorType: actor.actorType,
+                  actorId: actor.actorId,
+                  delegatedByUserId: delegatedByUserId(actor),
+                  createdAt: now
+                })
+                .returning()
+
+              if (!inserted) return yield* Effect.die(new Error('ProposalComment insert did not return a row'))
+
+              yield* recordAuditEvent(tx, {
+                actor,
+                workspaceId: locked.workspaceId,
+                action: 'proposal_commented',
+                entityType: 'proposal',
+                entityId: locked.id,
+                metadata: {
+                  commentId: inserted.id,
+                  ...(input.revisionId === undefined ? undefined : { revisionId: input.revisionId })
+                }
+              })
+
+              yield* announceDecisionMessageIn(
+                tx,
+                { ref: 'proposal', id: locked.id },
+                { workspaceId: locked.workspaceId, teamId: locked.teamId },
+                inserted.id
+              )
+
+              if (locked.pmVisionId !== null && locked.proposedByActorId.startsWith('run:')) {
+                const authorRunId = locked.proposedByActorId.slice('run:'.length)
+
+                const [authorRun] = yield* tx
+                  .select()
+                  .from(runs)
+                  .where(and(eq(runs.id, authorRunId), eq(runs.workspaceId, locked.workspaceId)))
+                  .limit(1)
+
+                if (authorRun !== undefined) {
+                  yield* proposalRepliedIn(
+                    tx,
+                    authorRun,
+                    { id: locked.id, title: locked.title, visionId: locked.pmVisionId, at: now },
+                    { commentId: inserted.id, words: input.words, userId: actor.userId }
+                  ).pipe(Effect.provideService(Notifications, notifications))
+                }
+              }
+
+              return { proposal: locked, comment: inserted }
+            })
+          )
+
+          return toMessage(result.proposal, result.comment)
+        })
     })
 
     return service

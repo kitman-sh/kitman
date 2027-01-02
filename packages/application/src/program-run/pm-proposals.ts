@@ -8,6 +8,7 @@ import type {
   VisionRecordTotals
 } from '@kitman/core'
 import { createId } from '@kitman/core'
+import { redactCredentials } from '@kitman/core/redaction'
 import { currentDate, parseDate } from '@kitman/core/time'
 import {
   auditEvents,
@@ -26,7 +27,7 @@ import { readableMission, readableTeam, readableVision, type TeamReaderValue } f
 import { Notifications, noValueOf, type CatalogAwait } from '@kitman/tasks/application'
 import { allCatalogMeasures, catalogMeasures, UserId } from '@kitman/tasks/domain'
 import { valueSeen } from '@kitman/tasks/infrastructure'
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { catalogMeasuresIn } from '../catalog-measures'
 import { ApplicationError } from '../errors'
@@ -34,6 +35,7 @@ import { deliveryOwnerOf } from '../notifications'
 import type { Transaction } from '../program-journal'
 import { clipped, visionRecordTotals } from '../vision-record-pages'
 import { readerOf } from './missions'
+import { announceDecisionMessageIn } from './question-thread'
 import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
 
 /** A PM Run may revise or withdraw only a Proposal its own Vision's PM filed. */
@@ -62,6 +64,13 @@ export type ProposalGrounds = {
 }
 
 export type ProposedMission = { readonly proposalId: string; readonly revision: number; readonly revised: boolean }
+
+export type ProposalCommentEntry = {
+  readonly id: string
+  readonly author: 'person' | 'asker'
+  readonly words: string
+  readonly createdAt: string
+}
 
 export interface PmProposalsStore {
   /**
@@ -92,6 +101,16 @@ export interface PmProposalsStore {
     lease: ProgramLease,
     withdrawn: { readonly visionId: string; readonly proposalId: string; readonly reason: string }
   ) => Effect.Effect<{ readonly proposalId: string; readonly withdrawn: boolean }, Error>
+  /** Reads the comments on a mission Proposal this Run authored, oldest first; NotYourProposal otherwise. */
+  readonly proposalComments: (
+    lease: ProgramLease,
+    read: { readonly proposalId: string }
+  ) => Effect.Effect<{ readonly proposalId: string; readonly comments: readonly ProposalCommentEntry[] }, Error>
+  /** Posts a comment authored by this Run's PM on an open mission Proposal it authored; NotYourProposal otherwise. */
+  readonly replyToProposal: (
+    lease: ProgramLease,
+    reply: { readonly proposalId: string; readonly words: string }
+  ) => Effect.Effect<{ readonly commentId: string; readonly proposalId: string }, Error>
 }
 
 const openStatuses = ['proposed', 'in_review'] as const
@@ -214,7 +233,7 @@ const decidersOf = (tx: Transaction, workspaceId: string, visionId: string) =>
 const audited = (
   tx: Transaction,
   run: PmRun,
-  action: 'proposal_proposed' | 'proposal_amended' | 'proposal_withdrawn',
+  action: 'proposal_proposed' | 'proposal_amended' | 'proposal_withdrawn' | 'proposal_commented',
   proposalId: string,
   metadata: Readonly<Record<string, string | number>>
 ) => {
@@ -299,6 +318,39 @@ const addRevision = (
     createdAt: at
   })
 }
+
+/** Locks a mission Proposal authored by `run` (not just its Vision); NotYourProposal for any other. */
+const authoredProposal = (tx: Transaction, run: PmRun, proposalId: string) =>
+  Effect.gen(function* () {
+    const [proposal] = yield* tx
+      .select({
+        id: proposals.id,
+        status: proposals.status,
+        teamId: proposals.teamId,
+        proposedByActorId: proposals.proposedByActorId
+      })
+      .from(proposals)
+      .where(
+        and(
+          eq(proposals.id, proposalId),
+          eq(proposals.workspaceId, run.workspaceId),
+          eq(proposals.targetType, 'mission'),
+          isNotNull(proposals.pmVisionId)
+        )
+      )
+      .for('update')
+      .limit(1)
+
+    if (proposal === undefined || proposal.proposedByActorId !== `run:${run.id}`)
+      return yield* new NotYourProposal(proposalId)
+
+    return proposal
+  })
+
+/** The most characters and comments `proposalComments` returns; its latest messages are kept. */
+const proposalCommentsChars = 40_000
+
+const proposalCommentsLimit = 100
 
 /** The open mission Proposals of the Vision, each with its latest revision. */
 const openProposals = (tx: Transaction, visionId: string, reader?: TeamReaderValue) =>
@@ -647,6 +699,77 @@ export const pmProposalsStore = ({ db, noticed }: StoreContext): PmProposalsStor
         )
 
         return { proposalId: proposal.id, withdrawn: true }
+      })
+    ),
+  proposalComments: (lease, { proposalId }) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { run } = yield* requireRunLease(tx, lease)
+        const proposal = yield* authoredProposal(tx, run, proposalId)
+
+        const latest = yield* tx
+          .select({
+            id: proposalComments.id,
+            actorType: proposalComments.actorType,
+            body: proposalComments.body,
+            createdAt: proposalComments.createdAt
+          })
+          .from(proposalComments)
+          .where(eq(proposalComments.proposalId, proposal.id))
+          .orderBy(desc(proposalComments.createdAt), desc(proposalComments.id))
+          .limit(proposalCommentsLimit)
+
+        const kept: ProposalCommentEntry[] = []
+        let room = proposalCommentsChars
+
+        for (const row of latest) {
+          const words = redactCredentials(row.body)
+          room -= words.length
+
+          if (room < 0) break
+
+          kept.push({
+            id: row.id,
+            author: row.actorType === 'human' ? 'person' : 'asker',
+            words,
+            createdAt: row.createdAt.toISOString()
+          })
+        }
+
+        return { proposalId: proposal.id, comments: kept.toReversed() }
+      })
+    ),
+  replyToProposal: (lease, { proposalId, words }) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { run } = yield* requireRunLease(tx, lease)
+        const proposal = yield* authoredProposal(tx, run, proposalId)
+
+        if (!openStatuses.some(status => status === proposal.status))
+          return yield* new ApplicationError('proposal_not_open', `Proposal ${proposalId} is ${proposal.status}`)
+
+        const at = yield* currentDate
+        const author = authorOf(run)
+        const commentId = createId()
+
+        yield* tx.insert(proposalComments).values({
+          id: commentId,
+          proposalId: proposal.id,
+          body: words,
+          actorType: author.actorType,
+          actorId: author.actorId,
+          delegatedByUserId: author.delegatedByUserId,
+          createdAt: at
+        })
+        yield* audited(tx, run, 'proposal_commented', proposal.id, { commentId })
+        yield* announceDecisionMessageIn(
+          tx,
+          { ref: 'proposal', id: proposal.id },
+          { workspaceId: run.workspaceId, teamId: proposal.teamId },
+          commentId
+        )
+
+        return { commentId, proposalId: proposal.id }
       })
     )
 })

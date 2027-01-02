@@ -195,6 +195,25 @@ const writtenData: Record<Exclude<keyof typeof LiveEventTypes, (typeof unwritten
   TaskTypesChanged: { kind: 'task_types', operation: 'updated', workspaceId },
   TaskDeliveryChanged: { kind: 'task_delivery', operation: 'updated', workspaceId },
   TaskSettingsChanged: { kind: 'task_settings', operation: 'updated', workspaceId, resource: 'projects' },
+  DecisionAskerWriting: {
+    kind: 'decision_asker_writing',
+    operation: 'changed',
+    workspaceId,
+    decision: { ref: 'question', id: 'question-1' },
+    state: 'started'
+  },
+  DecisionMessageCreated: {
+    kind: 'decision_message',
+    operation: 'message_created',
+    workspaceId,
+    decision: { ref: 'question', id: 'question-1' },
+    messageId: 'message-1'
+  },
+  DecisionInboxChanged: {
+    kind: 'decision_inbox',
+    operation: 'changed',
+    workspaceId
+  },
   PairingReported: { kind: 'pairing', operation: 'step_changed', workspaceId, pairingId: 'pairing-1' }
 }
 

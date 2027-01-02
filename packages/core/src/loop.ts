@@ -6,6 +6,7 @@ import { HarnessWayIn, RunnerExecutionBackend, RunSandbox } from './execution-ba
 import { InputSource } from './input-defaults'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import * as Struct from 'effect/Struct'
 import * as RuntimeType from './runtime-type'
 import { Id, Timestamp } from './common'
 import { AgentSandboxNetwork } from './agent-sandbox-policy'
@@ -28,6 +29,8 @@ import { DisplayStep, RunStepsSource } from './display-step'
 import { EnvironmentFailure, SkippedRerun } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
+import { DecisionBody, DraftedAnswer, DraftedOption, PmQuestionKinds } from './decision-question'
+import { PmAnswerKind, PmLevel, Precedent, QuestionOverturns } from './decision'
 import { RunProjectedStatus, RunsAhead, UnseenWork } from './projected-status'
 import { RunDisplayStates, type RunDisplayState } from './run-display-state'
 import { DeployFilesQuestion } from './deploy-review'
@@ -69,6 +72,10 @@ export const StepAttemptStatuses = [
   'canceled'
 ] as const
 
+export const QuestionClosedReasons = ['run_ended', 'run_replaced', 'withdrawn'] as const
+
+export const QuestionClosedReason = Schema.Literals(QuestionClosedReasons)
+
 export const QuestionStatuses = [
   'open',
   'answered',
@@ -76,7 +83,7 @@ export const QuestionStatuses = [
   'resumed',
   'resume_failed',
   'expired',
-  'cancelled'
+  'no_longer_needed'
 ] as const
 
 export const LoopGuardSources = [
@@ -317,7 +324,7 @@ const LoopSafeInternalReferenceString = Schema.String.check(
 export const loopSafeTextMaxLength = 4000
 
 /** Prose: any shape of text, with no credential in it, whether alone or as a URL's userinfo or query. */
-const LoopSafeText = Schema.String.check(
+export const LoopSafeText = Schema.String.check(
   Schema.isMaxLength(loopSafeTextMaxLength),
   Schema.isPattern(
     new RegExp(
@@ -1385,12 +1392,16 @@ export type QuestionEvidence = (typeof QuestionEvidence)['Type']
 
 export const QuestionAnswer = Schema.Struct({
   value: QuestionText,
-  /** Left out when the Run took the Question's default or full-auto answer. */
+  /** Set when `value` is the id of an option the asker drafted in the conversation. */
+  drafted: Schema.optionalKey(DraftedAnswer),
+  /** Left out when the Run took the Question's default or full-auto answer, or its `unanswered` rule applied. */
   answeredByUserId: Schema.optionalKey(Id),
   /** The Run took the default: nobody was attending, or nobody answered before `defaultAt`. */
   byDefault: Schema.optionalKey(Schema.Boolean),
   /** Full auto took the Loop's `auto` answer at once, asking nobody. */
   byAuto: Schema.optionalKey(Schema.Boolean),
+  /** Nobody answered before its time, so the decision's `unanswered` rule applied its option. */
+  settledBy: Schema.optionalKey(Schema.Literal('unanswered')),
   /** The agent that gave it, such as `pm` for the Mission's PM. */
   answeredByAgent: Schema.optionalKey(Schema.String),
   /** What full auto relied on when it took the answer. */
@@ -1400,6 +1411,17 @@ export const QuestionAnswer = Schema.Struct({
   answeredAt: Timestamp,
   idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
+
+/** An Inbox answer held during the person's undo window before it settles. */
+export const PendingQuestionAnswer = Schema.Struct({
+  value: LoopSafeText,
+  answeredByUserId: Id,
+  answeredAt: Timestamp,
+  settlesAt: Timestamp,
+  idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
+})
+
+export type PendingQuestionAnswer = (typeof PendingQuestionAnswer)['Type']
 
 export const QuestionSplitEntry = Schema.Struct({
   title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
@@ -1413,10 +1435,18 @@ export const QuestionSplit = Schema.Struct({
   entries: Schema.Array(QuestionSplitEntry).check(Schema.isMinLength(1))
 })
 
-/** The decisions a PM asks a person: a Mission's scope, an irreversible step, a person's approval, a deadline. */
-export const PmQuestionKinds = ['mission_scope', 'irreversible', 'person_approval', 'deadline'] as const
+export { PmQuestionKinds, type PmQuestionKind } from './decision-question'
 
-export type PmQuestionKind = (typeof PmQuestionKinds)[number]
+export {
+  MissionPrecedentPart,
+  MissionPrecedentParts,
+  PmAnswerKind,
+  PmAnswerKinds,
+  PmLevel,
+  PmLevels,
+  Precedent,
+  type MissionPrecedentPart as MissionPrecedentPartType
+} from './decision'
 
 /** What a PM's Question declares beside the Question itself. */
 export const PmQuestion = Schema.Struct({
@@ -1438,8 +1468,13 @@ export const AskedByPm = Schema.Struct({
   mine: Schema.optionalKey(Schema.Boolean)
 })
 
-/** The PM Run that answered a work Run's Question, and why. */
-export const PmAnswer = Schema.Struct({ answeredByRunId: Id, reason: QuestionText })
+/** The PM Run that answered a work Run's Question, why, its kind, and the precedent it cited. */
+export const PmAnswer = Schema.Struct({
+  answeredByRunId: Id,
+  reason: QuestionText,
+  kind: Schema.optionalKey(PmAnswerKind),
+  precedent: Schema.optionalKey(Precedent)
+})
 
 /** Why the Mission's PM's turn ended unanswered, handing the Question to a person. */
 export const PmTurnPassed = Schema.Struct({
@@ -1448,9 +1483,29 @@ export const PmTurnPassed = Schema.Struct({
   lapsedAt: Schema.optionalKey(Timestamp)
 })
 
+/** Who holds a Question's PM turn while it is open, or `'ended'` once every PM turn on it ended. */
+export const PmTurnState = Schema.Union([
+  Schema.Struct({
+    level: PmLevel,
+    state: Schema.Literal('open')
+  }),
+  Schema.Literal('ended')
+])
+
+/** One PM's hand-on record on a Question, showing why it handed it on. */
+export const PmHandedOn = Schema.Struct({
+  level: PmLevel,
+  kind: Schema.Literals(PmQuestionKinds),
+  reason: QuestionText
+})
+
 export type PmQuestion = (typeof PmQuestion)['Type']
 
 export type PmTurnPassed = (typeof PmTurnPassed)['Type']
+
+export type PmTurnState = (typeof PmTurnState)['Type']
+
+export type PmHandedOn = (typeof PmHandedOn)['Type']
 
 export const Question = Schema.Struct({
   id: Id,
@@ -1496,22 +1551,66 @@ export const Question = Schema.Struct({
   pm: Schema.optionalKey(PmQuestion),
   /** A PM's agent asked it from a Step of the PM's own Run. */
   askedByPm: Schema.optionalKey(AskedByPm),
-  /** `open` while its Mission's PM has the first turn on it, and nobody has been told; `ended` once that turn ended. */
-  pmTurn: Schema.optionalKey(Schema.Literals(['open', 'ended'])),
+  /** `{ level, state: 'open' }` while a Mission or Vision PM has the turn on it, and nobody has been told; `'ended'` once ended. */
+  pmTurn: Schema.optionalKey(PmTurnState),
+  /** Hand-on records from each PM that handed the Question on, oldest first. */
+  handedOn: Schema.optionalKey(Schema.Array(PmHandedOn)),
   pmAnswer: Schema.optionalKey(PmAnswer),
   /** Set when the PM's turn ended unanswered (passed, lapsed, or stopped), handing the Question to a person. */
   pmPassed: Schema.optionalKey(PmTurnPassed),
   /** The ChangeRequest answering `Approve` approves, or `Request changes` requests changes on, as the person who answers. */
   changeRequestId: Schema.optionalKey(Id),
+  /** Set on an overturn Question: the PM Decision it reopens, and the PM's chosen option id (when offered). */
+  overturns: Schema.optionalKey(QuestionOverturns),
+  /**
+   * Set for a Question asked in the decision schema, which then has none of `options`, `optionDescriptions`,
+   * `freeText`, `recommended`, `default` and `defaultAt`; it is answered with an option id or an `answerSchema` answer.
+   */
+  decision: Schema.optionalKey(DecisionBody),
+  /** The options drafted for a Question in the old contract, answered by id; a decision's are among its `options`. */
+  draftedOptions: Schema.optionalKey(Schema.Array(DraftedOption)),
+  /** Whether its asker can act on an option drafted in the conversation: an agent, or code that declares `drafts`. */
+  acceptsDrafts: Schema.Boolean,
+  askerWriting: Schema.Boolean,
   /** A `feedback_confirm` Question: answering `Send` sends this prepared bug, with exactly this payload, as the person who answers. */
   feedbackConfirm: Schema.optionalKey(Schema.Struct({ draftId: Id, payload: Schema.Json })),
   status: QuestionStatus,
+  closedBecause: Schema.optionalKey(QuestionClosedReason),
+  /** Shown only to the person whose undoable answer is held during their undo window. */
+  pendingAnswer: Schema.optionalKey(PendingQuestionAnswer),
   answer: Schema.optionalKey(QuestionAnswer),
   resolutionOutcome: Schema.optionalKey(LoopSafeText),
   createdAt: Timestamp,
   updatedAt: Timestamp,
   resolvedAt: Schema.optionalKey(Timestamp)
 })
+
+export const HeldTask = Schema.Struct({
+  id: Id,
+  key: Schema.String,
+  /** Left out when the reader cannot see the Task's Mission. */
+  missionId: Schema.optionalKey(Id)
+})
+
+const heldTaskFields = {
+  /** The open Tasks that wait on the Question's answer, among those the reader can see. */
+  heldTasks: Schema.Array(HeldTask),
+  heldCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+}
+
+/** What a Question holds, computed for its reader at each read and never stored. */
+export const HeldTasks = Schema.Struct(heldTaskFields)
+
+export type HeldTasks = (typeof HeldTasks)['Type']
+
+export const ReadQuestion = Schema.Struct({
+  ...Question.fields,
+  /** Without `holds`: it may name Tasks the reader cannot see, which `heldTasks` leaves out. */
+  decision: Schema.optionalKey(DecisionBody.mapFields(Struct.omit(['holds']))),
+  ...heldTaskFields
+})
+
+export type ReadQuestion = (typeof ReadQuestion)['Type']
 
 export const StepOutputSubmissionResult = Schema.Union([
   Schema.Struct({ status: Schema.Literal('accepted') }),
@@ -1529,13 +1628,15 @@ export type StepOutputSubmissionResult = (typeof StepOutputSubmissionResult)['Ty
 
 export const QuestionAnswerCreate = Schema.Struct({
   value: QuestionAnswerText,
-  idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
+  idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  /** Hold the answer for the person's undo window before settling it; only used from the Inbox. */
+  undoable: Schema.optionalKey(Schema.Boolean)
 })
 
-export const QuestionList = Schema.Struct({ items: Schema.Array(Question) })
+export const QuestionList = Schema.Struct({ items: Schema.Array(ReadQuestion) })
 
 /** An open Question of a Run below another, and that Run's name from the top, such as `build:x › review`. */
-export const QuestionBelow = Schema.Struct({ name: Schema.String, question: Question })
+export const QuestionBelow = Schema.Struct({ name: Schema.String, question: ReadQuestion })
 
 export type QuestionBelow = (typeof QuestionBelow)['Type']
 
@@ -1936,7 +2037,7 @@ export const RunShow = Schema.Struct({
   projectedStatus: RunProjectedStatus,
   graph: RunGraph,
   steps: Schema.Array(RunStepSummary),
-  questions: Schema.Array(Question),
+  questions: Schema.Array(ReadQuestion),
   /** Open Questions of unsettled Runs below it the reader may read, oldest first; answer each at its own Run. */
   questionsBelow: Schema.optionalKey(Schema.Array(QuestionBelow)),
   /**
@@ -2288,7 +2389,7 @@ export const ProjectedRun = Schema.Struct({ ...Run.fields, projectedStatus: RunP
 export const RunWaitResult = Schema.Struct({
   reason: Schema.Literals(RunWaitReasons),
   run: ProjectedRun,
-  questions: Schema.Array(Question)
+  questions: Schema.Array(ReadQuestion)
 })
 
 export type RunWaitResult = (typeof RunWaitResult)['Type']
@@ -2359,6 +2460,8 @@ type RunStepStatus = (typeof RunStepStatus)['Type']
 export type StepAttemptStatus = (typeof StepAttemptStatus)['Type']
 
 export type QuestionStatus = (typeof QuestionStatus)['Type']
+
+export type QuestionClosedReason = (typeof QuestionClosedReason)['Type']
 
 type LoopGuardSource = (typeof LoopGuardSource)['Type']
 

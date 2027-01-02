@@ -2,28 +2,24 @@
 //! blocks, such as an API call, goes to the `Shell` as a `Request`, and its answer comes back through a method
 //! here, on the UI thread.
 
-use std::collections::HashSet;
-
 use rune::TextEdit;
 
-use crate::api::{AnswerAttempt, ApiError, InboxItem, Question, RunOverview, Subject};
-use crate::app::{run_subject, Answered, InboxModel};
-use crate::inbox::{target_of_subject, url_of, Alert, Target};
+use crate::api::{AnswerAttempt, ApiError, DecisionInboxRow, Question, RunOverview, Subject};
+use crate::app::{Answered, InboxModel};
+use crate::inbox::{decision_url, format_age, held_label, now_unix_secs, Alert};
 use crate::tray::{Health, Status};
 
 /// Work the window hands off, because it blocks or leaves the window.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    MarkRead(Subject),
     LoadRun {
         run_id: String,
     },
     Answer {
-        question: Question,
+        question: Box<Question>,
         value: String,
         attempt: AnswerAttempt,
     },
-    Finish(Subject),
     OpenUrl(String),
 }
 
@@ -32,7 +28,7 @@ pub trait Shell {
     fn request(&self, request: Request);
     fn status(&self, status: &Status);
     fn alert(&self, alert: &Alert);
-    /// The Inbox stopped being readable; said once until a poll works again.
+    /// The Decision Inbox stopped being readable; said once until a poll works again.
     fn problem(&self, problem: &str);
 }
 
@@ -46,27 +42,17 @@ impl Shell for NoShell {
     fn problem(&self, _: &str) {}
 }
 
-/// One line of the Inbox list.
-#[derive(Debug, Clone, PartialEq)]
+/// One line of the Needs you list.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub subject: Subject,
     pub title: String,
-    pub body: String,
-    pub action: &'static str,
-    pub unread: bool,
+    pub ask: String,
+    pub mission: Option<String>,
+    pub held_count: u32,
+    pub held_label: String,
+    pub age: String,
     pub selected: bool,
-}
-
-pub fn action_label(action: Option<&str>) -> &'static str {
-    match action {
-        Some("answer") => "Answer",
-        Some("review") => "Review",
-        Some("decide") => "Decide",
-        Some("retry") => "Retry",
-        Some("runner_offline") => "Runner offline",
-        Some("start") => "Start",
-        _ => "Open",
-    }
 }
 
 /// A Run's display state (ADR-0072) in words.
@@ -86,13 +72,60 @@ pub fn run_state_label(state: &str) -> &'static str {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
+    /// What picking it sends.
     pub value: String,
+    pub label: String,
+    /// What choosing it does.
+    pub consequence: Option<String>,
     pub recommended: bool,
+}
+
+/// What a Question offers, in either shape it was asked in.
+struct Offered {
+    choices: Vec<Choice>,
+    takes_text: bool,
+    recommended: Option<String>,
+}
+
+fn offered(question: &Question) -> Offered {
+    if let Some(decision) = &question.decision {
+        let recommendation = &decision.recommendation;
+        let choices = decision.options.iter().map(|option| Choice {
+            value: option.id.clone(),
+            label: option.label.clone(),
+            consequence: Some(option.consequence.clone()),
+            recommended: recommendation.option.as_ref() == Some(&option.id),
+        });
+        return Offered {
+            choices: choices.collect(),
+            takes_text: question.answer_schema.is_some(),
+            recommended: recommendation
+                .option
+                .clone()
+                .or_else(|| recommendation.value.as_ref().map(|value| value.to_string())),
+        };
+    }
+    let options = question.options.clone().unwrap_or_default();
+    Offered {
+        takes_text: options.is_empty() || question.free_text == Some(true),
+        choices: options
+            .into_iter()
+            .map(|option| Choice {
+                recommended: question.recommended.as_ref() == Some(&option),
+                label: option.clone(),
+                value: option,
+                consequence: None,
+            })
+            .collect(),
+        recommended: question.recommended.clone(),
+    }
 }
 
 /// An open Question and the answer being given to it.
 pub struct QuestionForm {
     pub question: Question,
+    /// The recommended answer: an option's value, or one typed for the person.
+    recommended: Option<String>,
     /// The options, the recommended one first.
     pub choices: Vec<Choice>,
     pub chosen: Option<String>,
@@ -106,34 +139,26 @@ pub struct QuestionForm {
 
 impl QuestionForm {
     pub fn new(question: Question) -> Self {
-        let options = question.options.clone().unwrap_or_default();
-        let recommended = question.recommended.clone().filter(|r| options.contains(r));
-        let mut choices: Vec<Choice> = recommended
+        let Offered {
+            mut choices,
+            takes_text,
+            recommended,
+        } = offered(&question);
+        choices.sort_by_key(|choice| !choice.recommended);
+        let chosen = choices
             .iter()
-            .map(|value| Choice {
-                value: value.clone(),
-                recommended: true,
-            })
-            .collect();
-        choices.extend(
-            options
-                .iter()
-                .filter(|option| Some(*option) != recommended.as_ref())
-                .map(|option| Choice {
-                    value: option.clone(),
-                    recommended: false,
-                }),
-        );
-        let takes_text = options.is_empty() || question.free_text == Some(true);
+            .find(|choice| choice.recommended)
+            .map(|choice| choice.value.clone());
         let free = takes_text.then(|| {
-            let suggested = match &recommended {
+            let suggested = match &chosen {
                 Some(_) => String::new(),
-                None => question.recommended.clone().unwrap_or_default(),
+                None => recommended.clone().unwrap_or_default(),
             };
             TextEdit::new(suggested)
         });
         QuestionForm {
-            chosen: recommended,
+            chosen,
+            recommended,
             question,
             choices,
             free,
@@ -151,20 +176,29 @@ impl QuestionForm {
 
     /// Why the recommendation is what it is, when the Question recommends one.
     pub fn recommendation(&self) -> Option<(&str, Option<&str>)> {
-        let recommended = self.question.recommended.as_deref()?;
-        Some((recommended, self.question.recommendation_reason.as_deref()))
+        let recommended = self.recommended.as_deref()?;
+        let label = self
+            .choices
+            .iter()
+            .find(|choice| choice.value == recommended)
+            .map_or(recommended, |choice| choice.label.as_str());
+        let reason = match &self.question.decision {
+            Some(decision) => Some(decision.recommendation.why.as_str()),
+            None => self.question.recommendation_reason.as_deref(),
+        };
+        Some((label, reason))
     }
 }
 
 pub enum RunPane {
-    /// The item is not about a Run.
+    /// The decision has no asking Run to load (for example, a Proposal).
     None,
     Loading,
     Failed(String),
     Loaded {
         overview: RunOverview,
         forms: Vec<QuestionForm>,
-        /// The last open Question was answered here, which finished the item.
+        /// The last open Question was answered here, leaving nothing else waiting in this Run.
         all_answered: bool,
     },
 }
@@ -172,21 +206,23 @@ pub enum RunPane {
 pub struct Detail {
     pub subject: Subject,
     pub title: String,
-    pub body: String,
-    pub action: &'static str,
-    /// Where "Open in browser" goes.
+    pub ask: String,
+    pub mission: Option<String>,
+    pub held_label: String,
+    pub age: String,
+    /// Where "Open in browser" goes: `<web_url>/inbox/<decision>`.
     pub url: String,
+    pub run_id: Option<String>,
     pub run: RunPane,
-    /// The item's `latest_at` when its Run was last asked for, so news on it reloads the Run.
-    latest_at: String,
-    pub finishing: bool,
-    pub error: Option<String>,
+    /// The decision's `asked_at` when it was loaded, for computing its age.
+    asked_at: String,
 }
 
 pub struct Ui {
     model: InboxModel,
     web_url: String,
     health: Health,
+    now_override: Option<i64>,
     pub problem: Option<String>,
     pub detail: Option<Detail>,
     shell: Box<dyn Shell>,
@@ -200,6 +236,7 @@ impl Ui {
             model: InboxModel::default(),
             web_url: web_url.into(),
             health: Health::default(),
+            now_override: None,
             problem: None,
             detail: None,
             shell,
@@ -207,22 +244,37 @@ impl Ui {
         }
     }
 
+    /// Pins the clock used to compute relative ages (for demo scenes and tests).
+    pub fn set_now(&mut self, unix_secs: i64) {
+        self.now_override = Some(unix_secs);
+    }
+
+    fn now(&self) -> i64 {
+        self.now_override.unwrap_or_else(now_unix_secs)
+    }
+
     pub fn badge(&self) -> usize {
         self.model.badge()
     }
 
     pub fn rows(&self) -> Vec<Row> {
+        let now = self.now();
         let selected = self.detail.as_ref().map(|detail| &detail.subject);
         self.model
-            .inbox()
-            .into_iter()
-            .map(|item| Row {
-                subject: item.subject.clone(),
-                title: first_title(item),
-                body: item.notifications.first().map(|n| n.body.clone()).unwrap_or_default(),
-                action: action_label(item.action.as_deref()),
-                unread: item.unread > 0,
-                selected: selected == Some(&item.subject),
+            .needs_you()
+            .iter()
+            .map(|item| {
+                let subject = item.subject();
+                Row {
+                    selected: selected == Some(&subject),
+                    subject,
+                    title: item.title.clone(),
+                    ask: item.ask.clone(),
+                    mission: item.mission_name().map(str::to_string),
+                    held_count: item.held_count,
+                    held_label: held_label(item.held_count),
+                    age: format_age(&item.asked_at, now),
+                }
             })
             .collect()
     }
@@ -233,17 +285,17 @@ impl Ui {
         }
     }
 
-    pub fn polled(&mut self, polled: Result<(Vec<InboxItem>, HashSet<String>), ApiError>) {
+    pub fn polled(&mut self, polled: Result<(Vec<DecisionInboxRow>, u32), ApiError>) {
         match polled {
-            Ok((items, events)) => {
+            Ok((items, count)) => {
                 self.health.polled(None);
                 self.problem = None;
-                let refreshed = self.model.replace(items, &events);
+                let refreshed = self.model.replace(items, count as usize);
                 self.shell.status(&Status::Count(refreshed.badge));
                 for alert in &refreshed.alerts {
                     self.shell.alert(alert);
                 }
-                self.reload_on_news();
+                self.refresh_detail_age();
             }
             Err(error) => {
                 let problem = error.to_string();
@@ -256,82 +308,64 @@ impl Ui {
         }
     }
 
-    /// Shows the item. One that has left the Inbox, such as from an old notification, opens on the web.
+    fn refresh_detail_age(&mut self) {
+        let now = self.now();
+        if let Some(detail) = self.detail.as_mut() {
+            detail.age = format_age(&detail.asked_at, now);
+        }
+    }
+
+    /// Shows the decision. One that has left Needs you, such as from an old notification, opens in the browser.
     pub fn select(&mut self, subject: &Subject) {
         let Some(item) = self.model.item(subject).cloned() else {
-            let url = url_of(&target_of_subject(subject), &self.web_url);
+            let url = decision_url(subject, &self.web_url);
             self.shell.request(Request::OpenUrl(url));
             return;
         };
-        let Some(opened) = self.model.open(subject) else {
-            return;
-        };
-        if opened.mark_read {
-            self.shell.request(Request::MarkRead(subject.clone()));
-        }
-        self.show_count();
-        if let Some(detail) = self.detail.as_mut().filter(|detail| &detail.subject == subject) {
+        if self.detail.as_ref().is_some_and(|detail| &detail.subject == subject) {
             // Already shown: refreshed in place, so an answer being typed or sent is kept.
-            detail.latest_at = item.latest_at.clone();
             self.reload_run();
             return;
         }
-        let run = if subject.kind == "run" {
-            self.shell.request(Request::LoadRun {
-                run_id: subject.id.clone(),
-            });
-            RunPane::Loading
-        } else {
-            RunPane::None
+        let run_id = subject
+            .is_question()
+            .then(|| item.run_id().map(str::to_string))
+            .flatten();
+        let run = match &run_id {
+            Some(run_id) => {
+                self.shell.request(Request::LoadRun { run_id: run_id.clone() });
+                RunPane::Loading
+            }
+            None => RunPane::None,
         };
-        let url = match &opened.target {
-            Target::Questions { run_id } => url_of(&target_of_subject(&run_subject(run_id)), &self.web_url),
-            target => url_of(target, &self.web_url),
-        };
+        let age = format_age(&item.asked_at, self.now());
         self.detail = Some(Detail {
             subject: subject.clone(),
-            title: first_title(&item),
-            body: item.notifications.first().map(|n| n.body.clone()).unwrap_or_default(),
-            action: action_label(item.action.as_deref()),
-            url,
+            title: item.title.clone(),
+            ask: item.ask.clone(),
+            mission: item.mission_name().map(str::to_string),
+            held_label: held_label(item.held_count),
+            age,
+            url: decision_url(subject, &self.web_url),
+            run_id,
             run,
-            latest_at: item.latest_at.clone(),
-            finishing: false,
-            error: None,
+            asked_at: item.asked_at,
         });
     }
 
     /// Asks again for the shown Run's status and Questions.
     fn reload_run(&self) {
-        if let Some(detail) = self.detail.as_ref().filter(|detail| detail.subject.kind == "run") {
+        if let Some(run_id) = self.detail.as_ref().and_then(|detail| detail.run_id.as_deref()) {
             self.shell.request(Request::LoadRun {
-                run_id: detail.subject.id.clone(),
+                run_id: run_id.to_string(),
             });
         }
-    }
-
-    fn reload_on_news(&mut self) {
-        let Some(detail) = self.detail.as_mut() else {
-            return;
-        };
-        let Some(item) = self.model.item(&detail.subject) else {
-            return;
-        };
-        if item.latest_at != detail.latest_at {
-            detail.latest_at = item.latest_at.clone();
-            self.reload_run();
-        }
-    }
-
-    /// The server did not take the read, so the item counts as unread again at the next poll.
-    pub fn read_failed(&mut self, subject: &Subject) {
-        self.model.forget(subject);
     }
 
     fn detail_of_run(&mut self, run_id: &str) -> Option<&mut Detail> {
         self.detail
             .as_mut()
-            .filter(|detail| detail.subject.kind == "run" && detail.subject.id == run_id)
+            .filter(|detail| detail.run_id.as_deref() == Some(run_id))
     }
 
     pub fn run_loaded(&mut self, run_id: &str, loaded: Result<(RunOverview, Vec<Question>), ApiError>) {
@@ -424,7 +458,7 @@ impl Ui {
         form.error = None;
         let question = form.question.clone();
         self.shell.request(Request::Answer {
-            question,
+            question: Box::new(question),
             value,
             attempt,
         });
@@ -441,8 +475,8 @@ impl Ui {
                 return;
             }
         };
-        if answered.finished_run() {
-            self.model.finished(&run_subject(&question.run_id));
+        if answered.settled_question() {
+            self.model.finished(&Subject::question(&question.id));
             self.show_count();
         }
         let Some(detail) = self.detail_of_run(&question.run_id) else {
@@ -472,37 +506,6 @@ impl Ui {
             self.shell.request(Request::OpenUrl(detail.url.clone()));
         }
     }
-
-    /// Marks the shown item done, for one the window cannot act on itself, such as a review.
-    pub fn finish(&mut self) {
-        let Some(detail) = self.detail.as_mut().filter(|detail| !detail.finishing) else {
-            return;
-        };
-        detail.finishing = true;
-        detail.error = None;
-        let subject = detail.subject.clone();
-        self.shell.request(Request::Finish(subject));
-    }
-
-    pub fn finished(&mut self, subject: &Subject, finished: Result<(), ApiError>) {
-        let error = finished.err().map(|error| error.to_string());
-        if error.is_none() {
-            self.model.finished(subject);
-            self.show_count();
-        }
-        if let Some(detail) = self.detail.as_mut().filter(|detail| &detail.subject == subject) {
-            detail.finishing = false;
-            if error.is_none() {
-                self.detail = None;
-            } else {
-                detail.error = error;
-            }
-        }
-    }
-}
-
-fn first_title(item: &InboxItem) -> String {
-    item.notifications.first().map(|n| n.title.clone()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -565,7 +568,9 @@ pub(crate) mod testing {
 
     pub fn ui() -> (Ui, Recorder) {
         let recorder = Recorder::default();
-        (Ui::new("https://kitman.test", Box::new(recorder.clone())), recorder)
+        let mut ui = Ui::new("https://kitman.test", Box::new(recorder.clone()));
+        ui.set_now(crate::inbox::fixtures::now_secs());
+        (ui, recorder)
     }
 
     pub fn overview() -> RunOverview {
@@ -588,70 +593,80 @@ mod tests {
     use crate::app::fake::question;
     use crate::inbox::fixtures::*;
 
-    fn run(id: &str) -> Subject {
-        run_subject(id)
+    fn old_choice(option: &str, recommended: bool) -> Choice {
+        Choice {
+            value: option.into(),
+            label: option.into(),
+            consequence: None,
+            recommended,
+        }
     }
 
-    /// A window showing `run_1`'s item, with its Run and `questions` loaded.
     fn showing(questions: Vec<Question>) -> (Ui, Recorder) {
         let (mut ui, recorder) = ui();
-        ui.polled(Ok((vec![question_item("run_1", &["n1"])], defaults())));
-        ui.select(&run("run_1"));
+        let rows = vec![question_row("q1", "run_1", 2)];
+        ui.polled(Ok((rows, 1)));
+        ui.select(&Subject::question("q1"));
         ui.run_loaded("run_1", Ok((overview(), questions)));
         recorder.take();
         (ui, recorder)
     }
 
     #[test]
-    fn the_list_shows_items_that_need_the_person() {
+    fn the_list_shows_needs_you_rows_with_mission_held_tasks_and_age() {
         let (mut ui, recorder) = ui();
-        let fyi = item_of("run_finished", None, "run_2", "n2");
-        ui.polled(Ok((vec![question_item("run_1", &["n1"]), fyi], defaults())));
+        ui.polled(Ok((vec![question_row("q_1", "run_1", 3), proposal_row("p_1")], 2)));
 
         let rows = ui.rows();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].subject, run("run_1"));
-        assert_eq!(rows[0].action, "Answer");
-        assert!(rows[0].unread && !rows[0].selected);
-        assert_eq!(recorder.take(), vec![Effect::Status(Status::Count(1))]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].subject, Subject::question("q_1"));
+        assert_eq!(rows[0].mission.as_deref(), Some("Single sign-on"));
+        assert_eq!(rows[0].held_count, 3);
+        assert_eq!(rows[0].held_label, "3 Tasks held");
+        assert_eq!(rows[0].age, "2h");
+        assert!(!rows[0].selected);
+
+        assert_eq!(rows[1].subject, Subject::proposal("p_1"));
+        assert_eq!(rows[1].mission, None);
+        assert_eq!(rows[1].held_count, 0);
+        assert_eq!(rows[1].held_label, "No Tasks held");
+        assert_eq!(rows[1].age, "15m");
+
+        assert_eq!(recorder.take(), vec![Effect::Status(Status::Count(2))]);
     }
 
     #[test]
-    fn a_new_question_alerts_once() {
+    fn a_new_decision_alerts_once() {
         let (mut ui, recorder) = ui();
-        ui.polled(Ok((vec![], defaults())));
-        ui.polled(Ok((vec![question_item("run_1", &["n1"])], defaults())));
+        ui.polled(Ok((vec![], 0)));
+        ui.polled(Ok((vec![question_row("q_1", "run_1", 2)], 1)));
         assert_eq!(
             recorder.take(),
             vec![
                 Effect::Status(Status::Count(0)),
                 Effect::Status(Status::Count(1)),
-                Effect::Alert(run("run_1"))
+                Effect::Alert(Subject::question("q_1"))
             ]
         );
     }
 
     #[test]
-    fn selecting_a_run_reads_it_and_loads_its_status_and_questions() {
+    fn selecting_a_question_loads_its_run_and_opens_at_inbox_decision() {
         let (mut ui, recorder) = ui();
-        ui.polled(Ok((vec![question_item("run_1", &["n1"])], defaults())));
+        ui.polled(Ok((vec![question_row("q_1", "run_1", 2)], 1)));
         recorder.take();
 
-        ui.select(&run("run_1"));
+        ui.select(&Subject::question("q_1"));
         assert_eq!(
             recorder.take(),
-            vec![
-                Effect::Request(Request::MarkRead(run("run_1"))),
-                Effect::Status(Status::Count(0)),
-                Effect::Request(Request::LoadRun { run_id: "run_1".into() }),
-            ]
+            vec![Effect::Request(Request::LoadRun { run_id: "run_1".into() })]
         );
-        assert!(ui.rows()[0].selected && !ui.rows()[0].unread);
+        assert!(ui.rows()[0].selected);
         let detail = ui.detail.as_ref().unwrap();
         assert!(matches!(detail.run, RunPane::Loading));
-        assert_eq!(detail.url, "https://kitman.test/runs/run_1");
+        assert_eq!(detail.url, "https://kitman.test/inbox/q_1");
 
-        ui.run_loaded("run_1", Ok((overview(), vec![question("q1", "run_1")])));
+        ui.run_loaded("run_1", Ok((overview(), vec![question("q_1", "run_1")])));
         let RunPane::Loaded { overview, forms, .. } = &ui.detail.as_ref().unwrap().run else {
             panic!("the Run loaded");
         };
@@ -660,22 +675,41 @@ mod tests {
     }
 
     #[test]
+    fn a_proposal_has_no_run_and_opens_at_inbox_decision() {
+        let (mut ui, recorder) = ui();
+        ui.polled(Ok((vec![proposal_row("p_1")], 1)));
+        recorder.take();
+
+        ui.select(&Subject::proposal("p_1"));
+        assert!(recorder.requests().is_empty());
+        let detail = ui.detail.as_ref().unwrap();
+        assert!(matches!(detail.run, RunPane::None));
+        assert_eq!(detail.url, "https://kitman.test/inbox/p_1");
+
+        ui.open_in_browser();
+        assert_eq!(
+            recorder.requests(),
+            vec![Request::OpenUrl("https://kitman.test/inbox/p_1".into())]
+        );
+    }
+
+    #[test]
     fn a_run_that_loads_after_another_was_selected_is_dropped() {
         let (mut ui, _) = ui();
-        let items = vec![question_item("run_1", &["n1"]), question_item("run_2", &["n2"])];
-        ui.polled(Ok((items, defaults())));
-        ui.select(&run("run_1"));
-        ui.select(&run("run_2"));
+        let items = vec![question_row("q_1", "run_1", 2), question_row("q_2", "run_2", 1)];
+        ui.polled(Ok((items, 2)));
+        ui.select(&Subject::question("q_1"));
+        ui.select(&Subject::question("q_2"));
 
-        ui.run_loaded("run_1", Ok((overview(), vec![question("q1", "run_1")])));
+        ui.run_loaded("run_1", Ok((overview(), vec![question("q_1", "run_1")])));
         assert!(matches!(ui.detail.as_ref().unwrap().run, RunPane::Loading));
     }
 
     #[test]
     fn a_run_that_cannot_load_says_why() {
         let (mut ui, _) = ui();
-        ui.polled(Ok((vec![question_item("run_1", &["n1"])], defaults())));
-        ui.select(&run("run_1"));
+        ui.polled(Ok((vec![question_row("q_1", "run_1", 2)], 1)));
+        ui.select(&Subject::question("q_1"));
         ui.run_loaded("run_1", Err(ApiError("Kitman is unreachable".into())));
         assert!(matches!(&ui.detail.as_ref().unwrap().run, RunPane::Failed(why) if why == "Kitman is unreachable"));
     }
@@ -688,24 +722,56 @@ mod tests {
         assert_eq!(
             form.choices,
             vec![
-                Choice {
-                    value: "Okta".into(),
-                    recommended: true
-                },
-                Choice {
-                    value: "Entra ID".into(),
-                    recommended: false
-                },
-                Choice {
-                    value: "Google".into(),
-                    recommended: false
-                },
+                old_choice("Okta", true),
+                old_choice("Entra ID", false),
+                old_choice("Google", false),
             ]
         );
         assert_eq!(form.chosen.as_deref(), Some("Okta"));
         assert_eq!(form.value().as_deref(), Some("Okta"));
         assert_eq!(form.recommendation(), Some(("Okta", Some("It is already used."))));
         assert!(form.free.is_none());
+    }
+
+    #[test]
+    fn a_decision_offers_labels_with_consequences_and_sends_the_option_id() {
+        let mut form = QuestionForm::new(crate::demo::layout_question());
+        let offered: Vec<_> = form
+            .choices
+            .iter()
+            .map(|choice| {
+                (
+                    choice.value.as_str(),
+                    choice.label.as_str(),
+                    choice.consequence.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                ("new", "New layout", Some("Every page changes.")),
+                ("old", "Old layout", Some("Nothing changes.")),
+            ]
+        );
+        assert_eq!(form.recommendation(), Some(("New layout", Some("It fits a phone."))));
+        assert_eq!(form.value().as_deref(), Some("new"));
+        assert!(form.free.is_none());
+        form.chosen = Some("old".into());
+        assert_eq!(form.value().as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn a_decision_with_an_answer_schema_starts_with_its_recommended_json_typed() {
+        let q: Question = serde_json::from_str(
+            r#"{"id":"q1","runId":"run_1","prompt":"Which Secret?","status":"open","answerSchema":{"type":"string"},
+                "decision":{"recommendation":{"value":"staging","why":"It has a backup."}}}"#,
+        )
+        .unwrap();
+        let form = QuestionForm::new(q);
+        assert!(form.choices.is_empty());
+        assert_eq!(form.value().as_deref(), Some("\"staging\""));
+        assert_eq!(form.recommendation(), Some(("\"staging\"", Some("It has a backup."))));
     }
 
     #[test]
@@ -788,29 +854,19 @@ mod tests {
     }
 
     #[test]
-    fn answering_the_last_question_finishes_the_item() {
-        let (mut ui, recorder) = showing(vec![question("q1", "run_1"), question("q2", "run_1")]);
-        let (q1, q2) = (ui.forms()[0].question.clone(), ui.forms()[1].question.clone());
+    fn answering_the_decision_removes_it_and_survives_a_stale_poll() {
+        let (mut ui, recorder) = showing(vec![question("q1", "run_1")]);
+        let q1 = ui.forms()[0].question.clone();
 
         ui.answered(
             &q1,
             Ok(Answered {
                 question: q1.clone(),
-                open: vec![q2.clone()],
-            }),
-        );
-        assert_eq!(ui.forms().len(), 1);
-        assert_eq!(ui.rows().len(), 1, "one Question is still open");
-        assert_eq!(recorder.requests(), vec![Request::LoadRun { run_id: "run_1".into() }]);
-
-        ui.answered(
-            &q2,
-            Ok(Answered {
-                question: q2.clone(),
                 open: vec![],
             }),
         );
         assert!(ui.rows().is_empty());
+        assert_eq!(ui.badge(), 0);
         assert!(matches!(
             ui.detail.as_ref().unwrap().run,
             RunPane::Loaded { all_answered: true, .. }
@@ -823,30 +879,12 @@ mod tests {
             ]
         );
 
-        let mut finished = overview();
-        finished.display = crate::api::RunDisplay {
-            state: "running".into(),
-            summary: None,
-        };
-        ui.run_loaded("run_1", Ok((finished, vec![])));
-        let RunPane::Loaded {
-            overview, all_answered, ..
-        } = &ui.detail.as_ref().unwrap().run
-        else {
-            panic!("the Run reloaded");
-        };
-        assert!(*all_answered);
-        assert_eq!(
-            run_state_label(&overview.display.state),
-            "Running",
-            "the status no longer says it needs you"
-        );
-
-        ui.polled(Ok((vec![question_item("run_1", &["n1"])], defaults())));
+        ui.polled(Ok((vec![question_row("q1", "run_1", 2)], 1)));
         assert!(
             ui.rows().is_empty(),
             "a poll that started before the answer does not bring it back"
         );
+        assert_eq!(ui.badge(), 0);
     }
 
     #[test]
@@ -865,13 +903,13 @@ mod tests {
     }
 
     #[test]
-    fn choosing_the_shown_item_again_keeps_an_answer_being_sent() {
+    fn choosing_the_shown_decision_again_keeps_an_answer_being_sent() {
         let (mut ui, recorder) = showing(vec![question("q1", "run_1"), question("q2", "run_1")]);
         ui.choose("q1", "Entra ID");
         ui.submit("q1");
         let (_, attempt) = recorder.answer();
 
-        ui.select(&run("run_1"));
+        ui.select(&Subject::question("q1"));
         assert_eq!(recorder.requests(), vec![Request::LoadRun { run_id: "run_1".into() }]);
         assert!(matches!(ui.detail.as_ref().unwrap().run, RunPane::Loaded { .. }));
 
@@ -894,59 +932,14 @@ mod tests {
     }
 
     #[test]
-    fn news_on_the_shown_run_reloads_it() {
-        let (mut ui, recorder) = showing(vec![question("q1", "run_1")]);
-        ui.polled(Ok((vec![question_item("run_1", &["n1"])], defaults())));
-        assert!(recorder.requests().is_empty(), "nothing new");
-
-        let mut news = question_item("run_1", &["n2", "n1"]);
-        news.latest_at = "2026-11-08T11:00:00.000Z".into();
-        ui.polled(Ok((vec![news], defaults())));
-        assert_eq!(recorder.requests(), vec![Request::LoadRun { run_id: "run_1".into() }]);
-
-        ui.run_loaded(
-            "run_1",
-            Ok((overview(), vec![question("q1", "run_1"), question("q4", "run_1")])),
-        );
-        let ids: Vec<&str> = ui.forms().iter().map(|form| form.question.id.as_str()).collect();
-        assert_eq!(ids, ["q1", "q4"], "a Question asked since shows up");
-    }
-
-    #[test]
-    fn an_item_gone_from_the_inbox_opens_on_the_web() {
+    fn a_decision_gone_from_needs_you_opens_in_the_browser() {
         let (mut ui, recorder) = ui();
-        ui.select(&run("run_9"));
+        ui.select(&Subject::question("q_9"));
         assert_eq!(
             recorder.requests(),
-            vec![Request::OpenUrl("https://kitman.test/runs/run_9".into())]
+            vec![Request::OpenUrl("https://kitman.test/inbox/q_9".into())]
         );
         assert!(ui.detail.is_none());
-    }
-
-    #[test]
-    fn an_item_that_is_not_a_question_opens_its_link_or_is_marked_done() {
-        let (mut ui, recorder) = ui();
-        let mut review = item_of("review_ready", Some("review"), "run_2", "n2");
-        review.notifications[0].link = "https://gitlab.com/x/-/merge_requests/1".into();
-        ui.polled(Ok((vec![review], defaults())));
-        ui.select(&run("run_2"));
-        recorder.take();
-
-        ui.open_in_browser();
-        ui.finish();
-        ui.finish();
-        assert_eq!(
-            recorder.requests(),
-            vec![
-                Request::OpenUrl("https://gitlab.com/x/-/merge_requests/1".into()),
-                Request::Finish(run("run_2"))
-            ]
-        );
-
-        ui.finished(&run("run_2"), Err(ApiError("refused".into())));
-        assert_eq!(ui.detail.as_ref().unwrap().error.as_deref(), Some("refused"));
-        ui.finished(&run("run_2"), Ok(()));
-        assert!(ui.detail.is_none() && ui.rows().is_empty());
     }
 
     #[test]
@@ -963,18 +956,7 @@ mod tests {
                 Effect::Status(Status::Problem("Signed out".into())),
             ]
         );
-        ui.polled(Ok((vec![], defaults())));
+        ui.polled(Ok((vec![], 0)));
         assert_eq!(ui.problem, None);
-    }
-
-    #[test]
-    fn a_refused_read_counts_as_unread_again() {
-        let (mut ui, _) = ui();
-        let item = question_item("run_1", &["n1"]);
-        ui.polled(Ok((vec![item.clone()], defaults())));
-        ui.select(&run("run_1"));
-        ui.read_failed(&run("run_1"));
-        ui.polled(Ok((vec![item], defaults())));
-        assert_eq!(ui.badge(), 1);
     }
 }

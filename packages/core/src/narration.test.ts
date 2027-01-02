@@ -171,6 +171,44 @@ describe('narrating PM facts', () => {
     ).toBe('PM read an update on KIT-1 Fix login')
   })
 
+  it('says that work of a Mission landed, one landing or more', () => {
+    const cause = { kind: 'event', eventType: 'mission.land_merged' } as const
+    const read = { fact: { kind: 'read', cause, taskId: 't1' }, refs: [fixLogin] } as const
+
+    expect(narratePmFacts([read])).toBe('PM read a landing on the default branch on KIT-1 Fix login')
+    expect(narratePmFacts([read, read])).toBe('PM read 2 landings on the default branch')
+  })
+
+  it('says why it drives a Mission again: its Run failed, or the PM is newer since', () => {
+    const launch: EntityRef = { id: 'm1', kind: 'mission', name: 'Launch' }
+
+    const failed = {
+      fact: {
+        kind: 'child_started',
+        missionId: 'm1',
+        childRunId: 'run-2',
+        cause: { kind: 'child-failed', runId: 'run-1', detail: 'raw words' }
+      },
+      refs: [launch, build]
+    } as const
+
+    const newer = {
+      fact: { kind: 'child_started', missionId: 'm1', childRunId: 'run-2', cause: { kind: 'newer-version' } },
+      refs: [launch]
+    } as const
+
+    expect(narratePmFacts([failed])).toBe(
+      'PM started driving the Mission Launch: the Build Run on KIT-1, which drove it, failed'
+    )
+    expect(narratePmFacts([failed, failed])).toBe('PM started driving 2 Missions: the Runs that drove them failed')
+    expect(narratePmFacts([newer])).toBe(
+      'PM started driving the Mission Launch: the Run that drove it failed, and the PM has a newer version since'
+    )
+    expect(narratePmFacts([newer, newer])).toBe(
+      'PM started driving 2 Missions: the Runs that drove them failed, and the PM has a newer version since'
+    )
+  })
+
   it('keeps the raw words of Kitman, a failure and a legacy action out of the sentence', () => {
     const ended = { kind: 'failed', errorClass: 'StepFailed', step: 'rallied/verify', summary: 'raw words' } as const
 

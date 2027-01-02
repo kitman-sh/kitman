@@ -3,7 +3,7 @@ import {
   actionsOfJournal,
   type DraftUpdateRequest,
   type MissionStanding,
-  type OpenQuestionRequest,
+  moveTargetDateOptionId,
   questionSettledEvent,
   type RecordedEvent,
   scriptedFailure,
@@ -95,8 +95,17 @@ const run = ({ standings, mayMove = true, hostSteps, activities, ...script }: Sc
 
 type Ran = Awaited<ReturnType<typeof run>>
 
-const deadlineQuestions = (ran: Ran): readonly (OpenQuestionRequest & { readonly step: string })[] =>
-  ran.openedQuestions.map(({ step, request }) => ({ step, ...request }))
+const deadlineQuestions = (ran: Ran) =>
+  ran.openedDecisions.map(({ step, prompt, decision, humanOnly, pm }) => ({
+    step,
+    prompt,
+    options: decision.options?.map(option => option.id),
+    optionDetails: decision.options,
+    answerSchema: decision.answerSchema,
+    recommendation: decision.recommendation,
+    humanOnly,
+    pm
+  }))
 
 const actionsOf = (ran: Ran) =>
   actionsOfJournal(ran.journal.activities).flatMap(({ entry }) =>
@@ -105,7 +114,7 @@ const actionsOf = (ran: Ran) =>
 
 const late = (fields: Partial<MissionStanding> = {}) => standing({ at: '2026-12-18T00:00:00.000Z', ...fields })
 
-const moveOption = 'Move the target date to 2026-12-29'
+const moveOption = moveTargetDateOptionId('2026-12-29')
 
 const question = 'ask_deadline:2026-12-20'
 
@@ -159,15 +168,19 @@ describe("a Mission's target date at risk", () => {
         step: question,
         prompt: [
           'The target date 2026-12-20 of Mission Launch is at risk: 2 open Tasks at the median lead time finish on 2026-12-21, past its target date 2026-12-20. How should it go on?',
-          'To move the target date to a later day, answer with that date, such as 2026-12-28.'
+          'To move the target date to a later day, choose 2026-12-28 or enter another YYYY-MM-DD date.'
         ].join('\n\n'),
-        options: [cutScope, keepGoing, 'Move the target date to 2026-12-28'],
-        optionDescriptions: expect.any(Object),
-        recommended: cutScope,
-        recommendationReason: '1 of its 2 open Tasks fit before 2026-12-20, so cutting 1 keeps the date',
+        options: [cutScope, keepGoing, moveTargetDateOptionId('2026-12-28')],
+        optionDetails: expect.any(Array),
+        answerSchema: expect.objectContaining({ type: 'object' }),
+        recommendation: {
+          option: cutScope,
+          why: '1 of its 2 open Tasks fit before 2026-12-20, so cutting 1 keeps the date'
+        },
+        humanOnly: true,
         pm: {
           kind: 'deadline',
-          recommendation: cutScope,
+          recommendation: 'Cut scope',
           reason: '1 of its 2 open Tasks fit before 2026-12-20, so cutting 1 keeps the date',
           missionId,
           deadline: { targetDate: '2026-12-20', mayMove: true }
@@ -195,9 +208,11 @@ describe("a Mission's target date at risk", () => {
       recordedEvents: [quiet(101), quiet(102), quiet(103), completed]
     })
 
-    expect(deadlineQuestions(ran).map(({ step, recommended }) => [step, recommended])).toEqual([[question, cutScope]])
+    expect(deadlineQuestions(ran).map(({ step, recommendation }) => [step, recommendation])).toEqual([
+      [question, expect.objectContaining({ option: cutScope })]
+    ])
     expect(
-      (await run({ standings: () => standing(), recordedEvents: [quiet(101), completed] })).openedQuestions
+      (await run({ standings: () => standing(), recordedEvents: [quiet(101), completed] })).openedDecisions
     ).toEqual([])
   })
 
@@ -210,7 +225,7 @@ describe("a Mission's target date at risk", () => {
 
     const restarted = await run({ standings: () => late({ deadlineAsked: true }), ...events })
 
-    expect(restarted.openedQuestions).toEqual([])
+    expect(restarted.openedDecisions).toEqual([])
 
     const moved = await run({
       standings: read =>
@@ -251,7 +266,7 @@ describe("a Mission's target date at risk", () => {
 
     const done = await run({ standings: read => (read === 0 ? standing() : late()), recordedEvents: [completed] })
 
-    expect([...paused.openedQuestions, ...done.openedQuestions]).toEqual([])
+    expect([...paused.openedDecisions, ...done.openedDecisions]).toEqual([])
   })
 
   it('journals why Kitman refused the Question, and does not ask about that date again', async () => {
@@ -273,7 +288,7 @@ describe("the lead's answer about the target date", () => {
   it('moves it as the Delivery Owner who leads the Mission, by the option or another date', async () => {
     for (const [answer, targetDate] of [
       [moveOption, '2026-12-29'],
-      ['2027-01-10', '2027-01-10']
+      ['{"targetDate":"2027-01-10"}', '2027-01-10']
     ] as const) {
       const ran = await run({
         standings: () => late(),
@@ -281,7 +296,7 @@ describe("the lead's answer about the target date", () => {
         hostSteps: { [moveStep]: TargetDateMoved.make({ targetDate }) }
       })
 
-      expect(ran.openedQuestions[0]?.request.options).toContain(moveOption)
+      expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toContain(moveOption)
       expect(ran.steps.filter(step => step.kind === 'move_target_date').map(step => step.name)).toEqual([moveStep])
       expect(actionsOf(ran).at(-1)).toEqual([
         'target_date_moved',
@@ -301,7 +316,7 @@ describe("the lead's answer about the target date", () => {
 
     expect(asked).toMatchObject({
       options: [cutScope, keepGoing],
-      recommended: keepGoing,
+      recommendation: { option: keepGoing },
       pm: { deadline: { targetDate: '2026-12-20', mayMove: false } }
     })
     expect(asked?.prompt).toContain('The PM cannot move the target date')
@@ -340,7 +355,7 @@ describe("the lead's answer about the target date", () => {
       'target_date_not_moved',
       { kind: 'target_date_not_moved', missionId, questionId, cause: { kind: 'refused', detail: reason } }
     ])
-    expect(ran.openedQuestions).toHaveLength(1)
+    expect(ran.openedDecisions).toHaveLength(1)
   })
 
   it('is not journaled as not applied when Kitman refuses this Run the Step, which leaves it to the next PM Run', async () => {

@@ -1,5 +1,5 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
-import type { InboxItem, Question, RunShow } from '@kitman/core'
+import type { InboxItem, ReadQuestion, RunShow } from '@kitman/core'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -26,7 +26,7 @@ afterEach(() => {
 
 const at = '2026-12-10T10:00:00.000Z'
 
-const pmQuestion = (runId: string, status: 'open' | 'answered'): Question => ({
+const pmQuestion = (runId: string, status: 'open' | 'answered'): ReadQuestion => ({
   id: `q-${runId}`,
   workspaceId: 'ws-1',
   runId,
@@ -36,12 +36,16 @@ const pmQuestion = (runId: string, status: 'open' | 'answered'): Question => ({
   options: ['Narrow', 'Keep'],
   responderPolicy: { eligibleMemberIds: ['lead'], allowWorkspaceAdmins: true },
   pm: { kind: 'mission_scope', recommendation: 'Narrow', reason: 'Two weeks saved.', handedOnByRunId: 'run-pm' },
+  acceptsDrafts: false,
+  askerWriting: false,
+  heldTasks: [],
+  heldCount: 0,
   status,
   createdAt: at,
   updatedAt: at
 })
 
-const overview = (runId: string, questions: readonly Question[], taskId?: string): RunShow => ({
+const overview = (runId: string, questions: readonly ReadQuestion[], taskId?: string): RunShow => ({
   run: {
     id: runId,
     workspaceId: 'ws-1',

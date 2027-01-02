@@ -224,3 +224,18 @@ export type DeployBindingList = (typeof DeployBindingList)['Type']
 
 /** The official Kit a new Workspace installs, whose Loops its Task Types start. */
 export const defaultKitName = '@kitman-sh/software-engineering'
+
+/** A pre-protocol-7 Kit bundle asked in the retired legacy Question shape. */
+export class KitOutdated extends Schema.TaggedError<KitOutdated>()('KitOutdated', {
+  kit: Schema.String,
+  builtWith: Schema.Int,
+  updateTo: Schema.NullOr(Schema.String)
+}) {
+  readonly code = 'KitOutdated'
+
+  override get message() {
+    return this.updateTo === null
+      ? `${this.kit} was built with Runner RPC protocol ${this.builtWith}, which predates the decision schema (protocol 7), and no release of ${this.kit} built for protocol 7 or later is published yet.`
+      : `${this.kit} was built with Runner RPC protocol ${this.builtWith}, which predates the decision schema (protocol 7). Update ${this.kit} to ${this.updateTo} and retry the Run.`
+  }
+}

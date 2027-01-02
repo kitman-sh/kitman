@@ -282,6 +282,54 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'List the supported and explicitly unsupported canonical lifecycle capabilities.'
   },
   { name: 'whoami', parameters: [['options', false]], namespacePath: ['auth', 'whoami'], tags: ['auth'] },
+  {
+    name: 'getMyPreferences',
+    parameters: [],
+    namespacePath: ['me', 'getPreferences'],
+    tags: ['me'],
+    readOnly: true,
+    summary:
+      'Read your personal preferences, including `undoWindow` (seconds to hold an undoable Inbox answer; 0 settles at once; default 5).'
+  },
+  {
+    name: 'updateMyPreferences',
+    parameters: ['input'],
+    namespacePath: ['me', 'updatePreferences'],
+    tags: ['me'],
+    idempotent: true,
+    summary: 'Update your personal preferences, such as `undoWindow` (seconds from 0 to 300; 0 settles at once).'
+  },
+  {
+    name: 'getPushSettings',
+    parameters: [],
+    namespacePath: ['me', 'push', 'get'],
+    tags: ['me'],
+    readOnly: true,
+    summary: 'Read your Web Push settings and registered devices, including each device’s `decisions` toggle.'
+  },
+  {
+    name: 'registerPushDevice',
+    parameters: ['input'],
+    namespacePath: ['me', 'push', 'registerDevice'],
+    tags: ['me'],
+    idempotent: true,
+    summary: 'Register or take over a Web Push device subscription. `decisions` defaults to `true`.'
+  },
+  {
+    name: 'updatePushDevice',
+    parameters: ['deviceId', 'input'],
+    namespacePath: ['me', 'push', 'updateDevice'],
+    tags: ['me'],
+    idempotent: true,
+    summary: 'Update a registered Web Push device’s `enabled` or `decisions` setting.'
+  },
+  {
+    name: 'removePushDevice',
+    parameters: ['deviceId'],
+    namespacePath: ['me', 'push', 'removeDevice'],
+    tags: ['me'],
+    summary: 'Remove a registered Web Push device subscription.'
+  },
   { name: 'listWorkspaces', namespacePath: ['workspaces', 'list'], tags: ['workspaces'] },
   { name: 'createWorkspace', parameters: ['input'], namespacePath: ['workspaces', 'create'], tags: ['workspaces'] },
   {
@@ -1297,6 +1345,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     readOnly: true,
     summary: "List the caller's own draft Updates on a Mission, which the Mission Update Loop wrote for them."
+  },
+  {
+    name: 'getMissionDraftDecision',
+    parameters: ['workspaceId', 'missionId', 'draftId'],
+    namespacePath: ['missions', 'draftDecision'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: 'Read a draft Mission Update waiting on approval in the decision schema.'
   },
   {
     name: 'postMissionDraft',
@@ -2421,12 +2477,53 @@ const operationSpecs: readonly OperationSpec[] = [
       "Reject an open Proposal, naming the revision reviewed. A mission Proposal is decided by its Vision's owner or a Workspace admin, in person or through their own agent, which sends personsWords."
   },
   {
+    name: 'getProposalDecision',
+    parameters: ['proposalId'],
+    namespacePath: ['proposals', 'decision'],
+    tags: ['proposals'],
+    readOnly: true,
+    summary:
+      'Read a Proposal waiting on a person in the decision schema, with its options, typed diff table, acceptsDrafts: false, and askerWriting.'
+  },
+  {
+    name: 'decideProposal',
+    parameters: ['proposalId', 'input'],
+    namespacePath: ['proposals', 'decide'],
+    tags: ['proposals'],
+    summary:
+      'Accept (approve and apply) or reject a Proposal through the existing Proposal operations and authority rules; reject records the optional reason.'
+  },
+  {
+    name: 'listProposalMessages',
+    parameters: ['proposalId', ['options', false]],
+    namespacePath: ['proposals', 'messages'],
+    tags: ['proposals'],
+    readOnly: true,
+    summary: "A Proposal's comments as conversation messages, oldest first, paged by cursor."
+  },
+  {
+    name: 'replyOnProposal',
+    parameters: ['proposalId', 'input'],
+    namespacePath: ['proposals', 'reply'],
+    tags: ['proposals'],
+    summary:
+      "Reply in an open Proposal's conversation as a person who may decide it; streams on the Proposal's decision live scope and records proposal.replied when authored by a PM Run."
+  },
+  {
     name: 'listDecisions',
     parameters: ['scopeType', 'scopeId', ['options', false]],
     namespacePath: ['decisions', 'list'],
     tags: ['decisions']
   },
   { name: 'getDecision', parameters: ['decisionId'], namespacePath: ['decisions', 'get'], tags: ['decisions'] },
+  {
+    name: 'overturnDecision',
+    parameters: ['decisionId'],
+    namespacePath: ['decisions', 'overturn'],
+    tags: ['decisions'],
+    summary:
+      'Reopen an active PM-chosen Decision in the owning PM Run as a human-only overturn Question addressed to you, with the PM choice marked by `overturns`. Choosing another option supersedes the old Decision, records a replacing person Decision, triggers write-back, and for taste decisions proposes a Taste Memory.'
+  },
   {
     name: 'getRun',
     parameters: ['runId'],
@@ -2639,6 +2736,65 @@ const operationSpecs: readonly OperationSpec[] = [
       'Everything waiting on you across your Teams, oldest first: ChangeRequests a Run waits on a person to approve, plans to review, open Run Questions and, for owners and admins, proposed Memory. Each item names its Task, Run, when it was asked and who asked.'
   },
   {
+    name: 'getDecisionInboxNeedsYou',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['decisionInbox', 'needsYou'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Open Questions whose PM turn ended (or that had no PM), Proposals and Mission drafts waiting on you, ranked by held Tasks descending then askedAt ascending, with header metrics.'
+  },
+  {
+    name: 'getDecisionInboxDecision',
+    parameters: ['workspaceId', 'ref', 'id', ['options', false]],
+    namespacePath: ['decisionInbox', 'decision'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'One decision in full by DecisionRef (question or proposal): its schema, acceptsDrafts, askerWriting, first page of conversation, hand-on reasons, viewer-only pending answer, and held Tasks with projected status.'
+  },
+  {
+    name: 'getDecisionInboxCount',
+    parameters: ['workspaceId'],
+    namespacePath: ['decisionInbox', 'count'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'Exact Needs you count for the viewer (for rail badge and desktop app).'
+  },
+  {
+    name: 'getDecisionInboxInProgress',
+    parameters: ['workspaceId'],
+    namespacePath: ['decisionInbox', 'inProgress'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Top-level Runs whose Delivery Owner is you that have not settled (plus unretried failed, canceled, or expired Runs on open Tasks), with projected status, actions, Task, and current Step by display name, ordered by projected since.'
+  },
+  {
+    name: 'getDecisionInboxClosed',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['decisionInbox', 'closed'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Settled Questions and Proposals you could have decided, newest first, with cursor pagination, optional filter (pm | mine | no_longer_needed), precedent names, write-backs, closedBecause, and overturnable flag.'
+  },
+  {
+    name: 'getDecisionInboxShipped',
+    parameters: ['workspaceId'],
+    namespacePath: ['decisionInbox', 'shipped'],
+    tags: ['decisionInbox'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Merged Tasks per day by visible Mission across the Workspace caughtUpDays window in the viewer time zone, with decided set on days the viewer settled a decision.'
+  },
+  {
     name: 'markInboxRead',
     parameters: ['workspaceId', 'input'],
     namespacePath: ['inbox', 'read'],
@@ -2790,12 +2946,36 @@ const operationSpecs: readonly OperationSpec[] = [
       'Answer the Run’s only open Question, or the one `question` names when several are open. An answer outside the offered options is refused and changes nothing.'
   },
   {
+    name: 'listQuestionMessages',
+    parameters: ['runId', 'questionId', ['options', false]],
+    namespacePath: ['questions', 'messages'],
+    tags: ['runs'],
+    summary:
+      'The conversation of a Question of the Run, oldest first: people’s replies and its asker’s, each naming the option it drafted. `nextCursor` reads the next page.'
+  },
+  {
+    name: 'replyToQuestion',
+    parameters: ['runId', 'questionId', 'input'],
+    namespacePath: ['questions', 'reply'],
+    tags: ['runs'],
+    summary:
+      'Reply to the Run that asked an open Question, without answering it. Only a person who may answer the Question may reply; an agent is refused, and so is a reply on a closed Question.'
+  },
+  {
     name: 'rateQuestion',
     parameters: ['questionId', 'input'],
     namespacePath: ['questions', 'rate'],
     tags: ['runs'],
     summary:
       'Rate an answered PM interruption, a Question a PM asked or handed on, as yours to decide (`mine: true`) or not; only the person it was addressed to, or who answered one a PM’s agent asked from its Step, may, and may change it.'
+  },
+  {
+    name: 'undoAnswer',
+    parameters: ['questionId'],
+    namespacePath: ['questions', 'undoAnswer'],
+    tags: ['runs'],
+    summary:
+      'Undo your pending undoable Inbox answer before its `settlesAt`. Refused with `AnswerSettled` after `settlesAt` or once settled.'
   },
   {
     name: 'listRunActions',

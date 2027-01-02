@@ -15,7 +15,7 @@ Hosted MCP pauses use two identities:
 - the runtime/session actor identity protects MCP session resume;
 - the canonical approval identity maps a delegated agent to its delegating human (`human:<userId>`), while ordinary humans and autonomous agents retain their own canonical identities.
 
-The API persists safe approval metadata and decisions in `hosted_mcp_approvals`. The Workspace approvals list and approve/reject routes read and write this shared state, and require Workspace owner/admin authorization through `WorkspaceAccessService`. They never use a route-local execution store as the source of approval visibility.
+The API persists safe approval metadata and decisions in `hosted_mcp_approvals`. Each read carries the approval as a decision with the options `allow` and `deny`, and `POST /v1/mcp/approvals/:executionId/answer` takes one of those option ids from a person. The Workspace approvals list and that route read and write this shared state, and require Workspace owner/admin authorization through `WorkspaceAccessService`. They never use a route-local execution store as the source of approval visibility.
 
 The live Code Mode continuation remains bound to the MCP handler/session. A decision made by another replica is durable and is consumed when the agent resumes on the owning live session. A restart invalidates that in-memory MCP session; the durable approval decision is retained for audit/reconciliation, but the old session is rejected rather than dispatching an operation without its continuation. Clients must reconnect/re-execute after a restart. This is an explicit session-affinity contract, not an implicit availability assumption.
 

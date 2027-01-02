@@ -154,7 +154,7 @@ const decisionQuery = decisionParameters.filter(parameter => parameter.in === 'q
 const decisionContract = {
   inputSchema: objectSchema(
     {
-      scopeType: { type: 'string', enum: ['team', 'workspace'] },
+      scopeType: { type: 'string', enum: ['workspace', 'team', 'mission', 'vision'] },
       scopeId: schemaValue(decisionParameters.find(parameter => parameter.in === 'path')?.schema),
       options: objectSchema(
         Object.fromEntries(decisionQuery.map(parameter => [String(parameter.name), schemaValue(parameter.schema)])),

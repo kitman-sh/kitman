@@ -43,18 +43,23 @@ import {
   claimMissionPm,
   retryRun,
   pmRunOf,
+  decisionWriteBackGrounds,
+  applyDecisionWriteBacks,
   pmAnswer,
   handOn,
   passTurn,
   pmQuestionGrounds,
   missionCatchUp,
   failureStanding,
+  proposalComments,
   proposeMission,
+  replyToProposal,
   reviseMissionProposal,
   proposalGrounds,
   pmConversationGrounds,
   recordProposalRound,
   withdrawMissionProposal,
+  withdraw,
   withdrawQuestion,
   startGate,
   activateMission,
@@ -248,7 +253,9 @@ export const hostStepsLoop = defineLoop({
         recovered: yield* recoverRun('recovered', { missionId: 'mission', runId: 'idle', reason: 'Nothing moved it' }),
         retried: yield* retryRun('retried', 'build-run', 'Retried once'),
         pmRun: yield* pmRunOf('pm-run', 'build-run', 'mission'),
-        pmAnswered: yield* pmAnswer('pm-answered', 'question', 'Yes', 'Checks passed'),
+        pmAnswered: yield* pmAnswer('pm-answered', 'question', 'Yes', 'Checks passed', 'routine', {
+          mission: { missionId: 'mission', part: 'promise' }
+        }),
         handedOn: yield* handOn('handed-on', 'question', {
           kind: 'irreversible',
           recommendation: 'No',
@@ -256,6 +263,11 @@ export const hostStepsLoop = defineLoop({
         }),
         passed: yield* passTurn('passed', 'question', 'Not mine to decide yet'),
         questionGrounds: yield* pmQuestionGrounds('question-grounds', 'question'),
+        writeBackGrounds: yield* decisionWriteBackGrounds('write-back-grounds', 'decision'),
+        writeBacksApplied: yield* applyDecisionWriteBacks('write-backs-applied', {
+          decisionId: 'decision',
+          items: [{ kind: 'taste_memory_proposed', content: 'Prefer flat borders.' }]
+        }),
         caughtUp: yield* missionCatchUp('caught-up', 'mission'),
         standing: yield* failureStanding('standing', {
           runId: 'build-run',
@@ -268,6 +280,8 @@ export const hostStepsLoop = defineLoop({
         missionProposed: yield* proposeMission('propose-mission', 'vision', missionDiff),
         revisedProposal: yield* reviseMissionProposal('revise-proposal', 'vision', 'proposal-1', missionDiff),
         withdrawn: yield* withdrawMissionProposal('withdraw-proposal', 'vision', 'proposal-1', 'No longer ranked'),
+        proposalCommentsRead: yield* proposalComments('proposal-comments', 'proposal-1'),
+        proposalReplied: yield* replyToProposal('reply-proposal', 'proposal-1', 'Here is why.'),
         roundRecorded: yield* recordProposalRound('record-shape', 'vision', '2026-01-01T00:00:00.000Z'),
         gate: yield* startGate('gate', 'mission'),
         activated: yield* activateMission('activate', 'mission'),
@@ -322,6 +336,13 @@ export const hostStepsLoop = defineLoop({
           recommendationReason: 'It is ready'
         }),
         questionWithdrawn: yield* withdrawQuestion('question-withdrawn', 'test-question/asked'),
+        askedToWithdraw: yield* openQuestion('asked-to-withdraw', {
+          prompt: 'Still needed?',
+          options: ['Yes', 'No'],
+          recommended: 'Yes',
+          recommendationReason: 'Just checking'
+        }),
+        askWithdrawn: yield* withdraw('asked-to-withdraw'),
         measured: yield* recordMeasure('measured', { visionId: 'vision', measureId: 'measure', value: 42 }),
         child: yield* Effect.gen(function* () {
           const child = yield* startChild('child', { id: 'build' }, {})

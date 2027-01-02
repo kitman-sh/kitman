@@ -27,6 +27,8 @@ const question: Question = {
   recommended: 'Split',
   recommendationReason: 'Two promises.',
   split,
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'open',
   createdAt: '2026-12-01T00:00:00.000Z',

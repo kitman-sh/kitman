@@ -18,6 +18,16 @@ function isNamespaceNode<ValueType>(value: ValueType): value is ValueType & Name
 export interface KitmanSdkNamespaces {
   readonly lifecycle: { readonly capabilities: ClientMethod<'getLifecycleCapabilities'> }
   readonly auth: { readonly whoami: ClientMethod<'whoami'> }
+  readonly me: {
+    readonly getPreferences: ClientMethod<'getMyPreferences'>
+    readonly updatePreferences: ClientMethod<'updateMyPreferences'>
+    readonly push: {
+      readonly get: ClientMethod<'getPushSettings'>
+      readonly registerDevice: ClientMethod<'registerPushDevice'>
+      readonly updateDevice: ClientMethod<'updatePushDevice'>
+      readonly removeDevice: ClientMethod<'removePushDevice'>
+    }
+  }
   readonly workspaces: {
     readonly list: ClientMethod<'listWorkspaces'>
     readonly create: ClientMethod<'createWorkspace'>
@@ -179,6 +189,7 @@ export interface KitmanSdkNamespaces {
     readonly drafts: ClientMethod<'listMissionDrafts'>
     readonly postDraft: ClientMethod<'postMissionDraft'>
     readonly discardDraft: ClientMethod<'discardMissionDraft'>
+    readonly draftDecision: ClientMethod<'getMissionDraftDecision'>
     readonly addMilestone: ClientMethod<'createMilestone'>
     readonly updateMilestone: ClientMethod<'updateMilestone'>
     readonly reorderMilestones: ClientMethod<'reorderMilestones'>
@@ -301,7 +312,7 @@ export interface KitmanSdkNamespaces {
     readonly resolve: ClientMethod<'resolveAgent'>
     readonly report: ClientMethod<'reportAgents'>
   }
-  readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly apply: ClientMethod<'applyProposal'>; readonly listMission: ClientMethod<'listMissionProposals'>; readonly proposeMission: ClientMethod<'proposeMission'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'> }
+  readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly apply: ClientMethod<'applyProposal'>; readonly listMission: ClientMethod<'listMissionProposals'>; readonly proposeMission: ClientMethod<'proposeMission'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'>; readonly decision: ClientMethod<'getProposalDecision'>; readonly decide: ClientMethod<'decideProposal'>; readonly messages: ClientMethod<'listProposalMessages'>; readonly reply: ClientMethod<'replyOnProposal'> }
   readonly decisions: { readonly list: ClientMethod<'listDecisions'>; readonly get: ClientMethod<'getDecision'>; readonly move: ClientMethod<'moveDecision'> }
   readonly artifacts: { readonly search: ClientMethod<'searchArtifacts'> }
   readonly questions: { readonly rate: ClientMethod<'rateQuestion'> }
@@ -316,6 +327,14 @@ export interface KitmanSdkNamespaces {
     readonly snooze: ClientMethod<'snoozeInbox'>
     readonly unsnooze: ClientMethod<'unsnoozeInbox'>
     readonly unsubscribe: ClientMethod<'unsubscribeFromTasks'>
+  }
+  readonly decisionInbox: {
+    readonly needsYou: ClientMethod<'getDecisionInboxNeedsYou'>
+    readonly decision: ClientMethod<'getDecisionInboxDecision'>
+    readonly count: ClientMethod<'getDecisionInboxCount'>
+    readonly inProgress: ClientMethod<'getDecisionInboxInProgress'>
+    readonly closed: ClientMethod<'getDecisionInboxClosed'>
+    readonly shipped: ClientMethod<'getDecisionInboxShipped'>
   }
   readonly runs: {
     readonly get: ClientMethod<'getRun'>

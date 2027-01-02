@@ -206,6 +206,18 @@ export const AfterMergeCommand = Schema.Struct({
 
 export type AfterMergeCommand = (typeof AfterMergeCommand)['Type']
 
+/** A person's reply to an agent's open Question, which resumes the parked session for one turn to answer. */
+export const StepQuestionReply = Schema.Struct({
+  questionId: Id,
+  messageId: Id,
+  prompt: Schema.String,
+  words: Schema.String,
+  /** Whether the Question accepts a drafted option on `reply_to_question`. */
+  acceptsDrafts: Schema.optionalKey(Schema.Boolean)
+})
+
+export type StepQuestionReply = (typeof StepQuestionReply)['Type']
+
 /** A program's agent Step: one StepAttempt, which any eligible Runner may run from the Step's base revision. */
 export const AgentStepWorkUnit = Schema.Struct({
   kind: Schema.Literal('agent_step'),
@@ -269,6 +281,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   wayIn: Schema.optionalKey(HarnessWayIn),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Set when this claim resumes the parked session for one turn to answer a person's reply to its open Question. */
+  questionReply: Schema.optionalKey(StepQuestionReply),
   /** The steers sent while no Runner was there, for a Runner that takes again an agent still at work. */
   steers: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
@@ -1247,6 +1261,8 @@ export const WorkUnitHeartbeatResult = Schema.Struct({
   outputMerged: Schema.optionalKey(Schema.Boolean),
   /** An agent Step's agent waits on a Question: the Runner parks the Step rather than hold its slot. */
   questionOpen: Schema.optionalKey(Schema.Boolean),
+  /** An agent Step's reply turn already recorded an asker reply via `reply_to_question`, so the turn can end. */
+  replyTurnDone: Schema.optionalKey(Schema.Boolean),
   /**
    * Whether an agent Step with a time budget has spent it; left out for a Step with none. The `deadlineAt` its Runner
    * claimed it with moves when a human-only Question stops the budget's clock.

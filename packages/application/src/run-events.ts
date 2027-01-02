@@ -1,5 +1,8 @@
 import {
   canonicalSha256,
+  type DraftedAnswer,
+  proposalRepliedEvent,
+  questionRepliedEvent,
   questionSettledEvent,
   reportedUnsettled,
   runFailedEvent,
@@ -19,6 +22,7 @@ import {
 } from '@kitman/core/bug-evidence'
 import { programErrorClass } from '@kitman/core/program-failure'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
+import type { QuestionClosedReason } from '@kitman/core/loop'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import {
   missions,
@@ -607,6 +611,8 @@ export const runQuestionAskedIn = (
     readonly at: Date
     /** The Child Run that got the PM's turn on it only later, once its Mission had a PM again. */
     readonly reopenedFor?: string
+    /** Set when a Mission PM handed the Question on to its Vision PM, opening the Vision PM's turn. */
+    readonly handedOnTo?: 'vision'
   }
 ) =>
   recordFor(tx, run, subjects =>
@@ -615,9 +621,11 @@ export const runQuestionAskedIn = (
         eventType: runQuestionAskedEvent,
         at: question.at,
         occurrence:
-          question.reopenedFor === undefined
-            ? question.id
-            : `${question.id}:${question.reopenedFor}:${question.at.getTime()}`,
+          question.handedOnTo !== undefined
+            ? `${question.id}:${question.handedOnTo}:${question.at.getTime()}`
+            : question.reopenedFor === undefined
+              ? question.id
+              : `${question.id}:${question.reopenedFor}:${question.at.getTime()}`,
         subjects,
         data: {
           runId: run.id,
@@ -626,41 +634,113 @@ export const runQuestionAskedIn = (
           name: question.name,
           humanOnly: question.humanOnly,
           ...(question.reopenedFor === undefined ? undefined : { reopened: true }),
+          ...(question.handedOnTo === undefined ? undefined : { handedOnTo: question.handedOnTo }),
           ...subjects
         }
       })
     )
   )
 
-/** How a Question `openQuestion` opened ended: a person, the PM or full auto answered it, its default was taken, or its Run ended. */
+/** How a Question `openQuestion` opened ended: a person, the PM or full auto answered it, its default was taken, its unanswered rule applied, or its Run ended. */
 export type QuestionSettlement =
   | {
       readonly status: 'answered' | 'defaulted'
       readonly answer: string
-      readonly by: 'person' | 'default' | 'auto' | 'pm'
+      /** Set when `answer` is the id of an option drafted in the conversation. */
+      readonly drafted?: DraftedAnswer
+      readonly by: 'person' | 'default' | 'auto' | 'unanswered' | 'pm'
       /** The Kitman Feedback a person's `Send` sent, for the preparing Loop to link. */
       readonly feedbackId?: string
     }
-  | { readonly status: 'canceled' }
+  | { readonly status: 'no_longer_needed'; readonly closedBecause: QuestionClosedReason }
 
-/**
- * Records `question.settled` for a Question `openQuestion` opened, correlated by its Run, and by the Mission a PM's
- * Question names, or else the one its Run drives as that Mission's pm-mission Child Run, so the reads that wake a PM
- * for its Mission's Events see it.
- */
+/** A Question of the Run something happened to, by the name it was asked with, and the Mission a PM's Question names. */
+type QuestionOccurrence = {
+  readonly id: string
+  readonly name: string
+  readonly at: Date
+  readonly missionId: string | null
+}
+
+/** Records `question.settled` for a Question `openQuestion` opened. */
 export const questionSettledIn = (
   tx: Transaction,
   run: RunRow,
-  question: { readonly id: string; readonly name: string; readonly at: Date; readonly missionId: string | null },
+  question: QuestionOccurrence,
   settlement: QuestionSettlement
+) =>
+  recordForAskerIn(tx, run, question, {
+    eventType: questionSettledEvent,
+    occurrence: question.id,
+    data: { ...settlement }
+  })
+
+export const questionRepliedIn = (
+  tx: Transaction,
+  run: RunRow,
+  question: QuestionOccurrence,
+  reply: { readonly messageId: string; readonly words: string; readonly userId: string }
+) => recordForAskerIn(tx, run, question, { eventType: questionRepliedEvent, occurrence: reply.messageId, data: reply })
+
+/** Records `proposal.replied` correlated by the PM Run that authored the Proposal (and its Vision). */
+export const proposalRepliedIn = (
+  tx: Transaction,
+  run: RunRow,
+  proposal: {
+    readonly id: string
+    readonly title: string
+    readonly visionId: string | null
+    readonly at: Date
+  },
+  reply: { readonly commentId: string; readonly words: string; readonly userId: string }
+) =>
+  Effect.gen(function* () {
+    const subjects: Subjects = proposal.visionId === null ? {} : { visionId: proposal.visionId }
+
+    const event = runEvent(run, {
+      eventType: proposalRepliedEvent,
+      at: proposal.at,
+      occurrence: reply.commentId,
+      subjects,
+      data: {
+        proposalId: proposal.id,
+        runId: run.id,
+        title: proposal.title,
+        ...(proposal.visionId === null ? undefined : { visionId: proposal.visionId }),
+        ...reply
+      }
+    })
+
+    yield* intakeIn(
+      tx,
+      yield* storeEventIn(tx, {
+        ...event,
+        correlation: {
+          runId: run.id,
+          ...(proposal.visionId === null ? undefined : { visionId: proposal.visionId })
+        }
+      })
+    )
+  })
+
+/**
+ * Records an Event about a Question, correlated by the Run that asked it, and by the Mission a PM's Question names, or
+ * else the one that Run drives as that Mission's pm-mission Child Run, so the reads that wake a PM for its Mission's
+ * Events see it.
+ */
+const recordForAskerIn = (
+  tx: Transaction,
+  run: RunRow,
+  question: QuestionOccurrence,
+  of: { readonly eventType: string; readonly occurrence: string; readonly data: JsonObject }
 ) =>
   Effect.gen(function* () {
     const event = runEvent(run, {
-      eventType: questionSettledEvent,
+      eventType: of.eventType,
       at: question.at,
-      occurrence: question.id,
+      occurrence: of.occurrence,
       subjects: {},
-      data: { questionId: question.id, runId: run.id, name: question.name, ...settlement }
+      data: { questionId: question.id, runId: run.id, name: question.name, ...of.data }
     })
 
     const [driven] =

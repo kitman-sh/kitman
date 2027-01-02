@@ -241,7 +241,7 @@ function answer(value: string) {
 const answered = computed(() => {
   const answer = question.value?.answer
 
-  return answer === undefined || question.value === undefined ? undefined : shownAnswer(question.value, answer.value)
+  return answer === undefined || question.value === undefined ? undefined : shownAnswer(question.value, answer)
 })
 </script>
 

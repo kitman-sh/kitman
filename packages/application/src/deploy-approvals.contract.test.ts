@@ -38,6 +38,7 @@ import { deployedLoop } from './deployed-loop.test-support'
 import { deployTargetsOf } from './deploy-records'
 import { ApplicationError } from './errors'
 import { ProgramRunStore, ProgramRunStoreLive, type ProgramLease, type VerificationClaim } from './program-run.store'
+import { questionFromRow } from './run.service'
 import { secretKeyringFrom } from './secret-keyring'
 import { newTestKey } from './secret-keyring.fixture'
 import { SecretStore, SecretStoreLive } from './secret.store'
@@ -381,11 +382,7 @@ contract('the deploy files of a target that names Runners', () => {
       return open === undefined ? Effect.die('the deploy asked nothing') : Effect.succeed(open)
     })
 
-  const answer = (
-    questionId: string,
-    value: 'Approve' | 'Refuse',
-    by: { readonly userId?: string; readonly byAgent?: true } = {}
-  ) =>
+  const answer = (questionId: string, value: string, by: { readonly userId?: string; readonly byAgent?: true } = {}) =>
     ProgramRunStore.use(store =>
       store.answerQuestion({
         questionId,
@@ -431,7 +428,7 @@ contract('the deploy files of a target that names Runners', () => {
   const approvedBefore = (tag: Tag = 'v1.1.0', target: string = fleet) =>
     Effect.gen(function* () {
       const first = yield* deploy(tag, target)
-      yield* run(answer((yield* openQuestionOf(first.runId)).id, 'Approve'))
+      yield* run(answer((yield* openQuestionOf(first.runId)).id, 'approve'))
       const claimed = yield* claimDeploy
       expect(claimed?.verification.id).toBe(first.verificationId)
 
@@ -444,12 +441,27 @@ contract('the deploy files of a target that names Runners', () => {
       expect(yield* claimDeploy).toBeUndefined()
 
       const asked = yield* openQuestionOf(first.runId)
-      expect(asked).toMatchObject({ humanOnly: true, options: ['Approve', 'Refuse'] })
+      expect(asked).toMatchObject({ humanOnly: true, contract: 'decision', options: null })
+      expect(questionFromRow(asked).decision).toMatchObject({
+        options: [{ id: 'approve' }, { id: 'refuse' }],
+        recommendation: { option: 'refuse' },
+        blocks: [
+          {
+            kind: 'table',
+            columns: ['File', 'Change', 'Last approved', 'To approve'],
+            rows: [
+              ['.kitman/deploy', 'Never approved', '', 'dddddddddddd at v1.1.0'],
+              ['infra/charts', 'Never approved', '', 'eeeeeeeeeeee at v1.1.0'],
+              ['kitman.config.ts', 'Never approved', '', 'cccccccccccc at v1.1.0']
+            ]
+          }
+        ]
+      })
       expect(asked.prompt).toContain(
         `\`infra/charts\`: [at v1.1.0](https://github.com/acme/platform/tree/${commits['v1.1.0']}/infra/charts)`
       )
 
-      yield* run(answer(asked.id, 'Approve'))
+      yield* run(answer(asked.id, 'approve'))
       const claimed = yield* claimDeploy
       expect(claimed?.verification.id).toBe(first.verificationId)
       expect(yield* delivered(first.verificationId)).toEqual({ FLEET_KEY: 'FLEET_KEY of fleet' })
@@ -510,11 +522,37 @@ contract('the deploy files of a target that names Runners', () => {
           adminsReadIt: true
         })
 
+        expect(questionFromRow(asked)).toMatchObject({
+          humanOnly: true,
+          responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
+          decision: {
+            kind: 'person_approval',
+            unanswered: { waits: true },
+            options: [
+              {
+                id: 'approve',
+                label: 'Approve',
+                consequence:
+                  'Runs this deploy with the Secrets of fleet, and later ones without asking while these files stay as they are.',
+                action: 'Deploy to fleet'
+              },
+              {
+                id: 'refuse',
+                label: 'Refuse',
+                consequence:
+                  'Runs nothing, and the Deploy ends not deployed. The next deploy with these files asks again.',
+                action: 'Refuse'
+              }
+            ],
+            blocks: [{ rows: [['infra/charts', 'Changed', 'eeeeeeeeeeee at v1.1.0', 'ffffffffffff at v1.2.0']] }]
+          }
+        })
+
         expect(yield* claimDeploy).toBeUndefined()
         expect((yield* refusal(secretsOf(changed.verificationId))).code).toBe('deploy_not_approved')
         expect(yield* deliveriesTo(changed.runId)).toEqual([])
 
-        yield* run(answer(asked.id, 'Approve'))
+        yield* run(answer(asked.id, 'approve'))
         const claimed = yield* claimDeploy
         expect(yield* delivered(changed.verificationId)).toEqual({ FLEET_KEY: 'FLEET_KEY of fleet' })
         expect(yield* deliveriesTo(changed.runId)).toEqual([{ secrets: ['FLEET_KEY'], recipient: 'deploy to fleet' }])
@@ -544,7 +582,7 @@ contract('the deploy files of a target that names Runners', () => {
           ['infra/charts', false],
           ['kitman.config.ts', false]
         ])
-        yield* run(answer(asked.id, 'Approve'))
+        yield* run(answer(asked.id, 'approve'))
 
         const after = yield* targetNow(fleet)
         expect(after?.consent?.variables).toEqual(['FLEET_KEY', 'REGION'])
@@ -571,7 +609,17 @@ contract('the deploy files of a target that names Runners', () => {
         { path: 'infra/values.yaml', status: 'read', kind: 'file', hash: 'a'.repeat(40) }
       ])
 
-      const { prompt, deployFilesQuestionJson } = yield* openQuestionOf((yield* deploy('v1.2.0')).runId)
+      const asked = yield* openQuestionOf((yield* deploy('v1.2.0')).runId)
+      const { prompt, deployFilesQuestionJson } = asked
+      expect(questionFromRow(asked).decision?.blocks).toMatchObject([
+        {
+          rows: [
+            ['.kitman/deploy', 'Changed', 'dddddddddddd at v1.1.0', 'none at v1.2.0'],
+            ['infra/charts', 'No longer a deploy file', 'eeeeeeeeeeee at v1.1.0', ''],
+            ['infra/values.yaml', 'Not a deploy file before', '', 'aaaaaaaaaaaa at v1.2.0']
+          ]
+        }
+      ])
       expect(
         deployFilesQuestionJson?.files.map(({ path, approved, asked }) => [path, approved?.status, asked?.status])
       ).toEqual([
@@ -595,9 +643,17 @@ contract('the deploy files of a target that names Runners', () => {
       const partial = yield* deploy('v1.2.0')
       const asked = yield* openQuestionOf(partial.runId)
       expect(asked.prompt).toContain('`infra/charts`: Kitman could not read it: `the forge cut its list short`')
-      expect(asked.optionDescriptionsJson?.['Approve']).toContain('the next one asks again')
+      const { decision } = questionFromRow(asked)
+      expect(decision?.options?.[0]?.consequence).toContain('the next one asks again')
+      expect(decision?.blocks).toMatchObject([
+        {
+          rows: [
+            ['infra/charts', 'Kitman could not read it: the forge cut its list short', 'eeeeeeeeeeee at v1.1.0', '']
+          ]
+        }
+      ])
       expect(yield* claimDeploy).toBeUndefined()
-      yield* run(answer(asked.id, 'Approve'))
+      yield* run(answer(asked.id, 'approve'))
       yield* complete(yield* claimDeploy)
 
       const same = yield* deploy('v1.3.0')
@@ -675,12 +731,67 @@ contract('the deploy files of a target that names Runners', () => {
       const asked = yield* openQuestionOf(runId)
 
       expect(asked).toMatchObject({ status: 'open', humanOnly: true, answerJson: null })
-      expect((yield* refusal(answer(asked.id, 'Approve', { byAgent: true }))).code).toBe('HumanOnly')
+      expect((yield* refusal(answer(asked.id, 'approve', { byAgent: true }))).code).toBe('HumanOnly')
       expect(yield* claimDeploy).toBeUndefined()
 
-      yield* run(answer(asked.id, 'Approve'))
+      yield* run(answer(asked.id, 'approve'))
       yield* complete(yield* claimDeploy)
       yield* withDb(db => db.delete(teamDeliverySettings).where(eq(teamDeliverySettings.teamId, teamId)))
+    })
+  )
+
+  /** Puts an open Question back as it was asked before the decision schema. */
+  const askedBefore = (questionId: string) =>
+    withDb(db =>
+      db
+        .update(questions)
+        .set({
+          contract: 'legacy',
+          options: ['Approve', 'Refuse'],
+          optionDescriptionsJson: { Approve: 'Runs this deploy', Refuse: 'Runs nothing' },
+          decisionOptionsJson: null,
+          decisionRecommendationJson: null,
+          decisionBlocksJson: null,
+          decisionKind: null,
+          unansweredJson: null
+        })
+        .where(eq(questions.id, questionId))
+    )
+
+  it.live('takes the answers of a Question that was open before the decision schema, from the same people', () =>
+    Effect.gen(function* () {
+      const approved = yield* deploy('v1.1.0')
+      const toApprove = yield* openQuestionOf(approved.runId)
+      yield* askedBefore(toApprove.id)
+
+      expect((yield* refusal(answer(toApprove.id, 'Approve', { byAgent: true }))).code).toBe('HumanOnly')
+      expect((yield* refusal(answer(toApprove.id, 'Approve', { userId: member }))).code).toBe(
+        'question_responder_refused'
+      )
+      expect((yield* refusal(answer(toApprove.id, 'approve'))).code).toBe('answer_not_offered')
+      yield* run(answer(toApprove.id, 'Approve'))
+      const claimed = yield* claimDeploy
+      expect(claimed?.verification.id).toBe(approved.verificationId)
+      yield* complete(claimed)
+
+      const refused = yield* deploy('v1.1.0', canary)
+      const toRefuse = yield* openQuestionOf(refused.runId)
+      yield* askedBefore(toRefuse.id)
+      yield* run(answer(toRefuse.id, 'Refuse'))
+      expect(yield* claimDeploy).toBeUndefined()
+      expect(yield* outcomeOf(refused.runId)).toMatchObject({ cause: [{ error: { code: 'DeployNotApproved' } }] })
+    })
+  )
+
+  it.live('takes only the answers it offers', () =>
+    Effect.gen(function* () {
+      const asked = yield* openQuestionOf((yield* deploy('v1.1.0')).runId)
+
+      expect(yield* refusal(answer(asked.id, 'Approve'))).toMatchObject({
+        code: 'answer_not_accepted',
+        message: expect.stringContaining('approve, refuse')
+      })
+      expect(yield* claimDeploy).toBeUndefined()
     })
   )
 
@@ -689,7 +800,7 @@ contract('the deploy files of a target that names Runners', () => {
       const { runId } = yield* deploy('v1.1.0')
       const asked = yield* openQuestionOf(runId)
 
-      expect((yield* refusal(answer(asked.id, 'Approve', { userId: member }))).code).toBe('question_responder_refused')
+      expect((yield* refusal(answer(asked.id, 'approve', { userId: member }))).code).toBe('question_responder_refused')
       expect(yield* claimDeploy).toBeUndefined()
     })
   )
@@ -697,7 +808,7 @@ contract('the deploy files of a target that names Runners', () => {
   it.live('ends a refused deploy without running it, and asks again next time', () =>
     Effect.gen(function* () {
       const refusedDeploy = yield* deploy('v1.1.0')
-      yield* run(answer((yield* openQuestionOf(refusedDeploy.runId)).id, 'Refuse'))
+      yield* run(answer((yield* openQuestionOf(refusedDeploy.runId)).id, 'refuse'))
 
       expect(yield* outcomeOf(refusedDeploy.runId)).toMatchObject({
         cause: [
@@ -727,11 +838,11 @@ contract('the deploy files of a target that names Runners', () => {
 
       forge.set(commits['v1.2.0'], [script('9'.repeat(40)), config])
       const newer = yield* deploy('v1.2.0')
-      yield* run(answer((yield* openQuestionOf(newer.runId)).id, 'Approve'))
+      yield* run(answer((yield* openQuestionOf(newer.runId)).id, 'approve'))
       yield* complete(yield* claimDeploy)
 
       yield* claimDeploy
-      yield* run(answer((yield* openQuestionOf(lost.runId)).id, 'Refuse'))
+      yield* run(answer((yield* openQuestionOf(lost.runId)).id, 'refuse'))
 
       expect(yield* outcomeOf(lost.runId)).toMatchObject({
         cause: [
@@ -755,8 +866,10 @@ contract('the deploy files of a target that names Runners', () => {
 
       yield* withStore(store => store.stopLaunches(dropped.lease, { step: 'gate', deferredNames: ['command/deploy'] }))
 
-      expect(yield* questionsOf(dropped.runId)).toMatchObject([{ id: asked.id, status: 'cancelled' }])
-      expect((yield* refusal(answer(asked.id, 'Approve'))).code).toBe('question_not_open')
+      expect(yield* questionsOf(dropped.runId)).toMatchObject([
+        { id: asked.id, status: 'no_longer_needed', closedBecause: 'withdrawn' }
+      ])
+      expect((yield* refusal(answer(asked.id, 'approve'))).code).toBe('question_not_open')
       expect(
         yield* withDb(db => db.select().from(deployApprovals).where(eq(deployApprovals.workspaceId, workspaceId)))
       ).toEqual([])
@@ -808,7 +921,7 @@ contract('the deploy files of a target that names Runners', () => {
           resolvedAt: null
         })
 
-        yield* run(answer(asked.id, 'Refuse'))
+        yield* run(answer(asked.id, 'refuse'))
         expect((yield* toldOf(runId)).map(({ resolvedAt }) => resolvedAt)).not.toContain(null)
       }).pipe(Effect.ensuring(Effect.orDie(teamSeenBy('workspace'))))
     })
@@ -839,7 +952,7 @@ contract('the deploy files of a target that names Runners', () => {
 
       forge.set(commits['v1.2.0'], [script('9'.repeat(40)), config])
       const newer = yield* deploy('v1.2.0')
-      yield* run(answer((yield* openQuestionOf(newer.runId)).id, 'Approve'))
+      yield* run(answer((yield* openQuestionOf(newer.runId)).id, 'approve'))
 
       expect((yield* claimDeploy)?.verification.id).toBe(newer.verificationId)
       yield* openQuestionOf(waiting.runId)

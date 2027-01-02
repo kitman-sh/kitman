@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import {
   actionsOfJournal,
+  proposalRepliedEvent,
   scriptedFailure,
   testLoop,
   type RecordedEvent,
@@ -9,6 +10,7 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import pm from './pm'
+import { proposalCouldNotAnswerWords } from './pm-proposals'
 
 const visionId = 'vision-1'
 
@@ -574,5 +576,281 @@ describe('pm shaping a Vision it cannot or need not change', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(proposalRounds(ran)).toEqual(['shape:start'])
     expect(visionActions(ran).length).toBeGreaterThan(0)
+  })
+})
+
+describe('pm answering replies on its mission Proposals', () => {
+  const proposalId = 'p-reply-1'
+
+  const currentProposal = (overrides: Partial<ProposalGrounds['proposals'][number]> = {}) => ({
+    proposalId,
+    revision: 1,
+    status: 'proposed',
+    ours: true,
+    mission: mission('Faster builds', 1),
+    ...overrides
+  })
+
+  it('AC 1 & AC 5: runs one proposal_reply Step on proposal.replied, posts its words with replyToProposal, and records asker_writing started before and ended after', async () => {
+    const replied = event(proposalRepliedEvent, {
+      proposalId,
+      visionId,
+      runId: 'run-pm',
+      title: 'Faster builds',
+      commentId: 'c-1',
+      words: 'Can we narrow scope to CI caching?',
+      userId: 'user-ada'
+    })
+
+    const ran = await run({
+      input: { visionId },
+      recordedEvents: [replied, ended()],
+      hostSteps: {
+        ...listed,
+        [`proposal_comments:${proposalId}:1`]: {
+          proposalId,
+          comments: [
+            {
+              id: 'c-1',
+              author: 'person',
+              words: 'Can we narrow scope to CI caching?',
+              createdAt: '2026-12-11T10:00:00.000Z'
+            }
+          ]
+        },
+        [`proposal_reply_context:${proposalId}:1`]: groundsOf([currentProposal()])
+      },
+      outputs: {
+        [`proposal_reply:${proposalId}:1`]: {
+          words: 'CI caching is the highest leverage slice for Build finish rate.'
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+
+    const launch = ran.agentLaunches.find(item => item.step === `proposal_reply:${proposalId}:1`)
+
+    expect(launch).toBeDefined()
+    expect(launch?.prompt).toContain(`"proposalId": "${proposalId}"`)
+    expect(launch?.prompt).toContain('Can we narrow scope to CI caching?')
+    expect(launch?.prompt).toContain('Build finish rate (measure-1)')
+    expect(launch?.prompt).toContain('Stable API (m-1)')
+
+    const replyRequest = ran.hostRequests.find(req => req.step === `reply_to_proposal:${proposalId}:1`)
+
+    expect(replyRequest).toEqual({
+      step: `reply_to_proposal:${proposalId}:1`,
+      kind: 'reply_to_proposal',
+      request: {
+        proposalId,
+        words: 'CI caching is the highest leverage slice for Build finish rate.'
+      }
+    })
+    expect(ran.steps.filter(step => step.kind === 'revise_mission_proposal')).toEqual([])
+
+    const decision = { ref: 'proposal', id: proposalId } as const
+
+    expect(ran.askerWriting).toEqual([
+      { decision, state: 'started', step: `proposal_reply:${proposalId}:1` },
+      { decision, state: 'ended', step: `proposal_reply:${proposalId}:1` }
+    ])
+    expect(ran.activities.indexOf(`asker_writing/proposal_reply:${proposalId}:1/start`)).toBeLessThan(
+      ran.activities.indexOf(`agent_work/proposal_reply:${proposalId}:1`)
+    )
+    expect(ran.activities.indexOf(`agent_work/proposal_reply:${proposalId}:1`)).toBeLessThan(
+      ran.activities.indexOf(`asker_writing/proposal_reply:${proposalId}:1/end`)
+    )
+  })
+
+  it('AC 2: applies revise from the reply Step through reviseMissionProposal and still posts its words', async () => {
+    const replied = event(proposalRepliedEvent, {
+      proposalId,
+      visionId,
+      runId: 'run-pm',
+      title: 'Faster builds',
+      commentId: 'c-1',
+      words: 'Please focus scope on CI caching only.',
+      userId: 'user-ada'
+    })
+
+    const revisedMission = {
+      ...mission('Faster builds', 1),
+      promise: 'CI builds finish in under five minutes.',
+      scope: { in: ['CI caching'], out: ['Local builds'] }
+    }
+
+    const ran = await run({
+      input: { visionId },
+      recordedEvents: [replied, ended()],
+      hostSteps: {
+        ...listed,
+        [`proposal_comments:${proposalId}:1`]: {
+          proposalId,
+          comments: [
+            {
+              id: 'c-1',
+              author: 'person',
+              words: 'Please focus scope on CI caching only.',
+              createdAt: '2026-12-11T10:00:00.000Z'
+            }
+          ]
+        },
+        [`proposal_reply_context:${proposalId}:1`]: groundsOf([currentProposal()])
+      },
+      outputs: {
+        [`proposal_reply:${proposalId}:1`]: {
+          words: 'Updated the Proposal to focus on CI caching.',
+          revise: revisedMission
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+
+    const reviseRequest = ran.hostRequests.find(req => req.step === `revise:${proposalId}:reply:1`)
+
+    expect(reviseRequest).toEqual({
+      step: `revise:${proposalId}:reply:1`,
+      kind: 'revise_mission_proposal',
+      request: {
+        visionId,
+        proposalId,
+        mission: revisedMission
+      }
+    })
+
+    const replyRequest = ran.hostRequests.find(req => req.step === `reply_to_proposal:${proposalId}:1`)
+
+    expect(replyRequest?.request).toEqual({
+      proposalId,
+      words: 'Updated the Proposal to focus on CI caching.'
+    })
+  })
+
+  it('AC 3 & AC 5: posts a fallback comment saying the PM could not answer when the reply Step fails, ends asker_writing, and carries on', async () => {
+    const first = event(proposalRepliedEvent, {
+      proposalId,
+      visionId,
+      runId: 'run-pm',
+      title: 'Faster builds',
+      commentId: 'c-1',
+      words: 'Why rank 1?',
+      userId: 'user-ada'
+    })
+
+    const second = event(proposalRepliedEvent, {
+      proposalId,
+      visionId,
+      runId: 'run-pm',
+      title: 'Faster builds',
+      commentId: 'c-2',
+      words: 'Still curious about rank 1.',
+      userId: 'user-ada'
+    })
+
+    const ran = await run({
+      input: { visionId },
+      recordedEvents: [first, second, ended()],
+      hostSteps: {
+        ...listed,
+        [`proposal_comments:${proposalId}:1`]: {
+          proposalId,
+          comments: [{ id: 'c-1', author: 'person', words: 'Why rank 1?', createdAt: '2026-12-11T10:00:00.000Z' }]
+        },
+        [`proposal_reply_context:${proposalId}:1`]: groundsOf([currentProposal()]),
+        [`proposal_comments:${proposalId}:2`]: {
+          proposalId,
+          comments: [
+            { id: 'c-1', author: 'person', words: 'Why rank 1?', createdAt: '2026-12-11T10:00:00.000Z' },
+            {
+              id: 'c-2',
+              author: 'person',
+              words: 'Still curious about rank 1.',
+              createdAt: '2026-12-11T10:01:00.000Z'
+            }
+          ]
+        },
+        [`proposal_reply_context:${proposalId}:2`]: groundsOf([currentProposal()])
+      },
+      outputs: {
+        [`proposal_reply:${proposalId}:1`]: scriptedFailure('Model unavailable'),
+        [`proposal_reply:${proposalId}:2`]: { words: 'Because Build finish rate is 15 points below target.' }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+
+    const replies = ran.hostRequests.filter(req => req.kind === 'reply_to_proposal').map(req => [req.step, req.request])
+
+    expect(replies).toEqual([
+      [`reply_to_proposal:${proposalId}:1`, { proposalId, words: proposalCouldNotAnswerWords }],
+      [
+        `reply_to_proposal:${proposalId}:2`,
+        { proposalId, words: 'Because Build finish rate is 15 points below target.' }
+      ]
+    ])
+
+    const decision = { ref: 'proposal', id: proposalId } as const
+
+    expect(ran.askerWriting).toEqual([
+      { decision, state: 'started', step: `proposal_reply:${proposalId}:1` },
+      { decision, state: 'ended', step: `proposal_reply:${proposalId}:1` },
+      { decision, state: 'started', step: `proposal_reply:${proposalId}:2` },
+      { decision, state: 'ended', step: `proposal_reply:${proposalId}:2` }
+    ])
+    expect(ran.activities.indexOf(`asker_writing/proposal_reply:${proposalId}:1/start`)).toBeLessThan(
+      ran.activities.indexOf(`agent_work/proposal_reply:${proposalId}:1`)
+    )
+    expect(ran.activities.indexOf(`agent_work/proposal_reply:${proposalId}:1`)).toBeLessThan(
+      ran.activities.indexOf(`asker_writing/proposal_reply:${proposalId}:1/end`)
+    )
+  })
+
+  it('skips proposal.replied for another Vision, or when proposalComments refuses with NotYourProposal or proposal_not_open', async () => {
+    const otherVision = event(proposalRepliedEvent, {
+      proposalId: 'p-other-vision',
+      visionId: 'vision-2',
+      runId: 'run-other',
+      title: 'Other',
+      commentId: 'c-other',
+      words: 'Question on another vision.',
+      userId: 'user-ada'
+    })
+
+    const notOurs = event(proposalRepliedEvent, {
+      proposalId: 'p-not-ours',
+      visionId,
+      runId: 'run-prev-pm',
+      title: 'Prev',
+      commentId: 'c-prev',
+      words: 'Question on previous PM proposal.',
+      userId: 'user-ada'
+    })
+
+    const closed = event(proposalRepliedEvent, {
+      proposalId: 'p-closed',
+      visionId,
+      runId: 'run-pm',
+      title: 'Closed',
+      commentId: 'c-closed',
+      words: 'Late reply.',
+      userId: 'user-ada'
+    })
+
+    const ran = await run({
+      input: { visionId },
+      recordedEvents: [otherVision, notOurs, closed, ended()],
+      hostSteps: {
+        ...listed,
+        'proposal_comments:p-not-ours:1': scriptedFailure('Not authored by this Run', 'NotYourProposal'),
+        'proposal_comments:p-closed:1': scriptedFailure('Proposal is applied', 'proposal_not_open')
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.agentLaunches.filter(item => item.step.startsWith('proposal_reply:'))).toEqual([])
+    expect(ran.hostRequests.filter(req => req.kind === 'reply_to_proposal')).toEqual([])
+    expect(ran.askerWriting).toEqual([])
   })
 })

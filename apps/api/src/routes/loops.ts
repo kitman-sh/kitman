@@ -1,6 +1,6 @@
 import { rawQuery } from '../raw-query'
 import * as Schema from 'effect/Schema'
-import { Numeric, standard, standardResponse } from '@kitman/core/schema'
+import { isWholeNumber, Numeric, standard, standardResponse } from '@kitman/core/schema'
 import { currentDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
@@ -61,6 +61,9 @@ import {
   Question,
   QuestionAnswerCreate,
   QuestionList,
+  QuestionMessage,
+  QuestionMessagePage,
+  QuestionReplyCreate,
   StepAttemptList,
   StepAttemptSessionUpdateList,
   ControlCommand
@@ -1361,7 +1364,8 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
                 answeredByUserId,
                 ...(actor.actorType === 'human' ? undefined : { byAgent: true as const }),
                 value: body.value,
-                idempotencyKey: body.idempotencyKey
+                idempotencyKey: body.idempotencyKey,
+                ...(body.undoable === true ? { undoable: true as const } : undefined)
               })) as never
             })
           )
@@ -1371,6 +1375,93 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
     {
       params: standard(Schema.Struct({ runId: Schema.String, questionId: Schema.String })),
       body: standard(QuestionAnswerCreate),
+      response: { 200: standardResponse(Question) }
+    }
+  )
+  .get(
+    '/runs/:runId/questions/:questionId/messages',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        authorizedRun(actor, params.runId, (service, currentRun) =>
+          Effect.gen(function* () {
+            const question = yield* service.getQuestion(params.questionId)
+
+            if (question.runId !== currentRun.id) return yield* new NotFoundError('Question not found')
+
+            return yield* (yield* ProgramRunStore).questionMessages(question.id, query)
+          })
+        )
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runId: Schema.String, questionId: Schema.String })),
+      query: standard(
+        Schema.Struct({
+          limit: Schema.optionalKey(
+            Numeric.check(isWholeNumber, Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))
+          ),
+          cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512)))
+        })
+      ),
+      response: { 200: standardResponse(QuestionMessagePage) }
+    }
+  )
+  .post(
+    '/runs/:runId/questions/:questionId/replies',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          if (actor.actorType !== 'human')
+            return yield* new ForbiddenError("Only a person may reply in a Question's conversation")
+
+          const userId = actor.userId
+
+          return yield* authorizedRun(actor, params.runId, (service, currentRun) =>
+            Effect.gen(function* () {
+              const question = yield* service.getQuestion(params.questionId)
+              yield* requireResponder(actor, currentRun, question, { userId, value: body.words })
+
+              return yield* (yield* ProgramRunStore).replyToQuestion({ questionId: question.id, userId, ...body })
+            })
+          )
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runId: Schema.String, questionId: Schema.String })),
+      body: standard(QuestionReplyCreate),
+      response: { 200: standardResponse(QuestionMessage) }
+    }
+  )
+  .post(
+    '/questions/:questionId/undo',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const userId = yield* requesterOf(actor, 'Autonomous agents cannot undo answers')
+          const question = yield* (yield* RunService).getQuestion(params.questionId)
+
+          return yield* authorizedRun(actor, question.runId, () =>
+            // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+            Effect.map(
+              Effect.flatMap(ProgramRunStore, store => store.undoAnswer({ questionId: question.id, userId })),
+              undone => undone as never
+            )
+          )
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ questionId: Schema.String })),
       response: { 200: standardResponse(Question) }
     }
   )

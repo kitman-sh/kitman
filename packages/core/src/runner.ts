@@ -1035,6 +1035,17 @@ export const HarnessesInVm: readonly string[] = [
 
 export const harnessRunsInVm = (harness: string) => HarnessesInVm.includes(harness)
 
+/** Harnesses whose session Kitman keeps, so a parked Step can resume to answer replies or carry on. */
+export const SessionKeptHarnessIds: readonly string[] = [
+  'claude',
+  'codex',
+  'pi',
+  'opencode',
+  'antigravity'
+] satisfies readonly PinnedHarnessId[]
+
+export const keepsHarnessSession = (harness: string) => SessionKeptHarnessIds.includes(harness)
+
 /** The agents and checks a Runner's settings run in VMs. */
 export const vmWorkOf = (settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbox'>): readonly RunnerVmWork[] => [
   ...(settings.sandbox === 'vm' ? ['agents' as const] : []),

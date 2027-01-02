@@ -2,15 +2,25 @@ import { runSubjectsIn } from './run-events'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { needsDecisionCode } from '@kitman/core/needs-decision'
 import { redactCredentials } from '@kitman/core/redaction'
+import {
+  acceptsDrafts,
+  checkedDecisionIn,
+  decisionColumns,
+  decisionFromRow,
+  draftedOptionsFromRow
+} from './program-run/decision-questions'
 import { currentDate } from '@kitman/core/time'
 import {
+  type AskerReplyCreate,
   createId,
   type LiveEventPayload,
   LiveEventTypes,
   type NetworkHostRequest,
   type NetworkHostRequested,
+  type QuestionMessage,
   type Run,
   type Question,
+  type ReadQuestion,
   type QuestionAdvice,
   type QuestionRecommendation,
   questionAdvice,
@@ -18,12 +28,17 @@ import {
   recommendationProblem,
   recommendedDefault,
   runFileReferences,
+  splitBlock,
+  splitDecisionProblem,
   splitQuestionOptions,
   splitCriteriaProblem,
   splitEntriesProblem,
   trimmedSplitEntries,
   type QuestionSplit,
   type SplitEntry,
+  stepDecision,
+  type StepDecisionAsk,
+  stepDecisionLeftToAuto,
   unansweredQuestionReason,
   stepCredentialMatches,
   validateAgentOutput,
@@ -68,6 +83,8 @@ import * as Option from 'effect/Option'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { KitmanDb } from './db'
 import { lockEventWaits } from './event-waits'
+import { resolveRun } from './notifications'
+import { readQuestions } from './held-tasks'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { isJudgement } from './oversight'
 import { enqueueLiveExperimentSideAttempts } from './experiment-paired'
@@ -85,11 +102,20 @@ import { settleAgentStep, type Transaction } from './program-journal'
 import { lockRuns, recordRunDisplays } from './run-display-record'
 import { tellOfFoundLogin } from './runner-people'
 import { humanOnlyClass } from './program-run/human-only'
+import { announceQuestionWritingIn, askerReplyIn } from './program-run/question-thread'
 import { startBudgetClock, stopBudgetClock } from './program-run/step-budget'
 import { endedPmTurnIfOpen, pmTurnLapseReason } from './program-run/pm-turn'
 import { isPmRunIn } from './pm-questions'
 import { stepWaitsOnQuestion } from './program-run/refused-push'
-import { announceQuestionWithPmTurnIn, attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
+import {
+  announceQuestionWithPmTurnIn,
+  attended,
+  decodedSchema,
+  defaultDueAt,
+  fullAuto,
+  takeByAuto,
+  takeDueDefault
+} from './program-run/questions'
 import { uncheckedFailureSummary } from './program-run/shared'
 import { leaseHolderServes } from './runner-eligibility'
 import { SecretStore } from './secret.store'
@@ -99,7 +125,7 @@ import type { ReadableAs } from './vision-record-pages'
 import { Notifications } from '@kitman/tasks/application'
 import { withoutStrayDoneWhen } from '@kitman/oversight'
 
-export type StepQuestion = QuestionRecommendation & {
+type LegacyStepQuestion = QuestionRecommendation & {
   readonly prompt: string
   /** The person may answer in words beside the options. */
   readonly freeText?: boolean
@@ -107,6 +133,9 @@ export type StepQuestion = QuestionRecommendation & {
   /** Only a person may answer it; Kitman also holds a split, or an ask after a refusal, to a person. */
   readonly humanOnly?: boolean
 }
+
+/** What an agent asks: in the decision schema, or in the old shape until ask-cutover deletes it. */
+export type StepQuestion = StepDecisionAsk | LegacyStepQuestion
 
 interface StepCredentialInput {
   readonly attemptId: string
@@ -117,9 +146,9 @@ interface StepCredentialInput {
 export interface RunServiceValue {
   readonly get: (runId: string) => Effect.Effect<Run, Error>
   readonly getStepAttempt: (attemptId: string) => Effect.Effect<StepAttempt, Error>
-  readonly getQuestion: (questionId: string) => Effect.Effect<Question, Error>
-  readonly listRunQuestions?: (runId: string) => Effect.Effect<readonly Question[], Error>
-  readonly listTaskQuestions: (taskId: string, limit: number) => Effect.Effect<readonly Question[], Error>
+  readonly getQuestion: (questionId: string, viewerUserId?: string) => Effect.Effect<Question, Error>
+  readonly listRunQuestions?: (runId: string) => Effect.Effect<readonly ReadQuestion[], Error>
+  readonly listTaskQuestions: (taskId: string, limit: number) => Effect.Effect<readonly ReadQuestion[], Error>
   readonly listStepAttempts: (runId: string) => Effect.Effect<readonly StepAttempt[], Error>
   /** The SessionUpdates one of the Run's StepAttempts recorded, oldest first. */
   readonly listStepSessionUpdates: (input: {
@@ -147,6 +176,10 @@ export interface RunServiceValue {
   readonly recordStepSessionUpdate?: (input: StepCredentialInput & StepSessionUpdate) => Effect.Effect<void, Error>
   /** An agent's Question from its StepAttempt, put on the Run for a human to answer. */
   readonly askFromStep?: (input: StepCredentialInput & StepQuestion) => Effect.Effect<Question, Error>
+  /** The asker's reply in a Question's conversation, from a Step of the Run that asked it. */
+  readonly askerReply?: (
+    input: StepCredentialInput & { readonly questionId: string; readonly reply: AskerReplyCreate }
+  ) => Effect.Effect<QuestionMessage, Error>
   /** Asks a person to let the agent's Environment reach a host, answering at once; the Step works on. */
   readonly requestNetworkHost?: (
     input: StepCredentialInput & NetworkHostRequest
@@ -172,6 +205,10 @@ export interface RunServiceValue {
   ) => Effect.Effect<VisionRecordPage, Error>
   /** A Question the StepAttempt asked, with its answer once there is one. */
   readonly stepQuestion?: (
+    input: StepCredentialInput & { readonly questionId: string }
+  ) => Effect.Effect<Question, Error>
+  /** Withdraws an open Question this StepAttempt asked; a Question of another Run or StepAttempt is refused. */
+  readonly withdrawStepQuestion?: (
     input: StepCredentialInput & { readonly questionId: string }
   ) => Effect.Effect<Question, Error>
 }
@@ -322,7 +359,18 @@ export const questionRow = (question: QuestionAdvice) => {
   }
 }
 
-export function questionFromRow(row: typeof questions.$inferSelect): Question {
+export function questionFromRow(row: typeof questions.$inferSelect, viewerUserId?: string): Question {
+  const decision = decisionFromRow(row)
+  const draftedOptions = draftedOptionsFromRow(row)
+
+  const pendingAnswer =
+    row.status === 'open' &&
+    row.pendingAnswerJson !== null &&
+    viewerUserId !== undefined &&
+    row.pendingAnswerJson.answeredByUserId === viewerUserId
+      ? row.pendingAnswerJson
+      : undefined
+
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -334,7 +382,9 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
     ...(row.taskThreadEntryId === null ? undefined : { taskThreadEntryId: row.taskThreadEntryId }),
     prompt: redactCredentials(row.prompt),
     ...(row.options === null ? undefined : { options: row.options.map(option => redactCredentials(option)) }),
-    ...(row.deferredName === null && row.stepAttemptId === null ? undefined : { freeText: row.freeText }),
+    ...(row.contract === 'decision' || (row.deferredName === null && row.stepAttemptId === null)
+      ? undefined
+      : { freeText: row.freeText }),
     ...(row.answerSchemaJson === null ? undefined : { answerSchema: shownAnswerSchema(row.answerSchemaJson) }),
     ...(row.optionDescriptionsJson === null
       ? undefined
@@ -392,13 +442,40 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
             ...(row.pmRatedMine === null ? undefined : { mine: row.pmRatedMine })
           }
         }),
-    ...(row.pmTurn === null ? undefined : { pmTurn: row.pmTurn }),
-    ...(row.answeredByRunId === null || row.pmReason === null
+    ...(row.pmTurn === null
       ? undefined
-      : { pmAnswer: { answeredByRunId: row.answeredByRunId, reason: redactCredentials(row.pmReason) } }),
+      : {
+          pmTurn:
+            row.pmTurn === 'open' ? { level: row.pmTurnLevel ?? 'mission', state: 'open' as const } : ('ended' as const)
+        }),
+    ...(row.handedOnJson !== null && row.handedOnJson.length > 0
+      ? {
+          handedOn: row.handedOnJson.map(({ level, kind, reason }) => ({
+            level,
+            kind,
+            reason: redactCredentials(reason)
+          }))
+        }
+      : row.handedOnByRunId !== null && row.pmKind !== null && row.pmReason !== null
+        ? {
+            handedOn: [{ level: 'mission' as const, kind: row.pmKind, reason: redactCredentials(row.pmReason) }]
+          }
+        : undefined),
+    ...(row.pmAnswerJson !== null
+      ? {
+          pmAnswer: {
+            answeredByRunId: row.pmAnswerJson.answeredByRunId,
+            reason: redactCredentials(row.pmAnswerJson.reason),
+            kind: row.pmAnswerJson.kind,
+            precedent: row.pmAnswerJson.precedent
+          }
+        }
+      : row.answeredByRunId === null || row.pmReason === null
+        ? undefined
+        : { pmAnswer: { answeredByRunId: row.answeredByRunId, reason: redactCredentials(row.pmReason) } }),
     ...(row.pmTurn === 'ended' &&
     row.answeredByRunId === null &&
-    row.handedOnByRunId === null &&
+    (row.handedOnByRunId === null || row.pmTurnLapsedAt !== null) &&
     row.askedByRunId === null &&
     (row.pmReason !== null || row.pmTurnLapsedAt !== null)
       ? {
@@ -409,10 +486,17 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
         }
       : undefined),
     ...(row.approvesChangeRequestId === null ? undefined : { changeRequestId: row.approvesChangeRequestId }),
+    ...(row.overturnsJson === null ? undefined : { overturns: row.overturnsJson }),
+    ...(decision === undefined ? undefined : { decision }),
+    ...(draftedOptions === undefined ? undefined : { draftedOptions }),
+    acceptsDrafts: acceptsDrafts(row),
+    askerWriting: row.status === 'open' && row.askerWriting,
     ...(row.confirmsFeedbackDraftId === null
       ? undefined
       : { feedbackConfirm: { draftId: row.confirmsFeedbackDraftId, payload: row.confirmsFeedbackPayload } }),
     status: row.status,
+    ...(row.closedBecause === null ? undefined : { closedBecause: row.closedBecause }),
+    ...(pendingAnswer === undefined ? undefined : { pendingAnswer }),
     ...(row.defaultValue === null ? undefined : { default: row.defaultValue }),
     ...(row.defaultAt === null ? undefined : { defaultAt: row.defaultAt.toISOString() }),
     ...(row.answerJson === null ? undefined : { answer: row.answerJson }),
@@ -423,7 +507,7 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
   }
 }
 
-const refusedOutputQuestion = (refusal: string): Omit<StepQuestion, 'split'> => ({
+const refusedOutputQuestion = (refusal: string): Omit<LegacyStepQuestion, 'split'> => ({
   prompt: `Kitman refused the agent's Output twice, so its Step waits for you instead of failing. ${refusal} Tell the agent how to correct it; your answer gives it another submission and one repair.`,
   recommended: 'Correct the fields the refusal names and submit again.',
   recommendationReason:
@@ -558,6 +642,72 @@ export const RunServiceLive = Layer.effect(
         if (problem !== undefined) return yield* splitRefused(problem)
       })
 
+    /** What an agent's Question in the old shape stores, and the answer it takes when nobody gives one. */
+    const legacyForm = (
+      tx: Transaction,
+      run: typeof runs.$inferSelect,
+      input: LegacyStepQuestion,
+      personOnly: boolean,
+      now: Date
+    ) =>
+      Effect.gen(function* () {
+        const offered = input.options === undefined ? undefined : splitQuestionOptions(input.options)
+        const unattendedAnswer = personOnly ? undefined : recommendedDefault(input.recommended)
+        const defaultAt = unattendedAnswer === undefined ? undefined : yield* defaultDueAt(tx, run, now, undefined)
+
+        return {
+          prompt: input.prompt,
+          waits: personOnly,
+          unattendedAnswer,
+          defaultAt,
+          columns: {
+            options: offered === undefined ? null : offered.options,
+            freeText: offered === undefined || input.freeText === true,
+            ...questionRow({ ...input, ...offered }),
+            ...(unattendedAnswer === undefined ? undefined : { defaultValue: unattendedAnswer }),
+            ...(defaultAt === undefined ? undefined : { defaultAt })
+          }
+        }
+      })
+
+    /** As `legacyForm`, for one in the decision schema, checked as a Loop's is. */
+    const decisionForm = (
+      tx: Transaction,
+      run: typeof runs.$inferSelect,
+      input: StepDecisionAsk,
+      personOnly: boolean,
+      now: Date
+    ) =>
+      Effect.gen(function* () {
+        const decision = yield* checkedDecisionIn(tx, run, stepDecision(input, personOnly), {
+          now,
+          humanOnly: personOnly
+        })
+
+        const answerSchema = decision.answerSchema === undefined ? undefined : decodedSchema(decision.answerSchema)
+
+        // Added past the Workspace's limits, which bound what the agent wrote.
+        const blocks =
+          input.split === undefined
+            ? decision.blocks
+            : [...(decision.blocks ?? []), splitBlock(trimmedSplitEntries(input.split))]
+
+        const recommendation = decision.recommendation
+
+        return {
+          prompt: input.question,
+          waits: !stepDecisionLeftToAuto(input, personOnly),
+          unattendedAnswer:
+            decision.unattendedAuto ??
+            ('value' in recommendation ? recommendedDefault(encodeJsonStringSync(recommendation.value)) : undefined),
+          defaultAt: undefined,
+          columns: {
+            ...decisionColumns({ ...decision, ...(blocks === undefined ? undefined : { blocks }) }),
+            ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema })
+          }
+        }
+      })
+
     /**
      * Puts an agent's Question on its Run; in an unattended full-auto Run, one with no default to take ends its Step.
      * One that `waitsForPerson` takes no default and ends nothing: it waits until a person answers, in any Run.
@@ -573,7 +723,6 @@ export const RunServiceLive = Layer.effect(
     ) =>
       Effect.gen(function* () {
         const requestedBy = run.triggerJson.metadata.requestedByUserId
-        const offered = input.options === undefined ? undefined : splitQuestionOptions(input.options)
 
         const refusals = yield* tx
           .select({ operation: stepAttemptRefusals.operation })
@@ -588,11 +737,14 @@ export const RunServiceLive = Layer.effect(
         })
 
         const personOnly = waitsForPerson || classed.humanOnly
-        const defaultValue = personOnly ? undefined : recommendedDefault(input.recommended)
 
-        // Nobody answers an unattended full-auto Run, so a Question with no default to take ends its Step.
-        const endsStep =
-          !personOnly && defaultValue === undefined && (yield* fullAuto(tx, run)) && !(yield* attended(tx, run))
+        const form = yield* 'question' in input
+          ? decisionForm(tx, run, input, personOnly, now)
+          : legacyForm(tx, run, input, personOnly, now)
+
+        const nobodyAnswers = !form.waits && (yield* fullAuto(tx, run)) && !(yield* attended(tx, run))
+        // Nobody answers an unattended full-auto Run, so a Question with no answer to take ends its Step.
+        const endsStep = nobodyAnswers && form.unattendedAnswer === undefined
 
         // The attempt before its Run, the order settling it takes them in.
         const [attempt] = yield* tx
@@ -607,7 +759,7 @@ export const RunServiceLive = Layer.effect(
 
         if (endsStep) {
           // Before the reason is clipped to fit, so a clipped Secret value still matches.
-          const reason = unansweredQuestionReason(yield* withoutSecretsOf(run.id, input.prompt))
+          const reason = unansweredQuestionReason(yield* withoutSecretsOf(run.id, form.prompt))
 
           yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
         } else {
@@ -615,10 +767,9 @@ export const RunServiceLive = Layer.effect(
           yield* tx.select({ id: runs.id }).from(runs).where(eq(runs.id, run.id)).for('no key update').limit(1)
         }
 
-        const defaultAt = defaultValue === undefined ? undefined : yield* defaultDueAt(tx, run, now, undefined)
         const split = input.split === undefined ? undefined : yield* proposedSplit(tx, run, input.split)
 
-        const reachesPerson = !endsStep && (defaultAt === undefined || defaultAt > now)
+        const reachesPerson = !nobodyAnswers && (form.defaultAt === undefined || form.defaultAt > now)
         // One that `waitsForPerson` is Kitman's own, not the PM's.
         const interruptsForPm = reachesPerson && !waitsForPerson && (yield* isPmRunIn(tx, run))
 
@@ -627,7 +778,10 @@ export const RunServiceLive = Layer.effect(
           yield* tx
             .update(questions)
             .set({
-              status: 'cancelled',
+              status: 'no_longer_needed',
+              closedBecause: 'withdrawn',
+              pendingAnswerJson: null,
+              pendingAnswerSettlesAt: null,
               // A replacement that counts is the one interruption; otherwise the person asked stays counted.
               ...(interruptsForPm ? { askedByRunId: null } : undefined),
               ...endedPmTurnIfOpen(now),
@@ -644,17 +798,20 @@ export const RunServiceLive = Layer.effect(
             teamId: run.teamId,
             runId: run.id,
             stepKey: row.stepKey,
-            prompt: input.prompt,
+            prompt: form.prompt,
             stepAttemptId: row.id,
-            options: offered === undefined ? null : offered.options,
-            freeText: offered === undefined || input.freeText === true,
-            ...questionRow({ ...input, ...offered }),
+            ...form.columns,
             humanOnly: classed.humanOnly,
             ...(classed.refusedOperation === undefined ? undefined : { refusedOperation: classed.refusedOperation }),
             ...(split === undefined ? undefined : { splitJson: split }),
-            ...(defaultValue === undefined ? undefined : { defaultValue }),
-            ...(defaultAt === undefined ? undefined : { defaultAt }),
-            ...(endsStep ? { status: 'cancelled' as const, createdAt: now, resolvedAt: now } : undefined),
+            ...(endsStep
+              ? {
+                  status: 'no_longer_needed' as const,
+                  closedBecause: 'withdrawn' as const,
+                  createdAt: now,
+                  resolvedAt: now
+                }
+              : undefined),
             ...(interruptsForPm ? { askedByRunId: run.id } : undefined),
             responderPolicyJson: {
               eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],
@@ -666,12 +823,17 @@ export const RunServiceLive = Layer.effect(
         if (stored === undefined) return yield* new ApplicationNotFoundError('Question not found')
 
         if (endsStep) return questionFromRow(stored)
+
         // This Question replaced any that had stopped the clock.
         yield* stored.humanOnly
           ? stopBudgetClock(tx, attempt, now)
           : startBudgetClock(tx, attempt.id, now, { answered: false })
 
-        const taken = yield* takeDueDefault(tx, stored, now)
+        const taken =
+          stored.contract === 'decision' && nobodyAnswers && form.unattendedAnswer !== undefined
+            ? yield* takeByAuto(tx, stored.id, form.unattendedAnswer)
+            : yield* takeDueDefault(tx, stored, now)
+
         yield* recordRunDisplays(tx, [run.id], now)
 
         const askedRow = taken === undefined ? yield* announceQuestionWithPmTurnIn(tx, run, stored, now) : undefined
@@ -773,7 +935,10 @@ export const RunServiceLive = Layer.effect(
                 yield* tx
                   .update(questions)
                   .set({
-                    status: 'cancelled',
+                    status: 'no_longer_needed',
+                    closedBecause: 'withdrawn',
+                    pendingAnswerJson: null,
+                    pendingAnswerSettlesAt: null,
                     ...endedPmTurnIfOpen(now),
                     resolvedAt: now,
                     updatedAt: now
@@ -935,13 +1100,13 @@ export const RunServiceLive = Layer.effect(
         ? Effect.fail(new ApplicationError('step_brief_missing', 'StepAttempt has no brief'))
         : Effect.succeed(row.briefJson)
 
-    const getQuestion = (questionId: string) =>
+    const getQuestion = (questionId: string, viewerUserId?: string) =>
       Effect.gen(function* () {
         const [row] = yield* db.select().from(questions).where(eq(questions.id, questionId)).limit(1)
 
         if (row === undefined) return yield* new ApplicationNotFoundError('Question not found')
 
-        return questionFromRow(row)
+        return questionFromRow(row, viewerUserId)
       })
 
     return RunService.of({
@@ -950,16 +1115,24 @@ export const RunServiceLive = Layer.effect(
       getQuestion,
       listRunQuestions: runId =>
         Effect.gen(function* () {
+          const reader = yield* TeamReader
+
           const rows = yield* db
             .select()
             .from(questions)
             .where(eq(questions.runId, runId))
             .orderBy(desc(questions.updatedAt), desc(questions.id))
 
-          return rows.map(questionFromRow)
+          return yield* readQuestions(
+            db,
+            rows.map(row => questionFromRow(row, reader?.person)),
+            reader
+          )
         }),
       listTaskQuestions: (taskId, limit) =>
         Effect.gen(function* () {
+          const reader = yield* TeamReader
+
           const rows = yield* db
             .select()
             .from(questions)
@@ -967,7 +1140,11 @@ export const RunServiceLive = Layer.effect(
             .orderBy(desc(questions.updatedAt), desc(questions.id))
             .limit(limit)
 
-          return rows.map(questionFromRow)
+          return yield* readQuestions(
+            db,
+            rows.map(row => questionFromRow(row, reader?.person)),
+            reader
+          )
         }),
       listStepAttempts: runId =>
         Effect.gen(function* () {
@@ -1112,7 +1289,7 @@ export const RunServiceLive = Layer.effect(
             )
 
           if (row.launchJson?.questions === 'refuse') {
-            const reason = storableNeedsDecision(input.prompt)
+            const reason = storableNeedsDecision('question' in input ? input.question : input.prompt)
             const now = yield* currentDate
 
             yield* db.transaction(tx =>
@@ -1130,18 +1307,23 @@ export const RunServiceLive = Layer.effect(
             return yield* new ApplicationError(needsDecisionCode, reason)
           }
 
-          const optionsRefusal = input.options === undefined ? undefined : questionOptionsProblem(input.options)
+          const optionsRefusal =
+            'question' in input || input.options === undefined ? undefined : questionOptionsProblem(input.options)
 
           if (optionsRefusal !== undefined)
             return yield* new ApplicationError('question_declaration_invalid', `Question not asked. ${optionsRefusal}`)
 
-          const refused = recommendationProblem(input)
+          const refused = 'question' in input ? undefined : recommendationProblem(input)
 
           if (refused !== undefined)
             return yield* new ApplicationError('question_needs_recommendation', `Question not asked. ${refused}`)
 
           const splitRefusal =
-            input.split === undefined ? undefined : splitEntriesProblem(input.split, input.options, input.freeText)
+            input.split === undefined
+              ? undefined
+              : 'question' in input
+                ? splitDecisionProblem(input.split, input)
+                : splitEntriesProblem(input.split, input.options, input.freeText)
 
           if (splitRefusal !== undefined)
             return yield* new ApplicationError('question_split_invalid', `Question not asked. ${splitRefusal}`)
@@ -1163,6 +1345,22 @@ export const RunServiceLive = Layer.effect(
             })
           )
         }).pipe(noticed),
+      askerReply: ({ questionId, reply, ...input }) =>
+        Effect.gen(function* () {
+          const { runId, stepKey } = yield* runningAttempt(input)
+          const redact = secretStore === undefined ? undefined : yield* secretStore.redactor(runId)
+
+          const shown =
+            redact === undefined
+              ? reply
+              : {
+                  ...reply,
+                  words: redact(reply.words),
+                  ...(reply.draft === undefined ? undefined : { draft: redact(reply.draft) })
+                }
+
+          return yield* db.transaction(tx => askerReplyIn(tx, { runId, stepKey }, questionId, shown))
+        }),
       requestNetworkHost: ({ host, reason, ...credentialed }) =>
         Effect.gen(function* () {
           const row = yield* runningAttempt(credentialed)
@@ -1200,6 +1398,87 @@ export const RunServiceLive = Layer.effect(
 
           return questionFromRow(question)
         }),
+      withdrawStepQuestion: input =>
+        Effect.gen(function* () {
+          const row = yield* runningAttempt(input)
+
+          return yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              const [asked] = yield* tx
+                .select({
+                  id: questions.id,
+                  runId: questions.runId,
+                  stepAttemptId: questions.stepAttemptId,
+                  humanOnly: questions.humanOnly,
+                  refusedPush: questions.refusedPush
+                })
+                .from(questions)
+                .where(
+                  and(
+                    eq(questions.id, input.questionId),
+                    eq(questions.runId, row.runId),
+                    eq(questions.stepAttemptId, row.id)
+                  )
+                )
+                .limit(1)
+
+              if (asked === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+              const stopsClock = asked.humanOnly && asked.refusedPush !== 'working'
+
+              if (stopsClock)
+                yield* tx
+                  .select({ id: stepAttempts.id })
+                  .from(stepAttempts)
+                  .where(eq(stepAttempts.id, row.id))
+                  .for('update')
+
+              yield* tx.select({ id: runs.id }).from(runs).where(eq(runs.id, row.runId)).for('no key update').limit(1)
+
+              const [question] = yield* tx
+                .select()
+                .from(questions)
+                .where(eq(questions.id, asked.id))
+                .for('update')
+                .limit(1)
+
+              if (question === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+              if (question.status !== 'open') return questionFromRow(question)
+
+              const now = yield* currentDate
+
+              const [closed] = yield* tx
+                .update(questions)
+                .set({
+                  status: 'no_longer_needed',
+                  closedBecause: 'withdrawn',
+                  pendingAnswerJson: null,
+                  pendingAnswerSettlesAt: null,
+                  ...endedPmTurnIfOpen(now),
+                  askerWriting: false,
+                  replyTurnLeaseId: null,
+                  replyTurnSequence: null,
+                  replyTurnReplied: false,
+                  resolvedAt: now,
+                  updatedAt: now
+                })
+                .where(and(eq(questions.id, question.id), eq(questions.status, 'open')))
+                .returning()
+
+              if (closed === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+              if (question.askerWriting) yield* announceQuestionWritingIn(tx, closed, 'ended')
+
+              yield* recordRunDisplays(tx, [row.runId], now)
+
+              if (stopsClock) yield* startBudgetClock(tx, row.id, now, { answered: false })
+              yield* resolveRun(row.runId, ['question_waiting'], closed.waitId)
+
+              return questionFromRow(closed)
+            })
+          )
+        }).pipe(noticed),
       recordStepSessionUpdate: input =>
         Effect.gen(function* () {
           const row = yield* runningAttempt(input)

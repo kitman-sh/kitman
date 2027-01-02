@@ -171,6 +171,17 @@ Anyone else's, and every agent's, the PM's own included, is proposed, and waits 
 
 A Run in a Mission or Vision gets its accepted standing orders in its brief, under **Standing orders for** the Mission's name and then the Vision's, newest first. A proposed one is left out. So is one about a private Vision or Mission, unless everyone who may read the Run, and each Run above it, can see that Vision or Mission: a Run for a Task in a Team the whole Workspace sees gets none of a private Mission's standing orders, even when the person who started it is a member.
 
+#### Taste Memories
+
+Memory has a kind: a `rule`, which agents follow, or a `taste`, what people prefer in what people see or read. Memory is a rule unless it says otherwise, and only a rule is a standing order.
+
+```sh
+kitman memory propose "Plain words over icons" --scope-type workspace --scope-id <workspace> --kind taste
+kitman memory list --kind taste
+```
+
+A PM Run and its Child Runs get the accepted Taste Memories of the Workspace, of their Mission and of its Vision in their brief, under **Taste Memories**, each with its id and what it is about. A proposed or rejected one is left out, and one about a private Vision or Mission follows the same rule as its standing orders.
+
 #### Mission Updates and the PM
 
 A Mission's PM drafts an Update when the Mission's health is no longer the one it last reported, when a Milestone closes, and when the Mission completes. It has no weekly or other fixed rhythm: with nothing to report, it drafts nothing. Its first Update for a Mission gives the health it starts from.

@@ -105,6 +105,10 @@ describe('Kitman Agent capability contracts', () => {
     expect(memoryInput.scopeType).toEqual(expect.objectContaining({ enum: expect.any(Array) }))
     expect(memoryInput.confidence).toEqual(expect.objectContaining({ enum: expect.any(Array) }))
     expect(memoryInput.content).toEqual(expect.objectContaining({ minLength: 1 }))
+    expect(memoryInput.kind).toEqual(expect.objectContaining({ enum: ['rule', 'taste'] }))
+    expect(schemaProperties(capability('kitman_list_memories').input).kind).toEqual(
+      expect.objectContaining({ enum: ['rule', 'taste'] })
+    )
   })
 
   test('uses narrow non-secret contracts for RepoBinding tools', () => {

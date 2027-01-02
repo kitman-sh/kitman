@@ -73,6 +73,8 @@ export const FILE_DURATION_SECONDS = {
   'apps/api/src/release-status.real-postgres.test.ts': 22.4,
   'packages/agent-runtime/src/environment-reports.test.ts': 22.4,
   'packages/application/src/program-run.store.steps-choices.contract.test.ts': 21.7,
+  'apps/api/src/decision-questions.real-postgres.test.ts': 21.2,
+  'packages/application/src/loop-runs-benchmark.contract.test.ts': 21.2,
   'packages/agent-runtime/src/image-push.test.ts': 21,
   'apps/web/app/components/missions/MissionPage.nuxt.test.ts': 20.9,
   'packages/sdk/src/build/kit.test.ts': 20.9,

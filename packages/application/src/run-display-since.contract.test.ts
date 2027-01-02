@@ -1109,7 +1109,9 @@ contract('Runs from before Kitman recorded when they entered their display state
       yield* written('claimed-run', 5)
       expect(yield* recorded('claimed-run')).toEqual({ since: null, kind: 'running' })
 
-      yield* run(KitmanDb.use(db => db.update(questions).set({ status: 'cancelled' })))
+      yield* run(
+        KitmanDb.use(db => db.update(questions).set({ status: 'no_longer_needed', closedBecause: 'run_ended' }))
+      )
       yield* written('asking-run', 6)
       expect(yield* recorded('asking-run')).toEqual({ since: toDate(minute(6)), kind: 'queued' })
     })

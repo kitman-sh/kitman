@@ -170,7 +170,7 @@ describe('a Task a Kitman fault keeps from converging', () => {
         reason: expect.stringContaining('KIT-9')
       }
     ])
-    expect(ran.openedQuestions).toEqual([])
+    expect(ran.openedDecisions).toEqual([])
     expect(kinds(ran)).toEqual(['handed_on', 'blocker_filed', 'parked', 'asked'])
     expect(actions(ran).at(-1)?.fact).toEqual({
       kind: 'kitman_bug_asked',
@@ -322,7 +322,7 @@ describe("the lead's answer about sending a Kitman bug", () => {
 
   it.each([
     ["on Don't send", { status: 'answered', answer: "Don't send", by: 'person' }, 'declined' as const],
-    ['when it is canceled', { status: 'canceled' }, 'question-canceled' as const]
+    ['when it is canceled', { status: 'no_longer_needed', closedBecause: 'withdrawn' }, 'question-canceled' as const]
   ])('keeps the blocker and the parked Task as they are %s', async (_, outcome, cause) => {
     const ran = await answered(outcome)
 

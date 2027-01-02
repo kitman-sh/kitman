@@ -1,4 +1,5 @@
 import type { InboxItem, MyTeamsCard, Question, Runner } from '@kitman/core'
+import { Answer } from '@kitman/core/question-answer'
 import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { describe, expect, test } from 'vitest'
 import {
@@ -192,6 +193,8 @@ describe('Inbox view', () => {
       waitId: 'wait-1',
       prompt: 'Which header carries the signature?',
       options: ['X-Signature', 'X-Hub-Signature'],
+      acceptsDrafts: false,
+      askerWriting: false,
       responderPolicy: { eligibleMemberIds: ['ada'], allowWorkspaceAdmins: true },
       status: 'open',
       createdAt: '2026-10-15T08:00:00.000Z',
@@ -213,13 +216,74 @@ describe('Inbox view', () => {
         {
           label: 'Answer “X-Signature”',
           name: 'Answer “X-Signature”: Which header carries the signature?',
-          answer: { questionId: 'q-1', stepKey: 'implement', value: 'X-Signature' }
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'X-Signature', label: 'X-Signature' }
         },
         {
           label: 'Answer “X-Hub-Signature”',
           name: 'Answer “X-Hub-Signature”: Which header carries the signature?',
-          answer: { questionId: 'q-1', stepKey: 'implement', value: 'X-Hub-Signature' }
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'X-Hub-Signature', label: 'X-Hub-Signature' }
         }
+      ])
+    })
+
+    test("carry a decision's options by label, answered by id, with no answer in words", () => {
+      const asked = question({
+        options: undefined,
+        decision: {
+          options: [
+            { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+            { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+          ],
+          recommendation: { option: 'new', why: 'It fits a phone.' }
+        }
+      })
+
+      expect(rowsOf([item({ action: 'answer' })], [asked])[0]?.actions).toEqual([
+        {
+          label: 'Answer “New layout”',
+          name: 'Answer “New layout” (recommended): Which header carries the signature?',
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'new', label: 'New layout' },
+          recommended: true
+        },
+        {
+          label: 'Answer “Old layout”',
+          name: 'Answer “Old layout”: Which header carries the signature?',
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'old', label: 'Old layout' }
+        }
+      ])
+    })
+
+    test('carry a decision’s options by label, answering with the option id, and open it for a structured answer', () => {
+      const [row] = rowsOf(
+        [item({ action: 'answer' })],
+        [
+          question({
+            options: undefined,
+            answerSchema: Answer.struct({ summary: Answer.string({}) }),
+            decision: {
+              options: [
+                { id: 'approve', label: 'Approve', consequence: 'Approves its head.', action: 'Approve !42' },
+                { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes on it.' }
+              ],
+              recommendation: { option: 'approve', why: 'Every check passed.' }
+            }
+          })
+        ]
+      )
+
+      expect(row?.actions).toEqual([
+        {
+          label: 'Answer “Approve”',
+          name: 'Answer “Approve” (recommended): Which header carries the signature?',
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'approve', label: 'Approve' },
+          recommended: true
+        },
+        {
+          label: 'Answer “Request changes”',
+          name: 'Answer “Request changes”: Which header carries the signature?',
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'request_changes', label: 'Request changes' }
+        },
+        { label: 'Answer', name: 'Answer: Which header carries the signature?' }
       ])
     })
 

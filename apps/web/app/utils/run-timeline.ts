@@ -116,9 +116,9 @@ export const runTimeline = (shown: RunShow): readonly RunTimelineEntry[] => {
       questionId: question.id,
       name,
       prompt: question.prompt,
-      options: question.options,
+      options: question.decision?.options?.map(option => option.label) ?? question.options,
       open: question.status === 'open',
-      answer: question.answer === undefined ? undefined : shownAnswer(question, question.answer.value),
+      answer: question.answer === undefined ? undefined : shownAnswer(question, question.answer),
       ...notAppliedOf(question),
       ...pmDecisionOf(question)
     })),

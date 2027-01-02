@@ -125,6 +125,8 @@ describe('Loop primitive contracts', () => {
       stepKey: 'review',
       waitId: 'wait-1',
       prompt: 'Choose the delivery target.',
+      acceptsDrafts: false,
+      askerWriting: false,
       responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
       status: 'open' as const,
       createdAt: '2026-08-02T00:00:00.000Z',
@@ -138,12 +140,15 @@ describe('Loop primitive contracts', () => {
       'resumed',
       'resume_failed',
       'expired',
-      'cancelled'
+      'no_longer_needed'
     ])
     expect(guard(Question)(question)).toBe(true)
     const { taskId: _taskId, ...taskFreeQuestion } = question
     expect(guard(Question)(taskFreeQuestion)).toBe(true)
-    expect(guard(QuestionList)({ items: [question] })).toBe(true)
+    expect(
+      guard(QuestionList)({ items: [{ ...question, heldTasks: [{ id: 'task-1', key: 'KIT-1' }], heldCount: 1 }] })
+    ).toBe(true)
+    expect(guard(QuestionList)({ items: [question] })).toBe(false)
     expect(guard(Question)({ ...question, waitStatus: 'resumable' })).toBe(false)
     // A Run nobody requested, such as a scheduled one, leaves its Questions to Workspace admins.
     const adminsOnly = { ...question, responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true } }
@@ -772,6 +777,8 @@ describe('Question options and answers share the Output credential rule', () => 
       stepKey: 'next:1',
       waitId: 'wait-1',
       prompt: 'How should the Step authenticate?',
+      acceptsDrafts: false,
+      askerWriting: false,
       responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
       status: 'answered' as const,
       default: queryLink,

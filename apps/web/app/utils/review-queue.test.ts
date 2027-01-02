@@ -1,20 +1,25 @@
-import type { Question, ReviewQueueItem } from '@kitman/core'
-import { planReviewDecision } from '@kitman/core/plan-review'
+import type { ReadQuestion, ReviewQueueItem } from '@kitman/core'
+import { planReviewNotes } from '@kitman/core/plan-review'
+import { Answer } from '@kitman/core/question-answer'
 import { LiveEventTypes } from '@kitman/core/browser'
 import { describe, expect, test } from 'vitest'
 import { isReviewQueueChange, queueOrder, reviewActions, reviewCommandFor, reviewQueueShortcuts } from './review-queue'
 
 const asked = '2026-11-20T10:00:00.000Z'
 
-const question = (fields: Partial<Question> = {}): Question => ({
+const question = (fields: Partial<ReadQuestion> = {}): ReadQuestion => ({
   id: 'q-1',
   workspaceId: 'workspace-1',
   runId: 'run-1',
   stepKey: 'next:1',
   waitId: 'wait-1',
   prompt: 'What next for the plan?',
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['ada'], allowWorkspaceAdmins: true },
   status: 'open',
+  heldTasks: [],
+  heldCount: 0,
   createdAt: asked,
   updatedAt: asked,
   ...fields
@@ -106,13 +111,19 @@ describe('reviewActions', () => {
         question: question({
           stepKey,
           freeText: false,
-          answerSchema: planReviewDecision(2),
-          recommended: '{"approve":true}'
+          answerSchema: planReviewNotes(2),
+          decision: {
+            options: [
+              { id: 'approve', label: 'Approve', action: 'Approve plan', consequence: 'Approves this revision.' },
+              { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes.' }
+            ],
+            recommendation: { option: 'approve', why: 'Looks good.' }
+          }
         })
       })
 
       expect(reviewActions(revision)).toEqual({
-        approve: { label: 'Approve plan', enabled: true, answer: '{"approve":true}' },
+        approve: { label: 'Approve plan', enabled: true, answer: 'approve' },
         changes: { label: 'Request changes', enabled: false, reason: 'Comment on the plan on its Run page' },
         open: { to: '/runs/run-1?tab=plan', external: false }
       })
@@ -147,6 +158,28 @@ describe('reviewActions', () => {
     expect(reviewActions(free).changes).not.toHaveProperty('answer')
   })
 
+  test('a decision takes its recommended option, named by its label and answered by its id', () => {
+    const approval = item({
+      kind: 'question',
+      key: 'question:q-1',
+      question: question({
+        answerSchema: Answer.struct({ summary: Answer.string({}) }),
+        decision: {
+          options: [
+            { id: 'approve', label: 'Approve', consequence: 'Approves its head.', action: 'Approve !42' },
+            { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes on it.' }
+          ],
+          recommendation: { option: 'approve', why: 'Every check passed.' }
+        }
+      })
+    })
+
+    expect(reviewActions(approval)).toMatchObject({
+      approve: { label: 'Approve', enabled: true, answer: 'approve' },
+      changes: { label: 'Answer in JSON', enabled: true }
+    })
+  })
+
   test('a Question with no recommendation or no words to type says why the key does nothing', () => {
     const closed = item({ kind: 'question', key: 'question:q-1', question: question({ options: ['Yes', 'No'] }) })
 
@@ -177,6 +210,23 @@ describe('reviewActions', () => {
       label: 'Use the main branch',
       enabled: true,
       answer: 'Use the main branch'
+    })
+  })
+
+  test("approve gives a decision's recommended option by id, named by its label", () => {
+    const decision = {
+      options: [
+        { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+        { id: 'old', label: 'Old layout', consequence: 'Nothing changes.' }
+      ],
+      recommendation: { option: 'new', why: 'It fits a phone.' }
+    }
+
+    expect(
+      reviewActions(item({ kind: 'question', key: 'question:q-1', question: question({ decision }) }))
+    ).toMatchObject({
+      approve: { label: 'New layout', enabled: true, answer: 'new' },
+      changes: { enabled: false, reason: 'This Question takes only its options' }
     })
   })
 

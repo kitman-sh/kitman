@@ -1,8 +1,11 @@
 import type { DeployFilesQuestion, Question, QuestionSplit, RunShow } from '@kitman/core'
 import { answerAccepts } from '@kitman/core/question-answer'
+import { questionChoices } from '@kitman/core/question-choices'
 import { taskPath } from '~~/shared/types/canonical-routes'
 
 export type QuestionOptionView = {
+  /** What picking it sends. */
+  readonly answer: string
   readonly label: string
   readonly description?: string
   readonly recommended: boolean
@@ -42,9 +45,9 @@ export type QuestionView = {
   readonly accepts?: string
   readonly reason?: string
   readonly informationOnly: boolean
-  /** The option chosen before the person touches anything: the recommended one. */
+  /** The answer of the option chosen before the person touches anything: the recommended one, but none for a deploy. */
   readonly preselected?: string
-  /** A recommended answer in the person's own words, for a Question without options. */
+  /** A recommended typed answer, when no option is recommended. */
   readonly suggestion?: string
   readonly split?: QuestionSplit
   /** The deploy files it asks to approve, shown in place of its prompt; only an owner or admin of the Workspace may. */
@@ -66,7 +69,9 @@ const pmKindLabels: Record<NonNullable<Question['pm']>['kind'], string> = {
   mission_scope: "A Mission's scope",
   irreversible: 'An irreversible step',
   person_approval: "A person's approval",
-  deadline: 'A deadline'
+  deadline: 'A deadline',
+  taste: 'A matter of taste',
+  direction: 'A direction'
 }
 
 /** None for a Question whose reason was never stored, which its prompt alone gives. */
@@ -84,9 +89,7 @@ const networkHostRequestView = (question: Question): NetworkHostRequestView | un
       }
 
 export const questionView = (question: Question, source?: QuestionSource): QuestionView => {
-  const labels = question.options ?? []
-  const recommended = labels.includes(question.recommended ?? '') ? question.recommended : undefined
-  const freeText = labels.length === 0 || question.freeText === true
+  const { options, takesOther, recommended, suggestion, reason, informationOnly } = questionChoices(question)
   const networkHost = networkHostRequestView(question)
 
   return {
@@ -94,24 +97,19 @@ export const questionView = (question: Question, source?: QuestionSource): Quest
     runId: question.runId,
     stepKey: question.stepKey,
     prompt: question.prompt,
-    options: labels.map((label, index) => {
-      const description = question.optionDescriptions?.[label]
-
-      return {
-        label,
-        ...(description === undefined ? undefined : { description }),
-        recommended: label === recommended,
-        ...(index < 9 ? { key: index + 1 } : undefined)
-      }
-    }),
-    freeText,
+    options: options.map((option, index) => ({
+      ...option,
+      recommended: option === recommended,
+      ...(index < 9 ? { key: index + 1 } : undefined)
+    })),
+    freeText: takesOther,
     ...(question.answerSchema === undefined ? undefined : { accepts: answerAccepts(question.answerSchema) }),
-    ...(question.recommendationReason === undefined ? undefined : { reason: question.recommendationReason }),
-    informationOnly: question.informationOnly === true,
-    ...(recommended === undefined ? undefined : { preselected: recommended }),
-    ...(recommended === undefined && freeText && question.recommended !== undefined
-      ? { suggestion: question.recommended }
-      : undefined),
+    ...(reason === undefined ? undefined : { reason }),
+    informationOnly,
+    ...(recommended === undefined || question.deployFiles !== undefined
+      ? undefined
+      : { preselected: recommended.answer }),
+    ...(suggestion === undefined ? undefined : { suggestion }),
     ...(question.split === undefined ? undefined : { split: question.split }),
     ...(question.deployFiles === undefined
       ? undefined
@@ -182,18 +180,18 @@ export const runQuestionView = (
 export const keyAnswer = (view: QuestionView, key: string, selected: string | undefined) => {
   if (key === 'Enter') return selected
 
-  return view.options.find(option => option.key !== undefined && String(option.key) === key)?.label
+  return view.options.find(option => option.key !== undefined && String(option.key) === key)?.answer
 }
 
-/** The option an arrow key moves the selection to, wrapping at either end. */
+/** The answer of the option an arrow key moves the selection to, wrapping at either end. */
 export const moveSelection = (view: QuestionView, selected: string | undefined, by: 1 | -1) => {
-  const labels = view.options.map(option => option.label)
+  const answers = view.options.map(option => option.answer)
 
-  const at = selected === undefined ? -1 : labels.indexOf(selected)
+  const at = selected === undefined ? -1 : answers.indexOf(selected)
 
-  if (at === -1) return by === 1 ? labels[0] : labels.at(-1)
+  if (at === -1) return by === 1 ? answers[0] : answers.at(-1)
 
-  return labels[(at + by + labels.length) % labels.length]
+  return answers[(at + by + answers.length) % answers.length]
 }
 
 /**

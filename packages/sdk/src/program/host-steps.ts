@@ -31,24 +31,30 @@ export {
   HandOnStep,
   PassTurnStep,
   PmQuestionGroundsStep,
+  DecisionWriteBackGroundsStep,
+  ApplyDecisionWriteBacksStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
   ProposalGroundsStep,
   RecordProposalRoundStep,
   WithdrawMissionProposalStep,
+  ProposalCommentsStep,
+  ReplyToProposalStep,
   GateStarted,
   MissionConversation,
   type KitmanHostStep,
   type LessonProposed
 } from '../loop/activities'
 
-export { OpenQuestionStep, WithdrawQuestionStep } from '../loop/open-question'
+export { OpenQuestionStep, WithdrawQuestionStep, WithdrawStep } from '../loop/open-question'
 
 export { StartChildStep } from '../loop/child-runs'
 
 export { StartRunStep } from '../loop/started-runs'
 
 export { conversationDeferred } from '../loop/converse'
+
+export { AskerReplyStep, AskerWritingStep } from '../loop/question-reply'
 
 export { lentSteps } from '../build/outline/lent'
 

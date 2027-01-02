@@ -128,6 +128,8 @@ import {
   MissionActivity,
   MissionDelivery,
   PersonsDecision,
+  proposalDecision,
+  ProposalDecisionView,
   ReadPmFact,
   TaskThreadEntry,
   TaskThreadReactionSet
@@ -138,7 +140,7 @@ import { standardSchemaV1 } from '@kitman/core/schema'
 import { Elysia } from 'elysia'
 import { taskActor, taskViewer, type ActorContext } from '../auth/actor-context'
 import { personDeciding } from '../auth/person-deciding'
-import { ForbiddenError } from '../http-error'
+import { ForbiddenError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { TaskThreadService } from '../services/task-thread.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
@@ -1341,6 +1343,34 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
         )
       ),
     { params: ProjectParams, response: { 200: standard(MissionUpdateDraftList) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/missions/:missionId/drafts/:draftId/decision',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const addresseeId = yield* personOf(actor, 'Draft Updates belong to a person')
+          const queries = yield* MissionQueries
+
+          const list = yield* queries.drafts({
+            workspaceId: params.workspaceId,
+            projectId: params.projectId,
+            addresseeId
+          })
+
+          const draft = list.items.find(item => item.id === params.draftId)
+
+          if (draft === undefined) return yield* new NotFoundError('Draft not found')
+
+          const mission = yield* queries.get({ workspaceId: params.workspaceId, projectId: params.projectId })
+
+          return proposalDecision(
+            { kind: 'mission_draft', draft, missionName: mission.name, askerWriting: false },
+            { userId: addresseeId, canDecide: true }
+          )
+        })
+      ),
+    { params: DraftParams, response: { 200: standard(ProposalDecisionView) } }
   )
   .post(
     '/workspaces/:workspaceId/missions/:missionId/drafts/:draftId/post',

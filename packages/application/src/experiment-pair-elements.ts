@@ -467,7 +467,7 @@ export const cancelExperimentSideAttemptsIn = (
 
     yield* tx
       .update(questions)
-      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+      .set({ status: 'no_longer_needed', closedBecause: 'run_ended', resolvedAt: now, updatedAt: now })
       .where(and(inArray(questions.stepAttemptId, stepAttemptIds), eq(questions.status, 'open')))
 
     for (const stepAttemptId of stepAttemptIds) yield* failPendingSteers(tx, stepAttemptId)

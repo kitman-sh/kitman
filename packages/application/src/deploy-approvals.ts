@@ -11,27 +11,36 @@ import {
   type ReleasedTag
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { auditEvents, deployApprovals, questions, repoBindings, runs, runVerifications } from '@kitman/db'
+import {
+  auditEvents,
+  deployApprovals,
+  organizations,
+  questions,
+  repoBindings,
+  runs,
+  runVerifications
+} from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
-import { approveOption, isWorkspaceAdminIn } from './approval-questions'
+import { isWorkspaceAdminIn } from './approval-questions'
+import { approvesDeploy, deployApprovalDecision } from './deploy-approval-decision'
 import type { DeployFileReader } from './deploy-file-reader'
 import { shownDeployFile, visibleText } from './deploy-file-versions'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { approvedDeploy, awaitsDeployApproval } from './named-deploys'
 import { deployApprovalCause, notify, readersOf, resolveDeployApprovalWait } from './notifications'
 import type { Transaction } from './program-journal'
+import { decisionColumns } from './program-run/decision-questions'
 import { repositoryOf } from './release-records'
 import { runQuestionAskedIn } from './run-events'
 import { workspaceAdminsOf } from './runner-people'
+import { workspaceDecisionLimits } from './workspace-preferences'
 
 type Verification = typeof runVerifications.$inferSelect
 
 type RepoBindingRow = typeof repoBindings.$inferSelect
-
-export const refuseOption = 'Refuse'
 
 /** Named in place of the files when the forge gives none, as the config is where they are listed. */
 const configFile = 'kitman.config.ts'
@@ -237,7 +246,13 @@ export const judgeDeployFilesIn = (tx: Transaction, verificationId: string, file
     const admins = yield* workspaceAdminsOf(tx, run.workspaceId)
     const adminsReadIt = (yield* readersOf(tx, run.id, admins)).length > 0
     const question = questionOf(binding, { target, tag: released.deployed.tag }, approved, files, adminsReadIt)
-    const isUnread = question.files.some(({ asked }) => asked?.status === 'unread')
+
+    const [workspace] = yield* tx
+      .select({ metadata: organizations.metadata })
+      .from(organizations)
+      .where(eq(organizations.id, run.workspaceId))
+      .limit(1)
+
     const id = createId()
     const deferredName = `deploy-approval/${id}`
 
@@ -252,13 +267,7 @@ export const judgeDeployFilesIn = (tx: Transaction, verificationId: string, file
         waitId: `${run.id}:${deferredName}`,
         deferredName,
         prompt: promptOf(question),
-        options: [approveOption, refuseOption],
-        optionDescriptionsJson: {
-          [approveOption]: isUnread
-            ? `Runs this deploy alone with the Secrets of ${target}, and the next one asks again`
-            : `Runs this deploy with the Secrets of ${target}, and later ones without asking while these files stay as they are`,
-          [refuseOption]: 'Runs nothing, and the Deploy ends not deployed'
-        },
+        ...decisionColumns(deployApprovalDecision(question, workspaceDecisionLimits(workspace?.metadata))),
         humanOnly: true,
         approvesDeployId: verification.id,
         approvesDeployFilesJson: files,
@@ -308,6 +317,11 @@ export const approveDeployThroughQuestionIn = (
         "Only an owner or admin of the Workspace may approve a Deploy Target's deploy files"
       )
 
+    const approves = approvesDeploy(answer.value)
+
+    if (approves === undefined)
+      return yield* new ApplicationError('answer_not_accepted', 'An answer approves or refuses the deploy')
+
     const [verification] = yield* tx
       .select()
       .from(runVerifications)
@@ -318,7 +332,6 @@ export const approveDeployThroughQuestionIn = (
 
     if (verification === undefined || files === null) return yield* new ApplicationNotFoundError('Deploy not found')
     const target = deployTargetOf(verification)
-    const approves = answer.value === approveOption
     const now = yield* currentDate
 
     yield* resolveDeployApprovalWait(verification.id)

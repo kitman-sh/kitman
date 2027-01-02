@@ -23,6 +23,8 @@ const question = (id: string, more: Partial<Question> = {}): Question => ({
   options: ['Narrow', 'Keep'],
   responderPolicy: { eligibleMemberIds: ['lead'], allowWorkspaceAdmins: true },
   pm: handedOn,
+  acceptsDrafts: false,
+  askerWriting: false,
   status: 'answered',
   createdAt: '2026-12-10T10:00:00.000Z',
   updatedAt: '2026-12-10T10:00:00.000Z',

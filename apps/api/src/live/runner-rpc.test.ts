@@ -8,7 +8,7 @@ import {
   type ProgramRunStoreValue,
   type RunFileStoreValue
 } from '@kitman/application'
-import type { ProjectedRunner, WorkUnit, WorkUnitClaimResult } from '@kitman/core'
+import { KitOutdated, type ProjectedRunner, type WorkUnit, type WorkUnitClaimResult } from '@kitman/core'
 import {
   Canceled,
   LeaseRevoked,
@@ -1271,8 +1271,23 @@ describe('Runner RPC group', () => {
             })
           },
           pmAnswer: {
-            request: { questionId: 'question-1', answer: 'Yes', reason: 'Checks passed' },
-            reaches: ['pmAnswer', { questionId: 'question-1', value: 'Yes', reason: 'Checks passed' }],
+            request: {
+              questionId: 'question-1',
+              answer: 'Yes',
+              reason: 'Checks passed',
+              kind: 'routine',
+              precedent: { mission: { missionId: 'mission-1', part: 'promise' } }
+            },
+            reaches: [
+              'pmAnswer',
+              {
+                questionId: 'question-1',
+                value: 'Yes',
+                reason: 'Checks passed',
+                kind: 'routine',
+                precedent: { mission: { missionId: 'mission-1', part: 'promise' } }
+              }
+            ],
             answer: { id: 'question-1' },
             result: { questionId: 'question-1' }
           },
@@ -1360,6 +1375,18 @@ describe('Runner RPC group', () => {
             ],
             answer: { proposalId: 'proposal-1', withdrawn: true },
             result: { proposalId: 'proposal-1', withdrawn: true }
+          },
+          proposalComments: {
+            request: { proposalId: 'proposal-1' },
+            reaches: ['proposalComments', { proposalId: 'proposal-1' }],
+            answer: { proposalId: 'proposal-1', comments: [] },
+            result: { proposalId: 'proposal-1', comments: [] }
+          },
+          replyToProposal: {
+            request: { proposalId: 'proposal-1', words: 'Here is why.' },
+            reaches: ['replyToProposal', { proposalId: 'proposal-1', words: 'Here is why.' }],
+            answer: { commentId: 'comment-1', proposalId: 'proposal-1' },
+            result: { commentId: 'comment-1', proposalId: 'proposal-1' }
           },
           recordProposalRound: {
             request: { visionId: 'vision-1', at: '2026-01-01T00:00:00.000Z' },
@@ -1540,6 +1567,12 @@ describe('Runner RPC group', () => {
             answer: { questionId: 'question-1', runId: 'run-1' },
             result: { questionId: 'question-1', runId: 'run-1' }
           },
+          withdraw: {
+            request: { name: 'confirm' },
+            reaches: ['withdrawQuestionByName', { name: 'confirm' }],
+            answer: { name: 'confirm', withdrawn: true },
+            result: { name: 'confirm', withdrawn: true }
+          },
           withdrawQuestion: {
             request: { questionId: 'question-1' },
             reaches: ['withdrawQuestion', { questionId: 'question-1' }],
@@ -1641,6 +1674,98 @@ describe('Runner RPC group', () => {
             ],
             answer: {},
             result: {}
+          },
+          askerReply: {
+            request: {
+              questionId: 'q-1',
+              words: 'Here is why.',
+              idempotencyKey: 'reply:m-1'
+            },
+            reaches: [
+              'askerReply',
+              {
+                step: 's',
+                questionId: 'q-1',
+                reply: { words: 'Here is why.', idempotencyKey: 'reply:m-1' }
+              }
+            ],
+            answer: {
+              id: 'm-2',
+              questionId: 'q-1',
+              author: { kind: 'asker', runId: 'run-1', stepKey: 's' },
+              words: 'Here is why.',
+              createdAt: '2026-01-01T00:00:00.000Z'
+            },
+            result: { messageId: 'm-2' }
+          },
+          askerWriting: {
+            request: {
+              decision: { ref: 'question', id: 'q-1' },
+              state: 'started'
+            },
+            reaches: ['recordRunAskerWriting', { ref: 'question', id: 'q-1' }, 'started'],
+            answer: undefined,
+            result: {}
+          },
+          decisionWriteBackGrounds: {
+            request: { decisionId: 'dec-1' },
+            reaches: ['decisionWriteBackGrounds', { decisionId: 'dec-1' }],
+            answer: {
+              decision: {
+                id: 'dec-1',
+                scopeType: 'mission',
+                scopeId: 'mission-1',
+                title: 'Use tabs',
+                decision: 'Tabs',
+                rationale: 'Answered by a person.',
+                noPm: false
+              },
+              tasteMemories: []
+            },
+            result: {
+              decision: {
+                id: 'dec-1',
+                scopeType: 'mission',
+                scopeId: 'mission-1',
+                title: 'Use tabs',
+                decision: 'Tabs',
+                rationale: 'Answered by a person.',
+                noPm: false
+              },
+              tasteMemories: []
+            }
+          },
+          applyDecisionWriteBacks: {
+            request: {
+              decisionId: 'dec-1',
+              items: [{ kind: 'taste_memory_proposed', content: 'Prefer tabs.' }],
+              reason: 'Matches choice.'
+            },
+            reaches: [
+              'applyDecisionWriteBacks',
+              {
+                step: 's',
+                decisionId: 'dec-1',
+                items: [{ kind: 'taste_memory_proposed', content: 'Prefer tabs.' }],
+                reason: 'Matches choice.'
+              }
+            ],
+            answer: [
+              {
+                kind: 'taste_memory_proposed',
+                status: 'applied',
+                ids: ['mem-1'],
+                at: '2026-12-31T00:00:00.000Z'
+              }
+            ],
+            result: [
+              {
+                kind: 'taste_memory_proposed',
+                status: 'applied',
+                ids: ['mem-1'],
+                at: '2026-12-31T00:00:00.000Z'
+              }
+            ]
           }
         } satisfies { readonly [Id in KitmanHostStep['id']]: Case }
 
@@ -1664,6 +1789,7 @@ describe('Runner RPC group', () => {
           propose: answering('propose', 3),
           readProject: answering('readProject', 3),
           proposeLesson: answering('proposeLesson', 3),
+          applyDecisionWriteBacks: answering('applyDecisionWriteBacks', 3),
           draftUpdate: answering('draftUpdate', 3),
           recordMeasure: answering('recordMeasure', 3),
           moveTargetDate: answering('moveTargetDate', 3),
@@ -1826,7 +1952,10 @@ describe('Runner RPC group', () => {
                       feedbackId: 'feedback-1',
                       questionId: 'question-1',
                       answer: 'Yes',
-                      kind: 'irreversible',
+                      kind: hostStep === 'pmAnswer' ? 'routine' : 'irreversible',
+                      ...(hostStep === 'pmAnswer'
+                        ? { precedent: { mission: { missionId: 'mission-1', part: 'promise' } } }
+                        : undefined),
                       recommendation: hostStep === 'confirmKitmanBug' ? 'Send' : 'No',
                       reason: 'It deletes data'
                     }
@@ -2204,6 +2333,110 @@ describe('Runner RPC group', () => {
       expect(yield* Effect.flip(perform({}))).toMatchObject({ code: 'protocol_unsupported' })
       expect(performed).toEqual(servedProtocolVersions.map(() => 'performed'))
     }).pipe(Effect.scoped)
+  )
+
+  it.effect(
+    'refuses PutQuestion with KitOutdated for pre-7 bundles, and asks through PutDecisionQuestion for a protocol-7 one',
+    () =>
+      Effect.gen(function* () {
+        expect(servedProtocolVersions).toEqual([1, 2, 4, 5, 6, 7])
+
+        const reached: (readonly [string, unknown])[] = []
+        const outdatedCalls: (readonly [unknown, number | undefined])[] = []
+
+        const store: Pick<ProgramRunStoreValue, 'putQuestion' | 'openQuestion' | 'refuseOutdatedQuestion'> = {
+          putQuestion: (_lease, question) =>
+            Effect.sync(() => reached.push(['putQuestion', question])).pipe(
+              // SAFETY: a partial Question; the handlers read its id and Run.
+              Effect.as({ id: 'question-1', runId: 'run-1' } as Effect.Success<
+                ReturnType<ProgramRunStoreValue['putQuestion']>
+              >)
+            ),
+          openQuestion: (_lease, step, question) =>
+            Effect.sync(() => reached.push(['openQuestion', { step, ...question }])).pipe(
+              Effect.as({ questionId: 'question-2', runId: 'run-1' })
+            ),
+          refuseOutdatedQuestion: (lease, protocolVersion) =>
+            Effect.sync(() => outdatedCalls.push([lease, protocolVersion])).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new KitOutdated({
+                    kit: '@kitman-sh/software-engineering',
+                    builtWith: protocolVersion ?? 0,
+                    updateTo: '2.0.0'
+                  })
+                )
+              )
+            )
+        }
+
+        const client = yield* runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          // SAFETY: a store double; the procedures call only these.
+          authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
+        }).client
+
+        const speaking = (protocol: number) => ({ ...programHeaders, 'x-kitman-rpc-protocol': String(protocol) })
+        const asking = { lease: { workUnitId: 'work-1', ...lease }, step: 'merge', prompt: 'Merge it?' }
+
+        const old = {
+          options: ['Merge it', 'Wait'],
+          recommended: 'Merge it',
+          recommendationReason: 'The checks pass.',
+          deferredName: 'ask/merge'
+        }
+
+        const decision = {
+          options: [
+            { id: 'merge', label: 'Merge it', consequence: 'It lands.' },
+            { id: 'wait', label: 'Wait', consequence: 'Nothing lands.' }
+          ],
+          recommendation: { option: 'merge', why: 'The checks pass.' },
+          holds: ['task-1']
+        }
+
+        for (const legacyProtocol of [1, 5, 6]) {
+          const refused = yield* Effect.flip(
+            RpcClient.withHeaders(client.PutQuestion({ ...asking, ...old }), speaking(legacyProtocol))
+          )
+
+          expect(refused).toBeInstanceOf(RunnerRpcError)
+          expect(refused).toMatchObject({
+            code: 'KitOutdated',
+            status: 400,
+            message: expect.stringContaining('@kitman-sh/software-engineering')
+          })
+          expect(refused.message).toContain(`protocol ${legacyProtocol}`)
+          expect(refused.message).toContain('2.0.0')
+        }
+
+        const malformed = yield* Effect.flip(
+          RpcClient.withHeaders(client.PutQuestion({ step: 'merge', prompt: 'No lease?' }), speaking(5))
+        )
+
+        expect(malformed).toBeInstanceOf(RunnerRpcError)
+        expect(malformed).toMatchObject({
+          code: 'KitOutdated',
+          status: 400
+        })
+
+        expect(
+          yield* RpcClient.withHeaders(
+            client.PutDecisionQuestion({ ...asking, decision, deferredName: 'ask/merge' }),
+            speaking(7)
+          )
+        ).toEqual({ questionId: 'question-1', runId: 'run-1' })
+        expect(
+          yield* RpcClient.withHeaders(client.PutDecisionQuestion({ ...asking, decision, to: 'ada' }), speaking(7))
+        ).toEqual({ questionId: 'question-2', runId: 'run-1' })
+
+        const { lease: _lease, ...question } = asking
+
+        expect(outdatedCalls.map(([, protocol]) => protocol)).toEqual([1, 5, 6])
+        expect(reached).toEqual([
+          ['putQuestion', { ...question, decision, deferredName: 'ask/merge' }],
+          ['openQuestion', { ...question, decision, to: 'ada' }]
+        ])
+      }).pipe(Effect.scoped)
   )
 
   it.live('refuses an unserved protocol over the WebSocket before it looks the call up or decodes it', () =>

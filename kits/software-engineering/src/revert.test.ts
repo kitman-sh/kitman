@@ -130,7 +130,7 @@ describe('revert', () => {
             ]
           }
         },
-        answers: { dependents: 'Stop' },
+        answers: { dependents: 'stop' },
         activities
       })
     )
@@ -147,6 +147,12 @@ describe('revert', () => {
     expect(run.questions.map(question => question.step)).toEqual(['dependents'])
     expect(run.questions[0]?.prompt).toContain('Later changes depend on it: !130 (src/passkey.ts).')
     expect(run.questions[0]?.prompt).toContain('!123 shipped in 0.14.2.')
+    expect(run.questions[0]?.decision?.unanswered).toEqual({ waits: true })
+    expect(run.questions[0]?.decision?.blocks).toContainEqual({
+      kind: 'table',
+      columns: ['ChangeRequest', 'Files', 'URL'],
+      rows: [['!130', 'src/passkey.ts', 'https://forge.test/mr/130']]
+    })
     expect(opened).toEqual([])
   })
 
@@ -163,7 +169,7 @@ describe('revert', () => {
             dependents: [{ changeRequestId: 'cr-130', files: ['src/passkey.ts'], why: 'It builds on it.' }]
           }
         },
-        answers: { dependents: 'Open the revert' },
+        answers: { dependents: 'open_revert' },
         children: { conductor: merged },
         activities
       })
@@ -191,7 +197,7 @@ describe('revert', () => {
             dependents: [{ changeRequestId: 'cr-130', files: ['src/passkey.ts'], why: 'It builds on it.' }]
           }
         },
-        answers: { conflict: 'Revert by hand' },
+        answers: { conflict: 'revert_by_hand' },
         activities
       })
     )
@@ -204,11 +210,35 @@ describe('revert', () => {
     })
     expect(run.questions.map(question => question.step)).toEqual(['conflict'])
     expect(run.questions[0]?.prompt).toContain('Later changes depend on it: !130 (src/passkey.ts).')
+    expect(run.questions[0]?.decision?.unanswered).toEqual({ waits: true })
+    expect(run.questions[0]?.decision?.blocks).toContainEqual({
+      kind: 'table',
+      columns: ['ChangeRequest', 'Files', 'URL'],
+      rows: [['!130', 'src/passkey.ts', 'https://forge.test/mr/130']]
+    })
     expect(run.agentLaunches.find(launch => launch.step === 'find-dependents')?.prompt).toContain(
       'Kitman put the branch back as it was.'
     )
     expect(opened).toEqual([])
     expect(run.childLaunches).toEqual([])
+
+    const leftIn = await Effect.runPromise(
+      testLoop(revert, {
+        input: { changeRequestId: 'cr-123' },
+        hostSteps: { original },
+        outputs: {
+          revert: { status: 'conflict', files: ['src/passkey.ts'], reason: 'both rewrote the sign-in form' },
+          'find-dependents': {
+            dependents: [{ changeRequestId: 'cr-130', files: ['src/passkey.ts'], why: 'It builds on it.' }]
+          }
+        },
+        answers: { conflict: 'leave_in' },
+        activities
+      })
+    )
+
+    expect(output(leftIn.result)).toMatchObject({ status: 'conflict' })
+    expect(leftIn.questions[0]?.decision?.unanswered).toEqual({ waits: true })
   })
 
   it('asks before it opens a revert whose checks fail', async () => {
@@ -236,7 +266,7 @@ describe('revert', () => {
             ]
           }
         },
-        answers: { 'checks-failed': 'Stop' },
+        answers: { 'checks-failed': 'stop' },
         activities
       })
     )
@@ -245,7 +275,39 @@ describe('revert', () => {
       status: 'stopped',
       reason: "A person stopped the revert: unit-tests fail without !123's change"
     })
+    expect(run.questions[0]?.decision?.unanswered).toEqual({ waits: true })
     expect(opened).toEqual([])
+
+    const openedAnyway = await Effect.runPromise(
+      testLoop(revert, {
+        input: { changeRequestId: 'cr-123' },
+        hostSteps: { original, 'record-revert': recorded },
+        outputs: { revert: { status: 'applied', revision: 'r1', settled: [] } },
+        verifications: {
+          verify: {
+            revision: 'r1',
+            tree: 't1',
+            passed: false,
+            checks: [
+              {
+                name: 'unit-tests',
+                command: 'bun test',
+                status: 'failed',
+                preExisting: false,
+                durationMs: 900,
+                evidenceId: 'e1'
+              }
+            ]
+          }
+        },
+        answers: { 'checks-failed': 'open_anyway' },
+        children: { conductor: merged },
+        activities
+      })
+    )
+
+    expect(output(openedAnyway.result)).toMatchObject({ status: 'reverted' })
+    expect(openedAnyway.questions[0]?.decision?.unanswered).toEqual({ waits: true })
   })
 
   it('leaves the revert open when Conductor does not land it, and moves no Task', async () => {
@@ -321,8 +383,8 @@ describe('revert', () => {
         })
       )
 
-    const takenOver = await reverting({ 'relanded/unpublished': 'Taken over' })
-    const again = await reverting({ 'relanded/unpublished': 'Try again' }, { 'relanded/land': merged })
+    const takenOver = await reverting({ 'relanded/unpublished': 'taken_over' })
+    const again = await reverting({ 'relanded/unpublished': 'try_again' }, { 'relanded/land': merged })
 
     expect(output(takenOver.result)).toMatchObject({
       status: 'opened',

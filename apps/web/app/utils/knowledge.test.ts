@@ -12,6 +12,7 @@ const memory = (overrides: Partial<Memory>): Memory => ({
   workspaceId: 'ws-1',
   scopeType: 'team',
   scopeId: 'team-1',
+  kind: 'rule',
   content: 'Use TestClock in timing tests',
   status: 'accepted',
   confidence: 'medium',

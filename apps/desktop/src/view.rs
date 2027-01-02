@@ -1,5 +1,5 @@
-//! How the window draws `Ui`: the Inbox on the left; on the right the chosen item, its Run's status and its open
-//! Questions, the recommended answer first.
+//! How the window draws `Ui`: the Needs you decisions on the left; on the right the chosen decision, its asking
+//! Run's status and open Questions (when it has one), the recommended answer first.
 
 use rune::tok::{radius, space, type_, Theme};
 use rune::{col, el, row, text, text_input, Color, Cx, El, ScrollSpec, Tx};
@@ -9,7 +9,7 @@ use crate::brand;
 use crate::ui::{run_state_label, Detail, QuestionForm, Row, RunPane, Ui};
 
 pub const SIZE: (f32, f32) = (880.0, 600.0);
-const LIST_WIDTH: f32 = 320.0;
+const LIST_WIDTH: f32 = 340.0;
 
 fn button(key: String, label: &str, t: Theme, primary: bool, enabled: bool, press: impl Fn(&mut Ui) + 'static) -> El {
     let fill = if primary { t.text } else { t.card };
@@ -36,18 +36,18 @@ fn button(key: String, label: &str, t: Theme, primary: bool, enabled: bool, pres
 
 fn inbox_row(r: &Row, t: Theme) -> El {
     let subject = r.subject.clone();
-    let dot = el()
-        .size(8.0, 8.0)
-        .radius(4.0)
-        .fill(if r.unread { t.text } else { Color::TRANSPARENT });
     let heading = row()
         .gap(space::S2)
         .items_center()
-        .child(dot)
         .child(text(&r.title).font(type_::TITLE).color(t.text).truncate().grow(1.0))
-        .child(text(r.action).font(type_::LABEL).color(t.text_secondary));
+        .child(text(&r.age).font(type_::LABEL).color(t.text_secondary));
+    let mut meta = row().gap(space::S2).items_center();
+    if let Some(mission) = &r.mission {
+        meta = meta.child(text(mission).font(type_::LABEL).color(t.text_secondary).truncate());
+    }
+    meta = meta.child(text(&r.held_label).font(type_::LABEL).color(t.text_secondary));
     col()
-        .key(format!("row:{}:{}", r.subject.kind, r.subject.id))
+        .key(format!("row:{}:{}", r.subject.ref_kind, r.subject.id))
         .role("button")
         .label(&r.title)
         .focusable(true)
@@ -60,15 +60,15 @@ fn inbox_row(r: &Row, t: Theme) -> El {
         .hover(t.hover)
         .on_press(move |ui: &mut Ui| ui.select(&subject))
         .child(heading)
-        .child(text(&r.body).font(type_::BODY).color(t.text_secondary).truncate())
+        .child(meta)
 }
 
 fn inbox(ui: &Ui, t: Theme) -> El {
     let rows = ui.rows();
-    let title = match rows.len() {
-        0 => "Nothing needs you".to_string(),
-        1 => "1 item needs you".to_string(),
-        n => format!("{n} items need you"),
+    let title = match ui.badge() {
+        0 => "0 decisions need you".to_string(),
+        1 => "1 decision needs you".to_string(),
+        n => format!("{n} decisions need you"),
     };
     let mut list = col().key("rows").w_full().gap(space::S1);
     for r in &rows {
@@ -117,7 +117,7 @@ fn choice(form: &QuestionForm, index: usize, t: Theme) -> El {
         .gap(space::S2)
         .items_center()
         .child(mark)
-        .child(text(&choice.value).font(type_::BODY).color(t.text));
+        .child(text(&choice.label).font(type_::BODY).color(t.text));
     if choice.recommended {
         line = line.child(
             row()
@@ -127,10 +127,14 @@ fn choice(form: &QuestionForm, index: usize, t: Theme) -> El {
                 .child(text("Recommended").font(type_::LABEL).color(brand::ink())),
         );
     }
+    let mut words = col().w_full().gap(space::S1).child(line);
+    if let Some(consequence) = &choice.consequence {
+        words = words.child(text(consequence).font(type_::BODY).color(t.text_secondary).wrap());
+    }
     row()
         .key(format!("choice:{}:{index}", form.question.id))
         .role("radio")
-        .label(&choice.value)
+        .label(&choice.label)
         .checked(chosen)
         .focusable(!form.sending)
         .w_full()
@@ -140,7 +144,7 @@ fn choice(form: &QuestionForm, index: usize, t: Theme) -> El {
         .fill(if chosen { t.press } else { t.card })
         .hover(t.hover)
         .on_press(move |ui: &mut Ui| ui.choose(&id, &value))
-        .child(line)
+        .child(words)
 }
 
 /// One value of a split, a text per line, so its line breaks show and none of it reads as markup.
@@ -323,26 +327,26 @@ fn detail(detail: Option<&Detail>, t: Theme, error_colour: Color) -> El {
         .border(1.0, t.card_border);
     let Some(detail) = detail else {
         return pane.center().child(
-            text("Choose an item to see it here.")
+            text("Choose a decision to see it here.")
                 .key("empty")
                 .font(type_::BODY)
                 .color(t.text_secondary),
         );
     };
+    let mut meta = row().key("detail-meta").gap(space::S2).items_center();
+    if let Some(mission) = &detail.mission {
+        meta = meta.child(text(mission).font(type_::LABEL).color(t.text_secondary));
+    }
+    meta = meta.child(text(&detail.held_label).font(type_::LABEL).color(t.text_secondary));
+    if !detail.age.is_empty() {
+        meta = meta.child(text(&detail.age).font(type_::LABEL).color(t.text_secondary));
+    }
     let actions = row()
         .gap(space::S2)
         .child(button("open-web".into(), "Open in browser", t, false, true, |ui| {
             ui.open_in_browser()
-        }))
-        .child(button(
-            "finish".into(),
-            "Mark done",
-            t,
-            false,
-            !detail.finishing,
-            |ui| ui.finish(),
-        ));
-    let mut body = col()
+        }));
+    let body = col()
         .key("detail-body")
         .w_full()
         .padding(space::S6)
@@ -354,18 +358,10 @@ fn detail(detail: Option<&Detail>, t: Theme, error_colour: Color) -> El {
                 .color(t.text)
                 .wrap(),
         )
-        .child(text(&detail.body).font(type_::BODY).color(t.text_secondary).wrap())
+        .child(meta)
+        .child(text(&detail.ask).font(type_::BODY).color(t.text_secondary).wrap())
         .child(run_pane(&detail.run, t, error_colour))
         .child(actions);
-    if let Some(error) = &detail.error {
-        body = body.child(
-            text(error)
-                .key("detail-error")
-                .font(type_::BODY)
-                .color(error_colour)
-                .wrap(),
-        );
-    }
     pane.child(
         col()
             .w_full()
@@ -449,34 +445,67 @@ mod tests {
     }
 
     #[test]
-    fn the_window_lists_the_items_that_need_the_person() {
+    fn the_window_lists_decisions_with_mission_held_tasks_and_age() {
         let (rt, _) = runtime(demo::inbox);
-        assert_eq!(texts(&rt, "inbox-title"), ["3 items need you"]);
-        assert!(texts(&rt, "row:run:run_sso").contains(&"Build is waiting on your answer".to_string()));
-        assert!(texts(&rt, "row:run:run_cache").contains(&"Review".to_string()));
-        assert_eq!(texts(&rt, "empty"), ["Choose an item to see it here."]);
+        assert_eq!(texts(&rt, "inbox-title"), ["3 decisions need you"]);
+        assert_eq!(
+            texts(&rt, "row:question:q_provider"),
+            [
+                "Which identity provider should sign-in use?",
+                "2h",
+                "People decide",
+                "3 Tasks held"
+            ]
+        );
+        assert_eq!(
+            texts(&rt, "row:proposal:p_docs"),
+            ["Approve the documentation Mission draft", "15m", "No Tasks held"]
+        );
+        assert_eq!(texts(&rt, "empty"), ["Choose a decision to see it here."]);
     }
 
     #[test]
-    fn choosing_an_item_shows_its_run_and_reads_it() {
+    fn choosing_a_question_shows_its_run_and_opens_in_browser_at_inbox_decision() {
         let (mut rt, recorder) = runtime(demo::inbox);
-        tap(&mut rt, "row:run:run_sso");
-        assert_eq!(texts(&rt, "detail-title"), ["Build is waiting on your answer"]);
+        tap(&mut rt, "row:question:q_provider");
+        assert_eq!(
+            texts(&rt, "detail-title"),
+            ["Which identity provider should sign-in use?"]
+        );
+        assert_eq!(texts(&rt, "detail-meta"), ["People decide", "3 Tasks held", "2h"]);
         assert_eq!(texts(&rt, "run-loading"), ["Loading the Run…"]);
         assert_eq!(
             recorder.requests(),
-            vec![
-                Request::MarkRead(rt.state.rows()[0].subject.clone()),
-                Request::LoadRun {
-                    run_id: "run_sso".into()
-                }
-            ]
+            vec![Request::LoadRun {
+                run_id: "run_sso".into()
+            }]
+        );
+
+        tap(&mut rt, "open-web");
+        assert_eq!(
+            recorder.requests(),
+            vec![Request::OpenUrl("https://kitman.test/inbox/q_provider".into())]
         );
 
         rt.update(|ui, _| ui.run_loaded("run_sso", Ok((demo::sso_overview(), vec![demo::sso_question()]))));
         settle(&mut rt);
         assert_eq!(texts(&rt, "run-status"), ["Build", "Needs you"]);
         assert!(rt.find("question:q_provider").is_some());
+    }
+
+    #[test]
+    fn choosing_a_proposal_opens_it_in_browser_without_loading_a_run() {
+        let (mut rt, recorder) = runtime(demo::inbox);
+        tap(&mut rt, "row:proposal:p_docs");
+        assert_eq!(texts(&rt, "detail-title"), ["Approve the documentation Mission draft"]);
+        assert!(rt.find("run-loading").is_none());
+        assert!(recorder.requests().is_empty());
+
+        tap(&mut rt, "open-web");
+        assert_eq!(
+            recorder.requests(),
+            vec![Request::OpenUrl("https://kitman.test/inbox/p_docs".into())]
+        );
     }
 
     #[test]
@@ -489,6 +518,23 @@ mod tests {
             ["Recommended: Okta. The Team already signs in to GitLab with it."]
         );
         assert_eq!(rt.state.forms()[0].chosen.as_deref(), Some("Okta"));
+    }
+
+    #[test]
+    fn a_decision_shows_each_consequence_and_sends_the_id_of_the_picked_option() {
+        let (mut rt, recorder) = runtime(demo::decision);
+        assert_eq!(
+            texts(&rt, "choice:q_layout:0"),
+            ["New layout", "Recommended", "Every page changes."]
+        );
+        assert_eq!(texts(&rt, "choice:q_layout:1"), ["Old layout", "Nothing changes."]);
+        assert_eq!(
+            texts(&rt, "why:q_layout"),
+            ["Recommended: New layout. It fits a phone."]
+        );
+        tap(&mut rt, "choice:q_layout:1");
+        tap(&mut rt, "answer:q_layout");
+        assert_eq!(recorder.answer().0, "old");
     }
 
     #[test]
@@ -549,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn answering_the_last_question_empties_the_list() {
+    fn answering_the_decision_updates_the_count_and_list() {
         let (mut rt, _) = runtime(demo::question);
         let question = demo::sso_question();
         let answered = crate::app::Answered {
@@ -558,11 +604,11 @@ mod tests {
         };
         rt.update(move |ui, _| ui.answered(&question, Ok(answered)));
         settle(&mut rt);
-        assert_eq!(texts(&rt, "inbox-title"), ["2 items need you"]);
+        assert_eq!(texts(&rt, "inbox-title"), ["2 decisions need you"]);
         assert_eq!(
             texts(&rt, "all-answered"),
             ["Answered. Nothing else in this Run waits on you."]
         );
-        assert!(rt.find("row:run:run_sso").is_none());
+        assert!(rt.find("row:question:q_provider").is_none());
     }
 }

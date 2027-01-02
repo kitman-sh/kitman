@@ -222,7 +222,7 @@ export const settleAgentStep = (
       yield* failPendingSteers(tx, attempt.id)
       yield* tx
         .update(questions)
-        .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+        .set({ status: 'no_longer_needed', closedBecause: 'run_ended', resolvedAt: now, updatedAt: now })
         .where(and(ofStepOf(tx, attempt), eq(questions.status, 'open')))
 
       return yield* settleExperimentSideAttemptIn(
@@ -273,7 +273,14 @@ export const settleAgentStep = (
     // A Step that ends leaves no Question open, an earlier attempt's too: its agent is gone, so an answer would reach no one.
     yield* tx
       .update(questions)
-      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+      .set({
+        status: 'no_longer_needed',
+        closedBecause: 'run_ended',
+        pendingAnswerJson: null,
+        pendingAnswerSettlesAt: null,
+        resolvedAt: now,
+        updatedAt: now
+      })
       .where(and(ofStepOf(tx, attempt), eq(questions.status, 'open')))
     yield* recordRunDisplays(tx, [attempt.runId], now)
 

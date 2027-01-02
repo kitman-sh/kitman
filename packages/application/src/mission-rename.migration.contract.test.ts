@@ -164,6 +164,13 @@ const blockPoliciesMigration = await Effect.runPromise(migrationNamed('block_pol
 /** Adds the subscription policy columns every read and write of a repository or Run names. */
 const subscriptionPolicyMigration = await Effect.runPromise(migrationNamed('subscription_policy'))
 
+/** Adds the caught_up_days column every read and write of a Workspace names (squashed into push_subscription_decisions). */
+const addCaughtUpDays = Effect.gen(function* () {
+  const sql = yield* PgClient.PgClient
+
+  yield* sql`ALTER TABLE "organizations" ADD COLUMN IF NOT EXISTS "caught_up_days" integer DEFAULT 14 NOT NULL`
+})
+
 /** Adds the Team embedding opt-out column every insert into teams names. */
 const teamEmbeddingOptOutMigration = await Effect.runPromise(migrationNamed('team_embedding_opt_out'))
 
@@ -329,7 +336,7 @@ contract('the Mission rename migration', () => {
               subscriptionPolicyMigration
             ],
             name => migrations.apply(name)
-          )
+          ).pipe(Effect.andThen(addCaughtUpDays))
         )
       )
 
@@ -456,6 +463,7 @@ contract('the Mission rename runbook', () => {
         run(
           Effect.gen(function* () {
             yield* Effect.flatMap(Migrations, migrations => Effect.forEach(later, name => migrations.apply(name)))
+            yield* addCaughtUpDays
 
             const db = yield* KitmanDb
             const now = toDate(wallClockMillis())

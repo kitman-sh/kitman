@@ -30,6 +30,8 @@ const question = (extra: Partial<Question> = {}): Question => ({
   recommended: 'This Run',
   networkHost: { host: 'docs.example.com', reason: 'It holds the API reference.' },
   humanOnly: true,
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'open',
   createdAt: at,
@@ -65,6 +67,7 @@ const runAsking = (questions: readonly Question[]): RunShow => {
 
   return {
     ...facts,
+    questions: questions.map(item => ({ ...item, heldTasks: [], heldCount: 0 })),
     header: { loopTitle: 'Build' },
     display: runDisplay({ ...facts, claimed: true, runnerOnline: true, failedChecks: [] }),
     projectedStatus: shownRunStatus(),

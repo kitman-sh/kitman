@@ -14,7 +14,8 @@ export type SlotWait = {
 }
 
 export type RunDisplayInput = SlotWait &
-  Pick<RunShow, 'run' | 'steps' | 'questions' | 'children' | 'waiting'> & {
+  Pick<RunShow, 'run' | 'steps' | 'children' | 'waiting'> & {
+    readonly questions: readonly Question[]
     /** A Runner claimed the Run's program, and that claim was not released, lost, stopped or failed with work left to do. */
     readonly claimed: boolean
     /** An eligible Runner is online for the Run's Team, or for no Team. */

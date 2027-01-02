@@ -35,8 +35,17 @@ export const runIdleEvent = 'run.idle'
 /** A Run reached a terminal status, correlated by its id and its parent or the Run that started it; only Kitman records it. */
 export const runSettledEvent = 'run.settled'
 
-/** A Question `openQuestion` opened was answered, defaulted or canceled, correlated by its Run and any Mission a PM's Question names; only Kitman records it. */
+/** A Question `openQuestion` opened was answered, defaulted or closed as no longer needed, correlated by its Run and any Mission a PM's Question names; only Kitman records it. */
 export const questionSettledEvent = 'question.settled'
+
+/** A person replied in the conversation of a Question, correlated by the Run that asked it and any Mission a PM's Question names; only Kitman records it. */
+export const questionRepliedEvent = 'question.replied'
+
+/** A person replied in the conversation of a PM's Proposal, correlated by the Run that authored it and its Vision; only Kitman records it. */
+export const proposalRepliedEvent = 'proposal.replied'
+
+/** A person's Decision settled while an owning PM was running to write it back; only Kitman records it. */
+export const decisionRecordedEvent = 'decision.recorded'
 
 const runInMission: readonly EventSubject[] = [
   { kind: 'run', key: 'runId' },
@@ -52,6 +61,16 @@ const missionVision: EventSubject = { kind: 'vision', key: 'visionId', drop: ['v
 const ofMission: ReadableEventType = { subjects: [mission, missionVision] }
 
 const ofVision: ReadableEventType = { subjects: [{ kind: 'vision', key: 'visionId' }] }
+
+const ofQuestion: readonly EventSubject[] = [
+  { kind: 'run', key: 'runId' },
+  { kind: 'mission', key: 'missionId', optional: true }
+]
+
+const ofProposal: readonly EventSubject[] = [
+  { kind: 'run', key: 'runId' },
+  { kind: 'vision', key: 'visionId', optional: true }
+]
 
 /** The Event types a Loop may read with `nextEvents`, each with the subjects its reader must see. */
 const readableEventTypes = {
@@ -92,10 +111,13 @@ const readableEventTypes = {
   [runQuestionAskedEvent]: { subjects: runInMission },
   [runIdleEvent]: { subjects: runInMission },
   [runSettledEvent]: { subjects: [{ kind: 'run', key: 'runId' }] },
-  [questionSettledEvent]: {
+  [questionSettledEvent]: { subjects: ofQuestion },
+  [questionRepliedEvent]: { subjects: ofQuestion },
+  [proposalRepliedEvent]: { subjects: ofProposal },
+  [decisionRecordedEvent]: {
     subjects: [
-      { kind: 'run', key: 'runId' },
-      { kind: 'mission', key: 'missionId', optional: true }
+      { kind: 'mission', key: 'missionId', optional: true },
+      { kind: 'vision', key: 'visionId', optional: true }
     ]
   }
 } satisfies Record<string, ReadableEventType>

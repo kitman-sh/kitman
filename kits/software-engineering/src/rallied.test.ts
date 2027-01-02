@@ -271,7 +271,7 @@ describe('rallied', () => {
         { reproducing, extra: [reproducing, other], suggested },
         {
           outputs: synced,
-          answers: { 'rallied/reviewed/setUp/ask': 'Run it again', 'rallied/reviewed/setUp#2/ask': 'Run it again' },
+          answers: { 'rallied/reviewed/setUp/ask': 'run_again', 'rallied/reviewed/setUp#2/ask': 'run_again' },
           verifications: {
             'rallied/reviewed/verify': verified('r1', [check('test', 'failed'), lacking]),
             'rallied/reviewed/setUp/verify': scriptedFailure('`npm ci` failed'),
@@ -312,7 +312,7 @@ describe('rallied', () => {
 
       const run = await rallyOn(given, {
         outputs: { ...synced, 'rallied/reviewed/relocate': { command: moved.command, workingDirectory: '.' } },
-        answers: { 'rallied/reviewed/setUp/ask': 'Run it again' },
+        answers: { 'rallied/reviewed/setUp/ask': 'run_again' },
         verifications: {
           'rallied/reviewed/verify': verified('r1', [check('test', 'failed'), lacking]),
           'rallied/reviewed/setUp/verify': verified('r1', [
@@ -334,7 +334,7 @@ describe('rallied', () => {
     it('keeps a fix, asking a person and not the fixer to re-bind it', async () => {
       const run = await rallyOn(given, {
         outputs: { ...synced, 'rallied/fixed/fix': fixed() },
-        answers: { 'rallied/reviewed#2/setUp/ask': 'Run it again' },
+        answers: { 'rallied/reviewed#2/setUp/ask': 'run_again' },
         verifications: {
           'rallied/reviewed/verify': verified('r1', [regression('passed')]),
           'rallied/reviewed#2/verify': verified('r2', [lacking]),
@@ -347,6 +347,18 @@ describe('rallied', () => {
       expect(run.verifyLaunches.map(launch => launch.step)).not.toContain('rallied/fixed/reproducing')
       expect(run.questions.map(question => question.step)).toEqual(['rallied/reviewed#2/setUp/ask'])
       expect(run.agentLaunches.map(launch => launch.step)).not.toContain('rallied/fixed/relocate')
+    })
+
+    it('stops with check_not_started when a person answers stop', async () => {
+      const run = await rallyOn(given, {
+        outputs: synced,
+        answers: { 'rallied/reviewed/setUp/ask': 'stop' },
+        verifications: { 'rallied/reviewed/verify': verified('r1', [check('test', 'failed'), lacking]) }
+      })
+
+      expect(ended(run.result)).toMatchObject({ code: 'check_not_started' })
+      expect(run.questions[0]?.decision?.options?.map(option => option.id)).toEqual(['run_again', 'stop'])
+      expect(run.questions[0]?.decision?.unanswered).toEqual({ waits: true })
     })
   })
 

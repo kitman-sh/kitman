@@ -258,6 +258,7 @@ const ownAgentApp = Effect.gen(function* () {
             delegatedByUserId: null,
             missionId: null,
             pmVisionId: null,
+            askerWriting: false,
             createdAt: toDate(0),
             updatedAt: toDate(0)
           } satisfies typeof proposals.$inferSelect

@@ -59,7 +59,7 @@ import {
 } from '@kitman/core'
 import { storableText } from '@kitman/core/json'
 import { agentRoundOf, refusedRoundOf } from '@kitman/core/agent-round'
-import { stepFailureMessage } from '@kitman/core/program-failure'
+import { stepFailureMessage, programErrorClass } from '@kitman/core/program-failure'
 import { effectUnconfirmed, JournalStepFailed } from '@kitman/core/run-journal'
 import { unconfirmedStepOf } from '@kitman/core/unconfirmed-clock'
 import { waitingOnFrom } from '@kitman/core/waiting-on'
@@ -108,12 +108,14 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { AdmissionsHeld, refuseResumeIn } from './admission-hold'
 import { readMyTeams } from './my-teams'
 import { readReviewQueue } from './review-queue'
 import {
   devLoop,
+  kitPins,
   requireDeployedLoop,
   resolveChildLoop,
   resolveProgramAgent,
@@ -149,8 +151,10 @@ import {
   lockBuildTask,
   refuseSecondBuild,
   repoBindingFor,
+  roleOf,
   usualRepoBinding
 } from './program-run/admission'
+import { moveHeldBackIn } from './program-run/pm-loop-upgrade'
 import { repoBindingUnreachable } from './runner-eligibility'
 import { defaultedFields } from './input-defaults'
 import {
@@ -179,6 +183,7 @@ import {
   unstartedJudgeColumns
 } from './run-displays'
 import { activitySucceeded, readRunGraph, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
+import { heldTasks, readQuestion, readQuestions } from './held-tasks'
 import { listRuns, type RunListInput } from './run-list'
 import { lockedUnsettled, pauseIn, unpauseIn } from './run-pause'
 import { recordRunDisplays } from './run-display-record'
@@ -808,6 +813,41 @@ export type RunRetry = {
   readonly failedAttempt?: number
 }
 
+/** Whether a failed journal Exit failed with `KitOutdated` directly or as a `StepFailed` with code `KitOutdated`. */
+const KitOutdatedExit = Schema.TaggedStruct('Failure', {
+  cause: Schema.Array(Schema.Json)
+})
+
+const KitOutdatedReason = Schema.TaggedStruct('Fail', {
+  error: Schema.Struct({ _tag: Schema.String, code: Schema.optionalKey(Schema.Unknown) })
+})
+
+const isKitOutdatedExit = (exit: JsonValue) =>
+  Option.match(Schema.decodeUnknownOption(KitOutdatedExit)(exit), {
+    onNone: () => false,
+    onSome: ({ cause }) =>
+      cause.some(reason => {
+        if (!Schema.is(KitOutdatedReason)(reason)) return false
+        const { code } = reason.error
+
+        return (
+          Predicate.isTagged(reason.error, 'KitOutdated') ||
+          (Predicate.isTagged(reason.error, 'StepFailed') && code === 'KitOutdated')
+        )
+      })
+  })
+
+/** Whether `run` failed because a pre-protocol-7 Kit bundle called the retired `PutQuestion` RPC. */
+const isKitOutdatedFailure = (
+  run: Pick<typeof runs.$inferSelect, 'status' | 'failureSummary'>,
+  activities: readonly Pick<typeof runJournalActivities.$inferSelect, 'exitJson'>[],
+  journal: readonly Pick<typeof runJournalDeferreds.$inferSelect, 'exitJson'>[]
+) =>
+  run.status === 'failed' &&
+  (programErrorClass(run.failureSummary ?? '') === 'KitOutdated' ||
+    activities.some(entry => isKitOutdatedExit(entry.exitJson)) ||
+    journal.some(entry => isKitOutdatedExit(entry.exitJson)))
+
 /**
  * Puts a stopped or failed Run back to running: its failed or stopped agent Steps get a new attempt from the same
  * base, one whose Output was refused has its last round done again, its stopped Questions open again, its stopped Child
@@ -935,6 +975,30 @@ const resumeRunIn = (
       })
       .from(runJournalActivities)
       .where(eq(runJournalActivities.runId, runId))
+
+    const outdatedRetry = isKitOutdatedFailure(run, activities, journal)
+
+    const currentKit = outdatedRetry
+      ? yield* resolveProgramLoop(tx, {
+          workspaceId: run.workspaceId,
+          teamId: run.teamId ?? undefined,
+          loop: run.loopId
+        })
+      : undefined
+
+    if (outdatedRetry) {
+      if (currentKit === undefined)
+        return yield* new ApplicationError(
+          'run_not_resumable',
+          `Loop "${run.loopId}" has no current version to retry on`
+        )
+
+      if (currentKit.entry.digest !== run.kitBundleDigest) {
+        const heldBack = yield* moveHeldBackIn(tx, run, currentKit.entry)
+
+        if (heldBack !== undefined) return yield* new ApplicationError('run_not_resumable', heldBack)
+      }
+    }
 
     // So is one asked for with no answer: the Run's queue places went as it settled.
     const queued = yield* tx
@@ -1105,11 +1169,20 @@ const resumeRunIn = (
 
     const reopened = yield* tx
       .update(questions)
-      .set({ status: 'open', resolvedAt: null, reopenedAt: now, updatedAt: now })
+      .set({
+        status: 'open',
+        closedBecause: null,
+        pendingAnswerJson: null,
+        pendingAnswerSettlesAt: null,
+        resolvedAt: null,
+        reopenedAt: now,
+        updatedAt: now
+      })
       .where(
         and(
           eq(questions.runId, runId),
-          eq(questions.status, 'cancelled'),
+          eq(questions.status, 'no_longer_needed'),
+          eq(questions.closedBecause, 'run_ended'),
           isNotNull(questions.deferredName),
           isNull(questions.networkHost),
           ne(questions.stepKey, undeliverableFeedbackKind),
@@ -1177,6 +1250,11 @@ const resumeRunIn = (
         continue
       }
 
+      if (outdatedRetry && isKitOutdatedExit(activity.exitJson)) {
+        rerun.push(activity.name)
+        continue
+      }
+
       const refused = refusedRoundOf(activity.name)
 
       if ((refused !== undefined && retried.includes(refused)) || launchedPast(activity.name)) {
@@ -1219,6 +1297,28 @@ const resumeRunIn = (
         .delete(runJournalActivities)
         .where(and(eq(runJournalActivities.runId, runId), inArray(runJournalActivities.name, rerun)))
 
+    if (outdatedRetry) {
+      const outdatedDeferreds = journal.filter(entry => isKitOutdatedExit(entry.exitJson)).map(entry => entry.name)
+
+      if (outdatedDeferreds.length > 0)
+        yield* tx
+          .delete(runJournalDeferreds)
+          .where(and(eq(runJournalDeferreds.runId, runId), inArray(runJournalDeferreds.name, outdatedDeferreds)))
+    }
+
+    const updatedKit =
+      currentKit === undefined
+        ? undefined
+        : {
+            kitBundleDigest: currentKit.entry.digest,
+            kitVersionId: currentKit.entry.kitVersion.id,
+            kitPinsJson: yield* kitPins(tx, { workspaceId: run.workspaceId, teamId: run.teamId ?? undefined }),
+            loopLayer: currentKit.layer,
+            loopVersion: declarationsOf(currentKit.entry.manifest).version ?? null,
+            role: roleOf(currentKit.entry.manifest, run.loopId) ?? null,
+            grantedCapabilities: [...declarationsOf(currentKit.entry.manifest).capabilities]
+          }
+
     const [resumed] = yield* tx
       .update(runs)
       .set({
@@ -1232,6 +1332,7 @@ const resumeRunIn = (
         attempt: run.attempt + 1,
         retriedByRunId: retry?.byRunId ?? null,
         retryReason: retry?.reason ?? null,
+        ...updatedKit,
         updatedAt: now
       })
       .where(eq(runs.id, runId))
@@ -2368,7 +2469,7 @@ export const RunOperationsLive = Layer.effect(
               ? [[], [], [], []]
               : yield* Effect.all(
                   [
-                    readableQuestions(db, runIds),
+                    Effect.flatMap(readableQuestions(db, runIds), open => readQuestions(db, open, reader)),
                     db
                       .select({
                         id: runArtifacts.id,
@@ -2767,10 +2868,18 @@ export const RunOperationsLive = Layer.effect(
                 )
           )
 
+          const askedBelow = below.get(runId) ?? []
+
+          const held = yield* heldTasks(
+            db,
+            [...asked.map(question => question.id), ...askedBelow.map(({ question }) => question.id)],
+            reader
+          )
+
           const shown = {
             run: runFromRow(run),
             steps: stepsOf(attempts, stepFallback),
-            questions: asked.map(questionFromRow),
+            questions: asked.map(question => readQuestion(questionFromRow(question, reader?.person), held)),
             children: children.map(child => ({
               runId: child.id,
               name: (child.deferredName ?? '').replace(/^call\//, ''),
@@ -2790,7 +2899,7 @@ export const RunOperationsLive = Layer.effect(
 
           const failedDeploys = failedDeploysOf(verified)
 
-          const asksBelow = below.get(runId) ?? []
+          const asksBelow = askedBelow.map(({ name, question }) => ({ name, question: readQuestion(question, held) }))
           const slotWait = slotWaitOf(runId)
 
           const recorded = events.map(({ id, type, actorJson, occurredAt }) => ({
@@ -2902,7 +3011,11 @@ export const RunOperationsLive = Layer.effect(
 
             const { run, waited } = yield* Effect.gen(function* () {
               const run = yield* runRow(input.runId)
-              const open = (yield* openQuestions(input.runId)).map(questionFromRow)
+              const reader = yield* TeamReader
+
+              const open = (yield* openQuestions(input.runId)).map(question =>
+                questionFromRow(question, reader?.person)
+              )
 
               const reason = ((): RunWaitResult['reason'] | undefined => {
                 if (input.until === 'attention' && open.length > 0) return 'question'
@@ -2925,7 +3038,11 @@ export const RunOperationsLive = Layer.effect(
                 waited:
                   reason === undefined
                     ? undefined
-                    : { reason, run: yield* projectedRun(runFromRow(run)), questions: open }
+                    : {
+                        reason,
+                        run: yield* projectedRun(runFromRow(run)),
+                        questions: yield* readQuestions(db, open, yield* TeamReader)
+                      }
               }
             }).pipe(readingOneSnapshot)
 

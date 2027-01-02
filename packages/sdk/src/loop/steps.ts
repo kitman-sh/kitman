@@ -3,8 +3,9 @@ import * as Context from 'effect/Context'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import { Activity, DurableDeferred, type WorkflowEngine } from 'effect/workflow'
+import { Activity, DurableDeferred, Workflow, WorkflowEngine } from 'effect/workflow'
 import {
   type QuestionAdvice,
   questionAdvice,
@@ -12,7 +13,7 @@ import {
   recommendationProblem,
   splitQuestionOptions
 } from '@kitman/core/question-recommendation'
-import { questionTextProblem, type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
+import { QuestionClosedReason, questionTextProblem, type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
 import {
   answerProblem,
   type AnswerSchema,
@@ -21,6 +22,7 @@ import {
   decodeAnswerSchema
 } from '@kitman/core/question-answer'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { decisionNeeded, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import type { WorkDomain } from '@kitman/core'
 import type { BuildPlatform } from '@kitman/core/build-platform'
@@ -28,6 +30,15 @@ import type { RunSandbox } from '@kitman/core/execution-backend'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { ReleaseCommandSpec, VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
+import { currentDate } from '@kitman/core/time'
+import type {
+  DecisionDeclaration,
+  DecisionOption,
+  OptionDraft,
+  PmQuestionRequest
+} from '@kitman/core/decision-question'
+import type { AskerWritingState, DecisionRef } from '@kitman/core/decision-ref'
+import { questionRepliedEvent } from '@kitman/core/event-reads'
 import { stepFailureMessage } from '@kitman/core/program-failure'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
 import {
@@ -40,10 +51,28 @@ import {
 import { StepTime } from '@kitman/core/step-time'
 import type { PlatformDigests } from '@kitman/core/build-digests'
 import type { MeasurePlan } from '@kitman/core/work-unit'
+import {
+  type AnyDecision,
+  declaredDecision,
+  type DecisionDrafts,
+  DraftedDecision,
+  type DraftedWith,
+  type OptionsDecision,
+  type StructuredDecision
+} from './decision'
 import { VerifyResult } from './evidence'
 import { LoopCapabilities } from '@kitman/core/kit-declarations'
 import type { HostStepKind } from './activities'
 import { jsonSchemaOf, type EventFilter, type LoopCapability, type LoopDefinition, type LoopSchema } from './define'
+import {
+  fallbackReplyWords,
+  formatReplyPrompt,
+  ReplyOutput,
+  ReplyOutputWithDraft,
+  type ReplyConversationEntry
+} from './question-reply-prompt'
+import { LoopRunContext } from './run-context'
+import { isUnfinished, journalLoss, ParkSinks, type ParkSink } from './unfinished'
 
 export class StepFailed extends Schema.TaggedError<StepFailed>()('StepFailed', {
   step: Schema.String,
@@ -86,6 +115,11 @@ export class QuestionRefused extends Schema.TaggedError<QuestionRefused>()('Ques
   step: Schema.String,
   answer: Schema.String,
   options: Schema.Array(Schema.String)
+}) {}
+
+export class QuestionClosed extends Schema.TaggedError<QuestionClosed>()('QuestionClosed', {
+  step: Schema.String,
+  closedBecause: QuestionClosedReason
 }) {}
 
 export class WaitTimedOut extends Schema.TaggedError<WaitTimedOut>()('WaitTimedOut', {
@@ -286,6 +320,23 @@ export type QuestionLaunch = Launch &
     readonly to?: string
   }
 
+/** A decision as the host puts it to a person, in the decision schema. */
+export type DecisionAsked = {
+  readonly step: string
+  readonly prompt: string
+  readonly decision: DecisionDeclaration
+  /** Only a person may answer it. */
+  readonly humanOnly?: true
+  /** The Run may ask nobody: Kitman refuses the Question with NeedsDecision before storing it. */
+  readonly questions?: QuestionsPolicy
+  /** The one person, who can see the Run, it is addressed to, who alone is told and may answer, besides admins. */
+  readonly to?: string
+  /** A PM's Question metadata, which only a PM's own Run may ask. */
+  readonly pm?: PmQuestionRequest
+}
+
+export type DecisionLaunch = Launch & DecisionAsked
+
 export type VerificationLaunch = Launch & {
   /** The Run's head when left out. */
   readonly revision?: string
@@ -458,6 +509,28 @@ export class LoopHost extends Context.Service<
   {
     readonly startAgentWork: (launch: AgentWorkLaunch) => Effect.Effect<void, StepFailed>
     readonly putQuestion: (launch: QuestionLaunch) => Effect.Effect<void, StepFailed>
+    /** Puts a decision whose answer resolves the Step's deferred. */
+    readonly putDecision: (
+      launch: DecisionLaunch
+    ) => Effect.Effect<{ readonly questionId: string; readonly runId: string }, StepFailed>
+    /** Records an asker reply on a Question this Run asked. */
+    readonly recordAskerReply: (reply: {
+      readonly step: string
+      readonly questionId: string
+      readonly words: string
+      readonly draft?: OptionDraft
+      readonly idempotencyKey: string
+    }) => Effect.Effect<{ readonly messageId: string; readonly draftedOptionId?: string }, StepFailed>
+    /** Records live `decision.asker_writing` state for a Question this Run asked. */
+    readonly recordAskerWriting: (writing: {
+      readonly step: string
+      readonly decision: DecisionRef
+      readonly state: AskerWritingState
+    }) => Effect.Effect<void, StepFailed>
+    /** Opens a decision whose settling is recorded as `question.settled`. */
+    readonly openDecision: (
+      asked: DecisionAsked
+    ) => Effect.Effect<{ readonly questionId: string; readonly runId: string }, StepFailed>
     readonly admitChild: (launch: ChildLaunch) => Effect.Effect<void, StepFailed>
     readonly awaitEvent: (launch: EventWaitLaunch) => Effect.Effect<void, StepFailed>
     readonly startVerification: (launch: VerificationLaunch) => Effect.Effect<void, StepFailed>
@@ -518,16 +591,24 @@ export const agentWorkDeferred = (step: string, round = 1) => agentDeferredNamed
 /** A base sync's agent Step, named apart so the host hands it no steers or Corrections meant for the work. */
 export const syncDeferred = (step: string) => agentDeferredNamed(`sync/${step}`)
 
-export const answerDeferred = (step: string) =>
-  DurableDeferred.make(`ask/${step}`, { success: Schema.String, error: StepFailed })
+const AskDeferredError = Schema.Union([StepFailed, QuestionClosed])
 
-/** Who gave a structured answer: a person, the Question's default, full auto, or the Mission's PM. */
-export const AnswerTakenBy = Schema.Literals(['person', 'default', 'auto', 'pm'])
+export const answerDeferred = (step: string) =>
+  DurableDeferred.make(`ask/${step}`, { success: Schema.String, error: AskDeferredError })
+
+/** Who gave an answer: a person, the Question's default, full auto, a decision's unanswered rule, or the Mission's PM. */
+export const AnswerTakenBy = Schema.Literals(['person', 'default', 'auto', 'unanswered', 'pm'])
+
+const StructuredGiven = Schema.Struct({ answer: Schema.String, by: AnswerTakenBy })
 
 export const structuredAnswerDeferred = (step: string) =>
-  DurableDeferred.make(`ask/${step}`, {
-    success: Schema.Struct({ answer: Schema.String, by: AnswerTakenBy }),
-    error: StepFailed
+  DurableDeferred.make(`ask/${step}`, { success: StructuredGiven, error: AskDeferredError })
+
+/** A decision's answer: an option's id, an answer and who gave it when it has an answer schema, or a drafted option. */
+export const decisionDeferred = (step: string) =>
+  DurableDeferred.make(answerDeferred(step).name, {
+    success: Schema.Union([Schema.String, StructuredGiven, DraftedDecision]),
+    error: AskDeferredError
   })
 
 export const childDeferred = (step: string) =>
@@ -718,7 +799,7 @@ export const AskingNobody = Context.Reference<boolean>('@kitman-sh/sdk/loop/Aski
 export const askingNobody = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provideService(effect, AskingNobody, true)
 
-const questionsPolicy = (own: QuestionsPolicy | undefined) =>
+export const questionsPolicy = (own: QuestionsPolicy | undefined) =>
   Effect.gen(function* () {
     return own ?? ((yield* AskingNobody) ? ('refuse' as const) : undefined)
   })
@@ -989,7 +1070,7 @@ export type StructuredAnswer<A> = { readonly answer: A; readonly by: (typeof Ans
 
 type AskEffect<A> = Effect.Effect<
   A,
-  StepFailed | QuestionRefused | DuplicateStep | CapabilityDenied,
+  StepFailed | QuestionRefused | QuestionClosed | DuplicateStep | CapabilityDenied,
   LoopRun | LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance
 >
 
@@ -1025,7 +1106,7 @@ type Put = Fallback<string> & {
 const putQuestion = <Success extends Schema.Constraint>(
   name: string,
   question: Put,
-  deferred: DurableDeferred.DurableDeferred<Success, typeof StepFailed>
+  deferred: DurableDeferred.DurableDeferred<Success, typeof AskDeferredError>
 ) =>
   Effect.gen(function* () {
     const { options, recommended, informationOnly } = question
@@ -1148,14 +1229,455 @@ const askStructured = <A>(name: string, question: StructuredQuestion<A>) =>
     return { answer: decoded.value as A, by: taken.by } satisfies StructuredAnswer<A>
   })
 
+/** Reads a decision as it opens, a Duration in its `unanswered` rule counted from now. */
+export const decisionAsked = (step: string, asked: AnyDecision, questions: QuestionsPolicy | undefined) =>
+  Effect.gen(function* () {
+    const read = declaredDecision(asked, yield* currentDate)
+
+    if ('rule' in read) return yield* new StepFailed({ step, reason: read.problem, code: read.rule })
+
+    return {
+      step,
+      prompt: asked.question,
+      decision: read.decision,
+      ...(asked.humanOnly === true ? { humanOnly: true } : undefined),
+      ...(questions === undefined ? undefined : { questions }),
+      ...(asked.to === undefined ? undefined : { to: asked.to })
+    } satisfies DecisionAsked
+  })
+
+const QuestionRepliedPayload = Schema.Struct({
+  questionId: Schema.String,
+  runId: Schema.String,
+  name: Schema.String,
+  messageId: Schema.String,
+  words: Schema.String,
+  userId: Schema.String
+})
+
+const DecisionOpened = Schema.Struct({ questionId: Schema.String, runId: Schema.String })
+
+/** Fits comfortably inside a 32-bit signed integer; a timed-out reply wait simply re-registers. */
+const replyWaitTimeoutMillis = 7 * 24 * 60 * 60 * 1000
+
+const launchDecision = (
+  deferred: ReturnType<typeof decisionDeferred>,
+  step: string,
+  start: (
+    host: LoopHost['Service'],
+    token: DurableDeferred.Token
+  ) => Effect.Effect<{ readonly questionId: string; readonly runId: string }, StepFailed>
+) =>
+  Effect.gen(function* () {
+    const branches = yield* FirstBranches
+    const noted: StoppedLaunch = { step, deferredName: deferred.name }
+
+    for (const branch of branches) branch.launches.push(noted)
+
+    return yield* namedActivity(
+      Activity.make({
+        name: deferred.name,
+        success: Schema.UndefinedOr(DecisionOpened),
+        error: StepFailed,
+        execute: Effect.gen(function* () {
+          return yield* start(yield* LoopHost, yield* DurableDeferred.token(deferred))
+        })
+      })
+    )
+  })
+
+const stopReplyWait = (askStep: string, replyStep: string, deferredName: string) =>
+  namedActivity(
+    Activity.make({
+      name: `stop/${replyStep}`,
+      error: StepFailed,
+      execute: Effect.flatMap(LoopHost, host =>
+        host.stopLaunches({ step: askStep, launches: [{ step: replyStep, deferredName }] })
+      )
+    })
+  )
+
+const readTaskForReply = Effect.map(Effect.serviceOption(LoopRunContext), ctx => {
+  if (Option.isNone(ctx)) return undefined
+
+  const value = ctx.value
+  const desc = Object.getOwnPropertyDescriptor(value, 'task')
+
+  return desc !== undefined && desc.enumerable ? value.task : undefined
+})
+
+const recordDecisionWriting = (replyStep: string, decision: DecisionRef, state: AskerWritingState) =>
+  Effect.gen(function* () {
+    const exit = yield* Effect.exit(
+      namedActivity(
+        Activity.make({
+          name: `asker_writing/${replyStep}/${state === 'started' ? 'start' : 'end'}`,
+          success: Schema.Void,
+          error: StepFailed,
+          execute: Effect.flatMap(LoopHost, host =>
+            host.recordAskerWriting({
+              step: replyStep,
+              decision,
+              state
+            })
+          )
+        })
+      )
+    )
+
+    if (Exit.isFailure(exit)) {
+      const lost = journalLoss(exit.cause)
+
+      if (lost !== undefined) return yield* Effect.die(lost)
+
+      if (isUnfinished(exit))
+        return yield* Effect.failCause(Cause.fromReasons<never>(exit.cause.reasons.filter(Cause.isInterruptReason)))
+    }
+  })
+
+const recordWriting = (replyStep: string, questionId: string, state: AskerWritingState) =>
+  recordDecisionWriting(replyStep, { ref: 'question', id: questionId }, state)
+
 /**
- * Puts a Question to a human, declaring exactly one way to answer it. With `options`, an answer outside them is
+ * Records `decision.asker_writing` with ref `proposal` and `proposalId` started before `effect` and ended after it,
+ * whatever way it finishes, without ending it early while the Run suspends on an unsettled deferred.
+ */
+export const withProposalWriting = <A, E, R>(
+  step: string,
+  proposalId: string,
+  effect: Effect.Effect<A, E, R>
+): Effect.Effect<A, E, R | LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance> =>
+  Effect.gen(function* () {
+    const decision: DecisionRef = { ref: 'proposal', id: proposalId }
+    const replySink: ParkSink = { parked: false }
+    const outerSinks = yield* ParkSinks
+
+    yield* recordDecisionWriting(step, decision, 'started')
+
+    const exit = yield* Effect.exit(effect.pipe(Effect.provideService(ParkSinks, [...outerSinks, replySink])))
+
+    if (Exit.isFailure(exit)) {
+      const lost = journalLoss(exit.cause)
+
+      if (lost !== undefined) return yield* Effect.die(lost)
+
+      if (isUnfinished(exit, replySink.parked))
+        return yield* Effect.failCause(Cause.fromReasons<never>(exit.cause.reasons.filter(Cause.isInterruptReason)))
+    }
+
+    yield* recordDecisionWriting(step, decision, 'ended')
+
+    return yield* exit
+  })
+
+const storeAskerReply = (
+  replyStep: string,
+  activityName: string,
+  input: {
+    readonly questionId: string
+    readonly words: string
+    readonly draft?: OptionDraft
+    readonly idempotencyKey: string
+  }
+) =>
+  Effect.exit(
+    namedActivity(
+      Activity.make({
+        name: activityName,
+        success: Schema.Struct({
+          messageId: Schema.String,
+          draftedOptionId: Schema.optionalKey(Schema.String)
+        }),
+        error: StepFailed,
+        execute: Effect.flatMap(LoopHost, host => host.recordAskerReply({ step: replyStep, ...input }))
+      })
+    )
+  )
+
+const runReplyAgentStep = <Out>(
+  replyStep: string,
+  options: {
+    readonly role: string
+    readonly agentId: string
+    readonly prompt: string
+    readonly outputSchema: LoopSchema<Out>
+  }
+) =>
+  takeStep(replyStep, 'agent_work', undefined, step =>
+    Effect.gen(function* () {
+      const run = yield* LoopRun
+      const deferred = agentWorkDeferred(step, 1)
+
+      const output = yield* jsonSchemaOf(run.loop, options.outputSchema).pipe(
+        Effect.mapError(error => new StepFailed({ step, reason: error.message }))
+      )
+
+      const inClass = yield* resourceClassSent(undefined)
+
+      yield* launch(
+        deferred,
+        (host, token) =>
+          host.startAgentWork({
+            step,
+            deferredName: deferred.name,
+            role: options.role,
+            agent: options.agentId,
+            prompt: options.prompt,
+            output,
+            questions: 'refuse',
+            steers: 'leave',
+            ...inClass,
+            token
+          }),
+        step
+      )
+
+      const submitted = yield* DurableDeferred.await(deferred)
+
+      return yield* decodeOutput(step, options.outputSchema, submitted)
+    })
+  )
+
+const runReplyTurn = (options: {
+  readonly replyStep: string
+  readonly questionId: string
+  readonly prompt: string
+  readonly decision: DecisionDeclaration
+  readonly replyAgent: string | undefined
+  readonly messageId: string
+  readonly conversation: ReplyConversationEntry[]
+}) =>
+  Effect.gen(function* () {
+    const run = yield* LoopRun
+    const role = options.replyAgent ?? 'replier'
+    const agentId = (Object.hasOwn(run.agents, role) ? run.agents[role] : undefined) ?? role
+    const task = yield* readTaskForReply
+    const allowsDrafts = options.decision.drafts !== undefined
+
+    yield* recordWriting(options.replyStep, options.questionId, 'started')
+
+    const replySink: ParkSink = { parked: false }
+    const outerSinks = yield* ParkSinks
+
+    const agentExit = yield* Effect.exit(
+      runReplyAgentStep(options.replyStep, {
+        role,
+        agentId,
+        prompt: formatReplyPrompt({
+          prompt: options.prompt,
+          decision: options.decision,
+          conversation: options.conversation,
+          ...(task === undefined ? undefined : { task })
+        }),
+        outputSchema: allowsDrafts ? ReplyOutputWithDraft : ReplyOutput
+      }).pipe(Effect.provideService(ParkSinks, [...outerSinks, replySink]))
+    )
+
+    if (Exit.isFailure(agentExit)) {
+      const lost = journalLoss(agentExit.cause)
+
+      if (lost !== undefined) return yield* Effect.die(lost)
+
+      if (isUnfinished(agentExit, replySink.parked))
+        return yield* Effect.failCause(
+          Cause.fromReasons<never>(agentExit.cause.reasons.filter(Cause.isInterruptReason))
+        )
+    }
+
+    const words = Exit.isSuccess(agentExit) ? agentExit.value.words : fallbackReplyWords
+
+    const draft =
+      allowsDrafts && Exit.isSuccess(agentExit) && 'draft' in agentExit.value
+        ? // SAFETY: `allowsDrafts` runs `ReplyOutputWithDraft`, whose `draft` field is `OptionDraft | undefined`.
+          (agentExit.value as { readonly draft?: OptionDraft }).draft
+        : undefined
+
+    const storeExit = yield* storeAskerReply(options.replyStep, `asker_reply/${options.replyStep}`, {
+      questionId: options.questionId,
+      words,
+      ...(draft === undefined ? undefined : { draft }),
+      idempotencyKey: `reply:${options.messageId}`
+    })
+
+    if (Exit.isFailure(storeExit)) {
+      const lost = journalLoss(storeExit.cause)
+
+      if (lost !== undefined) return yield* Effect.die(lost)
+
+      if (isUnfinished(storeExit))
+        return yield* Effect.failCause(
+          Cause.fromReasons<never>(storeExit.cause.reasons.filter(Cause.isInterruptReason))
+        )
+    }
+
+    let storedWords = words
+
+    let draftedAccepted =
+      draft !== undefined && Exit.isSuccess(storeExit) && storeExit.value.draftedOptionId !== undefined
+
+    // If storing the reply failed (e.g., draft limit refusal) on an open Question, record the fallback instead.
+    if (Exit.isFailure(storeExit)) {
+      const error = Cause.squash(storeExit.cause)
+      const isClosed = Schema.is(StepFailed)(error) && error.code === 'question_not_open'
+
+      if (!isClosed) {
+        const fallbackExit = yield* storeAskerReply(options.replyStep, `asker_reply_fallback/${options.replyStep}`, {
+          questionId: options.questionId,
+          words: fallbackReplyWords,
+          idempotencyKey: `reply-fallback:${options.messageId}`
+        })
+
+        if (Exit.isFailure(fallbackExit)) {
+          const lost = journalLoss(fallbackExit.cause)
+
+          if (lost !== undefined) return yield* Effect.die(lost)
+
+          if (isUnfinished(fallbackExit))
+            return yield* Effect.failCause(
+              Cause.fromReasons<never>(fallbackExit.cause.reasons.filter(Cause.isInterruptReason))
+            )
+        } else {
+          storedWords = fallbackReplyWords
+          draftedAccepted = false
+        }
+      }
+    }
+
+    if (Exit.isSuccess(storeExit) || storedWords === fallbackReplyWords)
+      options.conversation.push({
+        by: 'asker',
+        words: storedWords,
+        ...(draft === undefined || !draftedAccepted ? undefined : { draft })
+      })
+
+    yield* recordWriting(options.replyStep, options.questionId, 'ended')
+  })
+
+type DecisionSettled = string | typeof StructuredGiven.Type | DraftedDecision
+
+const settleDecisionAnswer = (name: string, asked: AnyDecision, settled: DecisionSettled) =>
+  Effect.gen(function* () {
+    if (!RuntimeType.isString(settled) && 'drafted' in settled) return { drafted: settled.drafted }
+
+    const answer = RuntimeType.isString(settled) ? settled : settled.answer
+    const optionIds = (asked.options ?? []).map(option => option.id)
+
+    if (optionIds.includes(answer)) return answer
+
+    const read = asked.answer === undefined ? undefined : decodeAnswerSchema(asked.answer)
+    const decoded = read !== undefined && 'schema' in read ? answerValue(read.schema, answer) : undefined
+
+    return decoded === undefined
+      ? yield* new QuestionRefused({ step: name, answer, options: optionIds })
+      : decoded.value
+  })
+
+const askDecision = (name: string, asked: AnyDecision) =>
+  Effect.gen(function* () {
+    const deferred = decisionDeferred(name)
+    const questions = yield* questionsPolicy(undefined)
+    const decision = yield* decisionAsked(name, asked, questions)
+    const opened = yield* launchDecision(deferred, name, (host, token) => host.putDecision({ ...decision, token }))
+
+    if (opened === undefined) return yield* settleDecisionAnswer(name, asked, yield* DurableDeferred.await(deferred))
+
+    const engine = yield* WorkflowEngine.WorkflowEngine
+    const instance = yield* WorkflowEngine.WorkflowInstance
+    const conversation: ReplyConversationEntry[] = []
+
+    for (let round = 1; ; round++) {
+      const replyStep = `${name}/reply:${round}`
+      const replyWait = eventDeferred(replyStep)
+      const answeredBefore = yield* Effect.provideService(engine.deferredResult(deferred), ParkSinks, [])
+
+      if (Option.isSome(answeredBefore)) {
+        const priorReply = yield* Effect.provideService(engine.deferredResult(replyWait), ParkSinks, [])
+
+        if (Option.isSome(priorReply) && Exit.isSuccess(priorReply.value)) {
+          const replyAgent = agentWorkDeferred(replyStep, 1)
+          const agentDone = yield* Effect.provideService(engine.deferredResult(replyAgent), ParkSinks, [])
+
+          if (Option.isNone(agentDone)) yield* stopReplyWait(name, replyStep, replyAgent.name)
+        }
+
+        return yield* settleDecisionAnswer(name, asked, yield* answeredBefore.value)
+      }
+
+      yield* launch(
+        replyWait,
+        (host, token) =>
+          host.awaitEvent({
+            step: replyStep,
+            event: questionRepliedEvent,
+            filter: { questionId: opened.questionId },
+            timeoutMillis: replyWaitTimeoutMillis,
+            token
+          }),
+        name
+      )
+
+      const answered = yield* Effect.provideService(engine.deferredResult(deferred), ParkSinks, [])
+
+      if (Option.isSome(answered)) {
+        yield* stopReplyWait(name, replyStep, replyWait.name)
+
+        return yield* settleDecisionAnswer(name, asked, yield* answered.value)
+      }
+
+      const replied = yield* Effect.provideService(engine.deferredResult(replyWait), ParkSinks, [])
+
+      if (Option.isNone(replied)) {
+        const sinks = yield* ParkSinks
+
+        for (const sink of sinks) sink.parked = true
+
+        return yield* Workflow.suspend(instance)
+      }
+
+      if (Exit.isFailure(replied.value)) continue
+
+      const parsed = Schema.decodeUnknownOption(QuestionRepliedPayload)(replied.value.value.payload)
+
+      if (Option.isNone(parsed)) continue
+
+      conversation.push({ by: 'person', words: parsed.value.words })
+
+      yield* runReplyTurn({
+        replyStep,
+        questionId: opened.questionId,
+        prompt: asked.question,
+        decision: decision.decision,
+        replyAgent: asked.replyAgent,
+        messageId: parsed.value.messageId,
+        conversation
+      })
+    }
+  })
+
+/**
+ * Asks a person to decide, in the decision schema, and gives the id of the option taken, so a Loop switches on it. With
+ * `answer`, an `Answer` schema, it gives the value the answer decodes to; with `drafts`, `{ drafted }` when the answer
+ * picked an option drafted from a person's reply. `blocks` builds its `body`.
+ *
+ * Or puts a Question with a `prompt` to a human, declaring exactly one way to answer it. With `options`, an answer outside them is
  * refused. With `answer`, an `Answer` schema, the answer is JSON that schema takes, which Kitman checks when it is
  * given and refuses otherwise; `recommended`, `default` and the full-auto answers are values of it, and the Loop gets
  * the answer with who gave it. With `freeText`, the answer is `Words`, to hand on and never branch on. Keep the
  * prompt to the context and the decision: an option can carry a short `description` of its trade-off, and every
  * Question recommends an answer and says why.
  */
+export function ask<
+  const Options extends readonly DecisionOption[],
+  const Drafts extends DecisionDrafts | undefined = undefined
+>(name: string, decision: OptionsDecision<Options, Drafts>): AskEffect<Options[number]['id'] | DraftedWith<Drafts>>
+export function ask<
+  A,
+  const Options extends readonly DecisionOption[] = readonly [],
+  const Drafts extends DecisionDrafts | undefined = undefined
+>(
+  name: string,
+  decision: StructuredDecision<A, Options, Drafts>
+): AskEffect<A | Options[number]['id'] | DraftedWith<Drafts>>
 export function ask<const Options extends readonly QuestionOption[]>(
   name: string,
   question: OptionsQuestion<Options>
@@ -1164,7 +1686,7 @@ export function ask(name: string, question: FreeTextQuestion): AskEffect<Words>
 export function ask<A>(name: string, question: StructuredQuestion<A>): AskEffect<StructuredAnswer<A>>
 export function ask(
   name: string,
-  question: OptionsQuestion<readonly QuestionOption[]> | FreeTextQuestion | StructuredQuestion<unknown>
+  question: OptionsQuestion<readonly QuestionOption[]> | FreeTextQuestion | StructuredQuestion<unknown> | AnyDecision
 ): AskEffect<unknown> {
   return takeStep(
     name,
@@ -1174,9 +1696,11 @@ export function ask(
       name
     ): Effect.Effect<
       unknown,
-      StepFailed | QuestionRefused,
-      LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance
+      StepFailed | QuestionRefused | QuestionClosed,
+      LoopRun | LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance
     > => {
+      if ('question' in question) return askDecision(name, question)
+
       const modes = [
         'options' in question && question.options !== undefined ? 'options' : [],
         'answer' in question && question.answer !== undefined ? 'answer' : [],

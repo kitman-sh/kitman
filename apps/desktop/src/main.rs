@@ -1,12 +1,11 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kitman_desktop::api::{ApiError, HttpApi, InboxItem, KitmanApi, Subject};
+use kitman_desktop::api::{ApiError, DecisionInboxRow, HttpApi, KitmanApi, Subject};
 use kitman_desktop::app::{answer_question, open_questions};
 use kitman_desktop::config::{kitman_config_dir, load_connection, web_url};
 use kitman_desktop::demo;
-use kitman_desktop::inbox::{chosen_push_events, Alert};
+use kitman_desktop::inbox::Alert;
 use kitman_desktop::notify::{show_problem, Notifier, OsNotifier};
 use kitman_desktop::session::CliSession;
 use kitman_desktop::tray::Status;
@@ -166,19 +165,6 @@ impl AppShell {
 impl Shell for AppShell {
     fn request(&self, request: Request) {
         match request {
-            Request::MarkRead(subject) => self.off_thread(
-                move |api| {
-                    api.mark_read(std::slice::from_ref(&subject))
-                        .err()
-                        .map(|error| (subject, error))
-                },
-                |ui, failed| {
-                    if let Some((subject, error)) = failed {
-                        eprintln!("kitman-desktop: could not mark the item read: {error}");
-                        ui.read_failed(&subject);
-                    }
-                },
-            ),
             Request::LoadRun { run_id } => self.off_thread(
                 move |api| {
                     let loaded = api
@@ -198,13 +184,6 @@ impl Shell for AppShell {
                     (question, answered)
                 },
                 |ui, (question, answered)| ui.answered(&question, answered),
-            ),
-            Request::Finish(subject) => self.off_thread(
-                move |api| {
-                    let finished = api.mark_done(std::slice::from_ref(&subject)).map(drop);
-                    (subject, finished)
-                },
-                |ui, (subject, finished)| ui.finished(&subject, finished),
             ),
             Request::OpenUrl(url) => open_in_browser(&url),
         }
@@ -230,8 +209,8 @@ impl Shell for AppShell {
     }
 }
 
-fn poll(api: &HttpApi) -> Result<(Vec<InboxItem>, HashSet<String>), ApiError> {
-    Ok((api.inbox()?, chosen_push_events(&api.push_devices()?)))
+fn poll(api: &HttpApi) -> Result<(Vec<DecisionInboxRow>, u32), ApiError> {
+    Ok((api.needs_you()?, api.needs_you_count()?))
 }
 
 fn exit_with(error: impl std::fmt::Display) -> ! {

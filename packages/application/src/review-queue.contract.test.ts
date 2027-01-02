@@ -257,6 +257,7 @@ const proposed: Memory = {
   workspaceId,
   scopeType: 'task',
   scopeId: `${id}-task`,
+  kind: 'rule',
   content: 'Name versions in full semver.',
   status: 'proposed',
   confidence: 'medium',

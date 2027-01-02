@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { claudeSettings, claudeTools } from './harness-adapters.test-support'
 import type { MaterializedKitSetup } from './kit-setup-materializer'
-import { harnessTakesEffort, ToollessHarnessIds, type AgentCapability } from '@kitman/core'
+import { harnessTakesEffort, SessionKeptHarnessIds, ToollessHarnessIds, type AgentCapability } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   HarnessAdapters,
@@ -748,6 +748,12 @@ describe('harness adapters', () => {
     expect(
       new Set(HarnessAdapters.filter(adapter => adapter.toolless !== undefined).map(adapter => adapter.id))
     ).toEqual(new Set(ToollessHarnessIds))
+  })
+
+  test('keep sessions only for the Harnesses whose adapter can resume a session', () => {
+    expect(
+      new Set(HarnessAdapters.filter(adapter => adapter.session?.resume !== undefined).map(adapter => adapter.id))
+    ).toEqual(new Set(SessionKeptHarnessIds))
   })
 
   test('hold Codex to the key in its own login file, and pi to its login’s keys, while subscription logins are blocked', () => {

@@ -3,6 +3,7 @@ import { currentDate, parseDate } from '@kitman/core/time'
 import {
   createId,
   DefaultMemoryConfidence,
+  DefaultMemoryKind,
   DefaultMemoryListLimit,
   DefaultMemoryStatus,
   isMemorySubjectScope,
@@ -66,8 +67,16 @@ interface MemoryServiceValue {
     within?: (tx: Transaction, memory: { readonly id: string }) => Effect.Effect<void, Error>
   ) => Effect.Effect<MemoryWritten, Error>
   readonly edit: (actor: ActorContext, memoryId: string, input: MemoryEdit) => Effect.Effect<Memory, Error>
-  readonly approve: (actor: ActorContext, memoryId: string) => Effect.Effect<MemoryTransitionResult, Error>
-  readonly reject: (actor: ActorContext, memoryId: string) => Effect.Effect<MemoryTransitionResult, Error>
+  readonly approve: (
+    actor: ActorContext,
+    memoryId: string,
+    within?: (tx: Transaction) => Effect.Effect<void, Error>
+  ) => Effect.Effect<MemoryTransitionResult, Error>
+  readonly reject: (
+    actor: ActorContext,
+    memoryId: string,
+    within?: (tx: Transaction) => Effect.Effect<void, Error>
+  ) => Effect.Effect<MemoryTransitionResult, Error>
   readonly deprecate: (actor: ActorContext, memoryId: string) => Effect.Effect<MemoryTransitionResult, Error>
   /** Its author takes back their own proposal. */
   readonly withdraw: (actor: ActorContext, memoryId: string) => Effect.Effect<MemoryWithdrawal, Error>
@@ -108,6 +117,7 @@ function toMemoryValue(memory: MemoryRow): Memory {
     // SAFETY: the column only stores values this service writes from the same domain union.
     scopeType: memory.scopeType as Memory['scopeType'],
     scopeId: memory.scopeId,
+    kind: memory.kind,
     content: memory.content,
     // SAFETY: the column only stores values this service writes from the same domain union.
     status: memory.status as Memory['status'],
@@ -159,28 +169,13 @@ const olderThan = (cursor: MemoryCursor | undefined) =>
       )
 
 function memoryListWhere(workspaceId: string, status: MemoryStatus, query: MemoryListQuery | undefined) {
-  if (query?.scopeType !== undefined && query.scopeId !== undefined) {
-    return and(
-      eq(memories.workspaceId, workspaceId),
-      eq(memories.status, status),
-      eq(memories.scopeType, query.scopeType),
-      eq(memories.scopeId, query.scopeId)
-    )
-  }
-
-  if (query?.scopeType !== undefined) {
-    return and(
-      eq(memories.workspaceId, workspaceId),
-      eq(memories.status, status),
-      eq(memories.scopeType, query.scopeType)
-    )
-  }
-
-  if (query?.scopeId !== undefined) {
-    return and(eq(memories.workspaceId, workspaceId), eq(memories.status, status), eq(memories.scopeId, query.scopeId))
-  }
-
-  return and(eq(memories.workspaceId, workspaceId), eq(memories.status, status))
+  return and(
+    eq(memories.workspaceId, workspaceId),
+    eq(memories.status, status),
+    query?.scopeType === undefined ? undefined : eq(memories.scopeType, query.scopeType),
+    query?.scopeId === undefined ? undefined : eq(memories.scopeId, query.scopeId),
+    query?.kind === undefined ? undefined : eq(memories.kind, query.kind)
+  )
 }
 
 /** Memory of a private Team, or of its Tasks or repositories, is read by its members alone; Memory about a Vision or Mission by those who can see it while it exists. */
@@ -378,7 +373,12 @@ export const MemoryServiceLive = Layer.effect(
         })
       })
 
-    const transition = (actor: ActorContext, memoryId: string, to: MemoryStatus) =>
+    const transition = (
+      actor: ActorContext,
+      memoryId: string,
+      to: MemoryStatus,
+      within?: (tx: Transaction) => Effect.Effect<void, Error>
+    ) =>
       Effect.gen(function* () {
         const existing = yield* findMemory(actor, memoryId)
         const reviewerUserId = yield* requireReviewer(actor, existing)
@@ -408,6 +408,8 @@ export const MemoryServiceLive = Layer.effect(
               if (!updated) return yield* new ConflictError(`This Memory is no longer ${from}`)
 
               yield* syncMemoryEmbeddingIn(tx, updated, now)
+
+              if (within !== undefined) yield* within(tx)
 
               const change = { reason: `memory_${to}`, changedEntityType: 'memory', changedEntityId: updated.id }
 
@@ -591,6 +593,7 @@ export const MemoryServiceLive = Layer.effect(
                     workspaceId,
                     scopeType: scope.scopeType,
                     scopeId: scope.scopeId,
+                    kind: input.kind ?? DefaultMemoryKind,
                     content: input.content,
                     status,
                     confidence: input.confidence ?? DefaultMemoryConfidence,
@@ -621,6 +624,7 @@ export const MemoryServiceLive = Layer.effect(
                     memoryId: inserted.id,
                     scopeType: inserted.scopeType,
                     scopeId: inserted.scopeId,
+                    kind: inserted.kind,
                     status: inserted.status,
                     confidence: inserted.confidence
                   }
@@ -741,8 +745,8 @@ export const MemoryServiceLive = Layer.effect(
 
           return toMemoryValue(updated)
         }),
-      approve: (actor, memoryId) => transition(actor, memoryId, 'accepted'),
-      reject: (actor, memoryId) => transition(actor, memoryId, 'rejected'),
+      approve: (actor, memoryId, within) => transition(actor, memoryId, 'accepted', within),
+      reject: (actor, memoryId, within) => transition(actor, memoryId, 'rejected', within),
       deprecate: (actor, memoryId) => transition(actor, memoryId, 'deprecated'),
       withdraw: (actor, memoryId) =>
         Effect.gen(function* () {

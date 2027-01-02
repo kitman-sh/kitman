@@ -3008,7 +3008,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
           const [question] = yield* run(withDb(db => db.select().from(questions).where(eq(questions.id, questionId))))
 
-          expect(question?.status).toBe('cancelled')
+          expect(question?.status).toBe('no_longer_needed')
         })
       )
     })

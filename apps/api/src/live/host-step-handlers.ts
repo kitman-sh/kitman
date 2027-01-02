@@ -31,15 +31,22 @@ import {
   HandOnStep,
   PassTurnStep,
   PmQuestionGroundsStep,
+  DecisionWriteBackGroundsStep,
+  ApplyDecisionWriteBacksStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
   WithdrawMissionProposalStep,
+  ProposalCommentsStep,
+  ReplyToProposalStep,
   RecordProposalRoundStep,
   NarrowTaskStep,
   ProposeLessonStep,
   ConfirmKitmanBugStep,
   OpenQuestionStep,
   WithdrawQuestionStep,
+  WithdrawStep,
+  AskerReplyStep,
+  AskerWritingStep,
   StartChildStep,
   StartRunStep,
   type HostStepHandlers,
@@ -512,9 +519,11 @@ export const hostStepHandlersFor = ({
     pmConversationGrounds: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.pmConversationGrounds(lease, request)),
     pmAnswer: (request, { lease, options }) =>
-      Effect.flatMap(checked(PmAnswerStep.request, request), ({ questionId, answer, reason }) =>
+      Effect.flatMap(checked(PmAnswerStep.request, request), ({ questionId, answer, reason, kind, precedent }) =>
         journal(options.clientId, lease, store =>
-          Effect.map(store.pmAnswer(lease, { questionId, value: answer, reason }), () => ({ questionId }))
+          Effect.map(store.pmAnswer(lease, { questionId, value: answer, reason, kind, precedent }), () => ({
+            questionId
+          }))
         )
       ),
     handOn: (request, { lease, options }) =>
@@ -533,6 +542,18 @@ export const hostStepHandlersFor = ({
       Effect.flatMap(checked(PmQuestionGroundsStep.request, request), of =>
         journal(options.clientId, lease, store => store.pmQuestionGrounds(lease, of))
       ),
+    decisionWriteBackGrounds: (request, { lease, options }) =>
+      Effect.flatMap(checked(DecisionWriteBackGroundsStep.request, request), of =>
+        journal(options.clientId, lease, store => store.decisionWriteBackGrounds(lease, of))
+      ),
+    applyDecisionWriteBacks: (request, { lease, step, options }) =>
+      Effect.gen(function* () {
+        const writeBacks = yield* checked(ApplyDecisionWriteBacksStep.request, request)
+        const program = yield* programCaller(options.clientId)
+        const applyDecisionWriteBacks = yield* required(runners.applyDecisionWriteBacks)
+
+        return yield* call(applyDecisionWriteBacks(program.as, program.runnerId, lease, { step, ...writeBacks }))
+      }),
     missionCatchUp: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.missionCatchUp(lease, request)),
     failureStanding: (request, { lease, options }) =>
@@ -550,6 +571,14 @@ export const hostStepHandlersFor = ({
     withdrawMissionProposal: (request, { lease, options }) =>
       Effect.flatMap(checked(WithdrawMissionProposalStep.request, request), withdrawn =>
         journal(options.clientId, lease, store => store.withdrawMissionProposal(lease, withdrawn))
+      ),
+    proposalComments: (request, { lease, options }) =>
+      Effect.flatMap(checked(ProposalCommentsStep.request, request), read =>
+        journal(options.clientId, lease, store => store.proposalComments(lease, read))
+      ),
+    replyToProposal: (request, { lease, options }) =>
+      Effect.flatMap(checked(ReplyToProposalStep.request, request), reply =>
+        journal(options.clientId, lease, store => store.replyToProposal(lease, reply))
       ),
     recordProposalRound: (request, { lease, options }) =>
       Effect.flatMap(checked(RecordProposalRoundStep.request, request), round =>
@@ -596,6 +625,10 @@ export const hostStepHandlersFor = ({
     openQuestion: (request, { lease, step, options }) =>
       Effect.flatMap(checked(OpenQuestionStep.request, request), question =>
         journal(options.clientId, lease, store => store.openQuestion(lease, step, question))
+      ),
+    withdraw: (request, { lease, options }) =>
+      Effect.flatMap(checked(WithdrawStep.request, request), question =>
+        journal(options.clientId, lease, store => store.withdrawQuestionByName(lease, question))
       ),
     withdrawQuestion: (request, { lease, options }) =>
       Effect.flatMap(checked(WithdrawQuestionStep.request, request), question =>
@@ -662,6 +695,26 @@ export const hostStepHandlersFor = ({
     openConversation: (request, { lease, step, options }) =>
       journal(options.clientId, lease, store =>
         store.openConversation(lease, { step, deferredName: conversationDeferred(step).name, ...request })
+      ),
+    askerReply: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(AskerReplyStep.request, request), ({ questionId, words, draft, idempotencyKey }) =>
+        journal(options.clientId, lease, store =>
+          Effect.map(
+            store.askerReply(lease, {
+              step,
+              questionId,
+              reply: { words, ...(draft === undefined ? undefined : { draft }), idempotencyKey }
+            }),
+            message => ({
+              messageId: message.id,
+              ...(message.draftedOptionId === undefined ? undefined : { draftedOptionId: message.draftedOptionId })
+            })
+          )
+        )
+      ),
+    askerWriting: (request, { lease, options }) =>
+      Effect.flatMap(checked(AskerWritingStep.request, request), ({ decision, state }) =>
+        journal(options.clientId, lease, store => Effect.as(store.recordRunAskerWriting(lease, decision, state), {}))
       )
   } satisfies HostStepHandlers<KitmanHostStep, StepCaller, never>
 }

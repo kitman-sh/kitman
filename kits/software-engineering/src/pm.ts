@@ -11,6 +11,7 @@ import {
   nextEvents,
   pauseChild,
   proposal,
+  proposalRepliedEvent,
   questionSettledEvent,
   type PmMission,
   type RecordedEvent,
@@ -31,13 +32,14 @@ import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import conductor from './conductor'
+import { decisionTable } from './decision-table'
 import plan, { newestKeptPlan } from './plan'
 import { action } from './pm-action'
 import { pmAnswerOf, pmAsk } from './pm-ask'
 import { hostFailureOf, hostOutages } from './pm-host-outage'
-import pmMission, { type Decided, startReadyGate, steeredTurn } from './pm-mission'
+import pmMission, { type Decided, decideVisionQuestion, startReadyGate, steeredTurn } from './pm-mission'
 import { planProgress } from './pm-plan-progress'
-import { proposeMissions } from './pm-proposals'
+import { answerProposalReply, proposeMissions } from './pm-proposals'
 import { clipped } from './pm-reason'
 import {
   failedDriverOf,
@@ -47,9 +49,11 @@ import {
   newerVersionStepBetween,
   nextVersionCheck,
   startAgain,
-  versionCheckedAt
+  versionCheckedAt,
+  waitForVersion
 } from './pm-mission-restart'
 import { standingOf } from './pm-standing'
+import { writeBackDecision } from './pm-write-back'
 
 const Input = Schema.Struct({
   visionId: Schema.optional(Schema.String).annotate({ description: 'The Vision whose Missions the PM drives.' }),
@@ -84,8 +88,11 @@ export const pmEventTypes = [
   'vision.mission_accepted',
   'run.failed',
   'run.partial',
+  'run.question_asked',
   questionSettledEvent,
-  runSettledEvent
+  proposalRepliedEvent,
+  runSettledEvent,
+  'decision.recorded'
 ] as const
 
 /** A Mission's Child Run, while it drives it. */
@@ -176,11 +183,13 @@ const filedBesidesGate = (output: Schema.Json | undefined, gateTaskId: string) =
 
 const settledStatuses: ReadonlySet<string> = new Set(['completed', 'failed', 'canceled', 'expired'])
 
-const planAgain = 'Plan again'
+const planAgain = 'plan_again'
 
-const planItYourself = 'I will plan it'
+const planItYourself = 'plan_myself'
 
-type Advice = { readonly recommendation: string; readonly reason: string }
+type PlanOptionId = typeof planAgain | typeof planItYourself
+
+type Advice = { readonly recommendation: PlanOptionId; readonly reason: string }
 
 const retry: Advice = {
   recommendation: planAgain,
@@ -739,6 +748,8 @@ export default defineLoop({
         })
 
       const planning = new Map<string, Accepted>()
+      /** How many replies this PM Run has answered on each Proposal, which names the next reply Step. */
+      const proposalReplies = new Map<string, number>()
 
       /** How many times this PM Run planned each Mission, which names the Steps of the next. */
       const plans = new Map<string, number>()
@@ -821,10 +832,36 @@ export default defineLoop({
 
           const opened = yield* pmAsk(`plan_again:${attempt}`, {
             kind: 'mission_scope',
-            prompt: `Planning Mission ${missionId} failed${gained ? '' : ' again'}: ${summary}${noCloser}. It stays planned.${earlier} Plan it again, or will you plan it?`,
-            options: [planAgain, planItYourself],
-            recommendation: advice.recommendation,
-            reason: `${advice.reason} ${nextPlanStart(accepted.goingOn)}`,
+            question: `Planning Mission ${missionId} failed${gained ? '' : ' again'}: ${summary}${noCloser}. It stays planned.${earlier} Plan it again, or will you plan it?`,
+            body: [
+              decisionTable(
+                ['Field', 'Value'],
+                [
+                  ['Mission', missionId],
+                  ...(runId === undefined ? [] : [['Plan Run', runId]]),
+                  ['Failure', summary],
+                  ['Next start', nextPlanStart(accepted.goingOn)]
+                ]
+              )
+            ],
+            options: [
+              {
+                id: planAgain,
+                label: 'Plan again',
+                action: 'Plan again',
+                consequence: nextPlanStart(accepted.goingOn)
+              },
+              {
+                id: planItYourself,
+                label: 'I will plan it',
+                consequence: 'Leaves the Mission planned for you to plan.'
+              }
+            ],
+            recommendation: {
+              option: advice.recommendation,
+              why: `${advice.reason} ${nextPlanStart(accepted.goingOn)}`
+            },
+            unanswered: { waits: true },
             subject: { type: 'mission', id: missionId }
           }).pipe(
             Effect.catchTags({
@@ -1108,7 +1145,13 @@ export default defineLoop({
 
                 for (const [runId, accepted] of planning) if (accepted.missionId === id) planning.delete(runId)
 
-                for (const [questionId, { accepted }] of asked) if (accepted.missionId === id) asked.delete(questionId)
+                for (const [questionId, { accepted }] of asked)
+                  if (accepted.missionId === id) {
+                    asked.delete(questionId)
+                    yield* withdrawQuestion(`withdraw:${questionId}`, questionId).pipe(
+                      Effect.catchTag('StepFailed', () => Effect.void)
+                    )
+                  }
               }
 
               if (text(data.to) === visionId && !ours.has(id)) {
@@ -1216,7 +1259,15 @@ export default defineLoop({
 
                 given.questionId = undefined
 
-                if (answer.status === 'canceled' || answer.answer !== startAgain) return
+                if (answer.status === 'no_longer_needed') return
+
+                switch (answer.answer) {
+                  case startAgain:
+                    break
+                  case waitForVersion:
+                  default:
+                    return
+                }
 
                 const name = yield* activeName(`again_mission:${questionId}`, id, driver, event)
 
@@ -1232,7 +1283,15 @@ export default defineLoop({
 
               asked.delete(questionId)
 
-              if (answer.status === 'canceled' || answer.answer !== planAgain) return
+              if (answer.status === 'no_longer_needed') return
+
+              switch (answer.answer) {
+                case planAgain:
+                  break
+                case planItYourself:
+                default:
+                  return
+              }
 
               const { accepted } = about
 
@@ -1240,6 +1299,20 @@ export default defineLoop({
                 yield* startPlan(accepted, `plan:${accepted.missionId}:${questionId}`, about, event.occurredAt)
 
               return
+            }
+
+            case proposalRepliedEvent: {
+              if (visionId === undefined || text(data.visionId) !== visionId) return
+
+              const proposalId = text(data.proposalId)
+
+              if (proposalId === undefined) return
+
+              const next = (proposalReplies.get(proposalId) ?? 0) + 1
+
+              proposalReplies.set(proposalId, next)
+
+              return yield* answerProposalReply(visionId, proposalId, next, event.occurredAt)
             }
 
             case runSettledEvent: {
@@ -1271,6 +1344,27 @@ export default defineLoop({
 
                 return
               }
+
+              return
+            }
+
+            // A Question a Mission PM handed on to its Vision PM.
+            case 'run.question_asked': {
+              if (visionId === undefined || data.handedOnTo !== 'vision') return
+
+              if (text(data.visionId) !== undefined && text(data.visionId) !== visionId) return
+
+              return yield* decideVisionQuestion(event, decided)
+            }
+
+            case 'decision.recorded': {
+              if (visionId === undefined || text(data.scopeType) !== 'vision') return
+
+              if (text(data.visionId) !== undefined && text(data.visionId) !== visionId) return
+
+              const decisionId = text(data.decisionId)
+
+              if (decisionId !== undefined) yield* writeBackDecision(decisionId, 'vision', event.occurredAt)
 
               return
             }

@@ -723,11 +723,15 @@ describe('Run Question routes', () => {
         stepKey: 'approve',
         waitId: 'wait-1',
         prompt: 'Approve this Run.',
+        acceptsDrafts: false,
+        askerWriting: false,
         responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: false },
         status: 'open',
         createdAt: run.createdAt,
         updatedAt: run.updatedAt
       } as Question
+
+      const asRead = { ...question, heldTasks: [{ id: 'task-1', key: 'ENG-1' }], heldCount: 1 }
 
       let answered: unknown
 
@@ -738,7 +742,7 @@ describe('Run Question routes', () => {
           RunService.of({
             get: () => Effect.succeed(run),
             getQuestion: () => Effect.succeed(question),
-            listRunQuestions: () => Effect.succeed([question])
+            listRunQuestions: () => Effect.succeed([asRead])
           } as never)
         ),
         Context.add(
@@ -767,7 +771,7 @@ describe('Run Question routes', () => {
         )
       )
 
-      expect(yield* Effect.promise(() => listed.json())).toEqual({ items: [question] })
+      expect(yield* Effect.promise(() => listed.json())).toEqual({ items: [asRead] })
       expect(answeredResponse.status).toBe(200)
       expect(answered).toMatchObject({ questionId: question.id, answeredByUserId: 'user-1' })
 
@@ -831,6 +835,8 @@ describe('Run Question routes', () => {
         stepKey: 'scope',
         waitId: 'wait-1',
         prompt: 'Narrow the Mission?',
+        acceptsDrafts: false,
+        askerWriting: false,
         responderPolicy: { eligibleMemberIds: ['user-lead'], allowWorkspaceAdmins: true },
         status: 'open',
         createdAt: run.createdAt,
@@ -896,6 +902,8 @@ describe('Answering a split Question', () => {
       taskId: 'task-1',
       entries: [{ title: 'Audit', promise: 'Sign-ins are logged.', criteria: ['A sign-in is logged.'] }]
     },
+    acceptsDrafts: false,
+    askerWriting: false,
     responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: false },
     status: 'open',
     createdAt: run.createdAt,

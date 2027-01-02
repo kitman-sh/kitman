@@ -1,4 +1,18 @@
 import {
+  DecisionChoice,
+  DecisionKind,
+  MissionPrecedentPart,
+  MissionPrecedentParts,
+  MissionScope,
+  PmAnswerKind,
+  PmAnswerKinds,
+  PmLevel,
+  Precedent,
+  RecordedWriteBack,
+  WriteBackItem
+} from '@kitman/core/decision'
+import { DraftedAnswer, PmQuestionKind, PmQuestionKinds } from '@kitman/core/decision-question'
+import {
   DeliveryMode,
   FindingFatesRequest,
   FindingFatesResult,
@@ -23,6 +37,7 @@ import { MissionDeliveryCeiling } from '@kitman/core/mission-delivery-ceiling'
 import { ReleaseTrigger, ResolvedReleaseTrigger } from '@kitman/core/release-trigger'
 import { ClaimOffer, ResourceName } from '@kitman/core/resource-claim'
 import { MergedChangeRequest, RecordedRevert } from '@kitman/core/revert'
+import * as Clock from 'effect/Clock'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -51,11 +66,21 @@ import {
 } from './child-runs'
 import { RunArtifactStep, RunResultStep, StartRunStep } from './started-runs'
 import { OpenConversationStep } from './converse'
-import { OpenQuestionStep, settleScriptedQuestions, WithdrawQuestionStep } from './open-question'
+import { AskerReplyStep, AskerWritingStep } from './question-reply'
+import {
+  nextDecisionDue,
+  OpenQuestionStep,
+  questionSettledEvent,
+  settleScriptedQuestions,
+  WithdrawStep,
+  WithdrawQuestionStep
+} from './open-question'
 
 import { ProposalStep } from './mission-proposal'
 import {
+  ProposalCommentsStep,
   ProposeMissionStep,
+  ReplyToProposalStep,
   ReviseMissionProposalStep,
   ProposalGroundsStep,
   RecordProposalRoundStep,
@@ -81,7 +106,7 @@ import {
 
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
 
-export { openQuestion, withdrawQuestion } from './open-question'
+export { openQuestion, withdraw, withdrawQuestion } from './open-question'
 
 export { runArtifact, runResult, startRun } from './started-runs'
 
@@ -104,7 +129,14 @@ export {
   recordProposalRound,
   RecordProposalRoundStep,
   withdrawMissionProposal,
-  WithdrawMissionProposalStep
+  WithdrawMissionProposalStep,
+  ProposalCommentEntry,
+  ProposalComments,
+  proposalComments,
+  ProposalCommentsStep,
+  proposalRepliedEvent,
+  replyToProposal,
+  ReplyToProposalStep
 } from './pm-proposals'
 
 export {
@@ -132,6 +164,7 @@ export {
 export {
   moveTargetDate,
   moveTargetDateOption,
+  moveTargetDateOptionId,
   MoveTargetDateRequest,
   MoveTargetDateStep,
   TargetDateMove,
@@ -2112,7 +2145,8 @@ export const nextEventsDeferredName = (step: string) => `next_events/${step}`
 /**
  * `nextEvents`' read; `testLoop` reads its scripted `recordedEvents` and the `run.settled` of the test Run's Child
  * Runs, which settle as scripted on each read, as Kitman reads recorded Events: matching, after the cursor, in sequence
- * order, at most `max`.
+ * order, at most `max`. With none, a read of `question.settled` waits for the next open decision's unanswered rule due
+ * by its `until`.
  */
 export const ReadEventsStep = defineStep({
   id: 'nextEvents',
@@ -2121,22 +2155,35 @@ export const ReadEventsStep = defineStep({
   request: ReadEventsRequest,
   result: EventBatch,
   doubleEachRun: shared => request =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       const test = shared(testRunEvents)
 
-      settleScriptedChildren(test)
-      settleScriptedQuestions(test)
+      const read = Effect.map(Clock.currentTimeMillis, now => {
+        settleScriptedChildren(test)
+        settleScriptedQuestions(test, now)
 
-      const matching = test.recorded
-        .filter(
-          event =>
-            request.types.includes(event.type) &&
-            event.sequence > request.after &&
-            event.sequence <= (request.through ?? Number.POSITIVE_INFINITY) &&
-            Object.entries(request.correlate ?? {}).every(([key, value]) => event.correlation[key] === value)
-        )
-        .toSorted((a, b) => a.sequence - b.sequence)
-        .slice(0, request.max)
+        return test.recorded
+          .filter(
+            event =>
+              request.types.includes(event.type) &&
+              event.sequence > request.after &&
+              event.sequence <= (request.through ?? Number.POSITIVE_INFINITY) &&
+              Object.entries(request.correlate ?? {}).every(([key, value]) => event.correlation[key] === value)
+          )
+          .toSorted((a, b) => a.sequence - b.sequence)
+          .slice(0, request.max)
+      })
+
+      const until = request.until === undefined ? Number.POSITIVE_INFINITY : Date.parse(request.until)
+      let matching = yield* read
+
+      while (matching.length === 0 && request.wait === true && request.types.includes(questionSettledEvent)) {
+        const due = nextDecisionDue(test)
+
+        if (due === undefined || due > until) break
+        yield* Effect.sleep(due - (yield* Clock.currentTimeMillis))
+        matching = yield* read
+      }
 
       return { events: matching, cursor: matching.at(-1)?.sequence ?? request.after }
     })
@@ -2337,18 +2384,30 @@ export const PmRunOfStep = defineStep({
   double: () => Effect.succeed({ pm: false })
 })
 
+export {
+  MissionPrecedentPart,
+  MissionPrecedentParts,
+  PmAnswerKind,
+  PmAnswerKinds,
+  PmQuestionKind,
+  PmQuestionKinds,
+  Precedent
+}
+
 /** Why the PM decided as it did on a work Run's Question, as the Run page shows it. */
 const PmDecisionReason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
 
 export const PmAnswerRequest = Schema.Struct({
   questionId: Schema.String,
   answer: Schema.String.check(Schema.isMinLength(1)),
-  reason: PmDecisionReason
+  reason: PmDecisionReason,
+  kind: PmAnswerKind,
+  precedent: Precedent
 })
 
 export const HandOnRequest = Schema.Struct({
   questionId: Schema.String,
-  kind: Schema.Literals(['mission_scope', 'irreversible', 'person_approval', 'deadline']),
+  kind: PmQuestionKind,
   recommendation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   reason: PmDecisionReason
 })
@@ -2418,12 +2477,30 @@ export const PmQuestionGrounds = Schema.Struct({
   question: Schema.Struct({
     id: Schema.String,
     prompt: Schema.String,
-    /** Closed options; an answer outside them is refused. */
+    /** The answers that pick an option: its id for a Question in the decision schema. */
     options: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** What each option id of a Question in the decision schema stands for. */
+    optionDetails: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String, consequence: Schema.String }))
+    ),
     /** The JSON Schema a structured answer is checked against. */
     answerSchema: Schema.optionalKey(Schema.Json),
+    /** The recommended answer, one of `options` when it picks one. */
     recommended: Schema.optionalKey(Schema.String),
-    recommendationReason: Schema.optionalKey(Schema.String)
+    recommendationReason: Schema.optionalKey(Schema.String),
+    /** The typed blocks shown beside it. */
+    blocks: Schema.optionalKey(Schema.Array(Schema.Json)),
+    /** What people and the asker wrote on it so far, oldest first; left out before anyone has. */
+    conversation: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          by: Schema.Literals(['person', 'asker']),
+          words: Schema.String,
+          /** The option the message drafted; its id answers the Question. */
+          drafted: Schema.optionalKey(DraftedAnswer)
+        })
+      )
+    )
   }),
   run: Schema.Struct({
     id: Schema.String,
@@ -2457,11 +2534,80 @@ export const PmQuestionGrounds = Schema.Struct({
   mission: Schema.Struct({
     id: Schema.String,
     name: Schema.String,
+    problem: Schema.optionalKey(Schema.String),
     promise: Schema.optionalKey(Schema.String),
+    scope: Schema.optionalKey(
+      Schema.Struct({
+        in: Schema.Array(Schema.String),
+        out: Schema.Array(Schema.String)
+      })
+    ),
     releaseTrigger: Schema.optionalKey(ReleaseTrigger),
     /** The integration branch its Tasks merge into; left out when they merge into the default branch. */
     targetBranch: Schema.optionalKey(Schema.String)
   }),
+  /** Active Decisions on the Mission visible to the PM Run's Delivery Owner. */
+  decisions: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        title: Schema.String,
+        decision: Schema.String,
+        kind: Schema.optionalKey(Schema.String)
+      })
+    )
+  ),
+  /** The Vision the Mission serves, when a Vision PM decides the Question or it is visible. */
+  vision: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      description: Schema.optionalKey(Schema.String)
+    })
+  ),
+  /** Active Decisions on the Vision visible to the PM Run's Delivery Owner. */
+  visionDecisions: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        title: Schema.String,
+        decision: Schema.String,
+        kind: Schema.optionalKey(Schema.String)
+      })
+    )
+  ),
+  /** Prior PM hand-ons on this Question, oldest first, carrying each PM's recommendation and reason. */
+  handedOn: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        level: PmLevel,
+        kind: PmQuestionKind,
+        recommendation: Schema.String,
+        reason: Schema.String
+      })
+    )
+  ),
+  /** Accepted Taste Memories visible to the PM Run's Delivery Owner. */
+  tasteMemories: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        content: Schema.String,
+        scopeType: Schema.String,
+        scopeId: Schema.String
+      })
+    )
+  ),
+  /** Declared Surface guides from the base-branch Repository Profile of repositories the Mission works in. */
+  guides: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        repoBindingId: Schema.String,
+        surface: Schema.String,
+        path: Schema.String
+      })
+    )
+  ),
   /** One entry for each Team whose work the Run delivers, as set now; a Control Plane before this field leaves it out. */
   deliverySettings: Schema.optionalKey(Schema.Array(DeliverySettings)),
   /** The Mission's delivery grant that holds now; left out when it has none, and by a Control Plane before this field. */
@@ -2482,6 +2628,131 @@ export const PmQuestionGroundsStep = defineStep({
       run: { id: 'run', loop: 'build', steps: [] },
       mission: { id: 'mission', name: 'mission' }
     })
+})
+
+export { MissionScope, RecordedWriteBack, WriteBackItem }
+
+/** What the owning PM writes back a person's Decision from. */
+export const DecisionWriteBackGrounds = Schema.Struct({
+  decision: Schema.Struct({
+    id: Schema.String,
+    scopeType: Schema.Literals(['mission', 'vision']),
+    scopeId: Schema.String,
+    title: Schema.String,
+    decision: Schema.String,
+    rationale: Schema.String,
+    choice: Schema.optionalKey(DecisionChoice),
+    kind: Schema.optionalKey(DecisionKind),
+    questionId: Schema.optionalKey(Schema.String),
+    noPm: Schema.Boolean
+  }),
+  question: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      prompt: Schema.String,
+      options: Schema.optionalKey(Schema.Array(Schema.String)),
+      optionDetails: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String, consequence: Schema.String }))
+      ),
+      blocks: Schema.optionalKey(Schema.Array(Schema.Json))
+    })
+  ),
+  conversation: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        by: Schema.Literals(['person', 'asker']),
+        words: Schema.String,
+        drafted: Schema.optionalKey(DraftedAnswer)
+      })
+    )
+  ),
+  mission: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      problem: Schema.optionalKey(Schema.String),
+      promise: Schema.optionalKey(Schema.String),
+      scope: Schema.optionalKey(MissionScope),
+      tasks: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          key: Schema.String,
+          title: Schema.String,
+          description: Schema.optionalKey(Schema.String),
+          promise: Schema.optionalKey(Schema.String),
+          acceptanceCriteria: Schema.Array(Schema.String),
+          outOfScope: Schema.Array(Schema.String),
+          domain: Schema.optionalKey(WorkDomain),
+          stateCategory: Schema.String,
+          stateName: Schema.String
+        })
+      )
+    })
+  ),
+  vision: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      description: Schema.optionalKey(Schema.String)
+    })
+  ),
+  tasteMemories: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      content: Schema.String,
+      scopeType: Schema.String,
+      scopeId: Schema.String,
+      scopeLabel: Schema.String
+    })
+  )
+})
+
+export type DecisionWriteBackGrounds = typeof DecisionWriteBackGrounds.Type
+
+export const DecisionWriteBackGroundsStep = defineStep({
+  id: 'decisionWriteBackGrounds',
+  kind: 'decision_write_back_grounds',
+  capability: undefined,
+  request: Schema.Struct({ decisionId: Schema.String }),
+  result: DecisionWriteBackGrounds,
+  double: request =>
+    Effect.succeed({
+      decision: {
+        id: request.decisionId,
+        scopeType: 'mission' as const,
+        scopeId: 'mission',
+        title: request.decisionId,
+        decision: request.decisionId,
+        rationale: 'Answered by a person.',
+        noPm: false
+      },
+      tasteMemories: []
+    })
+})
+
+export const ApplyDecisionWriteBacksRequest = Schema.Struct({
+  decisionId: Schema.String,
+  items: Schema.Array(WriteBackItem),
+  reason: Schema.optionalKey(Schema.String)
+})
+
+export type ApplyDecisionWriteBacksRequest = typeof ApplyDecisionWriteBacksRequest.Type
+
+export const ApplyDecisionWriteBacksStep = defineStep({
+  id: 'applyDecisionWriteBacks',
+  kind: 'apply_decision_write_backs',
+  capability: undefined,
+  request: ApplyDecisionWriteBacksRequest,
+  result: Schema.Array(RecordedWriteBack),
+  double: request =>
+    Effect.succeed(
+      request.items.map(item => ({
+        kind: item.kind,
+        status: 'applied' as const,
+        ids: [],
+        at: '2026-12-31T00:00:00.000Z'
+      }))
+    )
 })
 
 export const StartGateRequest = Schema.Struct({ missionId: Schema.String })
@@ -2867,12 +3138,16 @@ export const hostSteps = [
   HandOnStep,
   PassTurnStep,
   PmQuestionGroundsStep,
+  DecisionWriteBackGroundsStep,
+  ApplyDecisionWriteBacksStep,
   MissionCatchUpStep,
   FailureStandingStep,
   ProposalGroundsStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
   WithdrawMissionProposalStep,
+  ProposalCommentsStep,
+  ReplyToProposalStep,
   RecordProposalRoundStep,
   PmConversationGroundsStep,
   StartGateStep,
@@ -2890,6 +3165,7 @@ export const hostSteps = [
   UnparkTasksStep,
   ReleaseBacklogStep,
   OpenQuestionStep,
+  WithdrawStep,
   WithdrawQuestionStep,
   StartChildStep,
   StopChildStep,
@@ -2899,11 +3175,13 @@ export const hostSteps = [
   StartRunStep,
   RunResultStep,
   RunArtifactStep,
-  OpenConversationStep
+  OpenConversationStep,
+  AskerReplyStep,
+  AskerWritingStep
 ] as const
 
 /** Host Steps a lent Step takes for the author, who never calls them by name: `converse` opens its conversation so. */
-const takenForAuthors: ReadonlySet<string> = new Set([OpenConversationStep.id])
+const takenForAuthors: ReadonlySet<string> = new Set([OpenConversationStep.id, AskerReplyStep.id, AskerWritingStep.id])
 
 /** The host Steps an author calls by name. */
 export const authorsHostSteps = hostSteps.filter(step => !takenForAuthors.has(step.id))
@@ -3319,12 +3597,19 @@ export const retryRun = (name: string, runId: string, reason: string, options?: 
 export const pmRunOf = (name: string, runId: string, missionId: string) => PmRunOfStep.step(name, { runId, missionId })
 
 /**
- * The Mission's PM answers a work Run's Question on its turn, with its reason; only the Mission's current PM Run or
- * pm-mission Child Run may. Fails with `not_the_pm` from any other Run, `HumanOnly` for a human-only Question,
- * `pm_turn_not_open` once its turn ended, and `question_not_open` once the Question settled.
+ * The Mission's PM answers a work Run's Question on its turn, with its reason, kind (`routine` or `taste`), and
+ * checked precedent; only the Mission's current PM Run or pm-mission Child Run may. Fails with `not_the_pm` from any
+ * other Run, `HumanOnly` for a human-only Question, `pm_turn_not_open` once its turn ended, `question_not_open` once
+ * the Question settled, or a `pm_answer_*` rule code when its kind or precedent is refused.
  */
-export const pmAnswer = (name: string, questionId: string, answer: string, reason: string) =>
-  PmAnswerStep.step(name, { questionId, answer, reason })
+export const pmAnswer = (
+  name: string,
+  questionId: string,
+  answer: string,
+  reason: string,
+  kind: PmAnswerKind,
+  precedent: Precedent
+) => PmAnswerStep.step(name, { questionId, answer, reason, kind, precedent })
 
 /**
  * The Mission's PM hands a work Run's Question on to a person, the first who can see its Run of the Mission's lead and
@@ -3349,6 +3634,14 @@ export const passTurn = (name: string, questionId: string, reason: string) =>
  * Mission's Promise. The same authority as `pmAnswer`; a Question it may not decide fails with `not_the_pm`.
  */
 export const pmQuestionGrounds = (name: string, questionId: string) => PmQuestionGroundsStep.step(name, { questionId })
+
+/** Reads a person's Decision, its Question, conversation, Mission Tasks, Vision, and visible accepted Taste Memories. */
+export const decisionWriteBackGrounds = (name: string, decisionId: string) =>
+  DecisionWriteBackGroundsStep.step(name, { decisionId })
+
+/** Applies the owning PM's write-backs for a person's Decision, recording applied and refused entries on it. */
+export const applyDecisionWriteBacks = (name: string, request: ApplyDecisionWriteBacksRequest) =>
+  ApplyDecisionWriteBacksStep.step(name, request)
 
 /**
  * What of the Mission waits on its PM: each of its Tasks' latest Run that is failed, and each open Question in a Run

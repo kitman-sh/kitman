@@ -1009,7 +1009,7 @@ describe('runOutline', () => {
       outlineOf(
         { status: 'canceled', output: null },
         [
-          { ...question('merge', 0), question: 'cancelled' },
+          { ...question('merge', 0), question: 'no_longer_needed' },
           { ...launchedClaim('turn', 1), launched: {} }
         ],
         firstOf([asks, claims])

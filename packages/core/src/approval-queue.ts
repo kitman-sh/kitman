@@ -2,6 +2,7 @@ import * as Schema from 'effect/Schema'
 import { guard } from './schema'
 import * as RuntimeType from './runtime-type'
 import { Id, Timestamp } from './common'
+import { DecisionBody } from './decision-question'
 import { ProposalRiskLevel, ProposalStatuses } from './proposal'
 
 export const ApprovalQueueSourceTypes = ['proposal', 'mcp'] as const
@@ -49,6 +50,8 @@ export const ApprovalQueueItem = Schema.Struct({
       path: Schema.String.check(Schema.isPattern(new RegExp('^/(?!/)', 'u')), Schema.isMaxLength(1_000))
     })
   ).check(Schema.isMaxLength(8)),
+  /** A tool approval as the decision a person answers by option id. */
+  decision: Schema.optionalKey(DecisionBody),
   capabilities: Schema.Struct({
     approve: ApprovalQueueCapability,
     reject: ApprovalQueueCapability,

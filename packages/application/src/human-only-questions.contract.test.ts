@@ -542,11 +542,9 @@ contract('Human-only Questions, against Postgres', () => {
         expect(humanProgram.status).toBe('open')
         expect(humanProgram.answer).toBeUndefined()
 
-        const plainAgent = yield* run((yield* agentStep({ task: taskId, unattended: true })).ask(approval))
+        const plainAgent = yield* run((yield* agentStep({ unattended: true })).ask(approval))
 
-        const humanAgent = yield* run(
-          (yield* agentStep({ task: taskId, unattended: true })).ask({ ...approval, humanOnly: true })
-        )
+        const humanAgent = yield* run((yield* agentStep({ unattended: true })).ask({ ...approval, humanOnly: true }))
 
         expect(plainAgent.answer).toMatchObject({ value: 'Approve', byDefault: true })
         expect(humanAgent.status).toBe('open')
@@ -679,7 +677,7 @@ contract('Human-only Questions, against Postgres', () => {
 
         yield* expireAt(end)
 
-        expect(yield* statusOf(asked.id)).toBe('cancelled')
+        expect(yield* statusOf(asked.id)).toBe('no_longer_needed')
         expect(yield* failureOf(step.runId)).toEqual(
           journalFailure(
             JournalStepFailed.make({
@@ -919,7 +917,7 @@ contract('Human-only Questions, against Postgres', () => {
         const plain = yield* run(step.ask(approval))
 
         yield* expireAt(fromNow(2 * hour))
-        expect(yield* statusOf(plain.id)).toBe('cancelled')
+        expect(yield* statusOf(plain.id)).toBe('no_longer_needed')
       })
     )
   })

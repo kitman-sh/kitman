@@ -17,6 +17,7 @@ import { taskBased } from './blockers'
 import build from './build'
 import { isNothingToDo } from './build-schemas'
 import { evidenceTable } from './change-request-body'
+import { decisionTable } from './decision-table'
 import { implementAdaptation } from './implemented'
 import { opened } from './opened'
 import { SuggestedCheck } from './suggested-check'
@@ -52,8 +53,6 @@ const Answer = Schema.Struct({
 const budget = '1 hour'
 
 const budgetMillis = 60 * 60_000
-
-const choices = ['Open a ChangeRequest', 'Hand to Build for a full review', 'Discard'] as const
 
 const Output = Schema.Struct({
   status: Schema.Literals(['done', 'blocked', 'too_big', 'opened', 'handed_to_build', 'discarded']).annotate({
@@ -134,20 +133,47 @@ const chosen = (summary: string, head: VerifyResult) => {
       : `The checks pass, but verify never ran some tests:\n${notRun.map(item => `- ${item}`).join('\n')}`
 
   return ask('chosen', {
-    prompt: `${summary}\n\n${checksSay}\n\nWhat next?`,
+    question: `${summary}\n\n${checksSay}\n\nWhat next?`,
+    body: [
+      decisionTable(
+        ['Check', 'Status', 'Note'],
+        head.checks.length === 0
+          ? [['—', head.passed ? 'passed' : 'failed', 'No checks ran']]
+          : head.checks.map(check => [
+              check.name,
+              check.status,
+              (check.newNotRun ?? []).join('; ') || (check.preExisting ? 'pre-existing' : '—')
+            ])
+      )
+    ],
     options: [
-      { value: 'Open a ChangeRequest', description: 'Deliver it as it is, unreviewed.' },
-      { value: 'Hand to Build for a full review', description: 'Build reviews and verifies it before delivering.' },
-      { value: 'Discard', description: 'Drop the change.' }
-    ] satisfies { readonly value: (typeof choices)[number]; readonly description: string }[],
-    recommended: trusted ? 'Open a ChangeRequest' : 'Hand to Build for a full review',
-    recommendationReason: trusted
-      ? 'The checks pass, and an errand is small enough to review on the ChangeRequest.'
-      : head.passed
-        ? 'Verify skipped tests it should have run, so it needs the review a Build gives before anyone merges it.'
-        : 'The checks fail, so it needs the fixes and review a Build gives before anyone merges it.',
-    default: 'Open a ChangeRequest',
-    timeout: '1 hour'
+      {
+        id: 'open_cr',
+        label: 'Open a ChangeRequest',
+        action: 'Open ChangeRequest',
+        consequence: 'Deliver it as it is, unreviewed.'
+      },
+      {
+        id: 'hand_to_build',
+        label: 'Hand to Build for a full review',
+        action: 'Hand to Build',
+        consequence: 'Build reviews and verifies it before delivering.'
+      },
+      {
+        id: 'discard',
+        label: 'Discard',
+        consequence: 'Drop the change.'
+      }
+    ],
+    recommendation: {
+      option: trusted ? 'open_cr' : 'hand_to_build',
+      why: trusted
+        ? 'The checks pass, and an errand is small enough to review on the ChangeRequest.'
+        : head.passed
+          ? 'Verify skipped tests it should have run, so it needs the review a Build gives before anyone merges it.'
+          : 'The checks fail, so it needs the fixes and review a Build gives before anyone merges it.'
+    },
+    unanswered: { applies: 'open_cr', on: '1 hour' }
   })
 }
 
@@ -199,31 +225,35 @@ export default defineLoop({
       const head = yield* verify('verify', { suggested: errand.checks ?? [] })
       const choice = yield* chosen(errand.summary, head)
 
-      if (choice === 'Discard') return { status: 'discarded' as const, summary: errand.summary }
+      switch (choice) {
+        case 'discard':
+          return { status: 'discarded' as const, summary: errand.summary }
+        case 'hand_to_build': {
+          const built = yield* call('build', build, {
+            words: input.words,
+            revision: head.revision,
+            ...(input.taskId === undefined ? undefined : { taskId: input.taskId }),
+            ...(input.branch === undefined ? undefined : { branch: input.branch })
+          })
 
-      if (choice === 'Hand to Build for a full review') {
-        const built = yield* call('build', build, {
-          words: input.words,
-          revision: head.revision,
-          ...(input.taskId === undefined ? undefined : { taskId: input.taskId }),
-          ...(input.branch === undefined ? undefined : { branch: input.branch })
-        })
+          if (isNothingToDo(built))
+            return {
+              status: 'done' as const,
+              summary: built.summary,
+              ...(built.changeRequest === undefined ? undefined : { changeRequest: built.changeRequest })
+            }
 
-        if (isNothingToDo(built))
-          return {
-            status: 'done' as const,
-            summary: built.summary,
-            ...(built.changeRequest === undefined ? undefined : { changeRequest: built.changeRequest })
-          }
+          return { status: 'handed_to_build' as const, summary: errand.summary, changeRequest: built.changeRequest }
+        }
 
-        return { status: 'handed_to_build' as const, summary: errand.summary, changeRequest: built.changeRequest }
+        case 'open_cr': {
+          const { changeRequest } = yield* opened({
+            title: errand.title ?? input.words.slice(0, 120),
+            body: unreviewedBody(errand.summary, head)
+          })
+
+          return { status: 'opened' as const, summary: errand.summary, changeRequest }
+        }
       }
-
-      const { changeRequest } = yield* opened({
-        title: errand.title ?? input.words.slice(0, 120),
-        body: unreviewedBody(errand.summary, head)
-      })
-
-      return { status: 'opened' as const, summary: errand.summary, changeRequest }
     })
 })

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { createId, decodeJournalExit } from '@kitman/core'
+import { createId, decodeJournalExit, questionChoices } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -14,6 +14,7 @@ import {
   pmRuns,
   questions,
   repoBindings,
+  runVerifications,
   runnerReplicas,
   runners,
   runs,
@@ -32,6 +33,7 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { deployedLoop } from './deployed-loop.test-support'
+import { questionFromRow } from './run.service'
 import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration, type ProgramLease } from './program-run.store'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -207,11 +209,13 @@ contract('An approval a PM-started Run waits on is a human-only Question', () =>
       )
     )
 
+  type VerifiedCheck = { readonly name: string; readonly status: string; readonly preExisting: boolean }
+
   /**
    * A Build waiting for a person to approve the head of a ChangeRequest it opened, or `openedBy` opened; the PM started
    * it when `byPm`.
    */
-  const buildAwaitingApproval = (byPm: boolean, openedBy?: string) =>
+  const buildAwaitingApproval = (byPm: boolean, openedBy?: string, verified: readonly VerifiedCheck[] = []) =>
     Effect.gen(function* () {
       const build = yield* admit()
 
@@ -246,7 +250,10 @@ contract('An approval a PM-started Run waits on is a human-only Question', () =>
           sourceBranch: 'fix',
           targetBranch: 'master',
           status: 'open',
-          providerMetadataJson: { headCommitSha: head },
+          providerMetadataJson: {
+            headCommitSha: head,
+            ...(verified.length === 0 ? undefined : { checkState: 'success', checkHeadCommitSha: head })
+          },
           lastObservedAt: now,
           createdByActorType: openedBy === undefined ? 'agent' : 'human',
           createdByActorId: openedBy ?? `run:${build.id}`,
@@ -254,6 +261,30 @@ contract('An approval a PM-started Run waits on is a human-only Question', () =>
           updatedAt: now
         })
       )
+
+      if (verified.length > 0)
+        yield* withDb(db =>
+          db.insert(runVerifications).values(
+            [head, 'c'.repeat(40)].map(revision => ({
+              id: createId(),
+              workspaceId,
+              teamId,
+              runId: build.id,
+              repoBindingId: `${id}-repo`,
+              step: `verify-${revision}`,
+              deferredName: `verify/${revision}`,
+              revision,
+              checksJson: [],
+              status: 'completed' as const,
+              resultJson: {
+                revision,
+                passed: false,
+                checks: revision === head ? [...verified] : [{ name: 'of another head', status: 'failed' }]
+              },
+              completedAt: now
+            }))
+          )
+        )
 
       const claimed = yield* claimOn(build.id)
 
@@ -293,15 +324,15 @@ contract('An approval a PM-started Run waits on is a human-only Question', () =>
       )
     )
 
-  /** Why answering `Approve` is refused. */
-  const refusal = (questionId: string, by: string, byAgent?: true) =>
+  /** Why answering `approve` is refused. */
+  const refusal = (questionId: string, by: string, byAgent?: true, value = 'approve') =>
     Effect.promise(() =>
       runtime.runPromise(
         Effect.flip(
           Effect.flatMap(ProgramRunStore, programs =>
             programs.answerQuestion({
               questionId,
-              value: 'Approve',
+              value,
               answeredByUserId: by,
               ...(byAgent === undefined ? undefined : { byAgent }),
               idempotencyKey: createId()
@@ -321,7 +352,8 @@ contract('An approval a PM-started Run waits on is a human-only Question', () =>
         expect(asked).toEqual([
           expect.objectContaining({
             prompt: `Approve Fix login at ${head.slice(0, 8)}?`,
-            options: ['Approve', 'Request changes'],
+            contract: 'decision',
+            options: null,
             humanOnly: true,
             status: 'open',
             approvesChangeRequestId: changeRequestId,
@@ -334,9 +366,9 @@ contract('An approval a PM-started Run waits on is a human-only Question', () =>
         const [question] = asked
 
         if (question === undefined) return yield* Effect.die('no Question')
-        const answered = yield* answer(question.id, ownerId, 'Approve')
+        const answered = yield* answer(question.id, ownerId, 'approve')
 
-        expect(answered).toMatchObject({ status: 'answered', changeRequestId, answer: { value: 'Approve' } })
+        expect(answered).toMatchObject({ status: 'answered', changeRequestId, answer: { value: 'approve' } })
         expect(
           yield* withDb(db =>
             db
@@ -360,6 +392,88 @@ contract('An approval a PM-started Run waits on is a human-only Question', () =>
           })
         )
       })
+  )
+
+  it.live(
+    'reads as a human-only decision: its diff, the checks at its head, and actions naming the ChangeRequest',
+    () =>
+      Effect.gen(function* () {
+        const { buildId, changeRequestId } = yield* buildAwaitingApproval(true, undefined, [
+          { name: 'lint', status: 'passed', preExisting: false },
+          { name: 'flaky', status: 'failed', preExisting: true },
+          { name: 'test', status: 'failed', preExisting: false }
+        ])
+
+        const [row] = yield* askedOf(buildId)
+
+        if (row === undefined) return yield* Effect.die('no Question')
+        const read = questionFromRow(row)
+
+        expect(read).toMatchObject({
+          humanOnly: true,
+          changeRequestId,
+          decision: {
+            kind: 'person_approval',
+            unanswered: { waits: true },
+            recommendation: { option: 'request_changes', why: 'These checks fail at this head: test.' },
+            blocks: [
+              { kind: 'diff', changeRequestId },
+              {
+                kind: 'table',
+                columns: ['Check', 'Result', 'Reported by'],
+                rows: [
+                  ['test', 'Failed', 'Kitman'],
+                  ['lint', 'Passed', 'Kitman'],
+                  ['flaky', 'Failed, and before this change too', 'Kitman'],
+                  ['Pipeline', 'Passed', 'GitLab']
+                ]
+              }
+            ]
+          }
+        })
+        expect(read.decision?.options?.map(option => [option.id, option.action])).toEqual([
+          ['approve', `Approve !${changeRequestId}`],
+          ['request_changes', 'Request changes']
+        ])
+        expect(questionChoices(read)).toMatchObject({
+          takesOther: true,
+          options: [
+            { answer: 'approve', label: 'Approve' },
+            { answer: 'request_changes', label: 'Request changes' }
+          ],
+          recommended: { answer: 'request_changes' }
+        })
+        expect(read.options).toBeUndefined()
+        expect(read.decision).not.toHaveProperty('auto')
+      })
+  )
+
+  it.live('records the words of a request for changes as the review of the head, and refuses blank words', () =>
+    Effect.gen(function* () {
+      const { buildId, changeRequestId } = yield* buildAwaitingApproval(true)
+      const [question] = yield* askedOf(buildId)
+
+      if (question === undefined) return yield* Effect.die('no Question')
+
+      for (const refused of ['Approve', 'Rename the flag', '{"option":"request_changes","summary":"  "}'])
+        expect(yield* refusal(question.id, ownerId, undefined, refused)).toMatchObject({ code: 'answer_not_accepted' })
+
+      yield* answer(question.id, ownerId, '{"option":"request_changes","summary":"Rename the flag to fit the docs."}')
+
+      expect(
+        yield* withDb(db =>
+          db
+            .select({
+              outcome: changeRequestReviews.outcome,
+              summary: changeRequestReviews.summary,
+              headCommitSha: changeRequestReviews.headCommitSha
+            })
+            .from(changeRequestReviews)
+            .where(eq(changeRequestReviews.changeRequestId, changeRequestId))
+        )
+      ).toEqual([{ outcome: 'changes_requested', summary: 'Rename the flag to fit the docs.', headCommitSha: head }])
+      expect((yield* askedOf(buildId))[0]?.status).toBe('answered')
+    })
   )
 
   /** Sets the head Kitman last saw of the ChangeRequest. */

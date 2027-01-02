@@ -3,11 +3,13 @@ import * as Cause from 'effect/Cause'
 import * as Schema from 'effect/Schema'
 import { isWholeNumber, Numeric, standard, standardResponse } from '@kitman/core/schema'
 import {
+  AskerReplyCreate,
   CheckTestFailuresResult,
   NetworkHostRequest,
   NetworkHostRequested,
   networkHostRefused,
   Question,
+  QuestionMessage,
   RunFilePartUrl,
   RunFileRecord,
   RunFileSearchModes,
@@ -15,6 +17,7 @@ import {
   RunFileSlotted,
   StepBrief,
   StepCheckOutput,
+  StepDecisionAsk,
   StepFailedChecks,
   StepOutputSubmission,
   StepOutputSubmissionResult,
@@ -56,6 +59,34 @@ const parseStepAttemptRouteContext = createPublicRouteContextParser<StepAttemptR
 
 const OptionValue = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
 
+/** An agent's ask in the old shape, which ask-cutover deletes. */
+const LegacyStepAsk = Schema.Struct({
+  prompt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_000)),
+  /** An option is its answer, or its answer with a short trade-off beside it. */
+  options: Schema.optionalKey(
+    Schema.Array(
+      Schema.Union([
+        OptionValue,
+        Schema.Struct({
+          value: OptionValue,
+          description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(400)))
+        })
+      ])
+    ).check(Schema.isMinLength(2), Schema.isMaxLength(10))
+  ),
+  /** The person may answer in words beside the options. */
+  freeText: Schema.optionalKey(Schema.Boolean),
+  recommended: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
+  recommendationReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1_000))),
+  informationOnly: Schema.optionalKey(Schema.Boolean),
+  /** Only a person may answer it. */
+  humanOnly: Schema.optionalKey(Schema.Boolean),
+  /** Unbounded here: a criterion is as long as the Task's, and the service measures a title itself. */
+  split: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ title: Schema.String, promise: Schema.String, criteria: Schema.Array(Schema.String) }))
+  )
+})
+
 const requiredCredential = (headers: Headers) => {
   const credential = headers.get(StepCredentialHeader)
 
@@ -74,6 +105,7 @@ const service = Effect.gen(function* () {
     runner.askFromStep === undefined ||
     runner.requestNetworkHostFromStep === undefined ||
     runner.stepQuestion === undefined ||
+    runner.askerReply === undefined ||
     runner.stepRunFiles === undefined ||
     runner.stepFailedChecks === undefined ||
     runner.stepCheckOutput === undefined ||
@@ -89,6 +121,8 @@ const service = Effect.gen(function* () {
     askFromStep: runner.askFromStep,
     requestNetworkHostFromStep: runner.requestNetworkHostFromStep,
     stepQuestion: runner.stepQuestion,
+    ...(runner.withdrawStepQuestion === undefined ? undefined : { withdrawStepQuestion: runner.withdrawStepQuestion }),
+    askerReply: runner.askerReply,
     stepRunFiles: runner.stepRunFiles,
     stepFailedChecks: runner.stepFailedChecks,
     stepCheckOutput: runner.stepCheckOutput,
@@ -173,36 +207,7 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
     },
     {
       params: standard(Schema.Struct({ stepAttemptId: Schema.String })),
-      body: standard(
-        Schema.Struct({
-          prompt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_000)),
-          /** An option is its answer, or its answer with a short trade-off beside it. */
-          options: Schema.optionalKey(
-            Schema.Array(
-              Schema.Union([
-                OptionValue,
-                Schema.Struct({
-                  value: OptionValue,
-                  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(400)))
-                })
-              ])
-            ).check(Schema.isMinLength(2), Schema.isMaxLength(10))
-          ),
-          /** The person may answer in words beside the options. */
-          freeText: Schema.optionalKey(Schema.Boolean),
-          recommended: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
-          recommendationReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1_000))),
-          informationOnly: Schema.optionalKey(Schema.Boolean),
-          /** Only a person may answer it. */
-          humanOnly: Schema.optionalKey(Schema.Boolean),
-          /** Unbounded here: a criterion is as long as the Task's, and the service measures a title itself. */
-          split: Schema.optionalKey(
-            Schema.Array(
-              Schema.Struct({ title: Schema.String, promise: Schema.String, criteria: Schema.Array(Schema.String) })
-            )
-          )
-        })
-      ),
+      body: standard(Schema.Union([StepDecisionAsk, LegacyStepAsk])),
       response: { 200: standardResponse(Question) }
     }
   )
@@ -235,6 +240,46 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
         })
       ),
       response: { 200: standardResponse(Question) }
+    }
+  )
+  .post(
+    '/questions/:questionId/withdraw',
+    ({ params, request, ...context }) => {
+      const { run } = parseStepAttemptRouteContext(routeContextCandidates(context).run)
+
+      return run(
+        Effect.gen(function* () {
+          const credential = yield* requiredCredential(request.headers)
+          const withdraw = (yield* service).withdrawStepQuestion
+
+          if (withdraw === undefined) return yield* new InternalError({ message: 'Questions are not available' })
+
+          return yield* withdraw(params.stepAttemptId, credential, params.questionId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ stepAttemptId: Schema.String, questionId: Schema.String })),
+      response: { 200: standardResponse(Question) }
+    }
+  )
+  .post(
+    '/questions/:questionId/replies',
+    ({ params, body, request, ...context }) => {
+      const { run } = parseStepAttemptRouteContext(routeContextCandidates(context).run)
+
+      return run(
+        Effect.gen(function* () {
+          const credential = yield* requiredCredential(request.headers)
+
+          return yield* (yield* service).askerReply(params.stepAttemptId, credential, params.questionId, body)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ stepAttemptId: Schema.String, questionId: Schema.String })),
+      body: standard(AskerReplyCreate),
+      response: { 200: standardResponse(QuestionMessage) }
     }
   )
   .post(

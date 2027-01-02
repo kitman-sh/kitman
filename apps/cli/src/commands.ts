@@ -100,8 +100,8 @@ import type {
   StepBrief,
   WorkUnit,
   WorkUnitLeaseInput,
-  InboxFilter,
-  InboxItem,
+  DecisionInboxClosedFilter,
+  DecisionInboxDecision,
   Question,
   RunProjectedStatus,
   RunShow,
@@ -125,7 +125,6 @@ import type {
   ProgramAgentScopedRule,
   ProgramLoop,
   LoopDetail,
-  MyTeams,
   OwnerMoved,
   RunWaitUntil,
   RunnerAppliedSettingsReport,
@@ -142,6 +141,8 @@ import type {
   SecretSummary
 } from '@kitman/core'
 import {
+  DecisionLimitNames,
+  defaultDecisionLimits,
   DefaultReleaseChannel,
   EnvironmentDefaultHosts,
   deliveryProviderActions,
@@ -211,11 +212,12 @@ import type { KitInstall } from '@kitman/core/kit-install'
 import { KitmanAgentCapabilityNames } from '@kitman/core/agent-capabilities'
 import { ContextPackModes, DefaultContextPackMode } from '@kitman/core/context-pack'
 import { DecisionStatuses } from '@kitman/core/decision'
+import { answerLabel } from '@kitman/core/question-choices'
 import { FixFlowRecoveryActions } from '@kitman/core/fix-flow'
 import { createId } from '@kitman/core/id'
 import { TaskKey } from '@kitman/core/task-key'
 import { RunDisplayStates } from '@kitman/core/loop'
-import { MaxMemoryListLimit, MemoryScopes, MemoryStatuses } from '@kitman/core/memory'
+import { MaxMemoryListLimit, type MemoryKind, MemoryKinds, MemoryScopes, MemoryStatuses } from '@kitman/core/memory'
 import { ProposalStatuses, ProposalTargetTypes } from '@kitman/core/proposal'
 import { webAddress } from '@kitman/core/web-address'
 import { RepoBindingCredentialProviderTypes, RepoBindingProviders } from '@kitman/core/repo-binding'
@@ -362,6 +364,21 @@ import { browserLogin, openBrowser, parseCallbackUrl, revokeToken, toStoredSessi
 import { downloadVerified, localFileName, putPresignedAsset, send } from './assets'
 import { printJson, table } from './output'
 import { createOperationalCliClient, idempotencyKey, CapabilityUnsupported, parseJsonInput } from './operational'
+import {
+  collectDecisionRunFileIds,
+  decisionDetailLines,
+  decisionInboxClosedLines,
+  decisionInboxInProgressLines,
+  decisionInboxNeedsYouLines,
+  decisionQuestionLines,
+  decisionTerminalPrompt,
+  decisionViewOf,
+  isDecisionInboxClosedFilter,
+  parseDecisionTarget,
+  readDecisionTerminalReply,
+  validateDecisionOptionId,
+  validateStructuredDecisionAnswer
+} from './decision-inbox'
 import {
   answerPrompt,
   inlineValue,
@@ -548,6 +565,7 @@ export type CommandFlags = {
   filename?: string
   scopeType?: string
   scopeId?: string
+  memoryKind?: MemoryKind
   sessionId?: string
   team?: string
   workspace?: string
@@ -566,10 +584,13 @@ export type CommandFlags = {
   removeConstraints?: string[]
   corrections?: boolean
   dismiss?: string
-  unread?: boolean
-  snoozed?: boolean
-  done?: boolean
-  snoozeUntil?: string
+  progress?: boolean
+  closed?: boolean
+  filter?: string
+  answer?: string
+  reply?: string
+  overturn?: boolean
+  undoWindow?: number
   follow?: boolean
   limit?: number
   maxWait?: number
@@ -758,6 +779,8 @@ export function runEffect(args: readonly string[]) {
 
     if (command === 'whoami') return yield* whoami(rest)
 
+    if (command === 'preferences') return yield* preferencesCommand(args)
+
     if (command === 'config') return yield* configCommand(args)
 
     if (command === 'workspace') return yield* workspaceCommand(args)
@@ -817,6 +840,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'transcript') return yield* transcriptCommand(['transcript', 'read', ...rest])
 
     if (command === 'inbox') return yield* inboxCommand(args)
+
+    if (command === 'decide') return yield* decideCommand(args)
 
     if (command === 'verify') return yield* verifyCommand(args)
 
@@ -923,9 +948,9 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--yes' || arg === '-y') flags.yes = true
     else if (arg === '--me') flags.me = true
     else if (arg === '--plan') flags.plan = true
-    else if (arg === '--unread') flags.unread = true
-    else if (arg === '--snoozed') flags.snoozed = true
-    else if (arg === '--done') flags.done = true
+    else if (group === 'inbox' && arg === '--progress') flags.progress = true
+    else if (group === 'inbox' && arg === '--closed') flags.closed = true
+    else if (group === 'decide' && arg === '--overturn') flags.overturn = true
     else if (arg === '--follow') flags.follow = true
     else if (arg === '--mermaid') flags.mermaid = true
     else if (arg === '--regex') flags.regex = true
@@ -1128,7 +1153,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (arg === missionNoun.flag) flags.project = value
       else flags.when = value
-    } else if (group === 'memory' && (arg === '--vision' || arg === missionNoun.flag)) {
+    } else if ((group === 'memory' || group === 'decision') && (arg === '--vision' || arg === missionNoun.flag)) {
       const value = args[++index]
 
       if (!value) throw new Error(`${arg} requires a value`)
@@ -1224,12 +1249,21 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--if-match requires a value')
       flags.expectedResourceVersion = parsePositiveIntegerFlag('--if-match', value)
-    } else if (arg === '--until' && group === 'inbox') {
+    } else if (group === 'inbox' && arg === '--filter') {
       const value = args[++index]
-      const until = value === undefined ? Number.NaN : Date.parse(value)
 
-      if (Number.isNaN(until)) throw new Error('--until requires a time, such as 2026-10-16T09:00')
-      flags.snoozeUntil = toIso(until)
+      if (!value) throw new Error('--filter requires a value')
+      flags.filter = value
+    } else if ((group === 'decide' || group === 'run') && arg === '--answer') {
+      const value = args[++index]
+
+      if (value === undefined) throw new Error('--answer requires a JSON value')
+      flags.answer = value
+    } else if (group === 'decide' && arg === '--reply') {
+      const value = args[++index]
+
+      if (value === undefined) throw new Error('--reply requires words')
+      flags.reply = value
     } else if (arg === '--until') {
       const value = args[++index]
 
@@ -1240,6 +1274,13 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--question requires a value')
       flags.question = value
+    } else if (arg === '--undo-window') {
+      const value = args[++index]
+      const parsed = value !== undefined && /^\d+$/u.test(value) ? Number(value) : Number.NaN
+
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 300)
+        throw new Error('--undo-window must be a whole number of seconds from 0 to 300')
+      flags.undoWindow = parsed
     } else if (arg === '--harness') {
       const value = args[++index]
 
@@ -1351,6 +1392,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       arg === '--target-type' ||
       arg === '--scope-type' ||
       arg === '--scope-id' ||
+      arg === '--kind' ||
       arg === '--team-access' ||
       arg === '--role' ||
       arg === '--runners' ||
@@ -1413,7 +1455,10 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       else if (arg === '--target-type') flags.targetType = validateProposalTargetType(value)
       else if (arg === '--scope-type') flags.scopeType = value
       else if (arg === '--scope-id') flags.scopeId = value
-      else if (arg === '--team-access') {
+      else if (arg === '--kind') {
+        if (args[0] === 'memory') flags.memoryKind = validateMemoryKind(value)
+        else flags.kindValue = value
+      } else if (arg === '--team-access') {
         if (value !== 'all' && value !== 'selected') throw new Error('--team-access must be all or selected')
         flags.teamAccess = value
       } else if (arg === '--role') {
@@ -1442,7 +1487,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       else if (arg === '--change-request') flags.changeRequestId = value
       else if (arg === '--out') flags.out = value
       else if (arg === '--replica') flags.replicaId = value
-      else if (arg === '--work-unit-kind' || arg === '--kind') flags.kindValue = value
+      else if (arg === '--work-unit-kind') flags.kindValue = value
       else if (arg === '--host') {
         flags.host = value
         flags.hosts = [...(flags.hosts ?? []), value]
@@ -1642,6 +1687,43 @@ function whoami(args: readonly string[]) {
     yield* Console.log(`Workspace role: ${output.workspaceRole ?? 'unknown'}`)
     yield* Console.log(`Credential type: ${output.credentialType}`)
     yield* Console.log(`Token expires: ${output.tokenExpires ?? 'unknown'}`)
+  })
+}
+
+function preferencesCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(
+      args.length === 1 || args[1]?.startsWith('--') ? ['preferences', 'get', ...args.slice(1)] : args
+    )
+
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+
+    if (command.action === 'get' || command.action === 'show') {
+      const preferences = yield* client.getMyPreferences()
+
+      if (command.flags.json) return yield* printJson(preferences)
+
+      return yield* Console.log(
+        preferences.undoWindow === 0 ? 'Undo window: 0s (settles at once)' : `Undo window: ${preferences.undoWindow}s`
+      )
+    }
+
+    if (command.action === 'set') {
+      if (command.flags.undoWindow === undefined)
+        return yield* new CliError({ message: 'preferences set requires --undo-window <seconds>' })
+
+      const preferences = yield* client.updateMyPreferences({ undoWindow: command.flags.undoWindow })
+
+      if (command.flags.json) return yield* printJson(preferences)
+
+      return yield* Console.log(
+        preferences.undoWindow === 0 ? 'Undo window: 0s (settles at once)' : `Undo window: ${preferences.undoWindow}s`
+      )
+    }
+
+    return yield* new CliError({
+      message: 'Usage: kitman preferences [get] | kitman preferences set --undo-window <0..300>'
+    })
   })
 }
 
@@ -3432,6 +3514,45 @@ function workspaceCommand(args: readonly string[]) {
 
       return yield* Console.log(
         `${workspace.name} now follows the ${workspace.releaseChannel ?? releaseChannel} release channel`
+      )
+    }
+
+    if (command.action === 'decision-limits') {
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+
+      const changed = yield* Effect.forEach(command.args, arg => {
+        const [name, value, extra] = arg.split('=')
+        const limit = DecisionLimitNames.find(each => each === name)
+        const amount = Number(value)
+
+        return limit === undefined ||
+          extra !== undefined ||
+          !/^\d+$/u.test(value ?? '') ||
+          !Number.isSafeInteger(amount) ||
+          amount < 1
+          ? Effect.fail(
+              new CliError({
+                message: `Set a decision limit as <limit>=<whole number>, with a limit of ${DecisionLimitNames.join(', ')}, not ${arg}`
+              })
+            )
+          : Effect.succeed([limit, amount] as const)
+      })
+
+      const workspace =
+        changed.length === 0
+          ? (yield* client.listWorkspaces()).items.find(each => each.id === workspaceId)
+          : yield* client.updateWorkspace(workspaceId, { decisionLimits: Object.fromEntries(changed) })
+
+      if (workspace === undefined) return yield* new CliError({ message: `No Workspace ${workspaceId}` })
+      const limits = workspace.decisionLimits ?? defaultDecisionLimits
+
+      if (command.flags.json) return yield* printRows([{ id: workspace.id, ...limits }], true)
+
+      return yield* Console.log(
+        [
+          `${workspace.name}'s decision limits${changed.length === 0 ? '' : ' are now'}:`,
+          ...DecisionLimitNames.map(limit => `  ${limit}: ${limits[limit]}`)
+        ].join('\n')
       )
     }
 
@@ -9128,6 +9249,7 @@ function memoryCommand(args: readonly string[]) {
         ...(command.flags.status ? { status: validateMemoryStatus(command.flags.status) } : undefined),
         ...(command.flags.scopeType ? { scopeType: validateMemoryScope(command.flags.scopeType) } : undefined),
         ...(command.flags.scopeId ? { scopeId: command.flags.scopeId } : undefined),
+        ...(command.flags.memoryKind === undefined ? undefined : { kind: command.flags.memoryKind }),
         ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit }),
         ...(command.flags.after === undefined ? undefined : { cursor: command.flags.after })
       }
@@ -9153,7 +9275,12 @@ function memoryCommand(args: readonly string[]) {
       const workspaceId = yield* activeWorkspaceId(command.flags)
       const subject = yield* memorySubject(client, workspaceId, command, true)
       const content = yield* memoryContent(command)
-      const memory = yield* client.createMemory(workspaceId, { ...subject, content })
+
+      const memory = yield* client.createMemory(workspaceId, {
+        ...subject,
+        ...(command.flags.memoryKind === undefined ? undefined : { kind: command.flags.memoryKind }),
+        content
+      })
 
       if (command.flags.json) return yield* printJson(memory)
 
@@ -9188,6 +9315,7 @@ function memoryCommand(args: readonly string[]) {
       const input: MemoryPropose = {
         scopeType: validateMemoryScope(command.flags.scopeType),
         scopeId: command.flags.scopeId,
+        ...(command.flags.memoryKind === undefined ? undefined : { kind: command.flags.memoryKind }),
         content
       }
 
@@ -9350,14 +9478,35 @@ function decisionCommand(args: readonly string[]) {
     const client = yield* clientFor(apiUrl, session)
 
     if (command.action === 'list') {
-      const teamId = command.flags.team ?? (yield* activeTeamId(command.flags))
+      const selected = [command.flags.team, command.flags.mission, command.flags.vision].filter(
+        value => value !== undefined
+      )
 
-      const response = yield* client.listDecisions('team', teamId, {
+      if (selected.length > 1)
+        return yield* new CliError({
+          message: `decision list takes at most one of --team, ${missionNoun.flag}, or --vision`
+        })
+
+      const [scopeType, scopeId] =
+        command.flags.mission !== undefined
+          ? (['mission', command.flags.mission] as const)
+          : command.flags.vision !== undefined
+            ? (['vision', command.flags.vision] as const)
+            : (['team', command.flags.team ?? (yield* activeTeamId(command.flags))] as const)
+
+      const response = yield* client.listDecisions(scopeType, scopeId, {
         status: command.flags.status === undefined ? 'active' : validateDecisionStatus(command.flags.status),
-        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit })
+        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit }),
+        ...(command.flags.cursor === undefined ? undefined : { cursor: command.flags.cursor })
       })
 
-      return yield* printRows(response.items.map(decisionRow), command.flags.json)
+      if (command.flags.json) return yield* printJson(response)
+
+      yield* printRows(response.items.map(decisionRow), false)
+
+      if (response.nextCursor !== undefined) yield* Console.log(`Older Decisions: --cursor ${response.nextCursor}`)
+
+      return
     }
 
     if (command.action === 'show') {
@@ -10671,11 +10820,28 @@ const answerInTerminal = (
         })
 
         for (;;) {
-          let reply = readReply(question, yield* promptLine(answerPrompt(question)))
+          const decisionView =
+            question.decision === undefined
+              ? undefined
+              : {
+                  options: question.decision.options ?? [],
+                  recommendation: question.decision.recommendation,
+                  ...(question.answerSchema === undefined ? undefined : { answerSchema: question.answerSchema })
+                }
+
+          const promptForAnswer = () =>
+            decisionView === undefined
+              ? promptLine(answerPrompt(question))
+              : promptLine(decisionTerminalPrompt(decisionView))
+
+          const parseTyped = (typed: string) =>
+            decisionView === undefined ? readReply(question, typed) : readDecisionTerminalReply(decisionView, typed)
+
+          let reply = parseTyped(yield* promptForAnswer())
 
           while ('retry' in reply) {
             yield* Console.log(`  ${reply.retry}`)
-            reply = readReply(question, yield* promptLine(answerPrompt(question)))
+            reply = parseTyped(yield* promptForAnswer())
           }
 
           const key = yield* idempotencyKey(undefined, 'run-answer')
@@ -10684,7 +10850,7 @@ const answerInTerminal = (
           const refused = yield* client
             .answerRun(runId, { value: answer, question: question.id, idempotencyKey: key })
             .pipe(
-              Effect.andThen(Console.log(`Answered ${question.stepKey}: ${answer}`)),
+              Effect.andThen(Console.log(`Answered ${question.stepKey}: ${answerLabel(question, answer)}`)),
               Effect.as(undefined),
               Effect.catchIf(
                 error => error instanceof KitmanClientError && error.code === 'question_not_open',
@@ -10960,162 +11126,319 @@ const runShowLines = (shown: RunShow) => [
   )
 ]
 
-const myTeamsSections = [
-  ['needsYou', 'Needs you'],
-  ['waitingOnYou', 'Waiting on you'],
-  ['working', 'Working'],
-  ['finished', 'Finished']
-] as const
-
-const myTeamsCardLine = (card: MyTeams['needsYou'][number]) => {
-  const latest = card.runs[0]
-
-  return [
-    `  ${card.task?.key ?? card.id} ${card.task?.title ?? latest?.loopId ?? ''}`,
-    ...(latest === undefined ? [] : [`run ${latest.id} ${latest.status}`]),
-    ...(latest?.alignment === undefined
-      ? []
-      : [
-          `${alignmentLabel[latest.alignment.verdict]}${latest.alignment.reasons.length === 0 ? '' : `: ${latest.alignment.reasons.join('; ')}`}`
-        ]),
-    ...card.questions.map(question => `asks: ${question.prompt}`),
-    ...card.changeRequests.map(changeRequest => `review ${changeRequest.url}`),
-    ...card.proposals.map(proposal => `decide: ${proposal.title}`),
-    ...(latest === undefined ? [] : [latest.projectedStatus.word])
-  ].join(' · ')
-}
-
-const inboxActionLabel = {
-  answer: 'Answer',
-  review: 'Review',
-  decide: 'Decide',
-  retry: 'Retry',
-  runner_offline: 'Runner offline',
-  start: 'Start'
-} as const
-
-const inboxItemLine = (item: InboxItem) => {
-  const [latest] = item.notifications
-
-  return [
-    `${item.unread > 0 ? '* ' : '  '}${latest?.title ?? ''}: ${latest?.body ?? ''}`,
-    ...(latest?.actorName === undefined ? [] : [`by ${latest.actorName}`]),
-    ...(item.action === undefined ? [] : [`[${inboxActionLabel[item.action]}]`]),
-    `(${latest?.link ?? ''})`,
-    `${item.subject.kind}:${item.subject.id}`
-  ].join(' ')
-}
-
-const inboxSubjectKinds = [
-  'task',
-  'run',
-  'proposal',
-  'memory',
-  'mission_update',
-  'runner',
-  'mission',
-  'forge_connection',
-  'agent_rule'
-] as const
-
-const inboxSubjectOf = (ref: string) => {
-  const separator = ref.indexOf(':')
-  const kind = inboxSubjectKinds.find(known => known === ref.slice(0, separator))
-  const id = ref.slice(separator + 1)
-
-  return kind !== undefined && id !== ''
-    ? Effect.succeed({ kind, id })
-    : Effect.fail(
-        new CliError({
-          message: `${ref} is not an Inbox item; name it as task:<id>, run:<id>, proposal:<id> or mission_update:<id>`
-        })
-      )
-}
-
-const inboxActions = new Set([
-  'list',
-  'my-teams',
-  'read',
-  'unread',
-  'done',
-  'undone',
-  'snooze',
-  'unsnooze',
-  'unsubscribe'
-])
-
-const inboxFilterOf = (flags: CommandFlags): InboxFilter | undefined =>
-  flags.done === true ? 'done' : flags.snoozed === true ? 'snoozed' : flags.unread === true ? 'unread' : undefined
-
 function inboxCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
-    const command = parseCommand(inboxActions.has(args[1] ?? '') ? args : ['inbox', 'list', ...args.slice(1)])
+    const first = args[1]
+
+    if (first !== undefined && !first.startsWith('-')) {
+      return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+    }
+
+    const command = parseCommand(['inbox', 'list', ...args.slice(1)])
+
+    if (command.args.length > 0) {
+      return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+    }
+
+    if (command.flags.progress && command.flags.closed) {
+      return yield* new CliError({ message: 'inbox takes at most one of --progress or --closed' })
+    }
+
+    if (command.flags.filter !== undefined && !command.flags.closed) {
+      return yield* new CliError({ message: '--filter is only used with inbox --closed' })
+    }
+
+    let closedFilter: DecisionInboxClosedFilter | undefined
+
+    if (command.flags.filter !== undefined) {
+      if (!isDecisionInboxClosedFilter(command.flags.filter)) {
+        return yield* new CliError({
+          message: `Invalid --filter "${command.flags.filter}": use pm, mine, or no_longer_needed`
+        })
+      }
+
+      closedFilter = command.flags.filter
+    }
+
     const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
 
-    if (command.action === 'my-teams') {
-      const view = yield* client.showMyTeams(
+    if (command.flags.progress) {
+      const inProgress = yield* client.getDecisionInboxInProgress(workspaceId)
+
+      if (command.flags.json) return yield* printJson(inProgress)
+
+      return yield* Effect.forEach(decisionInboxInProgressLines(inProgress.items), line => Console.log(line), {
+        discard: true
+      })
+    }
+
+    if (command.flags.closed) {
+      const closed = yield* client.getDecisionInboxClosed(
         workspaceId,
-        command.flags.team === undefined ? {} : { teamId: command.flags.team }
+        closedFilter === undefined ? {} : { filter: closedFilter }
       )
 
-      if (command.flags.json) return yield* printJson(view)
+      if (command.flags.json) return yield* printJson(closed)
 
-      return yield* Effect.forEach(
-        myTeamsSections.flatMap(([section, title]) => [
-          `${title} (${view[section].length})`,
-          ...view[section].map(myTeamsCardLine)
-        ]),
-        line => Console.log(line),
-        { discard: true }
-      )
+      const nowMs = yield* Clock.currentTimeMillis
+
+      return yield* Effect.forEach(decisionInboxClosedLines(closed.items, nowMs), line => Console.log(line), {
+        discard: true
+      })
     }
 
-    if (command.action === 'list') {
-      const filter = inboxFilterOf(command.flags)
-      const listed = yield* client.listInbox(workspaceId, filter === undefined ? {} : { filter })
+    const needsYou = yield* client.getDecisionInboxNeedsYou(workspaceId)
 
-      if (command.flags.json) return yield* printJson(listed)
+    if (command.flags.json) return yield* printJson(needsYou)
 
-      return yield* Effect.forEach(
-        listed.items.length === 0 ? ['You’re all caught up.'] : listed.items.map(inboxItemLine),
-        line => Console.log(line),
-        { discard: true }
-      )
-    }
+    const nowMs = yield* Clock.currentTimeMillis
 
-    if (command.args.length === 0)
-      return yield* new CliError({ message: `inbox ${command.action} requires at least one item` })
-
-    const counts = yield* Effect.gen(function* () {
-      if (command.action === 'unsubscribe')
-        return yield* client.unsubscribeFromTasks(workspaceId, { taskIds: command.args })
-      const subjects = yield* Effect.forEach(command.args, inboxSubjectOf)
-
-      switch (command.action) {
-        case 'read':
-          return yield* client.markInboxRead(workspaceId, { subjects })
-        case 'unread':
-          return yield* client.markInboxUnread(workspaceId, { subjects })
-        case 'done':
-          return yield* client.markInboxDone(workspaceId, { subjects })
-        case 'undone':
-          return yield* client.markInboxUndone(workspaceId, { subjects })
-        case 'unsnooze':
-          return yield* client.unsnoozeInbox(workspaceId, { subjects })
-        default: {
-          const until = command.flags.snoozeUntil
-
-          if (until === undefined) return yield* new CliError({ message: 'inbox snooze requires --until <time>' })
-
-          return yield* client.snoozeInbox(workspaceId, { subjects, until })
-        }
-      }
+    return yield* Effect.forEach(decisionInboxNeedsYouLines(needsYou.items, nowMs), line => Console.log(line), {
+      discard: true
     })
+  })
+}
 
-    return yield* command.flags.json
-      ? printJson(counts)
-      : Console.log(`${counts.items} in your Inbox, ${counts.unread} unread`)
+const loadDecisionRunFileLinks = (
+  client: Effect.Success<ReturnType<typeof loopClientFor>>,
+  detail: DecisionInboxDecision
+): Effect.Effect<ReadonlyMap<string, string>> => {
+  const view = decisionViewOf(detail)
+
+  if (view.runId === undefined) return Effect.succeed(new Map())
+
+  const fileIds = collectDecisionRunFileIds(view.blocks, view.options)
+
+  if (fileIds.length === 0) return Effect.succeed(new Map())
+
+  return client.runFileUrls(view.runId, { ids: fileIds, use: 'view' }).pipe(
+    Effect.map(result => new Map(result.urls.map(entry => [entry.id, entry.url]))),
+    Effect.orElseSucceed(() => new Map<string, string>())
+  )
+}
+
+const loadDecisionDetail = (
+  client: Effect.Success<ReturnType<typeof loopClientFor>>,
+  workspaceId: string,
+  target: { readonly ref: 'question' | 'proposal' | 'decision' | 'bare'; readonly id: string }
+): Effect.Effect<DecisionInboxDecision, CliError | KitmanClientError> => {
+  if (target.ref === 'decision') {
+    return Effect.fail(
+      new CliError({ message: `decision:${target.id} is a Decision record; pass --overturn to reopen it` })
+    )
+  }
+
+  if (target.ref === 'question' || target.ref === 'proposal') {
+    return client.getDecisionInboxDecision(workspaceId, target.ref, target.id)
+  }
+
+  return client.getDecisionInboxDecision(workspaceId, 'question', target.id).pipe(
+    Effect.catchIf(
+      error => error instanceof KitmanClientError && error.status === 404,
+      () => client.getDecisionInboxDecision(workspaceId, 'proposal', target.id)
+    )
+  )
+}
+
+const submitDecisionAnswer = (
+  client: Effect.Success<ReturnType<typeof loopClientFor>>,
+  detail: DecisionInboxDecision,
+  value: string,
+  options: { readonly isStructured: boolean; readonly idempotencyKeyFlag?: string; readonly json?: boolean }
+): CliEffect =>
+  Effect.gen(function* () {
+    const view = decisionViewOf(detail)
+
+    if (options.isStructured) {
+      const problem = validateStructuredDecisionAnswer(view.options, view.answerSchema, value)
+
+      if (problem !== undefined) return yield* new CliError({ message: problem })
+    } else {
+      const problem = validateDecisionOptionId(view.options, view.answerSchema, value)
+
+      if (problem !== undefined) return yield* new CliError({ message: problem })
+    }
+
+    if (detail.ref === 'question') {
+      const key = yield* idempotencyKey(options.idempotencyKeyFlag, 'decide')
+
+      const answered = yield* client.answerRun(detail.question.runId, {
+        value,
+        question: detail.question.id,
+        idempotencyKey: key
+      })
+
+      return yield* options.json
+        ? printJson(answered)
+        : Console.log(`Answered ${detail.question.stepKey}: ${answerLabel(detail.question, value)}`)
+    }
+
+    if (options.isStructured) {
+      const parsed = yield* parseJsonInput(value, 'decide --answer')
+      const decision = parsed.decision
+      const reason = parsed.reason
+
+      if (decision === 'reject' && RuntimeType.isString(reason)) {
+        const result = yield* client.decideProposal(detail.id, { decision: 'reject', reason })
+
+        return yield* options.json ? printJson(result) : Console.log(`Proposal ${detail.id}: reject`)
+      }
+
+      return yield* new CliError({
+        message: 'Structured proposal answers through decide currently support {"decision":"reject","reason":"..."}'
+      })
+    }
+
+    if (value === 'accept' || value === 'reject') {
+      const result = yield* client.decideProposal(detail.id, { decision: value })
+
+      return yield* options.json ? printJson(result) : Console.log(`Proposal ${detail.id}: ${value}`)
+    }
+
+    return yield* new CliError({
+      message: `Proposal option "${value}" cannot be submitted through decide yet`
+    })
+  })
+
+function decideCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const rawTarget = args[1]
+
+    if (rawTarget === undefined || rawTarget.startsWith('-')) {
+      return yield* new CliError({
+        message: 'Usage: kitman decide <decision> [<option id>|--answer <json>|--reply "<words>"|--overturn]'
+      })
+    }
+
+    const command = parseCommand(args)
+    const target = parseDecisionTarget(rawTarget)
+
+    if ('error' in target) return yield* new CliError({ message: target.error })
+
+    const optionArg = command.args[0]
+
+    if (command.args.length > 1) {
+      return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+    }
+
+    const chosenActions = [
+      optionArg !== undefined,
+      command.flags.answer !== undefined,
+      command.flags.reply !== undefined,
+      command.flags.overturn === true
+    ].filter(Boolean).length
+
+    if (chosenActions > 1) {
+      return yield* new CliError({
+        message: 'decide takes at most one of <option id>, --answer, --reply, or --overturn'
+      })
+    }
+
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.flags.overturn === true) {
+      if (target.ref === 'proposal') {
+        return yield* new CliError({ message: 'Only a PM-chosen Decision can be overturned, not a Proposal' })
+      }
+
+      let decisionId = target.id
+
+      if (target.ref === 'question') {
+        const closed = yield* client.getDecisionInboxClosed(workspaceId)
+        const match = closed.items.find(item => item.ref === 'question' && item.id === target.id)
+
+        if (match?.decisionId === undefined || !match.overturnable) {
+          return yield* new CliError({ message: `Question ${target.id} has no overturnable PM Decision` })
+        }
+
+        decisionId = match.decisionId
+      }
+
+      const reopened = yield* client.overturnDecision(decisionId)
+
+      if (command.flags.json) return yield* printJson(reopened)
+
+      return yield* Effect.forEach(
+        [
+          `Overturned Decision ${decisionId}`,
+          ...decisionQuestionLines(reopened),
+          `  Answer with: kitman decide question:${reopened.id} <option id>`
+        ],
+        line => Console.log(line),
+        { discard: true }
+      )
+    }
+
+    const detail = yield* loadDecisionDetail(client, workspaceId, target)
+
+    if (command.flags.reply !== undefined) {
+      if (command.flags.reply.trim() === '') {
+        return yield* new CliError({ message: 'decide --reply requires non-empty words' })
+      }
+
+      if (detail.ref === 'question') {
+        const key = yield* idempotencyKey(command.flags.idempotencyKey, 'decide-reply')
+
+        const message = yield* client.replyToQuestion(detail.question.runId, detail.question.id, {
+          words: command.flags.reply,
+          idempotencyKey: key
+        })
+
+        return yield* command.flags.json ? printJson(message) : Console.log(`Replied to question:${detail.id}`)
+      }
+
+      const message = yield* client.replyOnProposal(detail.id, { words: command.flags.reply })
+
+      return yield* command.flags.json ? printJson(message) : Console.log(`Replied to proposal:${detail.id}`)
+    }
+
+    if (command.flags.answer !== undefined) {
+      return yield* submitDecisionAnswer(client, detail, command.flags.answer, {
+        isStructured: true,
+        ...(command.flags.idempotencyKey === undefined
+          ? undefined
+          : { idempotencyKeyFlag: command.flags.idempotencyKey }),
+        ...(command.flags.json === true ? { json: true } : undefined)
+      })
+    }
+
+    if (optionArg !== undefined) {
+      return yield* submitDecisionAnswer(client, detail, optionArg, {
+        isStructured: false,
+        ...(command.flags.idempotencyKey === undefined
+          ? undefined
+          : { idempotencyKeyFlag: command.flags.idempotencyKey }),
+        ...(command.flags.json === true ? { json: true } : undefined)
+      })
+    }
+
+    if (command.flags.json) return yield* printJson(detail)
+
+    const links = yield* loadDecisionRunFileLinks(client, detail)
+
+    yield* Effect.forEach(decisionDetailLines(detail, links), line => Console.log(line), { discard: true })
+
+    if (!(yield* isInteractiveTty)) return
+
+    const view = decisionViewOf(detail)
+
+    if (view.options.length === 0 && view.answerSchema === undefined) return
+
+    let reply = readDecisionTerminalReply(view, yield* promptLine(decisionTerminalPrompt(view)))
+
+    while ('retry' in reply) {
+      yield* Console.log(`  ${reply.retry}`)
+      reply = readDecisionTerminalReply(view, yield* promptLine(decisionTerminalPrompt(view)))
+    }
+
+    const isStructured = !view.options.some(option => option.id === reply.answer)
+
+    return yield* submitDecisionAnswer(client, detail, reply.answer, {
+      isStructured,
+      ...(command.flags.idempotencyKey === undefined ? undefined : { idempotencyKeyFlag: command.flags.idempotencyKey })
+    })
   })
 }
 
@@ -11745,7 +12068,11 @@ function runCommand(args: readonly string[]): CliEffect {
       }
 
       case 'answer': {
-        const value = command.args.slice(1).join(' ')
+        const value = command.flags.answer ?? command.args.slice(1).join(' ')
+
+        if (command.flags.answer !== undefined && command.args.length > 1) {
+          return yield* new CliError({ message: 'run answer takes either a positional answer or --answer <json>' })
+        }
 
         if (value === '' && !command.flags.json && (yield* isInteractiveTty)) {
           const open = (yield* client.showRun(runId)).questions.filter(
@@ -11769,7 +12096,7 @@ function runCommand(args: readonly string[]): CliEffect {
           idempotencyKey: yield* idempotencyKey(command.flags.idempotencyKey, 'run-answer')
         })
 
-        return yield* print(answered, question => [`Answered ${question.stepKey}: ${value}`])
+        return yield* print(answered, question => [`Answered ${question.stepKey}: ${answerLabel(question, value)}`])
       }
 
       case 'follow':
@@ -14070,6 +14397,7 @@ function memoryRow(memory: {
   readonly id: string
   readonly scopeType: string
   readonly scopeId: string
+  readonly kind: string
   readonly status: string
   readonly confidence: string
   readonly content: string
@@ -14077,6 +14405,7 @@ function memoryRow(memory: {
   return {
     id: memory.id,
     scope: `${memory.scopeType}:${memory.scopeId}`,
+    kind: memory.kind,
     status: memory.status,
     confidence: memory.confidence,
     content: memory.content
@@ -14135,6 +14464,12 @@ function validateMemoryStatus(status: string) {
   if (!RuntimeType.isOneOf(MemoryStatuses, status)) throw new Error(`Invalid memory status: ${status}`)
 
   return status
+}
+
+function validateMemoryKind(kind: string) {
+  if (!RuntimeType.isOneOf(MemoryKinds, kind)) throw new Error(`Invalid memory kind: ${kind}`)
+
+  return kind
 }
 
 function validateMemoryScope(scope: string) {

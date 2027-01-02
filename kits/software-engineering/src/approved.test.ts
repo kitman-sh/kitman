@@ -233,7 +233,7 @@ describe('approved', () => {
     const run = await Effect.runPromise(
       approvedOn(
         { head: after, approved: before, which: 'the head whose pipeline passed' },
-        { answers: { 'approved/unapproved': 'Review' }, children: { 'approved/review': reviewed(false) } }
+        { answers: { 'approved/unapproved': 'review' }, children: { 'approved/review': reviewed(false) } }
       )
     )
 
@@ -290,7 +290,7 @@ describe('approved', () => {
   })
 
   it('leaves the head to a person who says to wait, with no Review', async () => {
-    const run = await Effect.runPromise(approvedOn({ head: after }, { answers: { 'approved/unapproved': 'Wait' } }))
+    const run = await Effect.runPromise(approvedOn({ head: after }, { answers: { 'approved/unapproved': 'wait' } }))
 
     expect(outcome(run.result)).toEqual({ tag: 'LeftToPerson', head: after })
     expect(run.childLaunches).toEqual([])
@@ -298,7 +298,7 @@ describe('approved', () => {
   })
 
   it.each([
-    { team: 'gated', script: { answers: { 'approved/unapproved': 'Review' } } },
+    { team: 'gated', script: { answers: { 'approved/unapproved': 'review' } } },
     { team: 'full-auto', script: { fullAuto: true } }
   ])('leaves a head whose tests verify never ran to a person in a $team Team, unapproved', async ({ script }) => {
     const run = await Effect.runPromise(

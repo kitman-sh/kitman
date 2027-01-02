@@ -50,6 +50,7 @@ import { PublicLifecycleApiRoutes } from './routes/public-lifecycle'
 import { DataLifecycleActionRoutes, DataLifecycleRoutes } from './routes/data-lifecycle'
 import { ForgeConnectionRoutes } from './routes/forge-connections'
 import { InboxRoutes } from './routes/inbox'
+import { DecisionInboxRoutes } from './routes/decision-inbox'
 import { MonitoringConnectionRoutes } from './routes/monitoring-connections'
 import { DeliveryOperationRoutes } from './routes/delivery-operations'
 import { SecretRoutes } from './routes/secrets'
@@ -83,6 +84,7 @@ export const KitmanApiRoutes = new Elysia()
   .use(KitInstallRoutes)
   .use(DeployBindingRoutes)
   .use(InboxRoutes)
+  .use(DecisionInboxRoutes)
   .use(ScopeDirectoryRoutes)
   .use(TeamRoutes)
   .use(TeamTaskRoutes)

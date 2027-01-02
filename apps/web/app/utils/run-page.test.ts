@@ -1,5 +1,5 @@
 import type {
-  Question,
+  ReadQuestion,
   Run,
   RunArtifact,
   RunDisplayState,
@@ -60,7 +60,7 @@ const node = (name: string, extra: Partial<RunGraphNode> = {}): RunGraphNode => 
   ...extra
 })
 
-const question = (extra: Partial<Question> = {}): Question => ({
+const question = (extra: Partial<ReadQuestion> = {}): ReadQuestion => ({
   id: 'question-1',
   workspaceId: 'workspace-1',
   runId: 'run-1',
@@ -68,8 +68,12 @@ const question = (extra: Partial<Question> = {}): Question => ({
   waitId: 'wait-1',
   prompt: 'Count retries per delivery or per endpoint?',
   options: ['Per delivery', 'Per endpoint'],
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'open',
+  heldTasks: [],
+  heldCount: 0,
   createdAt: at(19),
   updatedAt: at(19),
   ...extra

@@ -73,3 +73,32 @@ export const Me = Schema.Union([
 ])
 
 export type Me = (typeof Me)['Type']
+
+/** Default seconds an undoable Inbox answer is held before it settles. */
+export const defaultUndoWindowSeconds = 5
+
+/** Maximum seconds an undoable Inbox answer may be held before it settles. */
+export const maxUndoWindowSeconds = 300
+
+/** Seconds to hold an undoable Inbox answer before it settles; `0` settles at once. */
+export const UndoWindowSeconds = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(0),
+  Schema.isLessThanOrEqualTo(maxUndoWindowSeconds)
+)
+
+export type UndoWindowSeconds = (typeof UndoWindowSeconds)['Type']
+
+/** A person's own preferences across Workspaces. */
+export const UserPreferences = Schema.Struct({
+  /** Seconds to hold an undoable Inbox answer before it settles; `0` settles at once. Default 5. */
+  undoWindow: UndoWindowSeconds
+})
+
+export type UserPreferences = (typeof UserPreferences)['Type']
+
+export const UserPreferencesUpdate = Schema.Struct({
+  /** Seconds to hold an undoable Inbox answer before it settles; `0` settles at once. */
+  undoWindow: Schema.optionalKey(UndoWindowSeconds)
+})
+
+export type UserPreferencesUpdate = (typeof UserPreferencesUpdate)['Type']

@@ -123,7 +123,9 @@ const proposalServiceLayer = ProposalServiceLive.pipe(
   Layer.provide(Layer.mergeAll(dbLayer, accessLayer, notificationsLayer, tasksLayer))
 )
 
-const decisionServiceLayer = DecisionServiceLive.pipe(Layer.provide(Layer.mergeAll(dbLayer, proposalServiceLayer)))
+const decisionServiceLayer = DecisionServiceLive.pipe(
+  Layer.provide(Layer.mergeAll(dbLayer, proposalServiceLayer, accessLayer))
+)
 
 const runtime = ManagedRuntime.make(
   Layer.mergeAll(dbLayer, kitmanDbLayer, memoryServiceLayer, proposalServiceLayer, decisionServiceLayer)

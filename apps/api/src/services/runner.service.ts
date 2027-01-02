@@ -9,6 +9,7 @@ import { RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { kitSecretNames, SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { LessonProposed } from '@kitman-sh/sdk/program'
+import type { RecordedWriteBack, WriteBackItem } from '@kitman/core/decision'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
   claimCapabilities,
@@ -170,7 +171,9 @@ import {
   type WorkUnitCompletion,
   type WorkUnitHeartbeatInput,
   type WorkUnitHeartbeatResult,
+  type AskerReplyCreate,
   type Question,
+  type QuestionMessage,
   type StepBrief,
   type StepCheckOutput,
   type StepRunFile,
@@ -291,7 +294,7 @@ import { MissionCommands, VisionMeasures } from '@kitman/tasks/application'
 import { MeasureId, MissionId, UserId, VisionId } from '@kitman/tasks/domain'
 import { ContextPackService } from './context-pack.service'
 import { createStandingOrdersModule } from './standing-orders'
-import { renderStandingOrders } from '@kitman/context'
+import { renderStandingOrders, renderTasteMemories } from '@kitman/context'
 import {
   HostEffects,
   ProgramRunStore,
@@ -535,6 +538,7 @@ export const buildProgramStepBrief = (
       >
     }
     readonly standingOrdersOfRun: (runId: string) => Effect.Effect<Parameters<typeof renderStandingOrders>[0], Error>
+    readonly tasteMemoriesOfRun?: (runId: string) => Effect.Effect<Parameters<typeof renderTasteMemories>[0], Error>
     readonly kitArchivesOf: (workspaceId: string, kits: StepBrief['kits']) => Effect.Effect<readonly SetupArchive[]>
   },
   store: Pick<ProgramRunStoreValue, 'lineageArtifacts' | 'taskArtifacts' | 'lineageAnswers'>,
@@ -574,7 +578,14 @@ export const buildProgramStepBrief = (
     const taskContext = taskPack?.contentMarkdown
 
     const standingOrders =
-      run.taskId === null ? renderStandingOrders(yield* deps.standingOrdersOfRun(run.id)) : undefined
+      run.taskId === null
+        ? joinedSections([
+            renderStandingOrders(yield* deps.standingOrdersOfRun(run.id)),
+            deps.tasteMemoriesOfRun === undefined
+              ? undefined
+              : renderTasteMemories(yield* deps.tasteMemoriesOfRun(run.id))
+          ])
+        : undefined
 
     const contextMarkdown = programStepContext({
       ...(taskContext === undefined ? undefined : { taskContext }),
@@ -1143,6 +1154,17 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     lesson: LessonRequest
   ) => Effect.Effect<LessonProposed, Error>
+  readonly applyDecisionWriteBacks?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    request: {
+      readonly step: string
+      readonly decisionId: string
+      readonly items: readonly WriteBackItem[]
+      readonly reason?: string
+    }
+  ) => Effect.Effect<readonly RecordedWriteBack[], Error>
   /** A Project's activity since its latest Update, read as the person the program's Run acts for. */
   readonly readProject?: (
     caller: ProgramCaller,
@@ -1328,6 +1350,19 @@ export interface RunnerServiceValue {
     questionId: string,
     wait?: Duration.Duration
   ) => Effect.Effect<Question, Error>
+  /** Withdraws an open Question this StepAttempt asked. */
+  readonly withdrawStepQuestion?: (
+    stepAttemptId: string,
+    credential: string,
+    questionId: string
+  ) => Effect.Effect<Question, Error>
+  /** The asker's reply in the conversation of a Question its Run asked, with an option it drafts. */
+  readonly askerReply?: (
+    stepAttemptId: string,
+    credential: string,
+    questionId: string,
+    reply: AskerReplyCreate
+  ) => Effect.Effect<QuestionMessage, Error>
 }
 
 /** Set by a caller that can wake the replica again when offered work could not be claimed. */
@@ -3109,16 +3144,21 @@ export const RunnerServiceLive = Layer.effect(
       Effect.map(kitSetupsOf(workspaceId, brief.kits), kitSecretNames)
 
     /** What an agent carrying on must hear: a brief already built holds no steers sent since. */
-    const stepResumeNotes = ({ attempt, lastQuestion, steering }: ClaimedAgentStep) => [
-      ...(lastQuestion === undefined
+    const stepResumeNotes = ({ attempt, lastQuestion, questionReply, steering }: ClaimedAgentStep) =>
+      questionReply !== undefined
         ? []
         : [
-            lastQuestion.answer === undefined
-              ? `Your last question to the person was closed without an answer: ${lastQuestion.prompt}`
-              : `Your last question to the person: ${lastQuestion.prompt}\n\nThe answer, which your \`ask\` call may not have returned: ${lastQuestion.answer}`
-          ]),
-      ...(attempt.briefJson === null ? [] : steering.map(steer => `A person following this Run sent this: ${steer}`))
-    ]
+            ...(lastQuestion === undefined
+              ? []
+              : [
+                  lastQuestion.answer === undefined
+                    ? `Your last question to the person was closed without an answer: ${lastQuestion.prompt}`
+                    : `Your last question to the person: ${lastQuestion.prompt}\n\nThe answer, which your \`ask\` call may not have returned: ${lastQuestion.answer}`
+                ]),
+            ...(attempt.briefJson === null
+              ? []
+              : steering.map(steer => `A person following this Run sent this: ${steer}`))
+          ]
 
     /** The Step's Work Unit, or undefined once the Step failed because the Run's authority cannot see its Task. */
     const agentStepWorkUnit = (store: ProgramRunStoreValue, claimed: ClaimedAgentStep) =>
@@ -3171,6 +3211,7 @@ export const RunnerServiceLive = Layer.effect(
                 {
                   contextPacks,
                   standingOrdersOfRun: standingOrdersModule.ofRun,
+                  tasteMemoriesOfRun: standingOrdersModule.tasteOfRun,
                   kitArchivesOf
                 },
                 store,
@@ -3265,6 +3306,7 @@ export const RunnerServiceLive = Layer.effect(
           attempt: attempt.attempt,
           resourceClass: unit.resourceClass,
           ...(resumeNotes.length === 0 ? undefined : { resumeNotes }),
+          ...(claimed.questionReply === undefined ? undefined : { questionReply: claimed.questionReply }),
           ...(attempt.briefJson === null || claimed.steering.length === 0 ? undefined : { steers: claimed.steering }),
           ...(claimed.transcriptSequence === undefined
             ? undefined
@@ -7477,6 +7519,13 @@ export const RunnerServiceLive = Layer.effect(
 
           return yield* programs.proposeLesson(lease, lesson, proposing.proposeLesson)
         }),
+      applyDecisionWriteBacks: (caller, runnerId, lease, request) =>
+        Effect.gen(function* () {
+          if (proposing === undefined) return yield* new BadRequestError('Decision write-backs are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.applyDecisionWriteBacks(lease, request, proposing.proposeTasteMemory)
+        }),
       readProject: (caller, runnerId, lease, projectId) =>
         Effect.gen(function* () {
           if (proposing === undefined) return yield* new BadRequestError('Project reads are not available')
@@ -7771,6 +7820,18 @@ export const RunnerServiceLive = Layer.effect(
             ...question
           })
         }),
+      askerReply: (stepAttemptId, credential, questionId, reply) =>
+        Effect.gen(function* () {
+          if (runs.askerReply === undefined) return yield* new InternalError({ message: 'Questions are not available' })
+
+          return yield* runs.askerReply({
+            attemptId: stepAttemptId,
+            credential,
+            secret: yield* stepCredentialSecret,
+            questionId,
+            reply
+          })
+        }),
       requestNetworkHostFromStep: (stepAttemptId, credential, request) =>
         Effect.gen(function* () {
           if (runs.requestNetworkHost === undefined)
@@ -7819,6 +7880,18 @@ export const RunnerServiceLive = Layer.effect(
 
             return yield* read(input)
           }).pipe(Effect.ensuring(Effect.ignore(subscription.dispose())))
+        }),
+      withdrawStepQuestion: (stepAttemptId, credential, questionId) =>
+        Effect.gen(function* () {
+          if (runs.withdrawStepQuestion === undefined)
+            return yield* new InternalError({ message: 'Questions are not available' })
+
+          return yield* runs.withdrawStepQuestion({
+            attemptId: stepAttemptId,
+            credential,
+            secret: yield* stepCredentialSecret,
+            questionId
+          })
         }),
       recordStepSessionUpdate: (stepAttemptId, credential, update) =>
         Effect.gen(function* () {
@@ -8018,4 +8091,11 @@ function workUnitRepoBinding(repoBinding: typeof repoBindings.$inferSelect) {
     ...(repoBinding.expectedBranch === null ? undefined : { expectedBranch: repoBinding.expectedBranch }),
     ...(repoBinding.expectedCommitSha === null ? undefined : { expectedCommitSha: repoBinding.expectedCommitSha })
   }
+}
+
+/** The sections that are set, as one; undefined when none is. */
+const joinedSections = (sections: readonly (string | undefined)[]) => {
+  const set = sections.filter(section => section !== undefined)
+
+  return set.length === 0 ? undefined : set.join('\n\n')
 }

@@ -5,6 +5,7 @@ import {
   ContextPackTooLargeError,
   projectContextPackRelated,
   renderStandingOrders,
+  renderTasteMemories,
   resolveContextRelevance
 } from './assemble'
 
@@ -828,5 +829,62 @@ describe('projectContextPackRelated', () => {
     expect(noRoom.renderedCount).toBe(0)
     expect(noRoom.contentMarkdown).toBe(base.contentMarkdown)
     expect(noRoom.budget.retrievalRefCount).toBe(base.budget.retrievalRefCount)
+  })
+})
+
+describe('Taste Memories in a brief', () => {
+  const tastes = (about: string, contents: readonly string[], total = contents.length) => ({
+    about,
+    memories: contents.map((content, index) => ({ id: `${about.toLowerCase()}-${index}`, content })),
+    total
+  })
+
+  const long = (count: number) => Array.from({ length: count }, () => 'x'.repeat(1_000))
+
+  test('are none when no Taste Memory has words', () => {
+    expect(renderTasteMemories([])).toBeUndefined()
+    expect(renderTasteMemories([tastes('Workspace', ['  '])])).toBeUndefined()
+  })
+
+  test('show those that fit in 20,000 characters and count the rest', () => {
+    const rendered = renderTasteMemories([tastes('Workspace', long(30))]) ?? ''
+    const shown = rendered.match(/^- workspace-/gm)?.length ?? 0
+
+    expect(rendered.length).toBeLessThanOrEqual(20_000)
+    expect(rendered).toContain('- workspace-0 (Workspace): x')
+    expect(shown).toBeGreaterThan(0)
+    expect(rendered).toContain(
+      `- ${30 - shown} more Taste Memories are not shown here; read them with Kitman's Memory tools.`
+    )
+  })
+
+  test('leave each subject its share, though another alone would fill the brief', () => {
+    const rendered =
+      renderTasteMemories([
+        tastes('Workspace', long(100)),
+        tastes('Mission', ['Tables over charts.', 'Short labels.']),
+        tastes('Vision', long(100))
+      ]) ?? ''
+
+    expect(rendered.length).toBeLessThanOrEqual(20_000)
+    expect(rendered).toContain('- mission-0 (Mission): Tables over charts.\n- mission-1 (Mission): Short labels.')
+    expect(rendered).toContain('- workspace-0 (Workspace): x')
+    expect(rendered).toContain('- vision-0 (Vision): x')
+  })
+
+  test('leave out only the subject whose next Memory does not fit', () => {
+    const rendered = renderTasteMemories([
+      tastes('Workspace', ['x'.repeat(20_000)]),
+      tastes('Mission', ['Tables over charts.'])
+    ])
+
+    expect(rendered).toContain('- mission-0 (Mission): Tables over charts.')
+    expect(rendered).toContain('- 1 more Taste Memory is not shown here')
+  })
+
+  test('count those that were never read', () => {
+    expect(renderTasteMemories([tastes('Workspace', ['Calm colours.', ' '], 150)])).toContain(
+      '- 148 more Taste Memories are not shown here'
+    )
   })
 })

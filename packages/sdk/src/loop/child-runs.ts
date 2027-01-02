@@ -4,8 +4,11 @@ import { runSettledEvent } from '@kitman/core/event-reads'
 import { PinnedHarnessId, type PinnedHarnessId as PinnedHarnessIdType } from '@kitman/core/runner'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import type { DecisionDeclaration, OptionDraft } from '@kitman/core/decision-question'
+import type { AskerWritingState, DecisionRef } from '@kitman/core/decision-ref'
 import type { RecordedEvent } from './activities'
 import { defineStep } from './host-step'
+import type { DecisionOpenedInTest } from './decision-double'
 import type { OpenedInTest } from './open-question'
 import { type CallOptions, type LoopById, StepFailed, toJson, type TypedLoop } from './steps'
 
@@ -72,6 +75,46 @@ export type ScriptedSettlement = {
 /** The parent Run's id in a test Run. */
 export const testParentRunId = 'test-run'
 
+/** A message recorded in a Question's conversation during a `testLoop` Run. */
+export type QuestionMessageRecord = {
+  readonly questionId: string
+  readonly step: string
+  readonly author: 'person' | 'asker'
+  readonly words: string
+  readonly draftedOptionId?: string
+  readonly questionOpen: boolean
+}
+
+/** A `decision.asker_writing` state recorded during a `testLoop` Run. */
+export type AskerWritingRecord = {
+  readonly decision: DecisionRef
+  readonly state: AskerWritingState
+  readonly step: string
+}
+
+/** A drafted option stored on an open decision `ask` during a `testLoop` Run. */
+export type DraftedOptionInTest = { readonly id: string } & OptionDraft
+
+/** A pending scripted person reply queued for a decision `ask` in `testLoop`. */
+export type PendingScriptedReply = {
+  readonly words: string
+  readonly userId?: string
+  readonly reply: unknown
+}
+
+/** An open `ask` tracked in `testLoop` so `withdraw`, `askerReply`, `askerWriting` and scripted replies share it. */
+export type AskInTest = {
+  readonly close: () => Effect.Effect<void>
+  readonly settle?: () => Effect.Effect<void>
+  readonly questionId?: string
+  readonly step?: string
+  readonly optionIds: readonly string[]
+  readonly drafts?: DecisionDeclaration['drafts']
+  readonly draftedOptions: DraftedOptionInTest[]
+  askerWriting?: boolean
+  settled: boolean
+}
+
 /** A test Run's recorded Events and Child Runs, which `testLoop` seeds and the doubles share. */
 export type TestRunEvents = {
   readonly recorded: RecordedEvent[]
@@ -82,8 +125,26 @@ export type TestRunEvents = {
   /** The Questions `openQuestion` opened, by id, and the answers scripted for them by Step. */
   readonly questions: Map<string, OpenedInTest>
   readonly answers: { readonly [step: string]: string }
+  /** The decisions `openQuestion` opened, by id. */
+  readonly decisions: Map<string, DecisionOpenedInTest>
+  /** Open `ask` deferreds that `withdraw(name)` may close with `QuestionClosed`. */
+  readonly asks: Map<string, AskInTest>
+  /** Scripted person replies queued by `ask` Step name. */
+  readonly pendingReplies: Map<string, PendingScriptedReply[]>
+  /** Scripted replier agent outputs keyed by reply Step name (`<ask>/reply:<n>`). */
+  readonly scriptedReplies: Map<string, unknown>
+  /** Messages recorded in Question conversations during the test Run, in order. */
+  readonly questionMessages: QuestionMessageRecord[]
+  /** `asker_writing` transitions recorded during the test Run, in order. */
+  readonly askerWriting: AskerWritingRecord[]
+  /** Deduplication cache for `askerReply` calls by `${questionId}:${idempotencyKey}`. */
+  readonly askerRepliesByKey: Map<string, { readonly messageId: string; readonly draftedOptionId?: string }>
   /** A person attends the Run, so an unanswered Question's default is not taken. */
   readonly attended: boolean
+  /** Its Team delivers in full auto. */
+  readonly fullAuto: boolean
+  /** What the script gets wrong, which fails the test. */
+  readonly scriptProblems: string[]
 }
 
 /** A top-level Run a test Run started, by the Step that started it. */
@@ -104,7 +165,16 @@ export const testRunEvents = (): TestRunEvents => ({
   settlements: {},
   questions: new Map(),
   answers: {},
-  attended: false
+  decisions: new Map(),
+  asks: new Map(),
+  pendingReplies: new Map(),
+  scriptedReplies: new Map(),
+  questionMessages: [],
+  askerWriting: [],
+  askerRepliesByKey: new Map(),
+  attended: false,
+  fullAuto: false,
+  scriptProblems: []
 })
 
 /** Records a `run.settled` in a test Run, correlated as Kitman correlates it. */

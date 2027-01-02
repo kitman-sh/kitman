@@ -466,14 +466,14 @@ const askForCount = () =>
     if (answered === undefined || !isQuestionSettled(answered.data))
       return { kind: 'waiting' as const, questionId: opened.questionId }
 
-    if (answered.data.status === 'canceled') return { kind: 'declined' as const }
+    if (answered.data.status === 'no_longer_needed') return { kind: 'declined' as const }
 
     if (answered.data.by !== 'person')
       return yield* new CompareSetupsRefused({
         message: 'Only a person may choose how many Tasks compare-setups builds'
       })
 
-    const answer = answered.data.answer.trim()
+    const answer = Schema.is(Schema.String)(answered.data.answer) ? answered.data.answer.trim() : ''
 
     if (answer.toLowerCase() === 'not now') return { kind: 'declined' as const }
 
@@ -502,20 +502,22 @@ const askForCount = () =>
       if (ownAnswered === undefined || !isQuestionSettled(ownAnswered.data))
         return { kind: 'waiting' as const, questionId: own.questionId }
 
-      if (ownAnswered.data.status === 'canceled' || ownAnswered.data.by !== 'person')
-        return ownAnswered.data.status === 'canceled'
+      if (ownAnswered.data.status === 'no_longer_needed' || ownAnswered.data.by !== 'person')
+        return ownAnswered.data.status === 'no_longer_needed'
           ? { kind: 'declined' as const }
           : yield* new CompareSetupsRefused({
               message: 'Only a person may choose how many Tasks compare-setups builds'
             })
 
-      if (ownAnswered.data.answer.trim().toLowerCase() === 'not now') return { kind: 'declined' as const }
+      const ownAnswer = Schema.is(Schema.String)(ownAnswered.data.answer) ? ownAnswered.data.answer : ''
 
-      const parsedOwn = parsePositiveCount(ownAnswered.data.answer)
+      if (ownAnswer.trim().toLowerCase() === 'not now') return { kind: 'declined' as const }
+
+      const parsedOwn = parsePositiveCount(ownAnswer)
 
       if (parsedOwn === undefined)
         return yield* new CompareSetupsRefused({
-          message: `Expected a positive whole number of Tasks, got "${ownAnswered.data.answer}"`
+          message: `Expected a positive whole number of Tasks, got "${ownAnswer}"`
         })
 
       return { kind: 'count' as const, count: parsedOwn, cursor: ownBatch.cursor }

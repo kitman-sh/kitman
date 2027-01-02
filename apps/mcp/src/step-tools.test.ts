@@ -1,10 +1,11 @@
-import { mintStepCredential } from '@kitman/core'
+import { mintStepCredential, Question, QuestionBlock, splitBlock, StepDecisionAsk, stepDecision } from '@kitman/core'
 import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { type CallToolResult, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import { describe, expect, it } from '@effect/vitest'
 import { testLoop } from '@kitman-sh/sdk/loop'
@@ -13,7 +14,7 @@ import { sha256Hasher } from '@kitman/core/crypto'
 import pm from '../../../kits/software-engineering/src/pm'
 import { McpPlatformLive } from './platform'
 import { createStepMcpServer } from './server'
-import { registerStepTools, type StepToolsInput } from './step-tools'
+import { blockExamples, registerStepTools, type StepToolsInput } from './step-tools'
 import { jsonText } from './test-support'
 
 const credential = mintStepCredential('secret', { stepAttemptId: 'attempt-1', leaseId: 'lease-1', fencingToken: '1' })
@@ -26,13 +27,14 @@ type ToolOptions = {
 }
 
 function tools(
-  respond: (request: Request) => Response,
+  respond: (request: Request) => Response | Promise<Response>,
   fileRoots?: readonly string[],
   skillsDir?: string,
   fittingSkills?: readonly string[],
   logDir?: string,
   sandbox?: StepToolsInput['sandbox'],
-  loginFile?: string
+  loginFile?: string,
+  extra?: Partial<Pick<StepToolsInput, 'questionId' | 'replyMessageId'>>
 ) {
   const requests: Request[] = []
   const handlers = new Map<string, (args: JsonObject) => Promise<CallToolResult>>()
@@ -57,6 +59,7 @@ function tools(
     ...(logDir === undefined ? undefined : { logDir }),
     ...(sandbox === undefined ? undefined : { sandbox }),
     ...(loginFile === undefined ? undefined : { loginFile }),
+    ...extra,
     fetch: (input, init) => {
       const request = new Request(input, init)
       requests.push(request)
@@ -83,6 +86,69 @@ const question = (status: string, answer?: string) => ({
   options: ['Okta', 'Entra'],
   ...(answer === undefined ? undefined : { answer: { value: answer } })
 })
+
+/** Kitman as `ask` and `attach_file` see it: it keeps the Question asked, and answers it on the first read. */
+const decisionKitman = (answer: string) => {
+  let files = 0
+  let asked: StepDecisionAsk | undefined
+
+  const read = (status: 'open' | 'answered') =>
+    Effect.gen(function* () {
+      if (asked === undefined) return yield* Effect.die('nothing was asked')
+
+      const { answerSchema, ...declared } = stepDecision(asked, asked.split !== undefined)
+
+      const decision =
+        asked.split === undefined
+          ? declared
+          : { ...declared, blocks: [...(declared.blocks ?? []), splitBlock(asked.split)] }
+
+      return yield* Schema.decodeEffect(Question)({
+        id: 'question-1',
+        workspaceId: 'workspace-1',
+        runId: 'run-1',
+        stepKey: 'implement',
+        waitId: 'wait-1',
+        prompt: asked.question,
+        ...(answerSchema === undefined ? undefined : { answerSchema }),
+        decision,
+        acceptsDrafts: true,
+        askerWriting: false,
+        responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
+        status,
+        ...(status === 'open'
+          ? undefined
+          : { answer: { value: answer, answeredAt: '2026-12-21T00:00:00.000Z', idempotencyKey: 'key-1' } }),
+        createdAt: '2026-12-21T00:00:00.000Z',
+        updatedAt: '2026-12-21T00:00:00.000Z'
+      }).pipe(Effect.orDie)
+    })
+
+  const answered = (request: Request) =>
+    Effect.gen(function* () {
+      if (request.method === 'PUT') return new Response(null, { status: 200 })
+
+      if (request.url.endsWith('/files')) {
+        files += 1
+
+        return Response.json({ ...slot, file: { ...slot.file, id: `file-${files}` } })
+      }
+
+      if (request.url.endsWith('/complete'))
+        return Response.json({ ...slot.file, id: `file-${files}`, status: 'available' })
+
+      if (request.method === 'GET') return Response.json(yield* read('answered'))
+
+      const body = yield* Effect.promise(() => request.json())
+      asked = yield* Schema.decodeUnknownEffect(StepDecisionAsk)(body).pipe(Effect.orDie)
+
+      return Response.json(yield* read('open'))
+    })
+
+  const respond = (request: Request) => Effect.runPromise(answered(request))
+
+  return { respond, opened: read('open') }
+}
 
 describe('request_network_host', () => {
   const inSandbox = (sandbox: StepToolsInput['sandbox'], respond: (request: Request) => Response) =>
@@ -167,6 +233,23 @@ describe('StepAttempt MCP tools', () => {
     })
   )
 
+  it.effect('ask returns a drafted option whole when it was chosen, since its id alone says nothing', () =>
+    Effect.gen(function* () {
+      const drafted = { optionId: 'draft-1', label: 'Behind a flag', consequence: 'Nobody sees it yet.' }
+      const settled = question('answered', 'draft-1')
+
+      const { call } = tools(() => Response.json({ ...settled, answer: { ...settled.answer, drafted } }))
+
+      const result = yield* call('ask', {
+        prompt: 'Which path?',
+        recommended: 'Narrow',
+        recommendationReason: 'It is faster.'
+      })
+
+      expect(result.structuredContent).toEqual({ answer: { drafted }, questionId: 'question-1' })
+    })
+  )
+
   it.effect('ask sends humanOnly when the agent declares it', () =>
     Effect.gen(function* () {
       const { call, requests } = tools(() => Response.json(question('answered', 'Okta')))
@@ -183,26 +266,29 @@ describe('StepAttempt MCP tools', () => {
     })
   )
 
-  it.effect('ask takes an answer in words beside its options when the agent asks for one, and returns the words', () =>
-    Effect.gen(function* () {
-      const words = 'Neither: fix the failing deploys first.'
-      const { call, requests, options } = tools(() => Response.json(question('answered', words)))
+  it.effect(
+    'ask in the old shape takes an answer in words beside its options, returns the words, and is not what the tool advertises',
+    () =>
+      Effect.gen(function* () {
+        const words = 'Neither: fix the failing deploys first.'
+        const { call, requests, options } = tools(() => Response.json(question('answered', words)))
 
-      const result = yield* call('ask', {
-        prompt: 'Which identity provider?',
-        options: ['Okta', 'Entra'],
-        recommended: 'Okta',
-        recommendationReason: 'The team already uses it.',
-        freeText: true
-      })
+        const result = yield* call('ask', {
+          prompt: 'Which identity provider?',
+          options: ['Okta', 'Entra'],
+          recommended: 'Okta',
+          recommendationReason: 'The team already uses it.',
+          freeText: true
+        })
 
-      expect(result.structuredContent).toEqual({ answer: words, questionId: 'question-1' })
-      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toMatchObject({
-        options: ['Okta', 'Entra'],
-        freeText: true
+        expect(result.structuredContent).toEqual({ answer: words, questionId: 'question-1' })
+        expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toMatchObject({
+          options: ['Okta', 'Entra'],
+          freeText: true
+        })
+        expect(options.get('ask')).toHaveProperty('inputSchema.properties.question')
+        expect(options.get('ask')).not.toHaveProperty('inputSchema.properties.freeText')
       })
-      expect(options.get('ask')).toHaveProperty('inputSchema.properties.freeText')
-    })
   )
 
   it.effect('ask puts no split that also takes an answer in words', () =>
@@ -326,6 +412,202 @@ describe('StepAttempt MCP tools', () => {
       expect(requests).toEqual([])
     })
   )
+
+  it.effect('ask opens a Question with options, a before-after block of two attached Run Files and a table', () =>
+    Effect.gen(function* () {
+      const { workspace, tmp } = yield* directories
+      const kitman = decisionKitman('new')
+      const { call } = tools(kitman.respond, [workspace, tmp])
+      const before = yield* call('attach_file', { path: 'after.png' })
+      const after = yield* call('attach_file', { path: 'after.png' })
+
+      expect([before.structuredContent, after.structuredContent]).toEqual([
+        { runFile: 'file-1', kind: 'image' },
+        { runFile: 'file-2', kind: 'image' }
+      ])
+
+      const options = [
+        { id: 'new', label: 'New layout', consequence: 'Every page changes.' },
+        { id: 'old', label: 'Old layout', consequence: 'Nothing changes.', action: 'Keep' }
+      ]
+
+      const body = [
+        {
+          kind: 'before-after',
+          pairs: [{ target: 'Inbox', variant: 'phone', before: 'file-1', after: 'file-2' }]
+        },
+        { kind: 'table', columns: ['Layout', 'Taps'], rows: [['New', '2']] }
+      ]
+
+      const recommendation = { option: 'new', why: 'It takes fewer taps.' }
+      const result = yield* call('ask', { question: 'Which layout ships?', options, recommendation, body })
+
+      expect(result.structuredContent).toEqual({ answer: 'new', questionId: 'question-1' })
+
+      const opened = yield* kitman.opened
+
+      expect(opened.prompt).toBe('Which layout ships?')
+      expect(opened.options).toBeUndefined()
+      expect(opened.decision).toMatchObject({ options, recommendation, blocks: body })
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('ask refuses free text with no answer schema, naming the rule, and asks nothing', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json(question('open')))
+
+      const result = yield* call('ask', {
+        question: 'Which Secret holds the token?',
+        recommendation: { informationOnly: true, why: 'Only you know its name.' }
+      })
+
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('Question not asked (decision_no_answer)') })
+      ])
+      expect(requests).toEqual([])
+    })
+  )
+
+  it.effect('ask opens an informationOnly Question with a string schema, and returns the string', () =>
+    Effect.gen(function* () {
+      const kitman = decisionKitman('"GRAFANA_TOKEN"')
+      const { call } = tools(kitman.respond)
+
+      const result = yield* call('ask', {
+        question: 'Which Secret holds the token?',
+        answerSchema: { type: 'string' },
+        recommendation: { informationOnly: true, why: 'Only you know its name.' }
+      })
+
+      expect(result.structuredContent).toEqual({ answer: 'GRAFANA_TOKEN', questionId: 'question-1' })
+      expect((yield* kitman.opened).answerSchema).toEqual({ type: 'string' })
+    })
+  )
+
+  const splitDecision = {
+    question: 'Split this Task?',
+    options: [
+      { id: 'split', label: 'Split', consequence: 'The CLI becomes a new Task.' },
+      { id: 'whole', label: 'Build it whole', consequence: 'This Task keeps every criterion.' }
+    ],
+    recommendation: { option: 'split', why: 'Two promises.' },
+    split: [{ title: 'Print it', promise: 'The CLI prints it.', criteria: ['The CLI prints it.'] }]
+  }
+
+  it.effect(
+    'ask opens a split with its two option ids and a table of the proposed Tasks, and returns its approval',
+    () =>
+      Effect.gen(function* () {
+        const kitman = decisionKitman('split')
+        const { call } = tools(kitman.respond)
+        const result = yield* call('ask', splitDecision)
+
+        expect(result.structuredContent).toEqual({ answer: 'split', questionId: 'question-1' })
+        expect((yield* kitman.opened).decision?.options?.map(option => option.id)).toEqual(['split', 'whole'])
+        expect((yield* kitman.opened).decision?.blocks).toEqual([
+          {
+            kind: 'table',
+            columns: ['New Task', 'Promise', 'Criterion that moves'],
+            rows: [['Print it', 'The CLI prints it.', 'The CLI prints it.']]
+          }
+        ])
+      })
+  )
+
+  it.effect('ask refuses a split whose options are swapped or malformed, and asks nothing', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json(question('open')))
+
+      const swapped = yield* call('ask', {
+        ...splitDecision,
+        options: [
+          { id: 'split', label: 'Build it whole', consequence: 'Swapped.' },
+          { id: 'whole', label: 'Split', consequence: 'Swapped.' }
+        ]
+      })
+
+      const unnamed = yield* call('ask', { ...splitDecision, split: [{ title: 'Print it', criteria: ['A.'] }] })
+
+      expect(swapped.content).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('exactly the options') })
+      ])
+      expect(unnamed.content).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('Entry 1 of `split` has no Promise') })
+      ])
+      expect(requests).toEqual([])
+    })
+  )
+
+  it.effect("ask's own argument schema takes a decision with every block kind", () =>
+    Effect.gen(function* () {
+      const kitman = decisionKitman('new')
+
+      const server = createStepMcpServer({
+        apiUrl: 'https://kitman.test',
+        stepCredential: credential,
+        fetch: (input, init) => kitman.respond(new Request(input, init))
+      })
+
+      const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true })
+      yield* Effect.promise(() => server.connect(transport))
+
+      const response = yield* Effect.promise(() =>
+        transport.handleRequest(
+          new Request('http://localhost/mcp', {
+            method: 'POST',
+            headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+            body: jsonText({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: {
+                name: 'ask',
+                arguments: {
+                  question: 'Which layout ships?',
+                  options: [
+                    {
+                      id: 'new',
+                      label: 'New layout',
+                      consequence: 'Every page changes.',
+                      preview: blockExamples[0] ?? {}
+                    }
+                  ],
+                  recommendation: { option: 'new', why: 'It takes fewer taps.' },
+                  body: [...blockExamples],
+                  unanswered: { applies: 'new', on: '2026-12-31T00:00:00.000Z' },
+                  kind: 'taste',
+                  holds: ['task-1']
+                }
+              }
+            })
+          })
+        )
+      )
+
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({
+        result: { structuredContent: { answer: 'new', questionId: 'question-1' } }
+      })
+      expect((yield* kitman.opened).decision?.blocks).toEqual(blockExamples)
+      yield* Effect.promise(() => server.close())
+    })
+  )
+
+  it('ask teaches one valid example of every block kind, and what it refuses', () => {
+    const { options } = tools(() => Response.json({}))
+    const description = options.get('ask')?.description ?? ''
+
+    expect(blockExamples.map(example => example.kind)).toEqual(
+      QuestionBlock.members.map(member => member.fields.kind.literal)
+    )
+
+    for (const example of blockExamples) {
+      expect(Schema.is(QuestionBlock)(example)).toBe(true)
+      expect(description).toContain(jsonText(example))
+    }
+
+    expect(description).toContain('neither options nor an answerSchema is refused')
+  })
 
   it.effect('ask reports a Question cancelled with its Run as a tool error', () =>
     Effect.gen(function* () {
@@ -1590,6 +1872,116 @@ describe("a PM's shape Step", () => {
         named.map(() => ['GET', 'vision-record'])
       )
       expect(new URL(requests[0]?.url ?? '').searchParams.get('cursor')).toBe('next page')
+    }).pipe(Effect.provide(McpPlatformLive))
+  )
+})
+
+describe('withdraw_question', () => {
+  it.effect('POSTs to /questions/:questionId/withdraw and returns the closed Question', () =>
+    Effect.gen(function* () {
+      const closed = { id: 'q-1', status: 'no_longer_needed', closedBecause: 'withdrawn' }
+      const { call, requests } = tools(() => Response.json(closed))
+
+      const result = yield* call('withdraw_question', { questionId: 'q-1' })
+
+      expect(result.isError).not.toBe(true)
+      expect(result.structuredContent).toEqual(closed)
+      expect(result.content).toEqual([{ type: 'text', text: 'Question q-1 withdrawn (withdrawn).' }])
+      expect(requests.map(({ method, url }) => [method, new URL(url).pathname])).toEqual([
+        ['POST', '/v1/step-attempts/attempt-1/questions/q-1/withdraw']
+      ])
+    }).pipe(Effect.provide(McpPlatformLive))
+  )
+})
+
+describe('reply_to_question', () => {
+  it.effect('POSTs to /questions/:questionId/replies using input questionId and replyMessageId', () =>
+    Effect.gen(function* () {
+      const stored = {
+        id: 'msg-reply-1',
+        questionId: 'q-1',
+        author: { kind: 'asker', runId: 'run-1', stepKey: 'implement' },
+        words: 'Tablets use two columns.',
+        createdAt: '2026-12-30T00:00:00.000Z'
+      }
+
+      const { call, requests } = tools(
+        () => Response.json(stored),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          questionId: 'q-1',
+          replyMessageId: 'person-msg-1'
+        }
+      )
+
+      const result = yield* call('reply_to_question', { words: 'Tablets use two columns.' })
+
+      expect(result.isError).not.toBe(true)
+      expect(result.structuredContent).toEqual(stored)
+      expect(result.content).toEqual([{ type: 'text', text: 'Reply recorded on Question q-1. Your turn is ending.' }])
+      expect(requests.map(({ method, url }) => [method, new URL(url).pathname])).toEqual([
+        ['POST', '/v1/step-attempts/attempt-1/questions/q-1/replies']
+      ])
+      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve(undefined))).toEqual({
+        words: 'Tablets use two columns.',
+        idempotencyKey: 'reply:person-msg-1'
+      })
+    }).pipe(Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('forwards an optional draft and reports the drafted option id', () =>
+    Effect.gen(function* () {
+      const draft = { label: 'Behind flag', consequence: 'Ships behind a feature flag.' }
+
+      const stored = {
+        id: 'msg-reply-2',
+        questionId: 'q-1',
+        author: { kind: 'asker', runId: 'run-1', stepKey: 'implement' },
+        words: 'Added that option.',
+        draftedOptionId: 'draft-1',
+        createdAt: '2026-12-30T00:00:00.000Z'
+      }
+
+      const { call, requests } = tools(
+        () => Response.json(stored),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          questionId: 'q-1',
+          replyMessageId: 'person-msg-2'
+        }
+      )
+
+      const result = yield* call('reply_to_question', { words: 'Added that option.', draft })
+
+      expect(result.isError).not.toBe(true)
+      expect(result.content).toEqual([
+        { type: 'text', text: 'Reply recorded on Question q-1 with drafted option draft-1. Your turn is ending.' }
+      ])
+      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve(undefined))).toEqual({
+        words: 'Added that option.',
+        draft,
+        idempotencyKey: 'reply:person-msg-2'
+      })
+    }).pipe(Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('refuses blank words or missing questionId', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json({}))
+
+      expect((yield* call('reply_to_question', { words: '   ' })).isError).toBe(true)
+      expect((yield* call('reply_to_question', { words: 'Hello' })).isError).toBe(true)
+      expect(requests).toHaveLength(0)
     }).pipe(Effect.provide(McpPlatformLive))
   )
 })

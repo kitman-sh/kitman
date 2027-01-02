@@ -1,6 +1,6 @@
 import {
+  approvesSplit,
   PlannedPaths,
-  splitAnswer,
   substantiveCriteria,
   type LaunchOutcome,
   type QuestionSplit,
@@ -197,8 +197,15 @@ const byCodePoint = (left: string, right: string) => {
 }
 
 /** Whether a person, not a default or full auto, answered a split Question Split. */
-const approvedByPerson = (answer: (typeof questions.$inferSelect)['answerJson']) =>
-  answer?.value === splitAnswer &&
+const approvedByPerson = ({
+  contract,
+  answer
+}: {
+  readonly contract: (typeof questions.$inferSelect)['contract']
+  readonly answer: (typeof questions.$inferSelect)['answerJson']
+}) =>
+  answer !== null &&
+  approvesSplit(contract, answer.value) &&
   answer.answeredByUserId !== undefined &&
   answer.byDefault !== true &&
   answer.byAuto !== true
@@ -530,7 +537,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
   const lastSplitQuestionOf = (tx: Transaction, runId: string) =>
     Effect.map(
       tx
-        .select({ split: questions.splitJson, answer: questions.answerJson })
+        .select({ split: questions.splitJson, answer: questions.answerJson, contract: questions.contract })
         .from(questions)
         .where(and(eq(questions.runId, runId), isNotNull(questions.splitJson), isNull(questions.deferredName)))
         .orderBy(desc(questions.createdAt), desc(questions.id))
@@ -976,7 +983,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
 
           const last = yield* lastSplitQuestionOf(tx, run.id)
 
-          if (last?.split == null || !approvedByPerson(last.answer))
+          if (last?.split == null || !approvedByPerson(last))
             return yield* new ApplicationError(
               'split_not_approved',
               'No person approved a split in this Run: its last split Question is not answered "Split" by a person'
@@ -1001,12 +1008,17 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
       db.transaction(tx =>
         Effect.gen(function* () {
           const [question] = yield* tx
-            .select({ runId: questions.runId, split: questions.splitJson, answer: questions.answerJson })
+            .select({
+              runId: questions.runId,
+              split: questions.splitJson,
+              answer: questions.answerJson,
+              contract: questions.contract
+            })
             .from(questions)
             .where(eq(questions.id, questionId))
             .limit(1)
 
-          if (question?.split == null || !approvedByPerson(question.answer)) return []
+          if (question?.split == null || !approvedByPerson(question)) return []
 
           const [run] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
 

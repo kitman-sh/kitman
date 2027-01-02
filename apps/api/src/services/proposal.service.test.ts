@@ -90,6 +90,7 @@ function proposalRow(overrides: Partial<typeof proposals.$inferSelect> = {}): ty
     summary: 'Propose durable memory.',
     status: 'proposed',
     riskLevel: 'low',
+    askerWriting: false,
     approvalPolicyJson: approvalPolicy,
     proposedByActorType: 'delegated_agent',
     proposedByActorId: 'opencode-1',

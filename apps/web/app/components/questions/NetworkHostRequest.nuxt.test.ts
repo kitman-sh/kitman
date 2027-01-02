@@ -32,6 +32,8 @@ const request: Question = {
   recommended: 'This Run',
   networkHost: { host, reason: 'It holds the <b>API reference</b>.' },
   humanOnly: true,
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
   status: 'open',
   createdAt: '2026-12-01T00:00:00.000Z',

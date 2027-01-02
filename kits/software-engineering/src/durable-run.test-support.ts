@@ -69,6 +69,14 @@ export const durableRun = <In, Out, E>(
       },
       startAgentStep: step => launched(step, { stepAttemptId: step.step }),
       startCapture: () => unused('captures'),
+      putDecisionQuestion: question => {
+        questions.push(question.step)
+
+        return launched(
+          { step: question.step, deferredName: question.deferredName ?? `ask/${question.step}` },
+          { questionId: question.step, runId: 'run-1' }
+        )
+      },
       startVerification: verification => {
         verifications.push({ step: verification.step, revision: verification.revision })
 

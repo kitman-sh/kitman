@@ -8,41 +8,102 @@ use serde::{Deserialize, Serialize};
 use crate::config::Connection;
 use crate::session::Credentials;
 
+/// A DecisionRef (`packages/core/src/decision-ref.ts`): `"question"` or `"proposal"` and its id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Subject {
-    pub kind: String,
+    #[serde(rename = "ref")]
+    pub ref_kind: String,
     pub id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Notification {
+impl Subject {
+    pub fn question(id: impl Into<String>) -> Self {
+        Self {
+            ref_kind: "question".into(),
+            id: id.into(),
+        }
+    }
+
+    pub fn proposal(id: impl Into<String>) -> Self {
+        Self {
+            ref_kind: "proposal".into(),
+            id: id.into(),
+        }
+    }
+
+    pub fn is_question(&self) -> bool {
+        self.ref_kind == "question"
+    }
+}
+
+/// A Mission referenced by id and name on a Decision Inbox row.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MissionRef {
     pub id: String,
-    pub kind: String,
-    pub subject: Subject,
+    pub name: String,
+}
+
+/// Who asked the decision: the asking Run, its Loop, and/or the Agent that asked.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedBy {
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default, rename = "loop")]
+    pub loop_name: Option<String>,
+    #[serde(default)]
+    pub agent: Option<String>,
+}
+
+/// One row from `GET /workspaces/:workspaceId/decision-inbox/needs-you`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionInboxRow {
+    #[serde(rename = "ref")]
+    pub ref_kind: String,
+    pub id: String,
     pub title: String,
-    pub body: String,
-    pub link: String,
-    pub created_at: String,
+    pub ask: String,
     #[serde(default)]
-    pub read_at: Option<String>,
+    pub mission: Option<MissionRef>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    pub held_count: u32,
+    pub asked_at: String,
+    #[serde(default)]
+    pub asked_by: AskedBy,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+impl DecisionInboxRow {
+    pub fn subject(&self) -> Subject {
+        Subject {
+            ref_kind: self.ref_kind.clone(),
+            id: self.id.clone(),
+        }
+    }
+
+    pub fn mission_name(&self) -> Option<&str> {
+        self.mission.as_ref().map(|mission| mission.name.as_str())
+    }
+
+    pub fn run_id(&self) -> Option<&str> {
+        self.asked_by.run_id.as_deref()
+    }
+}
+
+/// The part of `GET /workspaces/:workspaceId/decision-inbox/needs-you` the app reads.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InboxItem {
-    pub subject: Subject,
+pub struct DecisionInboxNeedsYou {
+    pub items: Vec<DecisionInboxRow>,
     #[serde(default)]
-    pub action: Option<String>,
-    pub unread: u32,
-    pub latest_at: String,
-    pub notifications: Vec<Notification>,
+    pub next_cursor: Option<String>,
 }
 
+/// `GET /workspaces/:workspaceId/decision-inbox/count`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub struct InboxCounts {
-    pub items: u32,
-    pub unread: u32,
+pub struct DecisionInboxCount {
+    pub count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -62,6 +123,37 @@ pub struct Question {
     pub recommendation_reason: Option<String>,
     #[serde(default)]
     pub split: Option<Box<QuestionSplit>>,
+    /// Set for a Question that takes JSON its schema decodes.
+    #[serde(default)]
+    pub answer_schema: Option<serde_json::Value>,
+    /// Set for a Question asked in the decision schema, which has none of the option fields above.
+    #[serde(default)]
+    pub decision: Option<Box<Decision>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Decision {
+    #[serde(default)]
+    pub options: Vec<DecisionOption>,
+    pub recommendation: DecisionRecommendation,
+}
+
+/// An option of a decision, answered by its id.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DecisionOption {
+    pub id: String,
+    pub label: String,
+    pub consequence: String,
+}
+
+/// Recommends an option, a value its answer schema decodes, or, with neither, nothing.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DecisionRecommendation {
+    #[serde(default)]
+    pub option: Option<String>,
+    #[serde(default)]
+    pub value: Option<serde_json::Value>,
+    pub why: String,
 }
 
 /// The split of a Run's Task that answering `Split` approves, as Kitman recorded it.
@@ -106,18 +198,6 @@ pub struct RunOverview {
     pub display: RunDisplay,
 }
 
-/// One of the person's web-push devices, as `GET /me/push` gives it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct PushDevice {
-    pub enabled: bool,
-    pub events: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct PushSettings {
-    devices: Vec<PushDevice>,
-}
-
 #[derive(Deserialize)]
 struct Items<T> {
     items: Vec<T>,
@@ -138,12 +218,10 @@ impl From<ureq::Error> for ApiError {
     }
 }
 
-/// What the app needs from Kitman; the Inbox loop and the UI depend on this, not on HTTP.
+/// What the app needs from Kitman; the Decision Inbox loop and the UI depend on this, not on HTTP.
 pub trait KitmanApi {
-    fn inbox(&self) -> Result<Vec<InboxItem>, ApiError>;
-    fn push_devices(&self) -> Result<Vec<PushDevice>, ApiError>;
-    fn mark_read(&self, subjects: &[Subject]) -> Result<InboxCounts, ApiError>;
-    fn mark_done(&self, subjects: &[Subject]) -> Result<InboxCounts, ApiError>;
+    fn needs_you(&self) -> Result<Vec<DecisionInboxRow>, ApiError>;
+    fn needs_you_count(&self) -> Result<u32, ApiError>;
     fn run_questions(&self, run_id: &str) -> Result<Vec<Question>, ApiError>;
     fn run_overview(&self, run_id: &str) -> Result<RunOverview, ApiError>;
     fn answer(&self, question: &Question, value: &str, attempt: &AnswerAttempt) -> Result<Question, ApiError>;
@@ -177,7 +255,8 @@ pub struct HttpApi {
     agent: ureq::Agent,
 }
 
-fn segment(value: &str) -> String {
+/// Percent-encodes one URL path or query component.
+pub fn url_segment(value: &str) -> String {
     value
         .bytes()
         .map(|byte| match byte {
@@ -207,7 +286,7 @@ impl HttpApi {
     }
 
     fn workspace(&self) -> String {
-        format!("/workspaces/{}", segment(&self.connection.workspace_id))
+        format!("/workspaces/{}", url_segment(&self.connection.workspace_id))
     }
 
     /// Sends with the current token, and once more with a renewed one if the API refuses it.
@@ -235,46 +314,47 @@ impl HttpApi {
 }
 
 impl KitmanApi for HttpApi {
-    fn inbox(&self) -> Result<Vec<InboxItem>, ApiError> {
+    fn needs_you(&self) -> Result<Vec<DecisionInboxRow>, ApiError> {
+        let base = format!("{}/decision-inbox/needs-you", self.workspace());
+        let mut all = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = std::collections::HashSet::new();
+        loop {
+            let path = match &cursor {
+                Some(cursor) => format!("{base}?cursor={}", url_segment(cursor)),
+                None => base.clone(),
+            };
+            let page: DecisionInboxNeedsYou = self.get(&path)?;
+            all.extend(page.items);
+            match page.next_cursor {
+                Some(next) if seen_cursors.insert(next.clone()) => cursor = Some(next),
+                _ => return Ok(all),
+            }
+        }
+    }
+
+    fn needs_you_count(&self) -> Result<u32, ApiError> {
         Ok(self
-            .get::<Items<InboxItem>>(&format!("{}/inbox", self.workspace()))?
-            .items)
-    }
-
-    fn push_devices(&self) -> Result<Vec<PushDevice>, ApiError> {
-        Ok(self.get::<PushSettings>("/me/push")?.devices)
-    }
-
-    fn mark_read(&self, subjects: &[Subject]) -> Result<InboxCounts, ApiError> {
-        self.post(
-            &format!("{}/inbox/read", self.workspace()),
-            serde_json::json!({ "subjects": subjects }),
-        )
-    }
-
-    fn mark_done(&self, subjects: &[Subject]) -> Result<InboxCounts, ApiError> {
-        self.post(
-            &format!("{}/inbox/done", self.workspace()),
-            serde_json::json!({ "subjects": subjects }),
-        )
+            .get::<DecisionInboxCount>(&format!("{}/decision-inbox/count", self.workspace()))?
+            .count)
     }
 
     fn run_questions(&self, run_id: &str) -> Result<Vec<Question>, ApiError> {
         Ok(self
-            .get::<Items<Question>>(&format!("/runs/{}/questions", segment(run_id)))?
+            .get::<Items<Question>>(&format!("/runs/{}/questions", url_segment(run_id)))?
             .items)
     }
 
     fn run_overview(&self, run_id: &str) -> Result<RunOverview, ApiError> {
-        self.get(&format!("/runs/{}/overview", segment(run_id)))
+        self.get(&format!("/runs/{}/overview", url_segment(run_id)))
     }
 
     fn answer(&self, question: &Question, value: &str, attempt: &AnswerAttempt) -> Result<Question, ApiError> {
         self.post(
             &format!(
                 "/runs/{}/questions/{}/answer",
-                segment(&question.run_id),
-                segment(&question.id)
+                url_segment(&question.run_id),
+                url_segment(&question.id)
             ),
             serde_json::json!({ "value": value, "idempotencyKey": attempt.key() }),
         )

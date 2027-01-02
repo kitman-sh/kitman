@@ -30,6 +30,10 @@ export * from './run.store'
 
 export * from './run.service'
 
+export { heldTasks, readQuestion } from './held-tasks'
+
+export { questionFromRow } from './run.service'
+
 export * from './run-failure'
 
 export * from './external-effect-ledger'
@@ -76,6 +80,8 @@ export {
 } from './run-classifications'
 
 export { pmLoop, type PmRun, type PmSubject } from './pm'
+
+export { isPmRunIn } from './pm-questions'
 
 export type { PmAction, PmInterruptions, PmShow, PmShowRequest, PmSpend, PmState } from './pm-show'
 
@@ -179,6 +185,7 @@ export {
   resolvedAgent,
   resolveProgramAgent,
   resolveProgramLoop,
+  runManifests,
   unboundSchedules,
   type LoopScope
 } from './loop-catalog'
@@ -259,6 +266,8 @@ export { kitOwners } from './kit-owners'
 
 export * from './workspace-preferences'
 
+export * from './user-preferences'
+
 export * from './notifications'
 
 export * as ChangeRequestTasks from './change-request-tasks'
@@ -275,7 +284,9 @@ export { TaskRunsLive } from './task-runs'
 
 export { taskEvent } from './task-event-envelope'
 
-export { runEvent } from './run-events'
+export { proposalRepliedIn, runEvent } from './run-events'
+
+export { announceDecisionMessageIn } from './program-run/question-thread'
 
 export * from './mission-events'
 
@@ -310,6 +321,8 @@ export * from './retention'
 export * from './feedback-forwarding'
 
 export { ConfirmedFeedbackFiler, type ConfirmedFeedbackFilerValue } from './confirmed-feedback-filer'
+
+export { TasteMemoryProposer, type TasteMemoryProposerValue } from './taste-memory-proposer'
 
 export { dontSendOption, openFeedbackConfirmQuestionIn, sendOption } from './feedback-confirm-questions'
 

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'bun:test'
+import * as sdkLoop from '@kitman-sh/sdk/loop'
 import {
   call,
   type ChildFailed,
   defineLoop,
   OutputInvalid,
-  QuestionRefused,
   scriptedAsk,
   scriptedFailure,
   StepFailed,
@@ -17,30 +17,38 @@ import {
   type IntegrationBranchRequest,
   type MergeChangeRequestRequest,
   type MergeResult,
-  PlanApproval,
-  planDecisionAnswer,
-  planReviewAnswer,
+  planReviewNotes,
+  planReviewNotesAnswer,
   retriedChildStep,
   testCalledRunId,
   type TestLoopScript
 } from '@kitman-sh/sdk/loop'
+import { answerValue } from '@kitman/core/question-answer'
 import { JournalChildFailed, journalFailure, journalSuccess, retriesFollowed } from '@kitman/core/run-journal'
 import { planQuotePlace } from '@kitman/core/plan-review'
 import { runGraph } from '@kitman/core/run-graph'
 import { isRunTicketsPart, runTickets, RunVisitRecord, withRunTickets } from '@kitman/core/run-tickets'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Cause from 'effect/Cause'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Schema from 'effect/Schema'
+import { TestClock } from 'effect/testing'
 import { Failed, Merged, steps } from '@kitman-sh/software-engineering'
 import { durableRun } from './durable-run.test-support'
 import { missionWithPromise } from './mission-gate.test-support'
 import plan from './plan'
 
-const approved = planDecisionAnswer(PlanApproval)
+const approved = 'approve'
 
-const commentedOn = (body: string) => planReviewAnswer({ revision: 1, comments: [{ id: 'c1', body }] })
+const commentedOn = (body: string) =>
+  JSON.stringify({ decision: 'request_changes', revision: 1, notes: [{ id: 'c1', note: body }] })
+
+const refineWords = (words: string) => JSON.stringify({ words })
+
+const steerWords = (words: string) => JSON.stringify({ words })
 
 const ticket = (key: string, blockedBy: readonly string[] = [], repoBindingId?: string) => ({
   key,
@@ -203,6 +211,44 @@ const taskless = { task: undefined }
 const planLoop = (script: TestLoopScript) =>
   testLoop(plan, { context: taskless, ...script, answers: { ...approvals, ...script.answers } })
 
+/** Advances `TestClock` hour by hour until `effect` finishes so `unanswered` rules apply. */
+const timed = <A, E>(effect: Effect.Effect<A, E>, hours = 30) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(effect)
+
+    for (let hour = 0; hour < hours && running.pollUnsafe() === undefined; hour++) {
+      yield* Effect.provideService(Effect.sleep(1), Clock.Clock, Clock.Clock.defaultValue())
+      yield* TestClock.adjust('1 hour')
+    }
+
+    const done = running.pollUnsafe()
+
+    if (done !== undefined) return yield* done
+
+    return yield* Fiber.interrupt(running).pipe(
+      Effect.andThen(Effect.die(new Error(`Plan test did not settle within ${hours} hours`)))
+    )
+  }).pipe(Effect.provide(TestClock.layer()))
+
+const planLoopTimed = (script: TestLoopScript, hours = 30) => timed(planLoop(script), hours)
+
+/** Whether `effect` stays open on `unanswered: { waits: true }` after `hours` hours on `TestClock`. */
+const stillWaiting = <A, E>(effect: Effect.Effect<A, E>, hours = 10) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(effect)
+
+    for (let hour = 0; hour < hours && running.pollUnsafe() === undefined; hour++) {
+      yield* Effect.provideService(Effect.sleep(1), Clock.Clock, Clock.Clock.defaultValue())
+      yield* TestClock.adjust('1 hour')
+    }
+
+    const waiting = running.pollUnsafe() === undefined
+
+    yield* Fiber.interrupt(running)
+
+    return waiting
+  }).pipe(Effect.provide(TestClock.layer()))
+
 const builds = (run: { readonly childLaunches: readonly { readonly step: string; readonly input: unknown }[] }) =>
   run.childLaunches.map(launch => [launch.step, RuntimeType.toJsonValue(launch.input)] as const)
 
@@ -215,7 +261,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO to the admin app' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Finish' },
+          answers: { 'chosen/next': 'finish' },
           activities: {
             artifact: {
               run: request =>
@@ -245,7 +291,7 @@ describe('plan', () => {
         const script = {
           input: { words: 'add SSO to the admin app' },
           outputs: { ...planned, 'drafted/plan': drafted(tickets) },
-          answers: { 'chosen/next': 'Implement now' },
+          answers: { 'chosen/next': 'implement_now' },
           children: {
             'ticketBuilt[api]/buildTried/build': buildOutput('api'),
             'ticketBuilt[web]/buildTried/build': buildOutput('web'),
@@ -345,7 +391,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO to the admin app' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('docs', [], 'repo-b')]) },
-          answers: { 'chosen/next': 'Implement now' },
+          answers: { 'chosen/next': 'implement_now' },
           children: {
             'ticketBuilt[api]/buildTried/build': buildOutput('api'),
             'ticketBuilt[docs]/buildTried/build': buildOutput('docs')
@@ -364,15 +410,16 @@ describe('plan', () => {
   it('offers no tracker to offload the tickets to', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* planLoop({
-          input: { words: 'add SSO to the admin app' },
-          outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Offload to tracker' }
-        })
+        const exit = yield* Effect.exit(
+          planLoop({
+            input: { words: 'add SSO to the admin app' },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+            answers: { 'chosen/next': 'Offload to tracker' }
+          })
+        )
 
-        expect(Exit.isFailure(run.result) && Exit.findErrorOption(run.result)).toMatchObject({
-          value: expect.any(QuestionRefused)
-        })
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(Exit.isFailure(exit) ? String(Cause.squash(exit.cause)) : '').toContain('Offload to tracker')
         expect(plan.capabilities).not.toContain('file_issues')
       })
     ))
@@ -382,10 +429,10 @@ describe('plan', () => {
       Effect.gen(function* () {
         const { created, building, activities } = host()
 
-        const run = yield* planLoop({
+        const run = yield* planLoopTimed({
           input: { words: 'add SSO to the admin app' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web', ['api'])]) },
-          answers: { 'chosen/next': 'File as Tasks' },
+          answers: { 'chosen/next': 'file_as_tasks' },
           activities
         })
 
@@ -441,9 +488,9 @@ describe('plan', () => {
             'refined/criteria-check': noneMet
           },
           answers: {
-            'chosen/next': 'Refine',
-            'refined/refine': 'Split the API ticket into login and logout',
-            'chosen#2/next': 'Finish'
+            'chosen/next': 'refine',
+            'refined/refine': refineWords('Split the API ticket into login and logout'),
+            'chosen#2/next': 'finish'
           },
           activities: { ...activities, artifact }
         })
@@ -498,7 +545,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Implement now' },
+          answers: { 'chosen/next': 'implement_now' },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
           activities
         })
@@ -518,7 +565,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Implement now' },
+          answers: { 'chosen/next': 'implement_now' },
           children: {
             'ticketBuilt[api]/buildTried/build': {
               status: 'nothing_to_do',
@@ -552,8 +599,8 @@ describe('plan', () => {
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web')]) },
           answers: {
-            'chosen/next': 'Implement now',
-            'ticketBuilt[web]/mergeTried/conflict': 'Rebuild on the integration branch'
+            'chosen/next': 'implement_now',
+            'ticketBuilt[web]/mergeTried/conflict': 'rebuild'
           },
           children: {
             'ticketBuilt[api]/buildTried/build': buildOutput('api'),
@@ -585,7 +632,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Implement now', 'ticketBuilt[api]/mergeTried/conflict': 'Merge again' },
+          answers: { 'chosen/next': 'implement_now', 'ticketBuilt[api]/mergeTried/conflict': 'merge_again' },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
           activities
         })
@@ -602,10 +649,9 @@ describe('plan', () => {
       Effect.gen(function* () {
         const { activities } = host()
 
-        const run = yield* planLoop({
+        const holdScript = {
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web', ['api'])]) },
-          answers: { 'chosen/next': 'Implement now' },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
           activities: {
             ...activities,
@@ -613,12 +659,28 @@ describe('plan', () => {
               run: () => Effect.succeed<MergeResult>({ status: 'conflict', reason: 'not_ready' })
             }
           }
+        }
+
+        expect(yield* stillWaiting(planLoop({ ...holdScript, answers: { 'chosen/next': 'implement_now' } }))).toBe(true)
+
+        const run = yield* planLoopTimed({
+          ...holdScript,
+          answers: {
+            'chosen/next': 'implement_now',
+            'ticketBuilt[api]/mergeTried#4/conflict': 'skip',
+            'retried[api]/failureAnswered/failed': 'skip_and_dependents'
+          }
         })
 
         expect(
-          run.questions.filter(question => question.step.endsWith('/conflict')).map(question => question.default)
-        ).toEqual(['Merge again', 'Merge again', 'Merge again', undefined])
-        expect(Exit.isSuccess(run.result)).toBe(false)
+          run.questions
+            .filter(question => question.step.endsWith('/conflict'))
+            .map(question =>
+              question.decision?.unanswered !== undefined && 'applies' in question.decision.unanswered
+                ? question.decision.unanswered.applies
+                : undefined
+            )
+        ).toEqual(['merge_again', 'merge_again', 'merge_again', undefined])
       })
     ))
 
@@ -631,8 +693,8 @@ describe('plan', () => {
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
           answers: {
-            'chosen/next': 'Implement now',
-            'ticketBuilt[api]/mergeTried/conflict': 'Rebuild on the integration branch'
+            'chosen/next': 'implement_now',
+            'ticketBuilt[api]/mergeTried/conflict': 'rebuild'
           },
           children: {
             'ticketBuilt[api]/buildTried/build': buildOutput('api'),
@@ -664,7 +726,7 @@ describe('plan', () => {
         outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web'), ticket('e2e', ['web'])]) },
         activities,
         ...script,
-        answers: { 'chosen/next': 'Implement now', ...script.answers },
+        answers: { 'chosen/next': 'implement_now', ...script.answers },
         children: {
           'ticketBuilt[api]/buildTried/build': buildOutput('api'),
           'ticketBuilt[web]/buildTried/build': buildOutput('web'),
@@ -734,7 +796,7 @@ describe('plan', () => {
             missionBranchUnused: { branch: 'integration/inbox', layer: 'input' }
           },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('web')]) },
-          answers: { 'chosen/next': 'Finish' },
+          answers: { 'chosen/next': 'finish' },
           activities: host().activities
         })
 
@@ -771,7 +833,7 @@ describe('plan', () => {
     const scripted = (hosted: ReturnType<typeof host>, script: Partial<TestLoopScript>): TestLoopScript => ({
       input: { words: 'add SSO to the admin app' },
       outputs: { ...planned, 'drafted/plan': drafted([ticket('web')]) },
-      answers: { 'chosen/next': 'Implement now' },
+      answers: { 'chosen/next': 'implement_now' },
       children: { 'ticketBuilt[web]/buildTried/build': buildOutput('web') },
       activities: hosted.activities,
       ...script
@@ -869,8 +931,8 @@ describe('plan', () => {
                 }
               },
               answers: {
-                'chosen/next': 'Implement now',
-                'retried[web]/failureAnswered/failed': 'Skip it and its dependents'
+                'chosen/next': 'implement_now',
+                'retried[web]/failureAnswered/failed': 'skip_and_dependents'
               }
             })
           )
@@ -903,9 +965,9 @@ describe('plan', () => {
           input: { words: 'add SSO to the admin app' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web')]) },
           answers: {
-            'chosen/next': 'Implement now',
-            'retried[api]/failureAnswered/failed': 'Skip it and its dependents',
-            'retried[web]/failureAnswered/failed': 'Skip it and its dependents'
+            'chosen/next': 'implement_now',
+            'retried[api]/failureAnswered/failed': 'skip_and_dependents',
+            'retried[web]/failureAnswered/failed': 'skip_and_dependents'
           },
           hostSteps: {
             'ticketBased[api]/blockersAwaited/baseLooked/read': behind,
@@ -976,7 +1038,7 @@ describe('plan', () => {
         context: { task },
         input: { words: 'add SSO to the admin app' },
         outputs: { ...planned, 'drafted/plan': drafted([ticket('web')]) },
-        answers: { 'chosen/next': 'Finish' },
+        answers: { 'chosen/next': 'finish' },
         ...(hostSteps === undefined ? undefined : { hostSteps }),
         activities: host().activities
       })
@@ -1046,7 +1108,7 @@ describe('plan', () => {
           },
           activities,
           ...script,
-          answers: { 'chosen/next': 'Implement now', ...script.answers },
+          answers: { 'chosen/next': 'implement_now', ...script.answers },
           children: {
             ...Object.fromEntries(
               ['api', 'cli', 'web', 'e2e'].map(key => [`ticketBuilt[${key}]/buildTried/build`, buildOutput(key)])
@@ -1122,7 +1184,7 @@ describe('plan', () => {
                 buildOutput(`repair${visit}`)
               ])
             ),
-            answers: { 'branchVerified[repo-a]/branchRepaired#3/broken': 'Stop here' }
+            answers: { 'branchVerified[repo-a]/branchRepaired#3/broken': 'stop_here' }
           })
 
           expect(merged).toEqual(['cr-api', 'cr-cli', 'cr-web', 'cr-repair', 'cr-repair#2'])
@@ -1154,7 +1216,7 @@ describe('plan', () => {
         const notRun = ['test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits']
 
         const { run } = yield* webLeftBehind({
-          answers: { 'ticketBuilt[web]/buildTried/unverified': 'Merge' },
+          answers: { 'ticketBuilt[web]/buildTried/unverified': 'merge' },
           children: {
             'ticketBuilt[web]/buildTried/build': { ...buildOutput('web'), notRun },
             [conductorOfWeb]: conducted('merged', 'Merged at head-2')
@@ -1180,7 +1242,7 @@ describe('plan', () => {
   ])('rebuilds a ticket left behind, saying why, when its catch-up %s and nobody answers', (_ended, script) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const { run } = yield* webLeftBehind(script)
+        const { run } = yield* timed(webLeftBehind(script))
 
         const asked = run.questions.find(question => question.step === 'ticketBuilt[web]/mergeTried/conflict')
 
@@ -1196,10 +1258,9 @@ describe('plan', () => {
       Effect.gen(function* () {
         const { activities } = host()
 
-        const run = yield* planLoop({
+        const conflictScript = {
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web', ['api'])]) },
-          answers: { 'chosen/next': 'Implement now' },
           children: {
             'ticketBuilt[api]/buildTried/build': buildOutput('api'),
             'ticketBuilt[api]/buildTried#2/build': buildOutput('api')
@@ -1210,6 +1271,19 @@ describe('plan', () => {
               run: () => Effect.succeed<MergeResult>({ status: 'conflict', reason: 'conflicts' })
             }
           }
+        }
+
+        expect(yield* stillWaiting(planLoop({ ...conflictScript, answers: { 'chosen/next': 'implement_now' } }))).toBe(
+          true
+        )
+
+        const run = yield* planLoopTimed({
+          ...conflictScript,
+          answers: {
+            'chosen/next': 'implement_now',
+            'ticketBuilt[api]/mergeTried#2/conflict': 'skip',
+            'retried[api]/failureAnswered/failed': 'skip_and_dependents'
+          }
         })
 
         expect(builds(run).map(([step]) => step)).toEqual([
@@ -1219,12 +1293,16 @@ describe('plan', () => {
         expect(
           run.questions
             .filter(question => question.step.endsWith('/conflict'))
-            .map(question => [question.step, question.default])
+            .map(question => [
+              question.step,
+              question.decision?.unanswered !== undefined && 'applies' in question.decision.unanswered
+                ? question.decision.unanswered.applies
+                : undefined
+            ])
         ).toEqual([
-          ['ticketBuilt[api]/mergeTried/conflict', 'Rebuild on the integration branch'],
+          ['ticketBuilt[api]/mergeTried/conflict', 'rebuild'],
           ['ticketBuilt[api]/mergeTried#2/conflict', undefined]
         ])
-        expect(Exit.isSuccess(run.result)).toBe(false)
       })
     ))
 
@@ -1241,10 +1319,10 @@ describe('plan', () => {
         Effect.gen(function* () {
           const { activities } = host([], [], new Map(), new Map([['cr-api', refusal]]))
 
-          const run = yield* planLoop({
+          const run = yield* planLoopTimed({
             input: { words: 'add SSO' },
             outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-            answers: { 'chosen/next': 'Implement now', 'ticketBuilt[api]/mergeTried/conflict': 'Skip' },
+            answers: { 'chosen/next': 'implement_now', 'ticketBuilt[api]/mergeTried/conflict': 'skip' },
             children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
             activities
           })
@@ -1264,10 +1342,10 @@ describe('plan', () => {
       Effect.gen(function* () {
         const { activities } = host([], ['cr-api'])
 
-        const run = yield* planLoop({
+        const run = yield* planLoopTimed({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Implement now', 'ticketBuilt[api]/mergeTried/conflict': 'Skip' },
+          answers: { 'chosen/next': 'implement_now', 'ticketBuilt[api]/mergeTried/conflict': 'skip' },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
           activities
         })
@@ -1283,10 +1361,10 @@ describe('plan', () => {
       Effect.gen(function* () {
         const { opened, activities } = host(['cr-api'])
 
-        const run = yield* planLoop({
+        const run = yield* planLoopTimed({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web', ['api']), ticket('cli')]) },
-          answers: { 'chosen/next': 'Implement now', 'ticketBuilt[api]/mergeTried/conflict': 'Skip' },
+          answers: { 'chosen/next': 'implement_now', 'ticketBuilt[api]/mergeTried/conflict': 'skip' },
           children: {
             'ticketBuilt[api]/buildTried/build': buildOutput('api'),
             'ticketBuilt[cli]/buildTried/build': buildOutput('cli')
@@ -1312,13 +1390,13 @@ describe('plan', () => {
       Effect.gen(function* () {
         const { opened, activities } = host()
 
-        const run = yield* planLoop({
+        const run = yield* planLoopTimed({
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
             'drafted/plan': drafted([ticket('api'), ticket('web', ['api']), ticket('e2e', ['web']), ticket('cli')])
           },
-          answers: { 'chosen/next': 'Implement now' },
+          answers: { 'chosen/next': 'implement_now' },
           children: {
             'ticketBuilt[api]/buildTried/build': scriptedFailure('the tests never passed'),
             'ticketBuilt[cli]/buildTried/build': buildOutput('cli')
@@ -1345,10 +1423,10 @@ describe('plan', () => {
         const notRun = ['test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits']
         const unattended = host()
 
-        const skipped = yield* planLoop({
+        const skipped = yield* planLoopTimed({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web', ['api'])]) },
-          answers: { 'chosen/next': 'Implement now' },
+          answers: { 'chosen/next': 'implement_now' },
           children: { 'ticketBuilt[api]/buildTried/build': { ...buildOutput('api'), notRun } },
           activities: unattended.activities
         })
@@ -1360,7 +1438,7 @@ describe('plan', () => {
           ['web', 'skipped']
         ])
         expect(skipped.steps.find(step => step.name === 'ticketBuilt[api]/buildTried/unverified')).toMatchObject({
-          result: 'Skip'
+          result: 'skip'
         })
 
         const told = host()
@@ -1368,7 +1446,7 @@ describe('plan', () => {
         const merged = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Implement now', 'ticketBuilt[api]/buildTried/unverified': 'Merge' },
+          answers: { 'chosen/next': 'implement_now', 'ticketBuilt[api]/buildTried/unverified': 'merge' },
           children: { 'ticketBuilt[api]/buildTried/build': { ...buildOutput('api'), notRun } },
           activities: told.activities
         })
@@ -1391,7 +1469,7 @@ describe('plan', () => {
             'drafted/plan': drafted([ticket('api', ['web']), ticket('web', ['api'])])
           },
           sentBack: { 'drafted/plan': [drafted([ticket('api'), ticket('web', ['api'])])] },
-          answers: { 'chosen/next': 'Finish' },
+          answers: { 'chosen/next': 'finish' },
           activities: kitman.activities
         })
 
@@ -1433,7 +1511,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Finish' }
+          answers: { 'chosen/next': 'finish' }
         })
 
         expect(run.steps.filter(step => step.kind === 'ask').map(step => step.name)).toEqual([
@@ -1449,7 +1527,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Finish' }
+          answers: { 'chosen/next': 'finish' }
         })
 
         expect(Exit.isSuccess(run.result)).toBe(true)
@@ -1474,7 +1552,7 @@ describe('plan', () => {
         const documented = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': { ...drafted([ticket('api')]), docs } },
-          answers: { 'chosen/next': 'File as Tasks', 'chosen#2/next': 'Finish' },
+          answers: { 'chosen/next': 'file_as_tasks', 'chosen#2/next': 'finish' },
           activities: withDocs.activities
         })
 
@@ -1489,7 +1567,7 @@ describe('plan', () => {
         yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Finish' },
+          answers: { 'chosen/next': 'finish' },
           activities: without.activities
         })
 
@@ -1518,7 +1596,7 @@ describe('plan', () => {
               ]
             }
           },
-          answers: { 'chosen/next': 'File as Tasks', 'chosen#2/next': 'Finish' },
+          answers: { 'chosen/next': 'file_as_tasks', 'chosen#2/next': 'finish' },
           activities: {
             ...activities,
             createTasks: {
@@ -1563,17 +1641,17 @@ describe('plan', () => {
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]), ...refines },
           answers: {
-            'chosen/next': 'Refine',
-            'refined/refine': 'Small',
-            'chosen#2/next': 'Refine',
-            'refined#2/refine': 'Small again',
-            'chosen#3/next': 'File as Tasks',
-            'chosen#4/next': 'Refine',
-            'refined#3/refine': 'Smaller',
-            'chosen#5/next': 'Refine',
-            'refined#4/refine': 'Smaller still',
-            'chosen#6/next': 'Refine',
-            'refined#5/refine': 'Smallest'
+            'chosen/next': 'refine',
+            'refined/refine': refineWords('Small'),
+            'chosen#2/next': 'refine',
+            'refined#2/refine': refineWords('Small again'),
+            'chosen#3/next': 'file_as_tasks',
+            'chosen#4/next': 'refine',
+            'refined#3/refine': refineWords('Smaller'),
+            'chosen#5/next': 'refine',
+            'refined#4/refine': refineWords('Smaller still'),
+            'chosen#6/next': 'refine',
+            'refined#5/refine': refineWords('Smallest')
           },
           activities
         })
@@ -1598,7 +1676,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'File as Tasks', 'chosen#2/next': 'Implement now' },
+          answers: { 'chosen/next': 'file_as_tasks', 'chosen#2/next': 'implement_now' },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
           activities: {
             ...activities,
@@ -1617,15 +1695,16 @@ describe('plan', () => {
   it('offers no second opinion in its menu', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* planLoop({
-          input: { words: 'add SSO' },
-          outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Second opinion' }
-        })
+        const exit = yield* Effect.exit(
+          planLoop({
+            input: { words: 'add SSO' },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+            answers: { 'chosen/next': 'Second opinion' }
+          })
+        )
 
-        expect(Exit.isFailure(run.result) && Exit.findErrorOption(run.result)).toMatchObject({
-          value: expect.any(QuestionRefused)
-        })
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(Exit.isFailure(exit) ? String(Cause.squash(exit.cause)) : '').toContain('Second opinion')
       })
     ))
 
@@ -1634,7 +1713,7 @@ describe('plan', () => {
       Effect.gen(function* () {
         const filing = host()
 
-        const filed = yield* planLoop({
+        const filed = yield* planLoopTimed({
           input: { words: 'add SSO', missionId: 'project-1' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
           activities: filing.activities
@@ -1648,7 +1727,7 @@ describe('plan', () => {
 
         const implementing = host()
 
-        const implemented = yield* planLoop({
+        const implemented = yield* planLoopTimed({
           input: { words: 'add SSO', implement: true },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
@@ -1667,7 +1746,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'File as Tasks', 'chosen#2/next': 'Implement now' },
+          answers: { 'chosen/next': 'file_as_tasks', 'chosen#2/next': 'implement_now' },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
           activities
         })
@@ -1694,10 +1773,10 @@ describe('plan', () => {
             'refined/criteria-check': noneMet
           },
           answers: {
-            'chosen/next': 'File as Tasks',
-            'chosen#2/next': 'Refine',
-            'refined/refine': 'No web',
-            'chosen#3/next': 'Implement now'
+            'chosen/next': 'file_as_tasks',
+            'chosen#2/next': 'refine',
+            'refined/refine': refineWords('No web'),
+            'chosen#3/next': 'implement_now'
           },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
           activities
@@ -1718,7 +1797,11 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'File as Tasks', 'chosen#2/next': 'Refine', 'refined/refine': 'Smaller' },
+          answers: {
+            'chosen/next': 'file_as_tasks',
+            'chosen#2/next': 'refine',
+            'refined/refine': refineWords('Smaller')
+          },
           activities
         })
 
@@ -1738,9 +1821,9 @@ describe('plan', () => {
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web', ['api'])]) },
           answers: {
-            'chosen/next': 'File as Tasks',
-            'chosen#2/next': 'Implement now',
-            'retried[web]/failureAnswered/failed': 'Skip it and its dependents'
+            'chosen/next': 'file_as_tasks',
+            'chosen#2/next': 'implement_now',
+            'retried[web]/failureAnswered/failed': 'skip_and_dependents'
           },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
           refusedChildren: { 'ticketBuilt[web]/buildTried/build': { code: 'task_run_unsettled', reason } },
@@ -1763,9 +1846,9 @@ describe('plan', () => {
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web', ['api'])]) },
           answers: {
-            'chosen/next': 'Implement now',
-            'retried[api]/failureAnswered/failed': 'Retry with a steer',
-            'retried[api]/failureAnswered/steer': 'Use the v2 endpoint'
+            'chosen/next': 'implement_now',
+            'retried[api]/failureAnswered/failed': 'retry_with_steer',
+            'retried[api]/failureAnswered/steer': steerWords('Use the v2 endpoint')
           },
           children: {
             'ticketBuilt[api]/buildTried/build': scriptedFailure('the tests never passed'),
@@ -1812,7 +1895,7 @@ describe('plan', () => {
           const run = yield* planLoop({
             input: { words: 'add SSO' },
             outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('docs'), ticket('web', ['api'])]) },
-            answers: { 'chosen/next': 'Implement now' },
+            answers: { 'chosen/next': 'implement_now' },
             children: {
               [apiBuild]: scriptedFailure(workspaceDeleted),
               'ticketBuilt[docs]/buildTried/build': buildOutput('docs'),
@@ -1859,8 +1942,8 @@ describe('plan', () => {
             input: { words: 'add SSO' },
             outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
             answers: {
-              'chosen/next': 'Implement now',
-              'retried[api]/failureAnswered#2/failed': 'Skip it and its dependents'
+              'chosen/next': 'implement_now',
+              'retried[api]/failureAnswered#2/failed': 'skip_and_dependents'
             },
             children: { [apiBuild]: scriptedFailure(workspaceDeleted) },
             first: {
@@ -1888,10 +1971,10 @@ describe('plan', () => {
         Effect.gen(function* () {
           const { activities } = host()
 
-          const run = yield* planLoop({
+          const run = yield* planLoopTimed({
             input: { words: 'add SSO' },
             outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-            answers: { 'chosen/next': 'Implement now' },
+            answers: { 'chosen/next': 'implement_now' },
             children: { [apiBuild]: scriptedFailure(workspaceDeleted) },
             first: { 'retried[api]/failureAnswered/answeredOrRetried': 'answered' },
             hostSteps: {
@@ -1922,10 +2005,10 @@ describe('plan', () => {
         Effect.gen(function* () {
           const { activities } = host()
 
-          const run = yield* planLoop({
+          const run = yield* planLoopTimed({
             input: { words: 'add SSO' },
             outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-            answers: { 'chosen/next': 'Implement now' },
+            answers: { 'chosen/next': 'implement_now' },
             children: { [apiBuild]: scriptedFailure(workspaceDeleted) },
             first: { 'retried[api]/failureAnswered/answeredOrRetried': 'answered' },
             activities
@@ -1979,14 +2062,14 @@ describe('plan', () => {
           buildOutput('repair')
         ])
       ),
-      'branchVerified[repo-a]/branchRepaired#3/broken': 'Stop here'
+      'branchVerified[repo-a]/branchRepaired#3/broken': 'stop_here'
     }
 
     const failedQuestion = 'retried[api]/failureAnswered/failed'
 
     const steerQuestion = 'retried[api]/failureAnswered/steer'
 
-    const steered = { [failedQuestion]: 'Retry with a steer', [steerQuestion]: 'Use the v2 endpoint' }
+    const steered = { [failedQuestion]: 'retry_with_steer', [steerQuestion]: steerWords('Use the v2 endpoint') }
 
     const retryBuild = 'retried[api]/ticketBuilt[api]/buildTried/build'
 
@@ -2058,7 +2141,7 @@ describe('plan', () => {
           'drafted/plan-review': noConcerns,
           'drafted/criteria-check': noneMet,
           'planReviewed[1]/review': { answer: approved, by: 'person' },
-          'chosen/next': 'Implement now'
+          'chosen/next': 'implement_now'
         })
 
         return {
@@ -2169,9 +2252,7 @@ describe('plan', () => {
           expect(run.started().slice(2)).toEqual([['docs', 'base+cli']])
 
           yield* run.settle(settledBuilds('docs'))
-          expect(yield* run.settle({ 'retried[api]/failureAnswered/failed': 'Skip it and its dependents' })).toBe(
-            'completed'
-          )
+          expect(yield* run.settle({ 'retried[api]/failureAnswered/failed': 'skip_and_dependents' })).toBe('completed')
           expect(run.statuses()).toEqual([
             ['api', 'failed'],
             ['cli', 'merged'],
@@ -2214,7 +2295,7 @@ describe('plan', () => {
 
           yield* run.fail({ [buildStep('api')]: 'the tests never passed', [buildStep('cli')]: 'no flag parser' })
           expect(run.questions).toContain('retried[api]/failureAnswered/failed')
-          expect(yield* run.settle({ 'retried[api]/failureAnswered/failed': 'Stop here' })).toBe('suspended')
+          expect(yield* run.settle({ 'retried[api]/failureAnswered/failed': 'stop_here' })).toBe('suspended')
           expect(yield* run.settle(settledBuilds('slow'))).toBe('completed')
           expect(run.started()).toHaveLength(3)
           expect(run.questions).not.toContain('retried[cli]/failureAnswered/failed')
@@ -2234,7 +2315,7 @@ describe('plan', () => {
           const run = yield* implementing([ticket('api'), ticket('cli'), ticket('docs'), ticket('web', ['api'])])
 
           yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
-          yield* run.settle({ [failedQuestion]: 'Retry with a steer' })
+          yield* run.settle({ [failedQuestion]: 'retry_with_steer' })
           expect(run.questions).toContain(steerQuestion)
           yield* run.settle(settledBuilds('cli', 'docs'))
 
@@ -2536,7 +2617,7 @@ describe('plan', () => {
             )
 
             yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
-            expect(yield* run.settle({ [failedQuestion]: 'Stop here' })).toBe('completed')
+            expect(yield* run.settle({ [failedQuestion]: 'stop_here' })).toBe('completed')
             expect(run.stopped).toContain(`wait_for/${waitOf('held')}`)
             expect(run.stopped).toContain(`call/${conductor}`)
             expect(run.statuses()).toEqual([
@@ -2609,7 +2690,7 @@ describe('plan', () => {
               expect(run.questions).toContain('retried[api]#2/failureAnswered/failed')
               expect(run.questions).not.toContain('retried[cli]/failureAnswered/failed')
 
-              yield* run.settle({ 'retried[api]#2/failureAnswered/failed': 'Skip it and its dependents' })
+              yield* run.settle({ 'retried[api]#2/failureAnswered/failed': 'skip_and_dependents' })
               expect(run.questions).toContain('retried[cli]/failureAnswered/failed')
             })
           ))
@@ -2702,7 +2783,7 @@ describe('plan', () => {
           hasLanded = true
 
           const ended = yield* run.settle({
-            [failedQuestion]: 'Stop here',
+            [failedQuestion]: 'stop_here',
             [landing]: { type: 'change_request.closed', payload: { merged: true } }
           })
 
@@ -2762,7 +2843,7 @@ describe('plan', () => {
             ...planned,
             'drafted/plan': drafted([ticket('api'), ticket('cli', ['api']), ticket('docs', ['cli'])])
           },
-          answers: { 'chosen/next': 'Implement now', 'retried[api]/failureAnswered/failed': 'Stop here' },
+          answers: { 'chosen/next': 'implement_now', 'retried[api]/failureAnswered/failed': 'stop_here' },
           children: { 'ticketBuilt[api]/buildTried/build': scriptedFailure('the tests never passed') },
           activities
         })
@@ -2786,7 +2867,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('cli')]) },
-          answers: { 'chosen/next': 'Implement now', 'retried[api]/failureAnswered/failed': 'Stop here' },
+          answers: { 'chosen/next': 'implement_now', 'retried[api]/failureAnswered/failed': 'stop_here' },
           children: {
             'ticketBuilt[api]/buildTried/build': scriptedFailure('the tests never passed'),
             'ticketBuilt[cli]/buildTried/build': scriptedFailure('no flag parser')
@@ -2862,9 +2943,9 @@ describe('plan', () => {
             'planReviewed[1]/criteria-check': noneMet
           },
           answers: {
-            'planReviewed[1]/review': planReviewAnswer(review),
+            'planReviewed[1]/review': planReviewNotesAnswer(review),
             'planReviewed[2]/review': approved,
-            'chosen/next': 'Finish'
+            'chosen/next': 'finish'
           },
           activities: {
             artifact: {
@@ -2922,39 +3003,187 @@ describe('plan', () => {
         const comments = [{ id: 'c1', body: 'Split it' }]
 
         for (const words of [
-          'approve',
           'lgtm',
           'Approve plan',
           'Add a web ticket',
           JSON.stringify({ approve: true, planReview: { revision: 1, comments } }),
           JSON.stringify({ approve: true, unattended: true }),
-          planReviewAnswer({ revision: 2, comments })
+          JSON.stringify({ approve: true }),
+          JSON.stringify({ decision: 'request_changes', revision: 1, notes: [] }),
+          planReviewNotesAnswer({ revision: 2, comments })
         ]) {
-          const run = yield* testLoop(plan, {
-            context: taskless,
-            input: { words: 'add SSO' },
-            outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-            answers: { 'planReviewed[1]/review': words, 'chosen/next': 'Finish' }
-          })
+          const exit = yield* Effect.exit(
+            testLoop(plan, {
+              context: taskless,
+              input: { words: 'add SSO' },
+              outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+              answers: { 'planReviewed[1]/review': words, 'chosen/next': 'finish' }
+            })
+          )
 
-          expect(Exit.isFailure(run.result) && Cause.squash(run.result.cause)).toBeInstanceOf(QuestionRefused)
-          expect(run.agentLaunches.map(launch => launch.step)).not.toContain('planReviewed[1]/revise-plan')
+          expect(Exit.isFailure(exit)).toBe(true)
+          expect(Exit.isFailure(exit) ? String(Cause.squash(exit.cause)) : '').toContain('planReviewed[1]/review')
         }
       })
     ))
 
-  it('declares the schema its review Question accepts, naming an approval and a review', () =>
+  it('declares the decision schema its review Question accepts, with approve/request_changes and notes schema', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Finish' }
+          answers: { 'chosen/next': 'finish' }
         })
 
         const review = run.questions.find(question => question.step === 'planReviewed[1]/review')
 
-        expect(review?.answerSchema?.description).toContain('{"approve":true} to approve the plan')
+        expect(review?.decision?.options?.map(option => option.id)).toEqual(['approve', 'request_changes'])
+        expect(review?.decision?.options?.[0]?.action).toBe('Approve plan')
+        expect(review?.decision?.recommendation).toMatchObject({ option: 'approve' })
+        expect(review?.decision?.answerSchema?.description).toContain('"decision":"request_changes"')
+      })
+    ))
+
+  it('carries tickets and concerns tables in review, files on approve, and delivers structured per-ticket notes on request_changes', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        expect('readPlanDecision' in sdkLoop).toBe(false)
+
+        const { created, activities } = host()
+
+        const firstTickets = [
+          { ...ticket('api'), domain: 'backend' as const },
+          { ...ticket('web', ['api']), domain: 'frontend' as const }
+        ]
+
+        const notesPayload = JSON.stringify({
+          decision: 'request_changes',
+          revision: 1,
+          notes: [{ ticket: 'api', note: 'Split login and logout' }]
+        })
+
+        expect(answerValue(planReviewNotes(1), notesPayload)?.value).toEqual({
+          decision: 'request_changes',
+          revision: 1,
+          notes: [{ ticket: 'api', note: 'Split login and logout' }]
+        })
+
+        const run = yield* testLoop(plan, {
+          context: taskless,
+          input: { words: 'add SSO' },
+          outputs: {
+            ...planned,
+            'drafted/plan': drafted(firstTickets),
+            'drafted/plan-review': { concerns: [{ ticket: 'api', concern: 'Too broad' }] },
+            'drafted/plan-review:revise': {
+              ...drafted(firstTickets),
+              declined: [{ concern: 'c1', why: 'Kept together for now' }]
+            },
+            'drafted/plan-review:recheck': {
+              concerns: [{ ticket: 'api', concern: 'Still too broad', earlier: 'c1' }]
+            },
+            'planReviewed[1]/revise-plan': {
+              ...drafted([ticket('login'), ticket('logout', ['login'])]),
+              addressed: [{ comment: 'n1', how: 'Split api' }],
+              declined: []
+            },
+            'planReviewed[1]/criteria-check': noneMet
+          },
+          answers: {
+            'planReviewed[1]/review': notesPayload,
+            'planReviewed[2]/review': 'approve',
+            'chosen/next': 'file_as_tasks',
+            'chosen#2/next': 'finish'
+          },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result)).toBe(true)
+
+        const firstReview = run.questions.find(question => question.step === 'planReviewed[1]/review')
+
+        expect(firstReview?.humanOnly).toBe(true)
+        expect(firstReview?.decision?.unanswered).toEqual({ waits: true })
+        expect(firstReview?.decision?.blocks).toEqual([
+          {
+            kind: 'table',
+            columns: ['key', 'title', 'domain', 'blockers'],
+            rows: [
+              ['api', 'Build api', 'backend', '—'],
+              ['web', 'Build web', 'frontend', 'api']
+            ]
+          },
+          {
+            kind: 'table',
+            columns: ['Ticket', 'Concern', 'Criterion', 'Declined'],
+            rows: [['api', 'Still too broad', '—', 'Kept together for now']]
+          }
+        ])
+
+        const revisePrompt = run.agentLaunches.find(launch => launch.step === 'planReviewed[1]/revise-plan')?.prompt
+
+        expect(revisePrompt).toContain('[api] Split login and logout')
+        // Filed once, then released for pickup on Finish.
+        expect(created).toEqual([
+          ['login', 'logout'],
+          ['login', 'logout']
+        ])
+      })
+    ))
+
+  it('supports bare request_changes via review-notes, keep_plan on refine, and address_failure on steer', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+
+        const run = yield* testLoop(plan, {
+          context: taskless,
+          input: { words: 'add SSO' },
+          outputs: {
+            ...planned,
+            'drafted/plan': drafted([ticket('api')]),
+            'planReviewed[1]/revise-plan': {
+              ...drafted([ticket('api')]),
+              addressed: [],
+              declined: []
+            },
+            'planReviewed[1]/criteria-check': noneMet
+          },
+          answers: {
+            'planReviewed[1]/review': 'request_changes',
+            'planReviewed[1]/review-notes': JSON.stringify({
+              decision: 'request_changes',
+              revision: 1,
+              notes: [{ ticket: 'api', note: 'Add tests' }]
+            }),
+            'planReviewed[2]/review': 'approve',
+            'chosen/next': 'refine',
+            'refined/refine': 'keep_plan',
+            'chosen#2/next': 'implement_now',
+            'retried[api]/failureAnswered/failed': 'retry_with_steer',
+            'retried[api]/failureAnswered/steer': 'address_failure'
+          },
+          children: {
+            'ticketBuilt[api]/buildTried/build': scriptedFailure('timeout on /sso'),
+            'retried[api]/ticketBuilt[api]/buildTried/build': buildOutput('api')
+          },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result)).toBe(true)
+        expect(run.agentLaunches.find(launch => launch.step === 'planReviewed[1]/revise-plan')?.prompt).toContain(
+          '[api] Add tests'
+        )
+        expect(run.agentLaunches.find(launch => launch.step === 'refined/refine-plan')).toBeUndefined()
+
+        const retryInput = run.childLaunches.find(
+          launch => launch.step === 'retried[api]/ticketBuilt[api]/buildTried/build'
+        )?.input
+
+        expect(RuntimeType.isJsonObject(retryInput) ? retryInput.words : undefined).toContain(
+          'Address the failure: timeout on /sso'
+        )
       })
     ))
 
@@ -2972,10 +3201,10 @@ describe('plan', () => {
           },
           answers: {
             'planReviewed[1]/review': approved,
-            'chosen/next': 'Refine',
-            'refined/refine': 'Add a web ticket',
+            'chosen/next': 'refine',
+            'refined/refine': refineWords('Add a web ticket'),
             'planReviewed[2]/review': approved,
-            'chosen#2/next': 'Finish'
+            'chosen#2/next': 'finish'
           }
         })
 
@@ -3009,7 +3238,7 @@ describe('plan', () => {
             'drafted/plan-review:revise': { ...drafted([ticket('login'), ticket('logout', ['login'])]), declined: [] },
             'drafted/plan-review:recheck': noConcerns
           },
-          answers: { 'chosen/next': 'Finish' },
+          answers: { 'chosen/next': 'finish' },
           activities: {
             artifact: {
               run: request =>
@@ -3065,7 +3294,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Finish' }
+          answers: { 'chosen/next': 'finish' }
         })
 
         expect(run.agentLaunches.find(launch => launch.step === 'drafted/plan-review')?.prompt).toContain(
@@ -3083,7 +3312,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          answers: { 'chosen/next': 'Finish' }
+          answers: { 'chosen/next': 'finish' }
         })
 
         expect(Exit.isSuccess(run.result)).toBe(true)
@@ -3124,7 +3353,7 @@ describe('plan', () => {
           answers: {
             'planReviewed[1]/review': commentedOn('Drop web'),
             'planReviewed[2]/review': approved,
-            'chosen/next': 'Finish'
+            'chosen/next': 'finish'
           },
           activities: {
             artifact: {
@@ -3190,10 +3419,10 @@ describe('plan', () => {
           answers: {
             'planReviewed[1]/review': commentedOn('Add a web ticket'),
             'planReviewed[2]/review': approved,
-            'chosen/next': 'Refine',
-            'refined/refine': 'Drop the API',
+            'chosen/next': 'refine',
+            'refined/refine': refineWords('Drop the API'),
             'planReviewed[3]/review': approved,
-            'chosen#2/next': 'Finish'
+            'chosen#2/next': 'finish'
           }
         })
 
@@ -3251,10 +3480,10 @@ describe('plan', () => {
           answers: {
             'planReviewed[1]/review': commentedOn('Name the provider'),
             'planReviewed[2]/review': approved,
-            'chosen/next': 'Refine',
-            'refined/refine': 'Say why',
+            'chosen/next': 'refine',
+            'refined/refine': refineWords('Say why'),
             'planReviewed[3]/review': approved,
-            'chosen#2/next': 'Finish'
+            'chosen#2/next': 'finish'
           }
         })
 
@@ -3291,7 +3520,7 @@ describe('plan', () => {
             'drafted/plan-review:revise': { ...draft, declined: [] },
             'drafted/plan-review:recheck': noConcerns
           },
-          answers: { 'chosen/next': 'Finish' },
+          answers: { 'chosen/next': 'finish' },
           activities
         })
 
@@ -3337,7 +3566,7 @@ describe('plan', () => {
             'planReviewed[1]/criteria-check': noneMet
           },
           answers: {
-            'planReviewed[1]/review': planReviewAnswer({
+            'planReviewed[1]/review': planReviewNotesAnswer({
               revision: 1,
               comments: [
                 { id: 'one', body: 'Split the ticket' },
@@ -3345,7 +3574,7 @@ describe('plan', () => {
               ]
             }),
             'planReviewed[2]/review': approved,
-            'chosen/next': 'Finish'
+            'chosen/next': 'finish'
           },
           activities: {
             artifact: {
@@ -3414,7 +3643,7 @@ describe('plan', () => {
 
         const refined = yield* planLoop({
           ...script,
-          answers: { 'chosen/next': 'Refine', 'refined/refine': 'Split api', 'chosen#2/next': 'Finish' }
+          answers: { 'chosen/next': 'refine', 'refined/refine': refineWords('Split api'), 'chosen#2/next': 'finish' }
         })
 
         expect(Exit.isSuccess(refined.result)).toBe(true)
@@ -3431,11 +3660,11 @@ describe('plan', () => {
         const reviewed = yield* planLoop({
           ...script,
           answers: {
-            'planReviewed[1]/review': planReviewAnswer({
+            'planReviewed[1]/review': planReviewNotesAnswer({
               revision: 1,
               comments: [{ id: 'one', body: 'Split it', ...place }]
             }),
-            'chosen/next': 'Finish'
+            'chosen/next': 'finish'
           }
         })
 
@@ -3459,7 +3688,7 @@ describe('plan', () => {
             'drafted/plan-review:recheck': { concerns: [{ ticket: 'done', concern: 'Still too big', earlier: 'c1' }] },
             'drafted/criteria-check': { alreadyMet: [{ key: 'done', criterion: 'done works' }] }
           },
-          answers: { 'chosen/next': 'Finish' }
+          answers: { 'chosen/next': 'finish' }
         })
 
         expect(Exit.isSuccess(run.result)).toBe(true)
@@ -3591,7 +3820,7 @@ describe('plan', () => {
                 [`${made}plan-review`]: noConcerns,
                 [`${made}criteria-check`]: noneMet
               },
-              answers: { 'chosen/next': 'Finish' },
+              answers: { 'chosen/next': 'finish' },
               activities: { ...missionWithPromise({ promise: 'People sign in' }).activities, artifact }
             })
 
@@ -3628,9 +3857,9 @@ describe('plan', () => {
               'refined/criteria-check': noneMet
             },
             answers: {
-              'chosen/next': 'Refine',
-              'refined/refine': 'Add a sign-in screen',
-              'chosen#2/next': 'Finish'
+              'chosen/next': 'refine',
+              'refined/refine': refineWords('Add a sign-in screen'),
+              'chosen#2/next': 'finish'
             },
             activities: { artifact }
           })
@@ -3700,7 +3929,7 @@ describe('plan', () => {
         const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([scoped, ticket('web')]) },
-          answers: { 'chosen/next': 'File as Tasks', 'chosen#2/next': 'Finish' },
+          answers: { 'chosen/next': 'file_as_tasks', 'chosen#2/next': 'finish' },
           activities: {
             ...activities,
             createTasks: {
@@ -3750,27 +3979,41 @@ describe('plan', () => {
           ] as const) {
             const { created, activities } = host()
 
-            const run = yield* testLoop(plan, {
-              context: taskless,
-              input: { words: 'add SSO', implement: true },
-              outputs,
-              children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
-              fullAuto,
-              activities
-            })
+            const waiting = yield* stillWaiting(
+              testLoop(plan, {
+                context: taskless,
+                input: { words: 'add SSO', implement: true },
+                outputs,
+                children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
+                fullAuto,
+                activities
+              })
+            )
 
-            expect(Exit.isFailure(run.result)).toBe(true)
-            expect(run.questions).toHaveLength(1)
+            expect(waiting).toBe(true)
+            expect(created).toEqual([])
+
+            const run = yield* timed(
+              testLoop(plan, {
+                context: taskless,
+                input: { words: 'add SSO', implement: true },
+                outputs,
+                answers: { 'planReviewed[1]/review': approved, 'chosen/next': 'finish' },
+                children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
+                fullAuto,
+                activities
+              })
+            )
+
             expect(run.questions[0]?.step).toBe('planReviewed[1]/review')
-            expect(run.questions[0]).not.toHaveProperty('default')
-            expect(run.questions[0]).not.toHaveProperty('unattendedAuto')
+            expect(run.questions[0]?.humanOnly).toBe(true)
+            expect(run.questions[0]?.decision?.unanswered).toEqual({ waits: true })
+            expect(run.questions[0]?.decision?.unattendedAuto).toBeUndefined()
             expect(run.questions[0]?.prompt).toContain(
               outputs === otherPromise
                 ? "The plan reviewer holds that 1 ticket(s) have an acceptance criterion of another promise, so nobody's silence approves this revision."
                 : "Nobody's silence approves a revision the reviewer disputes."
             )
-            expect(run.answers).toEqual([])
-            expect(created).toEqual([])
             expect(run.childLaunches).toEqual([])
           }
         })
@@ -3781,21 +4024,24 @@ describe('plan', () => {
         Effect.gen(function* () {
           const stored: string[] = []
 
-          yield* testLoop(plan, {
-            context: taskless,
-            input: { words: 'add SSO' },
-            outputs: otherPromise,
-            activities: {
-              artifact: {
-                run: request =>
-                  Effect.sync(() => {
-                    if (request.kind === 'plan_document') stored.push(request.text)
+          yield* timed(
+            testLoop(plan, {
+              context: taskless,
+              input: { words: 'add SSO' },
+              outputs: otherPromise,
+              answers: { 'planReviewed[1]/review': approved, 'chosen/next': 'finish' },
+              activities: {
+                artifact: {
+                  run: request =>
+                    Effect.sync(() => {
+                      if (request.kind === 'plan_document') stored.push(request.text)
 
-                    return { artifactId: request.title }
-                  })
+                      return { artifactId: request.title }
+                    })
+                }
               }
-            }
-          })
+            })
+          )
 
           expect(stored[0]).toContain(
             '- api: Auditing is its own change\n  - Criterion of another promise: Logins are audited'
@@ -3812,7 +4058,7 @@ describe('plan', () => {
             context: taskless,
             input: { words: 'add SSO', implement: true },
             outputs: otherPromise,
-            answers: { 'planReviewed[1]/review': approved, 'chosen/next': 'File as Tasks', 'chosen#2/next': 'Finish' },
+            answers: { 'planReviewed[1]/review': approved, 'chosen/next': 'file_as_tasks', 'chosen#2/next': 'finish' },
             activities
           })
 
@@ -3829,18 +4075,20 @@ describe('plan', () => {
         Effect.gen(function* () {
           const { created, activities } = host()
 
-          const run = yield* testLoop(plan, {
-            context: taskless,
-            input: { words: 'add SSO', implement: true },
-            outputs: otherConcern,
-            answers: { 'planReviewed[1]/review': approved },
-            activities
-          })
+          const run = yield* timed(
+            testLoop(plan, {
+              context: taskless,
+              input: { words: 'add SSO', implement: true },
+              outputs: otherConcern,
+              answers: { 'planReviewed[1]/review': approved },
+              activities
+            })
+          )
 
           const next = run.questions.find(question => question.step === 'chosen/next')
 
-          expect(next?.default).toBe('File as Tasks')
-          expect(run.answers).toContainEqual({ step: 'chosen/next', value: 'File as Tasks' })
+          expect(next?.decision?.unanswered).toMatchObject({ applies: 'file_as_tasks' })
+          expect(run.answers).toContainEqual({ step: 'chosen/next', value: 'file_as_tasks', byUnanswered: true })
           expect(created.length).toBeGreaterThan(0)
           expect(run.childLaunches).toEqual([])
         })
@@ -3850,20 +4098,20 @@ describe('plan', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           for (const outputs of [{ ...planned, 'drafted/plan': drafted([ticket('api')]) }]) {
-            const run = yield* testLoop(plan, {
-              context: taskless,
-              input: { words: 'add SSO', implement: true },
-              outputs,
-              answers: { 'chosen/next': 'Finish' }
-            })
+            const run = yield* timed(
+              testLoop(plan, {
+                context: taskless,
+                input: { words: 'add SSO', implement: true },
+                outputs,
+                answers: { 'chosen/next': 'finish' }
+              })
+            )
 
-            expect(run.questions[0]).toMatchObject({
-              step: 'planReviewed[1]/review',
-              default: planDecisionAnswer(PlanApproval),
-              unattendedAuto: planDecisionAnswer(PlanApproval)
-            })
+            expect(run.questions[0]?.step).toBe('planReviewed[1]/review')
+            expect(run.questions[0]?.decision?.unanswered).toMatchObject({ applies: 'approve' })
+            expect(run.questions[0]?.decision?.unattendedAuto).toBe('approve')
             expect(run.questions[0]?.prompt).not.toContain('another promise')
-            expect(run.answers[0]).toEqual({ step: 'planReviewed[1]/review', value: planDecisionAnswer(PlanApproval) })
+            expect(run.answers[0]).toEqual({ step: 'planReviewed[1]/review', value: 'approve', byUnanswered: true })
           }
         })
       ))
@@ -3874,7 +4122,7 @@ describe('plan', () => {
       Effect.gen(function* () {
         const { created, activities } = host()
 
-        const run = yield* testLoop(plan, {
+        const disputedScript = {
           context: taskless,
           input: { words: 'add SSO', implement: true },
           outputs: {
@@ -3888,17 +4136,32 @@ describe('plan', () => {
           },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
           activities
-        })
+        }
+
+        expect(yield* stillWaiting(testLoop(plan, disputedScript))).toBe(true)
+        expect(created).toEqual([])
+
+        const run = yield* timed(
+          testLoop(plan, {
+            ...disputedScript,
+            answers: { 'planReviewed[1]/review': approved }
+          })
+        )
 
         const review = run.questions.find(question => question.step === 'planReviewed[1]/review')
 
         expect(review?.prompt).toContain('The plan reviewer still disputes 1 point')
-        expect(review?.default).not.toEqual(approved)
-        expect(run.answers.map(answer => answer.value)).not.toContainEqual(approved)
+        expect(review?.humanOnly).toBe(true)
+        expect(review?.decision?.unanswered).toEqual({ waits: true })
         expect(
-          run.questions.filter(question => question.step.startsWith('chosen')).map(question => question.default)
-        ).not.toContain('Implement now')
-        expect(created).toEqual([])
+          run.questions
+            .filter(question => question.step.startsWith('chosen'))
+            .map(question =>
+              question.decision?.unanswered !== undefined && 'applies' in question.decision.unanswered
+                ? question.decision.unanswered.applies
+                : undefined
+            )
+        ).not.toContain('implement_now')
         expect(run.childLaunches).toEqual([])
       })
     ))
@@ -3916,24 +4179,26 @@ describe('plan', () => {
       Effect.gen(function* () {
         const { planReviewed, building, activities } = host()
 
-        const run = yield* testLoop(plan, {
-          context: taskless,
-          ...script,
-          children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
-          activities
-        })
+        const run = yield* timed(
+          testLoop(plan, {
+            context: taskless,
+            ...script,
+            children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
+            activities
+          })
+        )
 
         expect(Exit.isSuccess(run.result)).toBe(true)
 
         return planReviewed.filter((_, index) => building[index] !== 'releases')
       })
 
-    for (const choice of ['File as Tasks', 'Implement now'])
+    for (const choice of ['file_as_tasks', 'implement_now'])
       it(`records that the plan passed it when the reviewer disputes nothing: ${choice}`, () =>
         Effect.runPromise(
           Effect.gen(function* () {
             const outputs = { ...planned, 'drafted/plan': drafted([ticket('api')]) }
-            const answers = { 'chosen/next': choice, 'chosen#2/next': 'Finish' }
+            const answers = { 'chosen/next': choice, 'chosen#2/next': 'finish' }
 
             expect(
               yield* recorded({
@@ -3946,11 +4211,11 @@ describe('plan', () => {
           })
         ))
 
-    for (const choice of ['File as Tasks', 'Implement now'])
+    for (const choice of ['file_as_tasks', 'implement_now'])
       it(`records a disputed plan as passed once a person approved it, and files nothing until then: ${choice}`, () =>
         Effect.runPromise(
           Effect.gen(function* () {
-            const answers = { 'chosen/next': choice, 'chosen#2/next': 'Finish' }
+            const answers = { 'chosen/next': choice, 'chosen#2/next': 'finish' }
 
             expect(
               yield* recorded({
@@ -3966,9 +4231,8 @@ describe('plan', () => {
               { input: { words: 'add SSO' }, outputs: disputing, answers, fullAuto: true }
             ]) {
               const { planReviewed, activities } = host()
-              const run = yield* testLoop(plan, { context: taskless, ...script, activities })
 
-              expect(Exit.isFailure(run.result)).toBe(true)
+              expect(yield* stillWaiting(testLoop(plan, { context: taskless, ...script, activities }))).toBe(true)
               expect(planReviewed).toEqual([])
             }
           })
@@ -3988,10 +4252,10 @@ describe('plan', () => {
               },
               answers: {
                 'planReviewed[1]/review': approved,
-                'chosen/next': 'Refine',
-                'refined/refine': 'Build web instead',
-                'chosen#2/next': 'File as Tasks',
-                'chosen#3/next': 'Finish'
+                'chosen/next': 'refine',
+                'refined/refine': refineWords('Build web instead'),
+                'chosen#2/next': 'file_as_tasks',
+                'chosen#3/next': 'finish'
               }
             })
           ).toEqual([true])
@@ -4002,28 +4266,29 @@ describe('plan', () => {
   it('waits for a person to approve the plan before anything else, unless it was started to implement it', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const waiting = yield* testLoop(plan, {
-          context: taskless,
-          input: { words: 'add SSO' },
-          outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) }
-        })
-
-        expect(Exit.isFailure(waiting.result)).toBe(true)
-        expect(waiting.questions.map(question => question.step)).toEqual(['planReviewed[1]/review'])
+        expect(
+          yield* stillWaiting(
+            testLoop(plan, {
+              context: taskless,
+              input: { words: 'add SSO' },
+              outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) }
+            })
+          )
+        ).toBe(true)
 
         const implementing = host()
 
-        const implemented = yield* testLoop(plan, {
-          context: taskless,
-          input: { words: 'add SSO', implement: true },
-          outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
-          children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
-          activities: implementing.activities
-        })
-
-        expect(implemented.answers.find(answer => answer.step === 'planReviewed[1]/review')?.value).toBe(
-          planDecisionAnswer(PlanApproval)
+        const implemented = yield* timed(
+          testLoop(plan, {
+            context: taskless,
+            input: { words: 'add SSO', implement: true },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+            children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
+            activities: implementing.activities
+          })
         )
+
+        expect(implemented.answers.find(answer => answer.step === 'planReviewed[1]/review')?.value).toBe('approve')
         expect(Exit.isSuccess(implemented.result) && implemented.result.value.implemented).toBe(true)
       })
     ))
@@ -4037,10 +4302,10 @@ describe('plan', () => {
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
           answers: {
-            'chosen/next': 'Implement now',
-            'retried[api]/failureAnswered/failed': 'Retry with a steer',
-            'retried[api]/failureAnswered/steer': 'Use the v2 endpoint',
-            'retried[api]/failureAnswered#2/failed': 'Skip it and its dependents'
+            'chosen/next': 'implement_now',
+            'retried[api]/failureAnswered/failed': 'retry_with_steer',
+            'retried[api]/failureAnswered/steer': steerWords('Use the v2 endpoint'),
+            'retried[api]/failureAnswered#2/failed': 'skip_and_dependents'
           },
           children: {
             'ticketBuilt[api]/buildTried/build': scriptedFailure('the tests never passed'),
@@ -4075,7 +4340,7 @@ describe('plan', () => {
       Effect.gen(function* () {
         const { activities } = host()
 
-        const run = yield* planLoop({
+        const run = yield* planLoopTimed({
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
@@ -4089,7 +4354,7 @@ describe('plan', () => {
               ]
             }
           },
-          answers: { 'chosen/next': 'Implement now' },
+          answers: { 'chosen/next': 'implement_now' },
           children: {
             'ticketBuilt[api]/buildTried/build': buildOutput('api'),
             'ticketBuilt[cli]/buildTried/build': scriptedFailure('the tests never passed'),
@@ -4162,7 +4427,12 @@ describe('plan', () => {
           const run = yield* planLoop({
             input: { words: 'add SSO to the admin app' },
             outputs: { ...planned, 'drafted/criteria-check': { alreadyMet }, 'drafted/plan': drafted(tickets) },
-            answers: { 'chosen/next': 'Implement now' },
+            answers: {
+              'chosen/next': 'implement_now',
+              ...Object.fromEntries(
+                tickets.map(({ key }) => [`retried[${key}]/failureAnswered/failed`, 'skip_and_dependents'])
+              )
+            },
             activities
           })
 
@@ -4251,9 +4521,9 @@ describe('plan', () => {
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('cli'), ticket('web', ['api'])]) },
           answers: {
             ...approvals,
-            'chosen/next': 'Implement now',
-            'retried[cli]/failureAnswered/failed': 'Retry with a steer',
-            'retried[cli]/failureAnswered/steer': 'Use the v2 endpoint'
+            'chosen/next': 'implement_now',
+            'retried[cli]/failureAnswered/failed': 'retry_with_steer',
+            'retried[cli]/failureAnswered/steer': steerWords('Use the v2 endpoint')
           },
           children: {
             'ticketBuilt[api]/spike': { changeRequest: built('api') },
@@ -4293,7 +4563,7 @@ describe('plan', () => {
         Effect.gen(function* () {
           const mission = missionWithPromise({ promise: 'People sign in' })
 
-          const run = yield* planLoop({
+          const run = yield* planLoopTimed({
             input: { words: 'add SSO', missionId: 'mission-1' },
             outputs: { ...planned, 'drafted/plan': gatedPlan },
             activities: { ...host().activities, ...mission.activities }
@@ -4323,7 +4593,7 @@ describe('plan', () => {
         Effect.gen(function* () {
           const mission = missionWithPromise({ promise: 'People sign in' })
 
-          const run = yield* planLoop({
+          const run = yield* planLoopTimed({
             input: { words: 'add SSO', missionId: 'mission-1', implement: true },
             outputs: { ...planned, 'drafted/plan': gatedPlan },
             children: {

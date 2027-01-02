@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'vitest'
-import type { Question } from './loop'
+import type { ReadQuestion } from './loop'
 import type { Memory } from './memory'
 import { buildReviewQueue, type ReviewQueueSnapshot } from './review-queue'
 import { shownRunStatus } from './run-status.test-support'
 import { shownTaskStatus } from './task-status.test-support'
 
-const question = (id: string, runId: string, createdAt: string, fields: Partial<Question> = {}): Question => ({
+const question = (id: string, runId: string, createdAt: string, fields: Partial<ReadQuestion> = {}): ReadQuestion => ({
   id,
   workspaceId: 'workspace-1',
   teamId: 'team-1',
@@ -13,8 +13,12 @@ const question = (id: string, runId: string, createdAt: string, fields: Partial<
   stepKey: 'scope',
   waitId: id,
   prompt: `Question ${id}?`,
+  acceptsDrafts: false,
+  askerWriting: false,
   responderPolicy: { eligibleMemberIds: ['ada'], allowWorkspaceAdmins: true },
   status: 'open',
+  heldTasks: [],
+  heldCount: 0,
   createdAt,
   updatedAt: createdAt,
   ...fields
@@ -25,6 +29,7 @@ const memory = (id: string, createdAt: string, fields: Partial<Memory> = {}): Me
   workspaceId: 'workspace-1',
   scopeType: 'workspace',
   scopeId: 'workspace-1',
+  kind: 'rule',
   content: `Memory ${id}`,
   status: 'proposed',
   confidence: 'medium',
