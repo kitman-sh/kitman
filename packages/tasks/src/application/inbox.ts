@@ -372,7 +372,8 @@ export const InboxSubjects = Schema.Array(
       'runner',
       'mission',
       'forge_connection',
-      'agent_rule'
+      'agent_rule',
+      'experiment'
     ]),
     id: Schema.String
   })

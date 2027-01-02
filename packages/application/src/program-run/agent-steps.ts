@@ -111,6 +111,8 @@ import { listAgentRules } from '../agent-rule'
 import {
   matchLiveExperiment,
   resolveClassifierNeighbourExamplesArmIn,
+  resolveLiveTrafficExperimentIn,
+  resolveVetoRedirectForRetryIn,
   toClassifierChoiceRecordArm,
   type ClassifierExperimentArmResolution
 } from '../experiment'
@@ -212,6 +214,7 @@ import {
 import { recordOutOfMemory } from './out-of-memory'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import {
+  applyLiveTrafficArmIn,
   loadWorkspaceModelRoutingPolicy,
   resolveRunStepRouting,
   routedThatCanRun,
@@ -1629,7 +1632,7 @@ export const agentStepsStore = ({
 
         const primaryChoice = resolved.choices[0]
 
-        const choices =
+        const baseChoices =
           !hasOverride || primaryChoice === undefined
             ? resolved.choices
             : [
@@ -1640,35 +1643,124 @@ export const agentStepsStore = ({
                 }
               ]
 
-        const { domain, routing } = resolved
+        const { domain } = resolved
+
+        const targetAgent = {
+          id: launch.agentId,
+          extendsChain: resolvedAgent?.extendsChain ?? [launch.agentId]
+        }
+
+        const liveArmApplication = yield* Effect.gen(function* () {
+          if (hasOverride || waitingFor !== null) return undefined
+
+          if (earlierLaunch !== undefined) {
+            if (earlierLaunch.arm === undefined) return undefined
+
+            const vetoRedirect = yield* resolveVetoRedirectForRetryIn(tx, run.workspaceId, earlierLaunch.arm)
+
+            if (vetoRedirect === undefined) return undefined
+
+            const applied = yield* applyLiveTrafficArmIn(tx, {
+              workspaceId: run.workspaceId,
+              experimentId: vetoRedirect.choiceRecordArm.experimentId,
+              arm: vetoRedirect.effectiveArm,
+              agent: targetAgent,
+              agentId: launch.agentId,
+              role: launch.role,
+              loop: run.loopId,
+              choices: baseChoices,
+              routing: resolved.routing,
+              ruleCandidates: resolved.ruleCandidates,
+              effort: effectiveAgent?.effort,
+              skills: effectiveSkills,
+              instructions: frozenInstructions,
+              ...(isToolless ? { needs: ClassifierNeeds } : undefined)
+            })
+
+            return {
+              choiceRecordArm: vetoRedirect.choiceRecordArm,
+              applied
+            }
+          }
+
+          const liveTraffic = yield* resolveLiveTrafficExperimentIn(tx, {
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            runId: run.id,
+            taskId: run.taskId,
+            stepKey: launch.step,
+            personId: RuntimeType.isString(metadata.requestedByUserId) ? metadata.requestedByUserId : null,
+            target: {
+              agent: targetAgent,
+              role: launch.role,
+              loop: run.loopId
+            },
+            facts,
+            now
+          })
+
+          if (liveTraffic === undefined) return undefined
+
+          const applied = yield* applyLiveTrafficArmIn(tx, {
+            workspaceId: run.workspaceId,
+            experimentId: liveTraffic.experimentId,
+            arm: liveTraffic.effectiveArm,
+            agent: targetAgent,
+            agentId: launch.agentId,
+            role: launch.role,
+            loop: run.loopId,
+            choices: baseChoices,
+            routing: resolved.routing,
+            ruleCandidates: resolved.ruleCandidates,
+            effort: effectiveAgent?.effort,
+            skills: effectiveSkills,
+            instructions: frozenInstructions,
+            ...(isToolless ? { needs: ClassifierNeeds } : undefined)
+          })
+
+          return {
+            choiceRecordArm: liveTraffic.choiceRecordArm,
+            applied
+          }
+        })
+
+        const choices = liveArmApplication?.applied.choices ?? baseChoices
+        const routing = liveArmApplication?.applied.routing ?? resolved.routing
+        const finalRuleCandidates = liveArmApplication?.applied.ruleCandidates ?? resolved.ruleCandidates
+        const finalSkills = liveArmApplication?.applied.skills ?? effectiveSkills
+        const finalFrozenInstructions = liveArmApplication?.applied.instructions ?? frozenInstructions
+
+        const finalEffectiveInstructions =
+          liveArmApplication?.applied.instructions !== undefined
+            ? liveArmApplication.applied.instructions
+            : effectiveInstructions
 
         const experimentArm =
-          earlierLaunch !== undefined
-            ? earlierLaunch.arm === undefined
-              ? undefined
-              : (() => {
-                  const { unavailableReason: _unavailable, ...rest } = earlierLaunch.arm
+          liveArmApplication !== undefined
+            ? liveArmApplication.choiceRecordArm
+            : earlierLaunch !== undefined
+              ? earlierLaunch.arm === undefined
+                ? undefined
+                : (() => {
+                    const { unavailableReason: _unavailable, ...rest } = earlierLaunch.arm
 
-                  return rest
-                })()
-            : waitingFor !== null
-              ? undefined
-              : yield* matchLiveExperiment(tx, {
-                  workspaceId: run.workspaceId,
-                  teamId: run.teamId,
-                  target: {
-                    agent: {
-                      id: launch.agentId,
-                      extendsChain: resolvedAgent?.extendsChain ?? [launch.agentId]
+                    return rest
+                  })()
+              : waitingFor !== null
+                ? undefined
+                : yield* matchLiveExperiment(tx, {
+                    workspaceId: run.workspaceId,
+                    teamId: run.teamId,
+                    target: {
+                      agent: targetAgent,
+                      role: launch.role,
+                      loop: run.loopId
                     },
-                    role: launch.role,
-                    loop: run.loopId
-                  },
-                  facts
-                })
+                    facts
+                  })
 
         const choiceRecord =
-          !hasOverride && earlier !== undefined && earlier.choiceRecordJson !== null
+          !hasOverride && liveArmApplication === undefined && earlier !== undefined && earlier.choiceRecordJson !== null
             ? freshChoiceRecord(earlier.choiceRecordJson)
             : buildChoiceRecord({
                 agentId: launch.agentId,
@@ -1679,7 +1771,7 @@ export const agentStepsStore = ({
                 choices,
                 routing,
                 hasRunOverride: hasOverride,
-                ruleCandidates: hasOverride ? undefined : resolved.ruleCandidates,
+                ruleCandidates: hasOverride ? undefined : finalRuleCandidates,
                 rules: hasOverride ? undefined : resolved.rules,
                 profiles: hasOverride ? undefined : resolved.profiles,
                 facts:
@@ -1737,13 +1829,15 @@ export const agentStepsStore = ({
               ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
               ...(isToolless ? { toolless: true } : undefined),
               ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
-              ...(effectiveSkills === undefined ? undefined : { skills: effectiveSkills }),
-              ...(frozenInstructions === undefined ? undefined : { instructions: frozenInstructions }),
+              ...(finalSkills === undefined ? undefined : { skills: finalSkills }),
+              ...(finalFrozenInstructions === undefined ? undefined : { instructions: finalFrozenInstructions }),
               ...(launch.secrets === undefined || launch.secrets.length === 0
                 ? undefined
                 : { secrets: [...launch.secrets] }),
               prompt:
-                effectiveInstructions === undefined ? launch.prompt : `${effectiveInstructions}\n\n${launch.prompt}`,
+                finalEffectiveInstructions === undefined
+                  ? launch.prompt
+                  : `${finalEffectiveInstructions}\n\n${launch.prompt}`,
               ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
               outputSchema: launch.outputSchema,
               ...(launch.timeoutMillis === undefined
@@ -1968,7 +2062,10 @@ export const agentStepsStore = ({
             offerPassed !== undefined &&
             (offerPassed.place > 0 || offerPassed.firstPassedOver !== undefined) &&
             launchJson?.arm !== undefined &&
-            (launchJson.arm.design === 'paired' || launchJson.arm.design === 'shadow')
+            (launchJson.arm.design === 'paired' ||
+              launchJson.arm.design === 'shadow' ||
+              launchJson.arm.design === 'split' ||
+              launchJson.arm.design === 'canary')
 
           const claimed =
             held ??

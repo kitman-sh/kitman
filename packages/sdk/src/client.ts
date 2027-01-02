@@ -204,6 +204,7 @@ import type {
   AgentRuleUpdate,
   Experiment,
   ExperimentActionInput,
+  ExperimentAdvanceInput,
   ExperimentProposeInput,
   ExperimentCreate,
   ExperimentDeleted,
@@ -2103,6 +2104,10 @@ export class KitmanClient {
 
   startExperiment(workspaceId: string, id: string, input: ExperimentActionInput = {}): Promise<Experiment> {
     return this.run(this.effectClient.startExperiment(workspaceId, id, input))
+  }
+
+  advanceExperiment(workspaceId: string, id: string, input: ExperimentAdvanceInput = {}): Promise<Experiment> {
+    return this.run(this.effectClient.advanceExperiment(workspaceId, id, input))
   }
 
   stopExperiment(workspaceId: string, id: string, input: ExperimentActionInput = {}): Promise<Experiment> {

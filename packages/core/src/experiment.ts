@@ -18,7 +18,13 @@ import {
   ExperimentErrorRateHelp,
   isValidExperimentErrorRate
 } from './error-rate'
-import { ExperimentConcludedReason, ExperimentVerdictSummary } from './experiment-verdict'
+import {
+  ExperimentConcludedReason,
+  ExperimentGuardrail,
+  ExperimentShares,
+  ExperimentVeto,
+  ExperimentVerdictSummary
+} from './experiment-verdict'
 import { AgentEfforts, matchesAgentFamily, type AgentEffort } from './loop-layers'
 import {
   antigravityRejectsEffort,
@@ -64,7 +70,16 @@ export const ExperimentQualityMeasure = Schema.Literals(ExperimentQualityMeasure
 
 export type ExperimentQualityMeasure = (typeof ExperimentQualityMeasure)['Type']
 
-export const ExperimentRevisionActions = ['created', 'updated', 'started', 'stopped', 'concluded', 'deleted'] as const
+export const ExperimentRevisionActions = [
+  'created',
+  'updated',
+  'started',
+  'advanced',
+  'vetoed',
+  'stopped',
+  'concluded',
+  'deleted'
+] as const
 
 export const ExperimentRevisionAction = Schema.Literals(ExperimentRevisionActions)
 
@@ -415,6 +430,255 @@ export const validateReplayExperimentSample = (
   return undefined
 }
 
+/** Integer percent steps (1..100, strictly increasing) for a canary Experiment's challenger arm. */
+export const ExperimentCanarySteps = Schema.Array(
+  Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))
+).check(Schema.isMinLength(1))
+
+export type ExperimentCanarySteps = (typeof ExperimentCanarySteps)['Type']
+
+export { ExperimentGuardrail, ExperimentShares, ExperimentVeto }
+
+/** Returns true when a split or canary Experiment uses agent-rule arms and requires shares/steps and guardrails. */
+export const requiresExperimentTrafficConfig = (
+  design: ExperimentDesign,
+  arms: readonly (ExperimentArm | ExperimentArmInput)[]
+): boolean => {
+  if (design !== 'split' && design !== 'canary') return false
+
+  if (
+    arms.length > 0 &&
+    (arms.every(arm => isSimilarArmSet(arm.set)) || arms.every(arm => isClassifierArmSet(arm.set)))
+  )
+    return false
+
+  return true
+}
+
+/** Validates `shares` for a `split` Experiment: every declared arm present, integer >= 1, summing to 100. */
+export const validateExperimentShares = (
+  design: ExperimentDesign,
+  arms: readonly (ExperimentArm | ExperimentArmInput)[],
+  shares: ExperimentShares | undefined,
+  required = requiresExperimentTrafficConfig(design, arms)
+): string | undefined => {
+  if (shares === undefined) {
+    return design === 'split' && required
+      ? 'shares is required when design is "split" (every arm present, integer >= 1, summing to 100).'
+      : undefined
+  }
+
+  if (design !== 'split') return `shares is only allowed when design is "split" (got "${design}").`
+
+  const armNames = new Set(arms.map(arm => arm.name))
+  const shareKeys = Object.keys(shares)
+
+  for (const name of armNames) {
+    if (!Object.prototype.hasOwnProperty.call(shares, name)) {
+      return `shares is missing arm "${name}".`
+    }
+  }
+
+  for (const key of shareKeys) {
+    if (!armNames.has(key)) {
+      return `shares contains unknown arm "${key}".`
+    }
+  }
+
+  let total = 0
+
+  for (const name of armNames) {
+    const value = shares[name]
+
+    if (value === undefined || !Number.isInteger(value) || value < 1) {
+      return `shares["${name}"] must be an integer percent >= 1 (got ${String(value)}).`
+    }
+
+    total += value
+  }
+
+  if (total !== 100) return `shares must sum to 100 (got ${total}).`
+
+  return undefined
+}
+
+/** Validates `steps` and two-arm constraint for a `canary` Experiment. */
+export const validateExperimentCanarySteps = (
+  design: ExperimentDesign,
+  arms: readonly (ExperimentArm | ExperimentArmInput)[],
+  steps: readonly number[] | undefined,
+  required = requiresExperimentTrafficConfig(design, arms)
+): string | undefined => {
+  if (steps === undefined) {
+    if (design === 'canary' && required) {
+      if (arms.length !== 2) return `Canary Experiments require exactly 2 arms (got ${arms.length}).`
+
+      return 'steps is required when design is "canary" (non-empty strictly increasing integer percents in [1, 100]).'
+    }
+
+    return undefined
+  }
+
+  if (design !== 'canary') return `steps is only allowed when design is "canary" (got "${design}").`
+
+  if (arms.length !== 2) return `Canary Experiments require exactly 2 arms (got ${arms.length}).`
+
+  if (steps.length === 0) return 'steps must be a non-empty array of integer percents in [1, 100].'
+
+  let previous = 0
+
+  for (let i = 0; i < steps.length; i++) {
+    const value = steps[i]
+
+    if (value === undefined || !Number.isInteger(value) || value < 1 || value > 100) {
+      return `steps[${i}] must be an integer percent in [1, 100] (got ${String(value)}).`
+    }
+
+    if (i > 0 && value <= previous) {
+      return `steps must be strictly increasing (steps[${i}] = ${value} <= steps[${i - 1}] = ${previous}).`
+    }
+
+    previous = value
+  }
+
+  return undefined
+}
+
+const allowedNumericGuardrailSignals = new Set<string>([
+  'tokens.input',
+  'tokens.output',
+  'tokens.cache',
+  'latency.ms',
+  'attempts.to_serve',
+  'holds.hit'
+])
+
+/** Returns the guardrail value kind (`boolean` or `numeric`) for supported attempt/Step Signals, or `undefined`. */
+export const experimentGuardrailSignalKind = (signal: string): 'boolean' | 'numeric' | undefined => {
+  if (signal === 'served') return 'boolean'
+
+  if (allowedNumericGuardrailSignals.has(signal)) return 'numeric'
+
+  return undefined
+}
+
+/** Validates a single guardrail entry (`signal` and `margin`). */
+export const validateExperimentGuardrail = (guardrail: {
+  readonly signal: string
+  readonly margin?: number | undefined
+}): string | undefined => {
+  if (guardrail.signal === 'price.usd') {
+    return 'Guardrail signal "price.usd" is not available before price tracking (s4-prices).'
+  }
+
+  if (guardrail.signal === 'failed.reason') {
+    return 'Guardrail signal "failed.reason" is an enum Signal and cannot be used; use "served".'
+  }
+
+  if (guardrail.signal === 'finding.fate') {
+    return 'Guardrail signal "finding.fate" is an enum Signal and cannot be used.'
+  }
+
+  const kind = experimentGuardrailSignalKind(guardrail.signal)
+
+  if (kind === undefined) {
+    return `Guardrail signal "${guardrail.signal}" must be a numeric or boolean attempt or Step Signal with a known direction (such as served, latency.ms, attempts.to_serve, holds.hit, tokens.input, tokens.output, or tokens.cache).`
+  }
+
+  if (guardrail.margin === undefined || !Number.isFinite(guardrail.margin)) {
+    return `Guardrail "${guardrail.signal}" requires a finite numeric margin.`
+  }
+
+  if (kind === 'boolean') {
+    if (guardrail.margin < 0 || guardrail.margin >= 1) {
+      return `Guardrail "${guardrail.signal}" margin must be in [0, 1) (got ${guardrail.margin}).`
+    }
+  } else if (guardrail.margin < 0 || guardrail.margin >= 0.5) {
+    return `Guardrail "${guardrail.signal}" margin must be in [0, 0.5) (got ${guardrail.margin}).`
+  }
+
+  return undefined
+}
+
+/** Validates `guardrails` for an Experiment (required with >= 1 entry on split/canary agent-rule Experiments). */
+export const validateExperimentGuardrails = (
+  design: ExperimentDesign,
+  arms: readonly (ExperimentArm | ExperimentArmInput)[],
+  guardrails: readonly { readonly signal: string; readonly margin?: number | undefined }[] | undefined,
+  required = requiresExperimentTrafficConfig(design, arms)
+): string | undefined => {
+  if (guardrails === undefined) {
+    return required ? 'guardrails is required for split and canary Experiments (at least one entry).' : undefined
+  }
+
+  if (guardrails.length === 0) return 'guardrails must contain at least one entry.'
+
+  const seen = new Set<string>()
+
+  for (const guardrail of guardrails) {
+    if (seen.has(guardrail.signal)) {
+      return `Duplicate guardrail signal "${guardrail.signal}".`
+    }
+
+    seen.add(guardrail.signal)
+
+    const error = validateExperimentGuardrail(guardrail)
+
+    if (error !== undefined) return error
+  }
+
+  return undefined
+}
+
+/** Validates shares, canary steps, and guardrails together. */
+export const validateExperimentTrafficConfig = (input: {
+  readonly design: ExperimentDesign
+  readonly arms: readonly (ExperimentArm | ExperimentArmInput)[]
+  readonly shares?: ExperimentShares | undefined
+  readonly steps?: readonly number[] | undefined
+  readonly guardrails?: readonly { readonly signal: string; readonly margin?: number | undefined }[] | undefined
+}): string | undefined => {
+  const required = requiresExperimentTrafficConfig(input.design, input.arms)
+
+  return (
+    validateExperimentShares(input.design, input.arms, input.shares, required) ??
+    validateExperimentCanarySteps(input.design, input.arms, input.steps, required) ??
+    validateExperimentGuardrails(input.design, input.arms, input.guardrails, required)
+  )
+}
+
+/** Returns the current `{ [arm]: percent }` shares for a split or canary Experiment. */
+export const experimentCurrentShares = (experiment: {
+  readonly design: ExperimentDesign
+  readonly arms: readonly Pick<ExperimentArm, 'name'>[]
+  readonly baseline: string
+  readonly shares?: ExperimentShares | undefined
+  readonly steps?: readonly number[] | undefined
+  readonly currentStepIndex?: number | undefined
+}): ExperimentShares | undefined => {
+  if (experiment.design === 'split') return experiment.shares
+
+  if (experiment.design === 'canary') {
+    if (experiment.steps === undefined || experiment.steps.length === 0) return undefined
+
+    const challenger = experiment.arms.find(arm => arm.name !== experiment.baseline)
+
+    if (challenger === undefined) return undefined
+
+    const index = Math.min(Math.max(0, experiment.currentStepIndex ?? 0), experiment.steps.length - 1)
+    const challengerShare = experiment.steps[index]
+
+    if (challengerShare === undefined) return undefined
+
+    return {
+      [experiment.baseline]: 100 - challengerShare,
+      [challenger.name]: challengerShare
+    }
+  }
+
+  return undefined
+}
+
 /** An Experiment owned by a Workspace or Team, with immutable revisions (ADR-0145). */
 export const Experiment = Schema.Struct({
   id: Id,
@@ -424,6 +688,11 @@ export const Experiment = Schema.Struct({
   arms: Schema.Array(ExperimentArm).check(Schema.isMinLength(2)),
   baseline: ExperimentArmName,
   design: ExperimentDesign,
+  shares: Schema.optionalKey(ExperimentShares),
+  steps: Schema.optionalKey(ExperimentCanarySteps),
+  currentStepIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  guardrails: Schema.optionalKey(Schema.Array(ExperimentGuardrail).check(Schema.isMinLength(1))),
+  veto: Schema.optionalKey(ExperimentVeto),
   sample: Schema.optionalKey(ReplaySample),
   unit: ExperimentUnit,
   measure: ExperimentMeasure,
@@ -480,6 +749,11 @@ export const ExperimentRevision = Schema.Struct({
   arms: Schema.Array(ExperimentArm).check(Schema.isMinLength(2)),
   baseline: ExperimentArmName,
   design: ExperimentDesign,
+  shares: Schema.optionalKey(ExperimentShares),
+  steps: Schema.optionalKey(ExperimentCanarySteps),
+  currentStepIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  guardrails: Schema.optionalKey(Schema.Array(ExperimentGuardrail).check(Schema.isMinLength(1))),
+  veto: Schema.optionalKey(ExperimentVeto),
   sample: Schema.optionalKey(ReplaySample),
   unit: ExperimentUnit,
   measure: ExperimentMeasure,
@@ -500,6 +774,8 @@ export const ExperimentAssignment = Schema.Struct({
   unit: ExperimentUnit,
   unitKey: Schema.String.check(Schema.isMinLength(1)),
   arm: ExperimentArmName,
+  stepIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  vetoedAt: Schema.optionalKey(Timestamp),
   pinnedProfiles: Schema.Array(ExperimentPinnedProfile),
   assignedAt: Timestamp
 })
@@ -953,6 +1229,9 @@ export const ExperimentCreate = Schema.Struct({
   ),
   baseline: ExperimentArmName,
   design: ExperimentDesign,
+  shares: Schema.optionalKey(ExperimentShares),
+  steps: Schema.optionalKey(ExperimentCanarySteps),
+  guardrails: Schema.optionalKey(Schema.Array(ExperimentGuardrail).check(Schema.isMinLength(1))),
   sample: Schema.optionalKey(ReplaySample),
   unit: ExperimentUnit,
   measure: ExperimentMeasure,
@@ -964,7 +1243,20 @@ export const ExperimentCreate = Schema.Struct({
   }),
   Schema.makeFilter(exp => validateReplayExperimentSample(exp.design, exp.sample) === undefined, {
     expected: 'a valid sample for replay Experiments'
-  })
+  }),
+  Schema.makeFilter(
+    exp =>
+      validateExperimentTrafficConfig({
+        design: exp.design,
+        arms: exp.arms,
+        shares: exp.shares,
+        steps: exp.steps,
+        guardrails: exp.guardrails
+      }) === undefined,
+    {
+      expected: 'valid shares/steps and guardrails for split and canary Experiments'
+    }
+  )
 )
 
 export type ExperimentCreate = (typeof ExperimentCreate)['Type']
@@ -983,6 +1275,9 @@ export const ExperimentUpdate = Schema.Struct({
   ),
   baseline: Schema.optionalKey(ExperimentArmName),
   design: Schema.optionalKey(ExperimentDesign),
+  shares: Schema.optionalKey(Schema.NullOr(ExperimentShares)),
+  steps: Schema.optionalKey(Schema.NullOr(ExperimentCanarySteps)),
+  guardrails: Schema.optionalKey(Schema.NullOr(Schema.Array(ExperimentGuardrail).check(Schema.isMinLength(1)))),
   sample: Schema.optionalKey(Schema.NullOr(ReplaySample)),
   unit: Schema.optionalKey(ExperimentUnit),
   measure: Schema.optionalKey(ExperimentMeasure),
@@ -997,6 +1292,16 @@ export const ExperimentUpdate = Schema.Struct({
     {
       expected: 'unit "person" or "task" for similar mode Experiments'
     }
+  ),
+  Schema.makeFilter(
+    exp => {
+      if (exp.guardrails === undefined || exp.guardrails === null) return true
+
+      return validateExperimentGuardrails(exp.design ?? 'split', exp.arms ?? [], exp.guardrails, false) === undefined
+    },
+    {
+      expected: 'valid guardrails with numeric or boolean attempt/Step Signals and valid margins'
+    }
   )
 )
 
@@ -1007,6 +1312,13 @@ export const ExperimentActionInput = Schema.Struct({
 })
 
 export type ExperimentActionInput = (typeof ExperimentActionInput)['Type']
+
+export const ExperimentAdvanceInput = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  personsWords: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)))
+})
+
+export type ExperimentAdvanceInput = (typeof ExperimentAdvanceInput)['Type']
 
 export const ExperimentProposeInput = Schema.Struct({
   teamId: Schema.optionalKey(Id),

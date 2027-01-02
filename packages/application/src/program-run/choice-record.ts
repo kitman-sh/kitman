@@ -370,7 +370,10 @@ export const recordChoiceClaim = (
     const nextArm =
       input.markArmUnavailable === true &&
       record.arm !== undefined &&
-      (record.arm.design === 'paired' || record.arm.design === 'shadow')
+      (record.arm.design === 'paired' ||
+        record.arm.design === 'shadow' ||
+        record.arm.design === 'split' ||
+        record.arm.design === 'canary')
         ? { ...record.arm, unavailableReason: 'arm_unavailable' as const }
         : record.arm
 

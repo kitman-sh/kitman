@@ -363,6 +363,18 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
         { label: 'Arm', detail: record.arm.arm ?? 'none (live attempt)' },
         { label: 'Design', detail: record.arm.design },
         { label: 'Role', detail: record.arm.role },
+        ...(record.arm.stepIndex === undefined ? [] : [{ label: 'Step index', detail: String(record.arm.stepIndex) }]),
+        ...(record.arm.vetoed !== true
+          ? []
+          : [
+              {
+                label: 'Vetoed',
+                detail:
+                  record.arm.assignedArm === undefined
+                    ? 'redirected to baseline'
+                    : `redirected from ${record.arm.assignedArm} to baseline`
+              }
+            ]),
         ...(record.arm.unavailableReason === undefined
           ? []
           : [{ label: 'Unavailable', detail: record.arm.unavailableReason }]),

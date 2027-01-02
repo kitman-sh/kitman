@@ -143,6 +143,7 @@ import type {
   AgentRuleUpdate,
   Experiment,
   ExperimentActionInput,
+  ExperimentAdvanceInput,
   ExperimentProposeInput,
   ExperimentCreate,
   ExperimentDeleted,
@@ -4853,6 +4854,18 @@ export class KitmanEffectClient {
     input: ExperimentActionInput = {}
   ): Effect.Effect<Experiment, KitmanClientError> {
     return this.request('startExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/start`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  advanceExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentAdvanceInput = {}
+  ): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('advanceExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/advance`, {
       method: 'POST',
       headers: this.headers(),
       body: JSON.stringify(input)

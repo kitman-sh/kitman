@@ -1,4 +1,5 @@
 import {
+  choiceNeedsAcceptance,
   harnessesThatCanRun,
   choicesThatCanRun,
   extractTaskPaths,
@@ -6,15 +7,19 @@ import {
   inferWorkDomain,
   providerOfChoice,
   resolveRoutingRole,
+  resolveWithArm,
   routeModelChoices,
   runnerCanClaimAtFleetBest,
   type AgentChoice,
   type CustomModelEntry,
+  type ExperimentArm,
   type FleetRunnerSupply,
   type HarnessSupply,
+  type LeftOutChoice,
   type LoopCheckout,
   type ModelProvider,
   type ResolvedAgent,
+  type ResolvedRuleCandidate,
   type RouteModelChoicesResult,
   type RoutingRole,
   type RunnerHarnessHold,
@@ -550,4 +555,143 @@ export const runnerMeetsFleetBestForAttempt = (
     })
 
     return { allowed, disabledModels: effectiveDisabledModels }
+  })
+
+/**
+ * Applies a live `split` or `canary` Experiment arm via `resolveWithArm` as layer 4
+ * (after Kit, Workspace rules, and Team rules, before explicit Run override).
+ * Enforces Workspace training-data consent (ADR-0145 decision 4) and preserves layer 0-3
+ * choices after the arm's runnable candidates so `arm_unavailable` can fall back cleanly.
+ */
+export const applyLiveTrafficArmIn = (
+  tx: Transaction,
+  input: {
+    readonly workspaceId: string
+    readonly experimentId: string
+    readonly arm: ExperimentArm
+    readonly agent: { readonly id: string; readonly extendsChain: readonly string[] }
+    readonly agentId: string
+    readonly role?: string | undefined
+    readonly loop?: string | undefined
+    readonly choices: readonly AgentChoice[]
+    readonly routing?: RouteModelChoicesResult['provenance'] | undefined
+    readonly ruleCandidates?: readonly ResolvedRuleCandidate[] | undefined
+    readonly effort?: ResolvedAgent['effort'] | undefined
+    readonly skills?: readonly string[] | undefined
+    readonly instructions?: string | undefined
+    readonly needs?: StepNeeds | undefined
+  }
+): Effect.Effect<
+  {
+    readonly choices: readonly AgentChoice[]
+    readonly routing?: RouteModelChoicesResult['provenance'] | undefined
+    readonly ruleCandidates: readonly ResolvedRuleCandidate[] | undefined
+    readonly effort?: ResolvedAgent['effort'] | undefined
+    readonly skills?: readonly string[] | undefined
+    readonly instructions?: string | undefined
+  },
+  Error
+> =>
+  Effect.gen(function* () {
+    const resolved = resolveWithArm(
+      {
+        agent: input.agent,
+        role: input.role,
+        loop: input.loop,
+        ...(input.ruleCandidates === undefined ? undefined : { candidates: input.ruleCandidates }),
+        ...(input.effort === undefined ? undefined : { effort: input.effort }),
+        ...(input.skills === undefined ? undefined : { skills: input.skills }),
+        ...(input.instructions === undefined ? undefined : { instructions: input.instructions })
+      },
+      { id: input.experimentId },
+      input.arm
+    )
+
+    if (resolved.candidates === undefined) {
+      return {
+        choices: input.choices,
+        routing: input.routing,
+        ruleCandidates: input.ruleCandidates,
+        ...(resolved.effort === undefined ? undefined : { effort: resolved.effort }),
+        ...(resolved.skills === undefined ? undefined : { skills: resolved.skills }),
+        ...(resolved.instructions === undefined ? undefined : { instructions: resolved.instructions })
+      }
+    }
+
+    const policy = yield* loadWorkspaceModelRoutingPolicy(tx, input.workspaceId)
+    const leftOut: LeftOutChoice[] = []
+
+    const accepted = resolved.candidates.filter(candidate => {
+      if (!choiceNeedsAcceptance(candidate.choice, policy)) return true
+
+      leftOut.push({
+        harness: candidate.choice.harness,
+        ...(candidate.choice.model === undefined ? undefined : { model: candidate.choice.model }),
+        ...(candidate.choice.effort === undefined ? undefined : { effort: candidate.choice.effort }),
+        reason: 'not_accepted'
+      })
+
+      return false
+    })
+
+    if (accepted.length === 0) {
+      return {
+        choices: input.choices,
+        routing: input.routing,
+        ruleCandidates: input.ruleCandidates,
+        ...(resolved.effort === undefined ? undefined : { effort: resolved.effort }),
+        ...(resolved.skills === undefined ? undefined : { skills: resolved.skills }),
+        ...(resolved.instructions === undefined ? undefined : { instructions: resolved.instructions })
+      }
+    }
+
+    const armResult = yield* routedThatCanRun(
+      input.agentId,
+      {
+        choices: accepted.map(candidate => candidate.choice),
+        provenance: input.routing ?? {
+          role: 'general',
+          domain: 'backend',
+          domainSource: 'default',
+          posture: 'balanced',
+          source: 'default'
+        },
+        leftOut
+      },
+      input.needs ?? {}
+    )
+
+    const remaining = [...accepted]
+
+    const runnableArmCandidates = armResult.choices.flatMap(choice => {
+      const idx = remaining.findIndex(
+        candidate =>
+          candidate.choice.harness === choice.harness &&
+          candidate.choice.model === choice.model &&
+          candidate.choice.effort === choice.effort
+      )
+
+      if (idx === -1) return []
+      const [matched] = remaining.splice(idx, 1)
+
+      return matched === undefined ? [] : [matched]
+    })
+
+    // Append deduplicated fallback choices from layers 0-3 so if the assigned arm is held or
+    // not offered at claim time, the attempt falls back and records `arm_unavailable`.
+    const sameChoice = (left: AgentChoice, right: AgentChoice) =>
+      left.harness === right.harness && left.model === right.model && left.effort === right.effort
+
+    const fallbackChoices = input.choices.filter(
+      fallback => !armResult.choices.some(armChoice => sameChoice(armChoice, fallback))
+    )
+
+    return {
+      choices: [...armResult.choices, ...fallbackChoices],
+      routing: armResult.provenance,
+      ruleCandidates: runnableArmCandidates.length > 0 ? runnableArmCandidates : input.ruleCandidates,
+      ...(resolved.effort === undefined ? undefined : { effort: resolved.effort }),
+      ...(resolved.skills === undefined ? undefined : { skills: resolved.skills }),
+      ...(resolved.instructions === undefined ? undefined : { instructions: resolved.instructions })
+    }
   })

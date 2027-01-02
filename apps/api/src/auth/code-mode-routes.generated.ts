@@ -336,6 +336,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/workspaces/{}/deploy-bindings": {"operation":"kits.bindings.create","readOnly":false},
   "POST /v1/workspaces/{}/embedder/retry": {"operation":"workspaces.embedder.retry","readOnly":false},
   "POST /v1/workspaces/{}/experiments": {"operation":"experiments.create","readOnly":false},
+  "POST /v1/workspaces/{}/experiments/{}/advance": {"operation":"experiments.advance","readOnly":false},
   "POST /v1/workspaces/{}/experiments/{}/propose": {"operation":"experiments.propose","readOnly":false},
   "POST /v1/workspaces/{}/experiments/{}/start": {"operation":"experiments.start","readOnly":false},
   "POST /v1/workspaces/{}/experiments/{}/stop": {"operation":"experiments.stop","readOnly":false},

@@ -246,7 +246,13 @@ export const ChoiceRecordArm = Schema.Struct({
   role: ExperimentArmRole,
   pinnedProfiles: Schema.optionalKey(Schema.Array(ChoiceRecordProfile)),
   /** Set to `arm_unavailable` when a matched live attempt fell back to another choice at claim time. */
-  unavailableReason: Schema.optionalKey(ExperimentArmUnavailableReason)
+  unavailableReason: Schema.optionalKey(ExperimentArmUnavailableReason),
+  /** True when a guardrail veto moved this unit's Step from challenger to baseline. */
+  vetoed: Schema.optionalKey(Schema.Literal(true)),
+  /** Assigned arm prior to veto redirection, when different from `arm`. */
+  assignedArm: Schema.optionalKey(Schema.String),
+  /** Canary step index (0-based) or 0 for split when the unit was assigned. */
+  stepIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
 })
 
 export type ChoiceRecordArm = (typeof ChoiceRecordArm)['Type']

@@ -3049,7 +3049,19 @@ function formatExperiment(experiment: Experiment | ExperimentShow): string {
       ? ` perInterval=${experiment.perInterval === null ? 'n/a' : String(experiment.perInterval)}`
       : ''
 
-  const header = `${experiment.id} "${experiment.name}" (${experiment.status}, rev ${experiment.revision}, ${owner}): design=${experiment.design} unit=${experiment.unit} baseline=${experiment.baseline} arms=${experiment.arms.map(arm => arm.name).join(',')} errorRate=${experiment.errorRate}${perIntervalText} match=${JSON.stringify(experiment.match)}`
+  const sharesText = experiment.shares === undefined ? '' : ` shares=${JSON.stringify(experiment.shares)}`
+
+  const stepsText =
+    experiment.steps === undefined
+      ? ''
+      : ` step=${(experiment.currentStepIndex ?? 0) + 1}/${experiment.steps.length} (${experiment.steps[experiment.currentStepIndex ?? 0]}%) steps=${JSON.stringify(experiment.steps)}`
+
+  const vetoText =
+    experiment.veto === undefined
+      ? ''
+      : ` veto=${experiment.veto.signal}(margin=${experiment.veto.margin}, interval=[${experiment.veto.interval.low.toFixed(4)}, ${experiment.veto.interval.high.toFixed(4)}])`
+
+  const header = `${experiment.id} "${experiment.name}" (${experiment.status}, rev ${experiment.revision}, ${owner}): design=${experiment.design} unit=${experiment.unit} baseline=${experiment.baseline} arms=${experiment.arms.map(arm => arm.name).join(',')}${sharesText}${stepsText}${vetoText} errorRate=${experiment.errorRate}${perIntervalText} match=${JSON.stringify(experiment.match)}`
 
   if ('verdicts' in experiment && experiment.verdicts !== undefined) {
     const verdictLines = formatExperimentVerdictLines(experiment.verdicts)
@@ -3127,7 +3139,7 @@ function experimentCommand(args: readonly string[]) {
 
     if (id === undefined)
       return yield* new CliError({
-        message: `Usage: kitman experiment <list|show <e>|create --file <json> [--error-rate <r>]|update <e> [--file <json>] [--error-rate <r>]|delete <e>|history <e>|start <e>|stop <e>|propose <e> --arm <arm>> [--team <team>] [--json]\n  --error-rate <r>: ${ExperimentErrorRateHelp}`
+        message: `Usage: kitman experiment <list|show <e>|create --file <json> [--error-rate <r>]|update <e> [--file <json>] [--error-rate <r>]|delete <e>|history <e>|start <e>|advance <e>|stop <e>|propose <e> --arm <arm>> [--team <team>] [--json]\n  --error-rate <r>: ${ExperimentErrorRateHelp}`
       })
 
     if (command.action === 'show') {
@@ -3196,6 +3208,14 @@ function experimentCommand(args: readonly string[]) {
       return yield* Console.log(formatExperiment(started))
     }
 
+    if (command.action === 'advance') {
+      const advanced = yield* client.advanceExperiment(workspaceId, id, query)
+
+      if (json) return yield* printJson(advanced)
+
+      return yield* Console.log(formatExperiment(advanced))
+    }
+
     if (command.action === 'stop') {
       const stopped = yield* client.stopExperiment(workspaceId, id, query)
 
@@ -3224,7 +3244,7 @@ function experimentCommand(args: readonly string[]) {
     }
 
     return yield* new CliError({
-      message: `Unknown experiment action "${command.action}". Expected list, show, create, update, delete, history, start, stop, or propose.`
+      message: `Unknown experiment action "${command.action}". Expected list, show, create, update, delete, history, start, advance, stop, or propose.`
     })
   })
 }

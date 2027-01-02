@@ -1549,6 +1549,7 @@ export const notifications = pgTable(
         | 'mission'
         | 'forge_connection'
         | 'agent_rule'
+        | 'experiment'
       >()
       .notNull(),
     subjectId: text('subject_id').notNull(),

@@ -30,7 +30,8 @@ export const NotificationKinds = [
   'gate_ready',
   'forge_tokens_needed',
   'question_rating',
-  'agent_rule_flagged'
+  'agent_rule_flagged',
+  'experiment_vetoed'
 ] as const
 
 export type NotificationKind = (typeof NotificationKinds)[number]
@@ -165,7 +166,8 @@ export const NotificationSubject = Schema.Struct({
     Schema.Literal('runner'),
     NotificationProjectSubject,
     Schema.Literal('forge_connection'),
-    Schema.Literal('agent_rule')
+    Schema.Literal('agent_rule'),
+    Schema.Literal('experiment')
   ]),
   id: Id
 })
@@ -491,6 +493,14 @@ export const renderNotification = (notification: {
             ? 'An Agent Rule names an Agent or skill your Kits no longer provide.'
             : agentRuleFlagReasonText(payload.reason),
         link: '/loops/-/agents'
+      }
+    case 'experiment_vetoed':
+      return {
+        title: `Experiment vetoed: ${payload.cause ?? subject.id}`,
+        body:
+          payload.reason ??
+          'A guardrail showed the challenger arm worse than baseline by more than its margin; units now route to baseline.',
+        link: `/loops/-/agents/experiments/${encodeURIComponent(subject.id)}`
       }
   }
 }
