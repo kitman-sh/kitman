@@ -190,7 +190,7 @@ describe('experiment web helpers (KIT-844)', () => {
     expect(formatExperimentArmSetFacts({ mode: 'hybrid' })).toEqual([{ label: 'Similar mode', value: 'hybrid' }])
   })
 
-  test('offers only allowed guardrail Signals (no failed.reason, finding.fate, or price.usd)', () => {
+  test('offers only allowed guardrail Signals (no failed.reason or finding.fate)', () => {
     const signals = experimentGuardrailSignalOptions.map(option => option.value)
 
     expect(signals).toContain('served')
@@ -200,9 +200,9 @@ describe('experiment web helpers (KIT-844)', () => {
     expect(signals).toContain('tokens.input')
     expect(signals).toContain('tokens.output')
     expect(signals).toContain('tokens.cache')
+    expect(signals).toContain('price.usd')
     expect(signals).not.toContain('failed.reason')
     expect(signals).not.toContain('finding.fate')
-    expect(signals).not.toContain('price.usd')
   })
 
   test('validates split shares, canary steps, required guardrail margins, and rejects measure.quality', () => {
