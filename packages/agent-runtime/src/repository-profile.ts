@@ -13,17 +13,19 @@ import {
   type ProfileConstraints
 } from '@kitman/core'
 import { storableText } from '@kitman/core/json'
-import type { RepositoryProfile, RepositorySurface } from '@kitman-sh/sdk/repository'
+import type { RepositorySurface } from '@kitman-sh/sdk/repository'
 import {
   evaluateRepositoryConfig,
   findRepositoryConfig,
   repositoryConfigFile,
   RepositoryConfigInvalid,
+  RepositoryProfile,
   resolveRepositoryConfig
 } from '@kitman-sh/sdk/repository/evaluate'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
@@ -552,6 +554,33 @@ export const profileSurface = (read: ReadProfile, name: string) =>
     })
   })
 
+/** Environment variable holding the path to the base branch's approved resolved profile JSON file. */
+export const approvedProfileVariable = 'KITMAN_APPROVED_PROFILE'
+
+/** JSON shape written to {@link approvedProfileVariable}: the approved resolved profile, or null when none. */
+export const ApprovedProfile = Schema.NullOr(
+  Schema.Struct({
+    file: Schema.String,
+    directory: Schema.String,
+    profile: RepositoryProfile
+  })
+)
+
+export type ApprovedProfile = typeof ApprovedProfile.Type
+
+const encodeApprovedProfile = Schema.encodeEffect(Schema.fromJsonString(ApprovedProfile))
+
+const decodeApprovedProfile = Schema.decodeEffect(Schema.fromJsonString(ApprovedProfile))
+
+/** Serializes the base branch's resolved profile, or null when it has no `kitman.config.ts`. */
+export const serializeApprovedProfile = (read: Option.Option<ReadRepository>) => {
+  const config = configProfile(read)
+
+  return encodeApprovedProfile(
+    config === undefined ? null : { file: config.file, directory: config.directory, profile: config.profile }
+  )
+}
+
 /**
  * The Surface of this name the working tree at `checkout` declares at `pathPrefix`, or none, with the names it does
  * declare and the `setup` command that prepares the checkout for its hooks.
@@ -567,6 +596,34 @@ export const readLocalSurface = (checkout: string, pathPrefix: string, name: str
       surface: yield* profileSurface(read, name),
       declared: Object.keys(read.profile.surfaces ?? {}),
       setup: yield* profileCommand(read, 'setup')
+    }
+  })
+
+/**
+ * The Surface of this name from the approved resolved profile JSON file at `file`, or none, with the names it does
+ * declare and the `setup` command. Fails if the file cannot be read or validated; never falls back to a checkout.
+ */
+export const readApprovedSurface = (file: string, name: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const invalid = (reason: string) => new RepositoryConfigInvalid({ file, reason })
+
+    if (file.trim() === '') return yield* invalid(`${approvedProfileVariable} is empty`)
+
+    const text = yield* fs
+      .readFileString(file)
+      .pipe(Effect.mapError(error => invalid(`could not read ${approvedProfileVariable}: ${error.message}`)))
+
+    const approved = yield* decodeApprovedProfile(text, { onExcessProperty: 'error', errors: 'all' }).pipe(
+      Effect.mapError(error => invalid(`${approvedProfileVariable}: ${error.message}`))
+    )
+
+    if (approved === null) return { surface: Option.none<ProfileSurface>(), declared: [], setup: undefined }
+
+    return {
+      surface: yield* profileSurface(approved, name),
+      declared: Object.keys(approved.profile.surfaces ?? {}),
+      setup: yield* profileCommand(approved, 'setup')
     }
   })
 

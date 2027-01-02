@@ -4,8 +4,15 @@ import type { SurfacesSpec, VerificationWorkUnit } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { runCommand } from './command'
+import {
+  approvedProfileVariable,
+  readApprovedSurface,
+  readRepositoryProfile,
+  serializeApprovedProfile
+} from './repository-profile'
 import { surfaceRepository } from './surface.test-support'
 import { verificationExecutor } from './verification-executor'
+import * as Option from 'effect/Option'
 
 const profile = `{
   commands: { setup: 'make ready' },
@@ -264,6 +271,51 @@ describe('naming the Surfaces a change touches', () => {
       const outcome = yield* read({ kind: 'changed', from: base, to, surfaces: [web] })
 
       expect(outcome.evidence?.surfaces).toEqual({ kind: 'changed', surfaces: ['web'] })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('approved profile serialization', () => {
+  it.live('round-trips a resolved profile and fails closed on missing or invalid files', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-approved-unit-' })
+
+      yield* surfaceRepository(dir, profile)
+
+      const read = yield* readRepositoryProfile(dir, '')
+      const file = `${dir}/approved.json`
+
+      yield* fs.writeFileString(file, yield* serializeApprovedProfile(read), { mode: 0o600 })
+
+      const found = yield* readApprovedSurface(file, 'web')
+
+      expect(found.declared).toEqual(['web', 'admin'])
+      expect(found.setup).toEqual({ command: 'make ready' })
+      expect(Option.getOrUndefined(found.surface)).toMatchObject({
+        name: 'web',
+        up: { command: 'serve', workingDirectory: 'apps/web' },
+        address: 'http://localhost:$PORT',
+        ports: ['PORT']
+      })
+
+      const nullFile = `${dir}/null.json`
+
+      yield* fs.writeFileString(nullFile, yield* serializeApprovedProfile(Option.none()), { mode: 0o600 })
+      expect(yield* readApprovedSurface(nullFile, 'web')).toEqual({
+        surface: Option.none(),
+        declared: [],
+        setup: undefined
+      })
+
+      const badJson = `${dir}/bad.json`
+
+      yield* fs.writeFileString(badJson, '{"extra":true}', { mode: 0o600 })
+      expect((yield* Effect.flip(readApprovedSurface(badJson, 'web'))).message).toContain(approvedProfileVariable)
+
+      expect((yield* Effect.flip(readApprovedSurface(`${dir}/missing.json`, 'web'))).message).toContain(
+        approvedProfileVariable
+      )
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

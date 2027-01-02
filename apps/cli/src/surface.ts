@@ -1,5 +1,9 @@
 import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
-import { readLocalSurface } from '@kitman/agent-runtime/repository-profile'
+import {
+  approvedProfileVariable,
+  readApprovedSurface,
+  readLocalSurface
+} from '@kitman/agent-runtime/repository-profile'
 import {
   bringUpSurface,
   captureSurface,
@@ -60,7 +64,20 @@ const withSurface = <A, E extends { readonly message: string }, R>(
 ) =>
   Effect.gen(function* () {
     const { checkout, prefix } = yield* workingCheckout
-    const found = yield* readLocalSurface(checkout, prefix, name).pipe(Effect.mapError(cliErrorOf))
+
+    // Read directly from process.env so an empty KITMAN_APPROVED_PROFILE='' fails closed instead of reading checkout.
+    const approvedProfile = yield* Effect.sync(() =>
+      Object.hasOwn(process.env, approvedProfileVariable)
+        ? // oxlint-disable-next-line effecttsgo/process-env-in-effect -- Config.option treats an empty string as unset
+          Option.some(process.env[approvedProfileVariable] ?? '')
+        : Option.none<string>()
+    )
+
+    const found = yield* (
+      Option.isSome(approvedProfile)
+        ? readApprovedSurface(approvedProfile.value, name)
+        : readLocalSurface(checkout, prefix, name)
+    ).pipe(Effect.mapError(cliErrorOf))
 
     if (Option.isNone(found.surface))
       return yield* new CliError({
