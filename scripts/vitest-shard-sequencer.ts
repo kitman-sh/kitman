@@ -67,6 +67,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/agent-runtime/src/image-push.test.ts': 21,
   'apps/web/app/components/missions/MissionPage.nuxt.test.ts': 20.9,
   'packages/sdk/src/build/kit.test.ts': 20.9,
+  'packages/core/src/experiment-verdict.test.ts': 20.6,
   'packages/application/src/program-run.store.events.contract.test.ts': 20.1,
   'apps/cli/src/services-update.waiting.test.ts': 19.7,
   'packages/agent-runtime/src/agent-step-executor.transcript.test.ts': 19.5,
