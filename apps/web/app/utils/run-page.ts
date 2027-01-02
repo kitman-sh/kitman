@@ -19,10 +19,11 @@ import { runSandboxLabels } from '@kitman/core/execution-backend'
 import { isReleaseRun, releaseShortfall } from '@kitman/core/release-outcome'
 import { forgeWaitWords, holdsRun, turnWords, unsettledItems } from '@kitman/core/run-display'
 import { queueWords } from '@kitman/core/run-queue'
+import { failureWords } from '@kitman/core/run-failure-words'
 import { runGraphLayout, ticketOutcomeLabels } from '@kitman/core/run-tickets'
 import { stepFallbackWords } from '@kitman/core/step-fallback'
 import { tokenCountWords, type TokenTotal } from '@kitman/core/tokens'
-import type { JsonValue } from '@kitman/core/runtime-type'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { outlineStateWords, runOutlineNodeText, type OutlineState, type RunOutlineNode } from '@kitman/core/run-outline'
 import type { GraphLines } from './run-needs'
@@ -216,24 +217,6 @@ export type RunBanner =
   | { readonly kind: 'partial'; readonly title: string; readonly items: readonly string[] }
   | { readonly kind: 'queued'; readonly title: string; readonly items: readonly string[] }
   | { readonly kind: 'turn'; readonly title: string; readonly items: readonly string[] }
-
-/** The SDK's error tags; a forge name such as `GitLab:` stays. */
-const failureTag =
-  /^(?:[A-Z][A-Za-z]*(?:Failed|Error)|MergeRefused|OutputInvalid|QuestionRefused|WaitTimedOut|CapabilityDenied|ChangeRequestClosed|InputInvalid|Unapproved|PipelineCanceled|PipelineNotRun|DuplicateStep|ManifestInvalid|ReplayDiverged|StepNamedTwice|BlockingCycle):(?:\s+|$)/
-
-const failedStepPrefix = /^Step "[^"]*" failed:\s+/
-
-const quotedUuid = /\s*"?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"?/gi
-
-/** A failure message without its error tag or ids a person cannot read. */
-export const untaggedFailure = (raw: string) => raw.trim().replace(failureTag, '').replaceAll(quotedUuid, '').trim()
-
-/** A failure message without its error tag, the Step the banner's title names, or ids a person cannot read. */
-export const failureWords = (raw: string) => {
-  const words = untaggedFailure(raw).replace(failedStepPrefix, '').trim()
-
-  return words === '' ? undefined : words
-}
 
 const failedBanner = (title: string, raw: string | undefined): RunBanner => {
   const text = raw === undefined ? undefined : failureWords(raw)
@@ -457,20 +440,34 @@ export const graphOffers = (run: Pick<Run, 'status'>, actions: readonly RunActio
 
 const severities = ['blocker', 'major', 'minor'] as const
 
+/** Where a finding is: its file and line, or its page on a Surface. */
+const whereOf = ({ file, line, subject }: JsonObject) => {
+  if (RuntimeType.isString(file)) return RuntimeType.isNumber(line) && line > 0 ? `${file}:${line}` : file
+
+  if (!RuntimeType.isJsonObject(subject) || !RuntimeType.isString(subject.surface)) return undefined
+
+  return [subject.surface, subject.target, subject.variant].filter(RuntimeType.isString).join(', ')
+}
+
 const findingOf = (value: JsonValue) => {
   if (!RuntimeType.isJsonObject(value)) return undefined
-  const { file, line, detail, seats } = value
+  const { detail, seats } = value
+  const where = whereOf(value)
   const severity = severities.find(level => level === value.severity)
 
-  if (severity === undefined || !RuntimeType.isString(file) || !RuntimeType.isString(detail)) return undefined
+  if (severity === undefined || where === undefined || !RuntimeType.isString(detail)) return undefined
 
   return {
     severity,
     detail,
-    where: RuntimeType.isNumber(line) && line > 0 ? `${file}:${line}` : file,
+    where,
     seats: Array.isArray(seats) ? seats.filter(RuntimeType.isString) : []
   }
 }
+
+/** What tells apart two findings on one page of a Surface. */
+const surfaceIdOf = (value: JsonValue) =>
+  RuntimeType.isJsonObject(value) && value.subject !== undefined ? value.id : undefined
 
 type FindingsField = 'findings' | 'outOfScopeFindings' | 'approvedFindings'
 
@@ -500,6 +497,7 @@ const findingsIn = (artifacts: readonly RunArtifact[], fields: readonly Findings
         return [
           {
             finding: { key: `${prefix}:${index}`, ...finding, runId: artifact.runId },
+            surfaceId: surfaceIdOf(value),
             item,
             problem: problem ?? finding.detail,
             approved: field === 'approvedFindings'
@@ -513,9 +511,13 @@ type Listed = ReturnType<typeof findingsIn>[number]
 /** Each problem in each case as the latest review that repeats it gave it, from whichever list, so a severity it raised shows. */
 const saidOnce = (listed: readonly Listed[]) =>
   listed.filter(
-    ({ finding, item, problem }, index) =>
+    ({ finding, surfaceId, item, problem }, index) =>
       listed.findLastIndex(
-        other => other.finding.where === finding.where && other.problem === problem && other.item === item
+        other =>
+          other.finding.where === finding.where &&
+          other.surfaceId === surfaceId &&
+          other.problem === problem &&
+          other.item === item
       ) === index
   )
 

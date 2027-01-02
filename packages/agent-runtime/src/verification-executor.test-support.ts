@@ -77,7 +77,7 @@ export const repositoryConfig = (body: string) =>
 /** A base branch whose `kitman.config.ts` gives `checks` a Postgres. */
 export const postgresFor = (checks: readonly string[]) => ({
   'kitman.config.ts': repositoryConfig(
-    `{ sandbox: { services: [{ kind: 'postgres', checks: ${JSON.stringify(checks)} }] } }`
+    `{ checks: { ${checks.map(name => `${JSON.stringify(name)}: 'true'`).join(', ')} }, sandbox: { services: [{ kind: 'postgres', checks: ${JSON.stringify(checks)} }] } }`
   )
 })
 

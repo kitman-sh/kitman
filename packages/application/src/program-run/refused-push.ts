@@ -6,6 +6,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { ofStepOf, type Transaction } from '../program-journal'
+import { recordRunDisplays } from '../run-display-record'
 import { questionRow } from '../run.service'
 import { resumePoint } from '../step-checkpoints'
 import { announceQuestionWithPmTurnIn } from './questions'
@@ -159,6 +160,7 @@ const askIn = (
       .returning()
 
     if (stored === undefined) return yield* new ApplicationNotFoundError('Question not found')
+    yield* recordRunDisplays(tx, [run.id], now)
     yield* announceQuestionWithPmTurnIn(tx, run, stored, now)
   })
 

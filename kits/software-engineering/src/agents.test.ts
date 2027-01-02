@@ -94,6 +94,12 @@ describe("the Kit's Agents", () => {
         opens: expect.stringMatching(/^You are a plan reviewer\./)
       }),
       own({
+        id: 'looker',
+        role: 'reviewer',
+        effort: 'medium',
+        opens: expect.stringMatching(/^You are a looker\./)
+      }),
+      own({
         id: 'planner',
         role: 'planner',
         effort: 'high',

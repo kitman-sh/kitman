@@ -13,7 +13,7 @@ export const closedCategories = ['completed', 'canceled', 'duplicate'] as const
 export const isClosedTask = (task: { readonly stateCategory: string }) =>
   closedCategories.some(category => category === task.stateCategory)
 
-export type TaskParked = { readonly taskId: string; readonly stateId: string }
+export type TaskParked = { readonly taskId: string; readonly fromStateId: string; readonly stateId: string }
 
 export interface ParkTaskStore {
   /**
@@ -139,7 +139,7 @@ export const parkTaskStore = ({ db, taskCommands, redactorFor }: StoreContext): 
           })
         }
 
-        return { taskId: task.id, stateId: backlog.id }
+        return { taskId: task.id, fromStateId: task.stateId, stateId: backlog.id }
       })
     )
 })

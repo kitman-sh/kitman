@@ -46,7 +46,11 @@ type Published = {
   readonly types: boolean
 }
 
-export type PublicPackage = '@kitman-sh/sdk' | '@kitman-sh/cli'
+export type PublicPackage =
+  | '@kitman-sh/sdk'
+  | '@kitman-sh/cli'
+  | '@kitman-sh/capture-agent-browser'
+  | '@kitman-sh/capture-agent-desktop'
 
 /** What Kits and CI need, and nothing else. */
 export const publicPackages: readonly (Published & { readonly name: PublicPackage })[] = [
@@ -59,7 +63,8 @@ export const publicPackages: readonly (Published & { readonly name: PublicPackag
       './loop': 'src/loop/index.ts',
       './program': 'src/program/index.ts',
       './build': 'src/build/index.ts',
-      './repository': 'src/repository/index.ts'
+      './repository': 'src/repository/index.ts',
+      './surface': 'src/surface/index.ts'
     },
     published: [],
     types: true
@@ -80,9 +85,28 @@ export const publicPackages: readonly (Published & { readonly name: PublicPackag
       'half-close-relay.ts': 'packages/agent-runtime/src/half-close-relay.ts',
       'unresolved-dependencies.ts': 'packages/agent-runtime/src/unresolved-dependencies.ts',
       'jsonc.ts': 'packages/agent-runtime/src/jsonc.ts',
+      'surface-hook.ts': 'packages/agent-runtime/src/surface-hook.ts',
       'opencode-reader.main.ts': 'packages/npm-release/assets/opencode-reader.main.ts'
     },
     types: false
+  },
+  {
+    name: '@kitman-sh/capture-agent-browser',
+    directory: 'packages/capture-agent-browser',
+    description: 'Capture Kitman web Surfaces with agent-browser in isolated sessions.',
+    keywords: ['kitman', 'surface', 'capture', 'agent-browser', 'screenshots'],
+    entries: { '.': 'src/index.ts' },
+    published: ['@kitman-sh/sdk'],
+    types: true
+  },
+  {
+    name: '@kitman-sh/capture-agent-desktop',
+    directory: 'packages/capture-agent-desktop',
+    description: 'Capture Kitman desktop app Surfaces with agent-desktop.',
+    keywords: ['kitman', 'surface', 'capture', 'agent-desktop', 'screenshots'],
+    entries: { '.': 'src/index.ts' },
+    published: ['@kitman-sh/sdk'],
+    types: true
   }
 ]
 

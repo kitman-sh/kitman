@@ -130,6 +130,23 @@ export interface SecretStoreValue {
     Error
   >
   /**
+   * As `deliver`, judging each name alone: delivers those with a value and a host to go to, and names the rest. Only what
+   * it delivers is opened and audited.
+   */
+  readonly deliverEach: (input: SecretDelivery & { readonly names: readonly string[] }) => Effect.Effect<
+    {
+      readonly values: ReadonlyMap<string, Redacted.Redacted<string>>
+      readonly missing: readonly string[]
+      readonly withoutHosts: readonly string[]
+    },
+    Error
+  >
+  /** The version of each of `names` the Run would be given, by name; one with no value is left out. */
+  readonly versions: (input: {
+    readonly runId: string
+    readonly names: readonly string[]
+  }) => Effect.Effect<Readonly<Record<string, string>>, Error>
+  /**
    * Every Secret set for the Deploy Target of a deploy Runner `runnerId` holds, by the layer rule, and audited; none when
    * none is set. It fails unless the target names the Runner and a person approved the deploy's files.
    */
@@ -168,6 +185,10 @@ type SecretDelivery = {
 export const secretVersion = (row: { readonly ciphertext: string }) => digestSha256(row.ciphertext, 'hex')
 
 export class SecretStore extends Context.Service<SecretStore, SecretStoreValue>()('SecretStore') {}
+
+/** Why a Run gets no value for the `names`. */
+export const secretsMissing = (names: readonly string[]) =>
+  `No value in the Run's Team or Workspace for the Secrets ${names.join(', ')}`
 
 /** What a ciphertext is bound to, so a value moved to another Secret does not decrypt. */
 export const secretContext = (row: {
@@ -305,15 +326,19 @@ export const SecretStoreLive = Layer.effect(
         return { run, names, found }
       })
 
+    const openRows = (rows: readonly SecretRow[]) =>
+      Effect.map(
+        Effect.forEach(rows, row =>
+          Effect.map(keyring.open(row, secretContext(row)), value => [row.name, value] as const)
+        ),
+        opened => new Map(opened)
+      )
+
     const openForRun = (reader: Reader, runId: string, named?: readonly string[], ifSet: readonly string[] = []) =>
       Effect.gen(function* () {
         const { run, names, found } = yield* rowsForRun(reader, runId, named, ifSet)
 
-        const opened = yield* Effect.forEach([...found], ([name, row]) =>
-          Effect.map(keyring.open(row, secretContext(row)), value => [name, value] as const)
-        )
-
-        return { run, names, found: [...found.values()], opened: new Map(opened) }
+        return { run, names, found: [...found.values()], opened: yield* openRows([...found.values()]) }
       })
 
     /** The values of the Secrets a Run's Loop declares, and of any delivered to it before. */
@@ -421,13 +446,11 @@ export const SecretStoreLive = Layer.effect(
           ).values()
         ]
 
-        const opened = yield* Effect.forEach(found, row =>
-          Effect.map(keyring.open(row, secretContext(row)), value => [row.name, value] as const)
-        )
+        const opened = yield* openRows(found)
 
         if (found.length > 0) yield* recordDelivery(run, found, { runnerId, recipient: `deploy to ${target}` })
 
-        return new Map(opened)
+        return opened
       })
 
     /** Of the names with no value, those that are set for a Deploy Target only. */
@@ -458,7 +481,7 @@ export const SecretStoreLive = Layer.effect(
           return yield* new ApplicationError(
             'secret_missing',
             [
-              `No value in the Run's Team or Workspace for the Secrets ${missing.join(', ')}`,
+              secretsMissing(missing),
               ...(kept.length === 0
                 ? []
                 : [`${kept.join(', ')} is set only for a Deploy Target, whose deploys alone get it`])
@@ -562,6 +585,24 @@ export const SecretStoreLive = Layer.effect(
             ])
           )
         })),
+      deliverEach: input =>
+        Effect.gen(function* () {
+          const { run, names, found } = yield* rowsForRun(db, input.runId, [...new Set(input.names)])
+          const bound = [...found.values()].filter(row => row.hosts.length > 0)
+          const values = yield* openRows(bound)
+
+          if (bound.length > 0) yield* recordDelivery(run, bound, input)
+
+          return {
+            values,
+            missing: names.filter(name => !found.has(name)),
+            withoutHosts: names.filter(name => found.get(name)?.hosts.length === 0)
+          }
+        }),
+      versions: ({ runId, names }) =>
+        Effect.map(rowsForRun(db, runId, names), ({ found }) =>
+          Object.fromEntries([...found].map(([name, row]) => [name, secretVersion(row)]))
+        ),
       deliverToDeploy,
       revoked: input =>
         Effect.gen(function* () {

@@ -36,7 +36,7 @@ import {
 import { KitmanDb, KitmanDbLive } from './db'
 import { deployedLoop } from './deployed-loop.test-support'
 import { EventServiceLive } from './event.service'
-import { offeredSchedule, setOfferedSchedule } from './loop-schedule'
+import { schedulesOfLoop, setOfferedSchedule } from './loop-schedule'
 import { ProgramEventsLive } from './program-events'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
 import { ScheduleDispatcherLive } from './schedule-dispatcher'
@@ -67,6 +67,8 @@ const loopId = `${id}-retrospective`
 const workLoopId = `${id}-work`
 
 const offer = { rule: { frequency: 'weekly' as const, daysOfWeek: [1], hour: 9, minute: 0 }, timezone: 'UTC' }
+
+const loopsOf = () => new Map([[loopId, offer]])
 
 /** ForgeContentAccess substituted per Team. */
 const access = new Map([
@@ -340,13 +342,13 @@ contract('Proposals that cite Transcripts, against Postgres', () => {
 
           yield* db.transaction(tx => setOfferedSchedule(tx, { workspaceId, loopId, offer, on: true, userId: narrow }))
 
-          return yield* offeredSchedule(db, { workspaceId, loopId, offer, now: toDate(wallClockMillis()) })
+          return (yield* schedulesOfLoop(db, { workspaceId, loopId, loopsOf, now: toDate(wallClockMillis()) })).schedule
         })
       )
 
       expect(state).toMatchObject({ ...offer, on: true, nextRunAt: expect.any(String) })
 
-      const firesAt = toDate(Date.parse(state.nextRunAt ?? '') + 60_000).toISOString()
+      const firesAt = toDate(Date.parse(state?.nextRunAt ?? '') + 60_000).toISOString()
 
       expect(
         yield* run(ScheduleHost.use(host => host.tick({ now: firesAt, receivedAt: firesAt, workspaceId })))
@@ -405,11 +407,11 @@ contract('Proposals that cite Transcripts, against Postgres', () => {
 
           yield* db.transaction(tx => setOfferedSchedule(tx, { workspaceId, loopId, offer, on: false, userId: broad }))
 
-          return yield* offeredSchedule(db, { workspaceId, loopId, offer, now: toDate(wallClockMillis()) })
+          return (yield* schedulesOfLoop(db, { workspaceId, loopId, loopsOf, now: toDate(wallClockMillis()) })).schedule
         })
       )
 
-      expect(off).toEqual({ ...offer, on: false })
+      expect(off).toEqual({ ...offer, on: false, optIns: [] })
     })
   )
 

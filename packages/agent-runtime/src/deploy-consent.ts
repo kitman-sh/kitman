@@ -55,6 +55,7 @@ const variablesOf = ({
 
 const workWords = {
   agent_step: 'an agent Step',
+  capture: 'a capture of a Surface',
   orchestration: 'a Loop program',
   verification: 'a check or command that is no deploy'
 } as const

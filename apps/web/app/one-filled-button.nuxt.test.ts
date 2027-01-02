@@ -1,3 +1,4 @@
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
@@ -61,6 +62,7 @@ const task: TeamTask = {
   title: 'Ship it',
   acceptanceCriteria: [],
   state: triageState,
+  projectedStatus: shownTaskStatus(triageState),
   priority: 'none',
   creator: { type: 'human', id: 'user-1' },
   origin: { kind: 'manual' },

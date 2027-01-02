@@ -14,7 +14,8 @@ export const ConversationMemory = Schema.Struct({ id: Schema.String, content: Sc
 export const ConversationPm = Schema.Struct({
   state: Schema.Literals(['off', 'running', 'paused']),
   runId: Schema.optionalKey(Schema.String),
-  actions: Schema.Array(ActionEntry)
+  /** `fact` as it was journaled, so a kind this SDK does not know still reads. */
+  actions: Schema.Array(Schema.Struct({ ...ActionEntry.fields, fact: Schema.optionalKey(Schema.Json) }))
 })
 
 export type ConversationPm = typeof ConversationPm.Type

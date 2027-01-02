@@ -1,4 +1,14 @@
 import type { WorkDomain } from '@kitman/core'
+import { matchesAnyPath } from '@kitman/core/check-paths'
+import {
+  captureCaption,
+  checkedOutSurface,
+  type CaptureMissingCause,
+  type CaptureProblem,
+  type DescribedSurfaces,
+  type SurfaceRef,
+  type SurfaceStage
+} from '@kitman/core/surface'
 import type { RunSandbox } from '@kitman/core/execution-backend'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Context from 'effect/Context'
@@ -7,6 +17,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { DurableDeferred, Workflow, WorkflowEngine } from 'effect/workflow'
 import { actionsOfJournal } from './action'
@@ -15,8 +26,10 @@ import {
   FailureStandingRequest,
   FailureStandingStep,
   hostSteps,
+  keptFiles,
   type RecordedEvent
 } from './activities'
+import { captureDeferred, type CaptureResult, captureVariants, undeclaredBaseline } from './capture'
 import {
   type ChildRun,
   childRunsOfJournal,
@@ -26,6 +39,7 @@ import {
   type TestRunEvents
 } from './child-runs'
 import { recordScriptedStart, StartedRun, StartRunRequest, StartRunStep, startedRunsOfJournal } from './started-runs'
+import { changedSurfacesDeferred, deletedFilesDeferred, surfacesDeferred } from './surfaces'
 import type { OpenedInTest } from './open-question'
 import { deployTargetOrder } from './deploy-target-order'
 import { testPages, type TestPage } from './test-pages'
@@ -123,11 +137,13 @@ import {
   verifyDeferred,
   WaitTimedOut,
   type AgentWorkLaunch,
+  type CaptureLaunch,
   type ChangeToApply,
   type DeployLaunch,
   type CommandLaunch,
   type VersionsLaunch,
   type CompareLaunch,
+  type SurfacesLaunch,
   type ProfileChangeLaunch,
   type ReleaseBuildLaunch,
   type TrainLaunch,
@@ -324,6 +340,31 @@ const overriddenSteps = (
   return Object.fromEntries(Object.entries(replaced).filter(([, run]) => run !== undefined))
 }
 
+/** A Surface that did not come up: how far it got, and why. */
+export type ScriptedNotUp = { readonly stage: SurfaceStage; readonly problem: string }
+
+/** Plays a Surface's capture hook for one variant, which it is given by name. Throwing is the hook crashing. */
+export type ScriptedCaptureHook = (call: {
+  readonly variant: string
+  readonly targets: CaptureLaunch['targets']
+  /** For a `captureBaseline` alone: the commit it is captured at, and the files deleted there. */
+  readonly baseline?: { readonly commit: string; readonly remove: readonly string[] }
+}) => {
+  readonly captures: readonly (
+    | { readonly target: string; readonly status: 'captured' }
+    | {
+        readonly target: string
+        readonly status: 'missing'
+        /** `upload_refused`: the hook captured it, and the Run File limits refused its file. */
+        readonly cause: Exclude<CaptureMissingCause, 'not_up'>
+      }
+  )[]
+  readonly problems: readonly Omit<CaptureProblem, 'variant'>[]
+}
+
+/** What a `captureBaseline` meets at its commit: the capture hook there, or a Surface that is not up, declared or allowed. */
+export type ScriptedBaseline = ScriptedCaptureHook | ScriptedNotUp | ScriptedFailure | 'not_declared'
+
 export type TestLoopScript = {
   /** The Loop Input as JSON, as a Run receives it. */
   readonly input: Schema.Json
@@ -388,6 +429,25 @@ export type TestLoopScript = {
   readonly releaseBuilds?: { readonly [step: string]: ReleaseBuild | ScriptedFailure }
   /** What each `buildTrain` Step built; one left out merges every head, its revisions made up from the heads. */
   readonly trains?: { readonly [step: string]: Train | ScriptedFailure }
+  /** What each `surfaces` Step read; one left out reads a repository that declares none. */
+  readonly surfaces?: { readonly [step: string]: DescribedSurfaces | ScriptedFailure }
+  /**
+   * The files that differ between two commits, by their full SHAs, which `changedSurfaces` matches Surfaces' `paths`
+   * with as a Runner does. Without it, a `changedSurfaces` that asks fails.
+   */
+  readonly changedFiles?: (from: string, to: string) => readonly string[]
+  /** The files the second commit no longer has of the first's, which `deletedFiles` reads; none when left out. */
+  readonly deletedFiles?: (from: string, to: string) => readonly string[]
+  /**
+   * How bringing up each Surface given to an agent or a `capture` went, by the Surface's name: its address, the stage it
+   * did not come up at, or a refusal. Either of the last two fails an agent's Step before its agent starts; only a
+   * refusal fails a `capture`. One left out comes up at a made-up address.
+   */
+  readonly broughtUp?: { readonly [surface: string]: { readonly address: string } | ScriptedNotUp | ScriptedFailure }
+  /** The capture hook of each Surface, by its name; one left out captures every target. */
+  readonly captured?: { readonly [surface: string]: ScriptedCaptureHook }
+  /** What each `captureBaseline` meets, by the Surface's name; one left out captures every target. */
+  readonly baselines?: { readonly [surface: string]: ScriptedBaseline }
   /** What each `command` Step came to; one left out is `missing`, as on a repository with no such command. */
   readonly commands?: { readonly [step: string]: CommandResult | ScriptedFailure }
   /** What each `claim` Step came to; a claim left out is granted. */
@@ -471,6 +531,12 @@ export type TestLoopResult<Out, E> = {
   /** Every `releaseBuild` started, in order. */
   readonly releaseBuildLaunches: readonly ReleaseBuildRecord[]
   readonly trainLaunches: readonly TrainRecord[]
+  /** Every `surfaces`, `changedSurfaces` and `deletedFiles` started, in order. */
+  readonly surfacesLaunches: readonly SurfacesRecord[]
+  /** Every `capture` started, in order. */
+  readonly captureLaunches: readonly CaptureRecord[]
+  /** The Run Files the `capture` Steps kept, in order. */
+  readonly capturedFiles: readonly CapturedFile[]
   /** Every `command` started, in order. */
   readonly commandLaunches: readonly CommandRecord[]
   /** Every Question put, in order. */
@@ -514,6 +580,7 @@ type VerifyRecord = Pick<
   | 'rerunFailed'
   | 'reuseProof'
   | 'resourceClass'
+  | 'changedSince'
 >
 
 type DeployRecord = { readonly step: string } & DeployLaunch
@@ -527,6 +594,12 @@ type ProfileChangeRecord = { readonly step: string } & ProfileChangeLaunch
 type ReleaseBuildRecord = { readonly step: string } & ReleaseBuildLaunch
 
 type TrainRecord = { readonly step: string } & TrainLaunch
+
+type SurfacesRecord = { readonly step: string } & SurfacesLaunch
+
+type CaptureRecord = Omit<CaptureLaunch, 'token'>
+
+type CapturedFile = { readonly step: string; readonly id: string; readonly caption: string }
 
 type CommandRecord = { readonly step: string } & CommandLaunch
 
@@ -572,6 +645,8 @@ type AgentLaunchRecord = {
   readonly mergeTarget?: string
   readonly leavesConflicts?: true
   readonly applyChange?: ChangeToApply
+  /** The Surfaces brought up for it, each at the address its brief names. */
+  readonly surfaces?: readonly (SurfaceRef & { readonly address: string })[]
   readonly questions?: 'refuse'
   readonly steers?: 'leave'
   readonly domain?: WorkDomain
@@ -701,6 +776,101 @@ const scriptedOutput = (script: TestLoopScript, launch: Pick<AgentWorkLaunch, 's
   return again === undefined ? script.outputs?.[launch.step] : again
 }
 
+/** What a `capture` comes to as the script says, and what it keeps, or why Kitman refuses it. */
+const scriptedCapture = (
+  script: TestLoopScript,
+  { token: _token, step, variants: asked, ...launch }: CaptureLaunch
+): { readonly result: CaptureResult; readonly files: readonly CapturedFile[] } | ScriptedFailure => {
+  const { surface, targets, baseline } = launch
+  const ref = checkedOutSurface(surface)
+  const atBase = baseline === undefined ? undefined : script.baselines?.[ref.name]
+
+  const came = baseline === undefined ? script.broughtUp?.[ref.name] : Predicate.isFunction(atBase) ? undefined : atBase
+
+  if (came instanceof ScriptedFailure) return came
+
+  const described = (baseline === undefined ? Object.values(script.surfaces ?? {}) : [])
+    .flatMap(read => (read instanceof ScriptedFailure ? [] : read.surfaces))
+    .find(({ name, definitionDigest }) => name === ref.name && definitionDigest === ref.definitionDigest)
+
+  const chosen = captureVariants(described ?? { name: ref.name, hasCapture: true, variants: asked ?? [] }, asked)
+
+  if ('refused' in chosen)
+    return scriptedFailure(`Surface ${ref.name} cannot be captured: ${chosen.refused}`, 'SurfaceCaptureRefused')
+
+  const { variants } = chosen
+  const request = { surface, targets, variants }
+
+  const missing = (variant: string, target: string, cause: CaptureMissingCause) =>
+    ({ target, variant, status: 'missing', cause }) as const
+
+  if (came === 'not_declared') return { result: { request, ...undeclaredBaseline(ref, targets, variants) }, files: [] }
+
+  if (came !== undefined && 'stage' in came)
+    return {
+      result: {
+        request,
+        surface: { status: 'not_up', stage: came.stage, problem: came.problem },
+        captures: variants.flatMap(variant => targets.map(({ id }) => missing(variant, id, 'not_up'))),
+        problems: []
+      },
+      files: []
+    }
+
+  const files: CapturedFile[] = []
+
+  const calls = variants.map((variant): Pick<CaptureResult, 'captures' | 'problems'> => {
+    const captured = (target: string) => {
+      const file = { step, id: `file-${step}-${target}-${variant}` }
+
+      files.push({ ...file, caption: captureCaption({ surface: ref.name, target, variant }) })
+
+      return { target, variant, status: 'captured', runFile: { id: file.id } } as const
+    }
+
+    const hook =
+      baseline === undefined ? script.captured?.[ref.name] : Predicate.isFunction(atBase) ? atBase : undefined
+
+    if (hook === undefined) return { captures: targets.map(({ id }) => captured(id)), problems: [] }
+
+    try {
+      const answer = hook({
+        variant,
+        targets,
+        ...(baseline === undefined ? undefined : { baseline: { commit: ref.commit, remove: baseline.remove } })
+      })
+
+      const shots = targets.map(({ id }) => answer.captures.find(({ target }) => target === id))
+
+      if (shots.includes(undefined)) throw new Error('The scripted capture hook left a target out')
+
+      return {
+        captures: shots.flatMap(shot =>
+          shot === undefined
+            ? []
+            : [shot.status === 'captured' ? captured(shot.target) : missing(variant, shot.target, shot.cause)]
+        ),
+        problems: answer.problems.map(problem => ({ ...problem, variant }))
+      }
+    } catch (error) {
+      return {
+        captures: targets.map(({ id }) => missing(variant, id, 'tool_failed')),
+        problems: [{ variant, kind: 'tool_failed', message: error instanceof Error ? error.message : String(error) }]
+      }
+    }
+  })
+
+  return {
+    result: {
+      request,
+      surface: { status: 'up' },
+      captures: calls.flatMap(({ captures }) => captures),
+      problems: calls.flatMap(({ problems }) => problems)
+    },
+    files
+  }
+}
+
 /** Resolves every launch at once from the script, as Kitman would once the work is done. */
 const scriptedHost = (
   script: TestLoopScript,
@@ -715,6 +885,10 @@ const scriptedHost = (
   profileChangeLaunches: ProfileChangeRecord[],
   releaseBuildLaunches: ReleaseBuildRecord[],
   trainLaunches: TrainRecord[],
+  surfacesLaunches: SurfacesRecord[],
+  captureLaunches: CaptureRecord[],
+  capturedFiles: CapturedFile[],
+  kept: Set<string>,
   commandLaunches: CommandRecord[],
   questions: QuestionRecord[],
   answers: AnswerRecord[],
@@ -744,8 +918,32 @@ const scriptedHost = (
 
   return launchedOnce(launched, {
     stopLaunches: stop => Effect.sync(() => stopped.push(...stop.launches)),
-    startAgentWork: launch =>
-      Effect.andThen(
+    startAgentWork: launch => {
+      const broughtUp = (launch.surfaces ?? []).map(ref => ({ ref, came: script.broughtUp?.[ref.name] }))
+
+      const failed = broughtUp
+        .map(({ came }) => came)
+        .find(came => came !== undefined && (came instanceof ScriptedFailure || 'problem' in came))
+
+      if (failed !== undefined)
+        return resolve(
+          agentDeferredNamed(launch.deferredName),
+          launch.token,
+          Exit.fail(
+            new StepFailed({
+              step: launch.step,
+              reason: 'problem' in failed ? failed.problem : failed.reason,
+              ...('problem' in failed || failed.code === undefined ? undefined : { code: failed.code })
+            })
+          )
+        )
+
+      const surfaces = broughtUp.map(({ ref, came }) => ({
+        ...ref,
+        address: came !== undefined && 'address' in came ? came.address : `http://${ref.name}.test/`
+      }))
+
+      return Effect.andThen(
         Effect.sync(() =>
           agentLaunches.push({
             step: launch.step,
@@ -757,6 +955,7 @@ const scriptedHost = (
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
             ...(launch.leavesConflicts === undefined ? undefined : { leavesConflicts: launch.leavesConflicts }),
             ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
+            ...(surfaces.length === 0 ? undefined : { surfaces }),
             ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
             ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
             ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
@@ -773,7 +972,8 @@ const scriptedHost = (
               new StepFailed({ step: launch.step, reason, ...(time === undefined ? undefined : { time }) })
           )
         )
-      ),
+      )
+    },
     putQuestion: launch => {
       // Kitman refuses it before anyone could answer it or be told.
       if (launch.questions === 'refuse')
@@ -838,6 +1038,32 @@ const scriptedHost = (
                 })
               )
       )
+    },
+    startCapture: launch => {
+      const { token, ...record } = launch
+      const capture = scriptedCapture(script, launch)
+
+      captureLaunches.push(record)
+
+      if (capture instanceof ScriptedFailure)
+        return resolve(
+          captureDeferred(launch.step),
+          token,
+          Exit.fail(
+            new StepFailed({
+              step: launch.step,
+              reason: capture.reason,
+              ...(capture.code === undefined ? undefined : { code: capture.code })
+            })
+          )
+        )
+
+      for (const file of capture.files) {
+        capturedFiles.push(file)
+        kept.add(file.id)
+      }
+
+      return resolve(captureDeferred(launch.step), token, Exit.succeed(capture.result))
     },
     admitChild: launch => {
       const refused = script.refusedChildren?.[launch.step]
@@ -993,6 +1219,50 @@ const scriptedHost = (
         )
       }
 
+      if (launch.surfaces !== undefined) {
+        const asked = launch.surfaces
+
+        surfacesLaunches.push({ step: launch.step, ...asked })
+
+        if (asked.kind === 'changed') {
+          const files = script.changedFiles?.(asked.from, asked.to)
+
+          return resolve(
+            changedSurfacesDeferred(launch.step),
+            launch.token,
+            files === undefined
+              ? Exit.fail(new StepFailed({ step: launch.step, reason: 'no changedFiles was scripted' }))
+              : Exit.succeed(asked.surfaces.filter(({ paths }) => matchesAnyPath(files, paths)).map(({ name }) => name))
+          )
+        }
+
+        if (asked.kind === 'deleted') {
+          const deleted = script.deletedFiles?.(asked.from, asked.to) ?? []
+
+          return resolve(
+            deletedFilesDeferred(launch.step),
+            launch.token,
+            Exit.succeed(asked.files.filter(file => deleted.includes(file)))
+          )
+        }
+
+        const described = script.surfaces?.[launch.step]
+
+        return resolve(
+          surfacesDeferred(launch.step),
+          launch.token,
+          described instanceof ScriptedFailure
+            ? Exit.fail(new StepFailed({ step: launch.step, reason: described.reason }))
+            : Exit.succeed(
+                described ?? {
+                  binding: { repoBindingId: testRepoBindingId, baseCommit: madeUpCommit('target') },
+                  surfaces: [],
+                  problems: []
+                }
+              )
+        )
+      }
+
       if (launch.releaseBuild !== undefined) {
         const read = script.releaseBuilds?.[launch.step]
         const { tag } = launch.releaseBuild
@@ -1118,7 +1388,8 @@ const scriptedHost = (
           ...(launch.extra === undefined ? undefined : { extra: launch.extra }),
           ...(launch.rerunFailed === undefined ? undefined : { rerunFailed: launch.rerunFailed }),
           ...(launch.reuseProof === undefined ? undefined : { reuseProof: launch.reuseProof }),
-          ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
+          ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
+          ...(launch.changedSince === undefined ? undefined : { changedSince: launch.changedSince })
         })
 
       if (launch.measure !== undefined) {
@@ -1195,10 +1466,14 @@ const launchedOnce = (
     admitChild: once(host.admitChild),
     awaitEvent: once(host.awaitEvent),
     startVerification: once(host.startVerification),
+    startCapture: once(host.startCapture),
     claimResource: once(host.claimResource),
     openConversation: once(host.openConversation)
   }
 }
+
+/** The repository `testLoop` reads Surfaces of when none are scripted. */
+const testRepoBindingId = '01900000-0000-7000-8000-000000000001'
 
 const fullSha = /^[0-9a-f]{40}$/u
 
@@ -1356,6 +1631,9 @@ export const testLoopTaking =
     const profileChangeLaunches: ProfileChangeRecord[] = []
     const releaseBuildLaunches: ReleaseBuildRecord[] = []
     const trainLaunches: TrainRecord[] = []
+    const surfacesLaunches: SurfacesRecord[] = []
+    const captureLaunches: CaptureRecord[] = []
+    const capturedFiles: CapturedFile[] = []
     const commandLaunches: CommandRecord[] = []
     const questions: QuestionRecord[] = []
     const answers: AnswerRecord[] = []
@@ -1458,6 +1736,10 @@ export const testLoopTaking =
             profileChangeLaunches,
             releaseBuildLaunches,
             trainLaunches,
+            surfacesLaunches,
+            captureLaunches,
+            capturedFiles,
+            shared(keptFiles),
             commandLaunches,
             questions,
             answers,
@@ -1513,6 +1795,9 @@ export const testLoopTaking =
         profileChangeLaunches,
         releaseBuildLaunches,
         trainLaunches,
+        surfacesLaunches,
+        captureLaunches,
+        capturedFiles,
         commandLaunches,
         questions,
         answers,

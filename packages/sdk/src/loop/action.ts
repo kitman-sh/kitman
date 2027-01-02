@@ -1,3 +1,4 @@
+import { PmFact } from '@kitman/core'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -26,8 +27,10 @@ export const ActionEntry = Schema.Struct({
   /** What was done, such as `child_started`. */
   kind: Schema.String,
   subject: Schema.Struct({ type: ActionSubjectType, id: Schema.String }),
-  /** Why, in a sentence a person reads. */
+  /** The words the agent that acted gave for it; empty when it gave none. */
   reason: Schema.String,
+  /** What was done as a PM's typed fact, which Kitman tells in words; none on an action from before facts. */
+  fact: Schema.optionalKey(PmFact),
   /** The failure it acted on: the Child Run that failed it, and its failure summary cut to a sentence. */
   failure: Schema.optionalKey(
     Schema.Struct({ runId: Schema.optionalKey(Schema.String), summary: Schema.optionalKey(Schema.String) })
@@ -37,7 +40,7 @@ export const ActionEntry = Schema.Struct({
 export type ActionEntry = typeof ActionEntry.Type
 
 /** An action to journal; `at` is when the Step first runs when left out. */
-export type ActionRequest = Omit<ActionEntry, 'at'> & { readonly at?: string }
+export type ActionRequest = Omit<ActionEntry, 'at' | 'reason'> & { readonly at?: string; readonly reason?: string }
 
 /**
  * Journals what a Loop did as a typed entry of kind `action`, named `action/<name>`, and returns it. A replay returns
@@ -57,7 +60,8 @@ export const action = (name: string, entry: ActionRequest) =>
             at,
             kind: entry.kind,
             subject: entry.subject,
-            reason: entry.reason,
+            reason: entry.reason ?? '',
+            ...(entry.fact === undefined ? undefined : { fact: entry.fact }),
             ...(entry.failure === undefined ? undefined : { failure: entry.failure })
           })
         )

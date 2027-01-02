@@ -1,12 +1,22 @@
 import { CitedProposalAccess, RunOperations } from '@kitman/application'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { InboxList, projectRunnerStatus } from '@kitman/core'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
-import { InboxCommands, InboxQueries, TeamDirectory, type StoredNotification } from '@kitman/tasks/application'
+import {
+  InboxCommands,
+  InboxQueries,
+  TaskQueries,
+  TeamDirectory,
+  type StoredNotification
+} from '@kitman/tasks/application'
 import { TaskId, TaskNotFound, UserId, type InboxItem } from '@kitman/tasks/domain'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as Schema from 'effect/Schema'
 import { describe, expect, it } from '@effect/vitest'
 import type { ActorContext } from '../auth/actor-context'
 import { AgentBindings } from '../auth/agent-actor'
@@ -16,6 +26,7 @@ import type { AppConfigValue } from '../infra/config'
 import { ForgeContentAccess, ForgeContentAccessLive } from '../services/forge-content-access.service'
 import { HostedMcpApprovalService } from '../services/hosted-mcp-approval.service'
 import { MemoryService } from '../services/memory.service'
+import { RunnerService } from '../services/runner.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
 
 const testConfig: AppConfigValue = {
@@ -40,6 +51,9 @@ const asked: StoredNotification = {
   createdAt: toDate('2026-10-14T10:00:00.000Z')
 }
 
+/** How the Run shows now, whatever its notifications told. */
+const succeededRun = shownRunStatus('succeeded')
+
 const item: InboxItem<StoredNotification> = {
   subject: asked.subject,
   notifications: [asked],
@@ -47,6 +61,20 @@ const item: InboxItem<StoredNotification> = {
   latestAt: asked.createdAt,
   action: 'answer'
 }
+
+const startedTask = shownTaskStatus({ name: 'In Progress', category: 'started' })
+
+const onlineRunner = projectRunnerStatus(
+  { problems: [], lastHeartbeatAt: '2026-10-14T10:00:00.000Z' },
+  toDate('2026-10-14T10:00:00.000Z')
+)
+
+/** An item about another subject, whose Notification names the Run it came from. */
+const itemAbout = (subject: StoredNotification['subject']): InboxItem<StoredNotification> => ({
+  ...item,
+  subject,
+  notifications: [{ ...asked, subject, payload: { ...asked.payload, runId: 'run-1' } }]
+})
 
 type InboxCommandInput = Parameters<InboxCommands['Service']['markRead' | 'snooze' | 'unsubscribe']>[0]
 
@@ -78,6 +106,7 @@ function testApp(
     readonly forgeContent?: ForgeContentAccess['Service']
     /** Whether the person may review proposed Memory, as owners and admins may. */
     readonly reviewer?: boolean
+    readonly items?: readonly InboxItem<StoredNotification>[]
   } = {}
 ) {
   const received: unknown[] = []
@@ -122,7 +151,7 @@ function testApp(
           Effect.sync(() => {
             received.push(['items', input])
 
-            return [item]
+            return options.items ?? [item]
           }),
         counts: input =>
           Effect.sync(() => {
@@ -169,6 +198,8 @@ function testApp(
       RunOperations,
       // SAFETY: test double; only the members this test exercises are provided.
       {
+        projectedStatuses: (runIds: readonly string[]) =>
+          Effect.succeed(new Map(runIds.map(runId => [runId, succeededRun]))),
         myTeams: (input: { readonly workspaceId: string; readonly userId: string }) =>
           Effect.sync(() => {
             received.push(['myTeams', input])
@@ -181,6 +212,22 @@ function testApp(
 
             return { items: [] }
           })
+      } as never
+    ),
+    Context.add(
+      TaskQueries,
+      // SAFETY: test double; only the members this test exercises are provided.
+      {
+        projectedStatuses: ({ taskIds }: { readonly taskIds: readonly string[] }) =>
+          Effect.succeed(new Map(taskIds.flatMap(id => (id === 'task-gone' ? [] : [[id, startedTask] as const]))))
+      } as never
+    ),
+    Context.add(
+      RunnerService,
+      // SAFETY: test double; only the members this test exercises are provided.
+      {
+        projectedStatuses: (_: ActorContext, _workspaceId: string, runnerIds: readonly string[]) =>
+          Effect.succeed(new Map(runnerIds.map(id => [id, onlineRunner])))
       } as never
     ),
     Context.add(
@@ -258,7 +305,7 @@ describe('Inbox routes', () => {
         json: {
           items: [
             {
-              subject: { kind: 'run', id: 'run-1' },
+              subject: { kind: 'run', id: 'run-1', run: succeededRun },
               action: 'answer',
               unread: 1,
               latestAt: '2026-10-14T10:00:00.000Z',
@@ -283,6 +330,32 @@ describe('Inbox routes', () => {
         }
       })
       expect(received).toEqual([['items', { workspaceId: 'ws_1', userId: 'user_1', hidden: [], filter: 'unread' }]])
+    })
+  )
+
+  it.effect('gives each item the status of its own subject alone, not of a Run its Notification names', () =>
+    Effect.gen(function* () {
+      const { call } = testApp({
+        items: [
+          item,
+          itemAbout({ kind: 'task', id: 'task-1' }),
+          itemAbout({ kind: 'task', id: 'task-gone' }),
+          itemAbout({ kind: 'runner', id: 'runner-1' }),
+          itemAbout({ kind: 'forge_connection', id: 'connection-1' })
+        ]
+      })
+
+      const { json } = yield* call('GET', '')
+
+      const { items } = yield* Schema.decodeUnknownEffect(InboxList)(json)
+
+      expect(items.map(({ subject }) => subject)).toEqual([
+        { kind: 'run', id: 'run-1', run: succeededRun },
+        { kind: 'task', id: 'task-1', task: startedTask },
+        { kind: 'task', id: 'task-gone' },
+        { kind: 'runner', id: 'runner-1', runner: onlineRunner },
+        { kind: 'forge_connection', id: 'connection-1' }
+      ])
     })
   )
 

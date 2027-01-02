@@ -3749,7 +3749,11 @@ contract('ProgramRunStore journal against Postgres', () => {
               const hiddenState = yield* run(stateOf(hidden.gateTaskId))
 
               expect(yield* run(startGate(led.missionId))).toEqual(
-                GateStarted.make({ taskId: led.gateTaskId, stateId: `${id}-team:Ready for agents` })
+                GateStarted.make({
+                  taskId: led.gateTaskId,
+                  fromStateId: `${id}-team:Backlog`,
+                  stateId: `${id}-team:Ready for agents`
+                })
               )
               expect(yield* run(stateOf(led.gateTaskId))).toBe(`${id}-team:Ready for agents`)
               expect(yield* run(startGate(led.missionId))).toEqual(
@@ -4185,7 +4189,7 @@ contract('ProgramRunStore journal against Postgres', () => {
               expect(yield* failure(parkTask(taskId, otherLease))).toBe('not_the_pm')
               expect(yield* run(stateOf(taskId))).toBe(inReview)
 
-              expect(yield* run(parkTask(taskId))).toEqual({ taskId, stateId: backlog })
+              expect(yield* run(parkTask(taskId))).toEqual({ taskId, fromStateId: inReview, stateId: backlog })
               expect(yield* run(stateOf(taskId))).toBe(backlog)
               expect(yield* failure(parkTask(outside))).toBe('not_found')
 
@@ -4198,7 +4202,11 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
               )
 
-              expect(yield* run(parkTask(taskId, childLease))).toEqual({ taskId, stateId: backlog })
+              expect(yield* run(parkTask(taskId, childLease))).toEqual({
+                taskId,
+                fromStateId: inReview,
+                stateId: backlog
+              })
 
               const doneState = seededStateId(`${id}-team`, 'Done')
 
@@ -4281,7 +4289,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
               )
 
-              expect(yield* run(releaseBacklog())).toEqual({ released: [{ taskId: free, stateId: pickup }] })
+              expect(yield* run(releaseBacklog())).toEqual({
+                released: [{ taskId: free, fromStateId: backlog, stateId: pickup }]
+              })
               expect(yield* run(stateOf(free))).toBe(pickup)
               expect(yield* run(stateOf(blocked))).toBe(backlog)
               expect(yield* run(stateOf(parked))).toBe(backlog)
@@ -4292,6 +4302,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 yield* run(withStore(store => store.parkTask(lease, { step: 'park', taskId: free, missionId })))
               ).toEqual({
                 taskId: free,
+                fromStateId: pickup,
                 stateId: backlog
               })
 
@@ -4317,7 +4328,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
               )
 
-              expect(yield* run(releaseBacklog())).toEqual({ released: [{ taskId: blocked, stateId: pickup }] })
+              expect(yield* run(releaseBacklog())).toEqual({
+                released: [{ taskId: blocked, fromStateId: backlog, stateId: pickup }]
+              })
               expect(yield* run(releaseBacklog())).toEqual({ released: [] })
               expect(yield* run(stateOf(free))).toBe(backlog)
             })

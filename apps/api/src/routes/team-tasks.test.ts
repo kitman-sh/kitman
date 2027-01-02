@@ -1,6 +1,8 @@
 import { toOpenAPISchema } from '@elysia/openapi'
 import type { TaskThreadEntryCreate, TaskThreadReactionSet } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { shownMissionStatus } from '@kitman/core/mission-status.test-support'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { agentSessionHeader } from '@kitman/core/persons-decision'
 import { toDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -114,6 +116,7 @@ const task: TaskView = {
     color: '#94a3b8',
     agentPickup: false
   },
+  projectedStatus: shownTaskStatus({ name: 'Backlog', category: 'backlog' }),
   priority: 'none',
   creator: { type: 'human', id: 'user_1' },
   origin: { kind: 'manual' },
@@ -144,6 +147,7 @@ const launch: MissionView = {
   name: 'Launch',
   leadId: UserId.make('user_1'),
   status: 'active',
+  projectedStatus: shownMissionStatus('active', { completed: 1, total: 2 }),
   milestones: [{ id: MilestoneId.make('alpha'), name: 'Alpha', position: 0 }],
   progress: { completed: 1, total: 2 },
   teams: [],
@@ -160,7 +164,15 @@ const growth: VisionView = {
   status: 'active',
   progress: { completed: 1, total: 2 },
   health: { off_track: 0, at_risk: 0, on_track: 0, no_update: 1 },
-  projects: [{ id: MissionId.make('launch'), name: 'Launch', status: 'active', progress: { completed: 1, total: 2 } }],
+  projects: [
+    {
+      id: MissionId.make('launch'),
+      name: 'Launch',
+      status: 'active',
+      progress: { completed: 1, total: 2 },
+      projectedStatus: shownMissionStatus('active', { completed: 1, total: 2 })
+    }
+  ],
   removedVisionLinks: [],
   visibility: 'workspace',
   memberIds: [UserId.make('user_1')],
@@ -226,6 +238,7 @@ function testApp(
         resolve: input =>
           Effect.succeed(input.ref === task.key || input.ref === 'OLD-1' ? task.id : TaskId.make(input.ref)),
         getAll: input => Effect.succeed(input.taskIds.flatMap(taskId => (taskId === task.id ? [task] : []))),
+        projectedStatuses: unused,
         list: input =>
           input.teamId === task.team.id
             ? Effect.sync(() => {

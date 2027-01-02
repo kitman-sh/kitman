@@ -23,6 +23,8 @@ export const PlanTicket = Schema.Struct({
   outcome: Schema.optional(LoopOutcome),
   /** Primary work domain for dynamic model selection. */
   domain: Schema.optional(WorkDomain),
+  /** Run Files of the filing Run, by id, that its Task keeps as evidence; each must still be available. */
+  evidence: Schema.optional(Schema.Array(Schema.String)),
   /** Repository-relative literal file paths the ticket expects to change or create. */
   paths: Schema.optional(PlannedPaths),
   /** Its Task's priority; the plan Task's when left out. */

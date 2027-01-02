@@ -61,6 +61,7 @@ import {
   ScheduleVersionStoreLive,
   TaskEventAdmissionLive,
   MissionEventsLive,
+  TaskRunsLive,
   VisionEventAdmissionLive,
   MeasureSchedulesLive,
   TranscriptStoreLive,
@@ -69,6 +70,7 @@ import {
   RunDiffStatsLive,
   ReleaseRecordsLive,
   DeliveryTargetsLive,
+  WebAppUrl,
   decisionEmbeddingSource,
   memoryEmbeddingSource,
   reviewFindingEmbeddingSource,
@@ -158,7 +160,8 @@ const OrchestrationPortsAppLive = Layer.mergeAll(
   VisionEventAdmissionLive,
   MeasureSchedulesLive,
   RunLauncherLive,
-  MissionEventsLive
+  MissionEventsLive,
+  TaskRunsLive
 ).pipe(Layer.provide(Layer.merge(ApplicationDbLive, NotificationsPgLive.pipe(Layer.provide(PgClientLive)))))
 
 const TasksAppLive = TasksLive.pipe(
@@ -297,8 +300,6 @@ const TaskParticipationServiceAppLive = TaskParticipationServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, LiveEventServiceAppLive))
 )
 
-const TaskExecutionRecordServiceAppLive = TaskExecutionRecordServiceLive.pipe(Layer.provide(InfraLive))
-
 const CredentialEncryptionServiceAppLive = CredentialEncryptionServiceLive.pipe(Layer.provide(AppConfigLive))
 
 const ForgeConnectionServiceAppLive = ForgeConnectionServiceLive.pipe(
@@ -348,7 +349,7 @@ const DecisionServiceAppLive = DecisionServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, ProposalServiceAppLive))
 )
 
-const TaskServiceAppLive = TaskServiceLive.pipe(Layer.provide(InfraLive))
+const TaskServiceAppLive = TaskServiceLive.pipe(Layer.provide(Layer.merge(InfraLive, TasksAppLive)))
 
 const FollowingServiceAppLive = FollowingServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, LiveEventServiceAppLive))
@@ -399,6 +400,7 @@ const ContextPackServiceAppLive = ContextPackServiceLive.pipe(
       AuditServiceAppLive,
       WorkspaceAccessAppLive,
       LiveEventServiceAppLive,
+      ForgeContentAccessLive.pipe(Layer.provide(WorkspaceAccessAppLive)),
       SimilarServiceAppLive,
       ApiSimilarKindRegistryLive
     )
@@ -417,30 +419,6 @@ const MemoryServiceAppLive = MemoryServiceLive.pipe(
 
 const ContextFeedbackServiceAppLive = ContextFeedbackServiceLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, ProposalServiceAppLive))
-)
-
-const AgentToolServiceAppLive = AgentToolServiceLive.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      ContextPackServiceAppLive,
-      ContextFeedbackServiceAppLive,
-      MemoryServiceAppLive,
-      TeamServiceAppLive,
-      ChangeRequestServiceAppLive,
-      RepoBindingServiceAppLive,
-      SessionServiceAppLive,
-      TaskServiceAppLive,
-      TaskThreadServiceAppLive,
-      TaskLinkServiceAppLive,
-      TaskDependencyServiceAppLive,
-      TaskParticipationServiceAppLive,
-      TaskExecutionRecordServiceAppLive,
-      TaskAssetServiceAppLive,
-      WorkspaceAccessAppLive,
-      WorkspaceServiceAppLive,
-      KitmanFeedbackServiceAppLive
-    )
-  )
 )
 
 const DeliveryPolicyStoreAppLive = DeliveryPolicyStoreLive.pipe(Layer.provide(NotifyingDbLive))
@@ -570,9 +548,42 @@ const RunOperationsAppLive = RunOperationsLive.pipe(
   )
 )
 
+const TaskExecutionRecordServiceAppLive = TaskExecutionRecordServiceLive.pipe(
+  Layer.provide(Layer.merge(InfraLive, RunOperationsAppLive))
+)
+
+const AgentToolServiceAppLive = AgentToolServiceLive.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      ContextPackServiceAppLive,
+      ContextFeedbackServiceAppLive,
+      MemoryServiceAppLive,
+      TeamServiceAppLive,
+      ChangeRequestServiceAppLive,
+      RepoBindingServiceAppLive,
+      SessionServiceAppLive,
+      TaskServiceAppLive,
+      TaskThreadServiceAppLive,
+      TaskLinkServiceAppLive,
+      TaskDependencyServiceAppLive,
+      TaskParticipationServiceAppLive,
+      TaskExecutionRecordServiceAppLive,
+      TaskAssetServiceAppLive,
+      WorkspaceAccessAppLive,
+      WorkspaceServiceAppLive,
+      KitmanFeedbackServiceAppLive
+    )
+  )
+)
+
 const ProgramEventsAppLive = ProgramEventsLive.pipe(Layer.provide(NotifyingDbLive))
 
 const EventServiceAppLive = EventServiceLive.pipe(Layer.provide(Layer.mergeAll(NotifyingDbLive, ProgramEventsAppLive)))
+
+const WebAppUrlLive = Layer.effect(
+  WebAppUrl,
+  Effect.map(AppConfig, config => config.webAppUrl ?? config.betterAuthUrl)
+).pipe(Layer.provide(AppConfigLive))
 
 const ReleaseHistoriesAppLive = ReleaseHistoriesLive.pipe(
   Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive))
@@ -584,6 +595,7 @@ const HostEffectsAppLive = HostEffectsLive.pipe(
       ProgramRunStoreAppLive,
       ExternalEffectLedgerAppLive,
       EventServiceAppLive,
+      WebAppUrlLive,
       ApplicationDbLive,
       TasksAppLive,
       ReleaseHistoriesAppLive

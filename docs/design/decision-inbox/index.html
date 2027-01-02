@@ -1,0 +1,3665 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kitman Decision Inbox design</title>
+    <meta
+      name="claude:search"
+      content="An interactive prototype of Kitman's Decision Inbox, where agent work waits on people only for decisions. A bar shows how many Tasks each decision holds; each decision is a conversation with the agent that asked, with options compared side by side as live previews at desktop, tablet and phone width. Reply to get a new option drafted, then use one."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Gabarito:wght@700;800&family=JetBrains+Mono:wght@500&family=Public+Sans:wght@400;500;600;700;800&display=swap"
+    />
+    <style>
+      /*
+       * Kitman's look, from brand-spec.md, packages/brand and apps/web/DESIGN.md. This page settles the Decision Inbox's
+       * layout, words and behaviour; where its look and the app's differ, the app's is right.
+       */
+      :root {
+        color-scheme: light dark;
+        /* The brand's own colours, the same by day and by night. Each has one job. */
+        --coat: #10182b;
+        --mint: #92f1cf; /* where you are, and Kitman working */
+        --ball: #ff5a3c; /* it waits for you, and only that */
+        --butter: #ffe27a; /* what Kitman would pick */
+        --gold: #f6a62b;
+        --bounce: cubic-bezier(0.3, 1.6, 0.5, 1);
+        /* The app's --kitman-* tokens, by day and by night. */
+        --side: light-dark(oklch(0.974 0.02 169.4), oklch(0.212 0.04 265.8));
+        --canvas: light-dark(oklch(1 0 0), oklch(0.276 0.049 265.3));
+        --card: light-dark(oklch(0.974 0.003 219.5), oklch(0.31 0.053 265.5));
+        --surface: light-dark(oklch(1 0 0), oklch(0.252 0.046 265.5));
+        --elevated: light-dark(oklch(1 0 0), oklch(0.31 0.053 265.5));
+        --muted: light-dark(oklch(0.957 0.005 247.9), oklch(0.33 0.054 265.4));
+        --hover: light-dark(oklch(0.962 0.004 240), oklch(0.345 0.056 265.3));
+        --ink: light-dark(oklch(0.212 0.04 265.8), oklch(0.974 0.006 220));
+        --ink2: light-dark(oklch(0.445 0.035 264.1), oklch(0.8 0.028 262));
+        --ink3: light-dark(oklch(0.519 0.032 263.3), oklch(0.725 0.034 262.5));
+        --line: light-dark(oklch(0.925 0.008 236), oklch(0.36 0.055 265));
+        --line2: light-dark(oklch(0.8 0.016 240), oklch(0.48 0.06 264));
+        --pri: light-dark(oklch(0.212 0.04 265.8), oklch(0.974 0.006 220));
+        --pri-s: light-dark(oklch(0.951 0.039 170.4), oklch(0.37 0.05 200));
+        --on-pri: light-dark(oklch(1 0 0), oklch(0.212 0.04 265.8));
+        --link: light-dark(oklch(0.472 0.089 171.6), oklch(0.89 0.103 169));
+        --focus: light-dark(oklch(0.212 0.04 265.8), oklch(0.916 0.128 94.1));
+        --live: light-dark(oklch(0.517 0.1 166.2), oklch(0.89 0.103 169));
+        --live-s: light-dark(oklch(0.951 0.039 170.4), oklch(0.38 0.052 186));
+        --att: light-dark(oklch(0.515 0.171 32.9), oklch(0.8 0.115 31.7));
+        --att-s: light-dark(oklch(0.915 0.044 33.5), oklch(0.36 0.045 12));
+        --ok: light-dark(oklch(0.472 0.089 171.6), oklch(0.86 0.09 169));
+        --ok-s: light-dark(oklch(0.974 0.02 169.4), oklch(0.34 0.048 200));
+        --warn: light-dark(oklch(0.508 0.108 73.3), oklch(0.87 0.125 88));
+        --warn-s: light-dark(oklch(0.962 0.062 95.4), oklch(0.37 0.045 89));
+        --err: light-dark(oklch(0.473 0.178 14), oklch(0.78 0.12 5));
+        --err-s: light-dark(oklch(0.94 0.028 2), oklch(0.35 0.065 350));
+        --stop: light-dark(oklch(0.445 0.035 264.1), oklch(0.8 0.028 262));
+        --stop-s: light-dark(oklch(0.957 0.005 247.9), oklch(0.345 0.045 264));
+        --mono-bg: light-dark(oklch(0.957 0.005 247.9), oklch(0.235 0.043 265.7));
+        --tab: light-dark(oklch(1 0 0), oklch(0.48 0.06 264));
+        --scrim: light-dark(oklch(0.212 0.04 265.8 / 0.4), oklch(0.12 0.025 266 / 0.65));
+        /* Missions are told apart by four colours that say nothing else, in the order of the Missions. */
+        --m1: light-dark(#4b97ca, #45a7dc);
+        --m2: light-dark(#b3538d, #c2498c);
+        --m3: light-dark(#949a25, #97a047);
+        --m4: light-dark(#5a48a3, #6f62d9);
+        /* Kitman wears ink by day and its golden coat by night; on white its white parts are butter. */
+        --dog: light-dark(var(--coat), var(--butter));
+        --dog-tip: light-dark(var(--butter), #fff);
+        --dog-muzzle: light-dark(var(--butter), transparent);
+        --dog-rim: light-dark(transparent, #fff);
+        --display: 'Gabarito', 'Public Sans', ui-sans-serif, system-ui, sans-serif;
+        --text: 'Public Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+        --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        --r: 0.75rem; /* controls */
+        --R: 1.125rem; /* groups */
+        --paper: 1.75rem; /* the sheet every page lies on */
+        --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+      }
+      :root[data-theme='light'] {
+        color-scheme: light;
+      }
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        background: var(--side);
+        color: var(--ink);
+        font: 14px/1.45 var(--text);
+        overflow: hidden;
+        -webkit-font-smoothing: antialiased;
+      }
+      h1,
+      h2,
+      h3 {
+        font-family: var(--display);
+        text-wrap: balance;
+      }
+      button,
+      textarea,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      :focus-visible {
+        outline: 3px solid var(--focus);
+        outline-offset: 2px;
+      }
+      ::placeholder {
+        color: var(--ink2);
+        opacity: 1;
+      }
+      img {
+        max-width: 100%;
+        display: block;
+      }
+      code,
+      pre,
+      .k {
+        font-family: var(--mono);
+      }
+      pre {
+        margin: 0;
+        overflow-x: auto;
+        background: var(--mono-bg);
+        border-radius: var(--r);
+        padding: 12px 14px;
+        font-size: 12.5px;
+        line-height: 1.5;
+      }
+      code {
+        overflow-wrap: anywhere;
+      }
+      .ico {
+        width: 18px;
+        height: 18px;
+        flex: none;
+        color: var(--ink2);
+      }
+
+      /* the shell: the sidebar and the top bar stand on mist, and every page lies on one sheet of paper */
+      .app {
+        display: grid;
+        grid-template: minmax(0, 1fr) / 236px minmax(0, 1fr);
+        height: 100%;
+      }
+      .rail {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        overflow-y: auto;
+        padding: 12px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        min-height: 48px;
+        flex: none;
+        padding-inline: 8px;
+        color: var(--ink);
+      }
+      .brand .mark {
+        display: none;
+      }
+      .navs {
+        display: grid;
+        gap: 1px;
+      }
+      .navs > p {
+        margin: 0;
+        padding: 12px 10px 4px;
+        color: var(--ink2);
+        font-size: 12px;
+        font-weight: 650;
+      }
+      .nav {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 32px;
+        padding: 4px 10px;
+        border-radius: var(--r);
+        color: var(--ink);
+        font-size: 14.5px;
+        font-weight: 500;
+        text-decoration: none;
+        transition: background-color 120ms var(--ease);
+      }
+      .nav:hover {
+        background: color-mix(in oklab, var(--mint) 38%, transparent);
+      }
+      .nav.on {
+        background: var(--mint);
+        color: var(--coat);
+        font-weight: 700;
+      }
+      .nav.on .ico {
+        color: var(--coat);
+      }
+      .nav .n {
+        margin-left: auto;
+        min-width: 22px;
+        padding-inline: 6px;
+        border-radius: 999px;
+        background: var(--ball);
+        color: var(--coat);
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 22px;
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+      }
+      .nav .d {
+        margin-left: auto;
+        color: var(--ink2);
+        font-size: 12px;
+      }
+      .team {
+        display: grid;
+        width: 22px;
+        height: 22px;
+        flex: none;
+        place-items: center;
+        margin-inline: -2px;
+        border-radius: 7px;
+        background: var(--butter);
+        color: var(--coat);
+        font-family: var(--display);
+        font-size: 13px;
+        font-weight: 800;
+      }
+      .me {
+        display: grid;
+        width: 22px;
+        height: 22px;
+        flex: none;
+        place-items: center;
+        margin-inline: -2px;
+        border-radius: 999px;
+        background: var(--ink);
+        color: var(--side);
+        font-size: 9px;
+        font-weight: 800;
+      }
+      .rail .foot {
+        margin-top: auto;
+        padding-top: 12px;
+      }
+      .dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        flex: none;
+        border-radius: 50%;
+      }
+      .shell {
+        display: grid;
+        grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-height: 68px;
+        padding: 12px 24px 12px 16px;
+      }
+      .ws {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-right: auto;
+        font-weight: 600;
+      }
+      .ws span {
+        display: grid;
+        width: 32px;
+        height: 32px;
+        place-items: center;
+        border-radius: 11px;
+        background: var(--elevated);
+        font-family: var(--display);
+        font-size: 16px;
+        font-weight: 800;
+      }
+      .find {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: clamp(200px, 24vw, 320px);
+        min-height: 44px;
+        padding: 10px 14px;
+        border-radius: 14px;
+        background: var(--elevated);
+        color: var(--ink2);
+        font-size: 13px;
+      }
+      .paper {
+        display: grid;
+        grid-template: minmax(0, 1fr) / minmax(300px, 372px) minmax(0, 1fr);
+        overflow: hidden;
+        margin: 0 12px 12px 0;
+        border-radius: var(--paper);
+        background: var(--canvas);
+      }
+
+      /* queue */
+      .queue {
+        border-right: 1px solid var(--line);
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      .qhead {
+        padding: 28px 20px 0;
+      }
+      .qhead h1 {
+        margin: 0;
+        font-size: 32px;
+        font-weight: 800;
+        line-height: 1.1;
+        letter-spacing: -0.01em;
+      }
+      /* The heading's full stop is the ball while a decision waits for you. */
+      .qhead h1 i {
+        display: inline-block;
+        width: 0.2em;
+        height: 0.2em;
+        margin-left: 0.045em;
+        border-radius: 50%;
+        background: var(--ball);
+      }
+      .held {
+        margin: 16px 0 4px;
+      }
+      .held p {
+        margin: 0 0 8px;
+        color: var(--ink2);
+      }
+      .held p b {
+        margin-right: 6px;
+        color: var(--ink);
+        font-family: var(--display);
+        font-size: 28px;
+        font-weight: 800;
+        letter-spacing: -0.01em;
+      }
+      .meter {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        height: 18px;
+      }
+      .meter i {
+        flex: var(--n) 1 0;
+        height: 10px;
+        border-radius: 4px;
+        background: var(--seg);
+        transition:
+          flex-grow 0.6s var(--ease),
+          height 180ms var(--bounce);
+        cursor: pointer;
+      }
+      .meter i:first-child {
+        border-radius: 999px 4px 4px 999px;
+      }
+      .meter i:last-child {
+        border-radius: 4px 999px 999px 4px;
+      }
+      .meter i.on,
+      .meter i:hover {
+        height: 18px;
+      }
+      /* Decided: the work it held is running, so it is mint. */
+      .meter i.gone {
+        background: var(--mint);
+      }
+      .legend {
+        display: flex;
+        gap: 4px 14px;
+        margin-top: 8px;
+        flex-wrap: wrap;
+        color: var(--ink2);
+        font-size: 12.5px;
+      }
+      .legend span::before,
+      .shipnote span::before,
+      .sw::before {
+        content: '';
+        display: inline-block;
+        width: 9px;
+        height: 9px;
+        margin-right: 6px;
+        border-radius: 3px;
+        background: var(--seg);
+      }
+      .pmline {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        margin: 14px 0 0;
+        padding: 10px 12px;
+        border: 0;
+        border-radius: var(--R);
+        background: var(--card);
+        font-size: 13px;
+        text-align: left;
+      }
+      .pmline:hover {
+        background: var(--hover);
+      }
+      .pmline b {
+        font-weight: 700;
+      }
+      .tabs {
+        display: flex;
+        gap: 2px;
+        width: fit-content;
+        max-width: 100%;
+        margin-top: 16px;
+        padding: 4px;
+        overflow-x: auto;
+        border-radius: 999px;
+        background: var(--muted);
+      }
+      .tab {
+        flex: none;
+        min-height: 32px;
+        padding: 5px 13px;
+        border: 0;
+        border-radius: 999px;
+        background: none;
+        color: var(--ink2);
+        font-size: 13.5px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .tab:hover {
+        color: var(--ink);
+      }
+      .tab.on {
+        background: var(--tab);
+        color: var(--ink);
+      }
+      .tab:focus-visible {
+        outline-offset: -3px;
+      }
+      .tab span {
+        margin-left: 6px;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .rows {
+        overflow-y: auto;
+        flex: 1;
+        padding: 8px 8px 24px;
+      }
+      /* Rows have only a hairline between them. */
+      .row {
+        position: relative;
+        display: grid;
+        grid-template-columns: 28px minmax(0, 1fr) auto;
+        column-gap: 10px;
+        row-gap: 1px;
+        width: 100%;
+        padding: 11px 12px;
+        border: 0;
+        border-radius: var(--r);
+        background: none;
+        text-align: left;
+      }
+      .row + .row::before {
+        content: '';
+        position: absolute;
+        inset: 0 12px auto;
+        border-top: 1px solid var(--line);
+      }
+      .row:hover,
+      .row.hl {
+        background: var(--hover);
+      }
+      .row.on {
+        background: var(--pri-s);
+      }
+      .row:is(:hover, .hl, .on)::before,
+      .row:is(:hover, .hl, .on) + .row::before {
+        border-color: transparent;
+      }
+      .row .av {
+        grid-row: span 3;
+      }
+      .row.dec {
+        grid-template-columns: 4px minmax(0, 1fr) auto;
+      }
+      .mbar {
+        grid-row: span 3;
+        border-radius: 999px;
+        background: var(--seg);
+      }
+      .rm .mn {
+        color: var(--ink2);
+        font-weight: 600;
+      }
+      /* Agents wear mint and people ink, as everywhere in the app. */
+      .av {
+        display: grid;
+        width: 28px;
+        height: 28px;
+        flex: none;
+        place-items: center;
+        border-radius: 9px;
+        background: var(--pri-s);
+        color: var(--ink);
+        font-family: var(--display);
+        font-size: 12px;
+        font-weight: 800;
+      }
+      .av.s {
+        width: 24px;
+        height: 24px;
+        border-radius: 8px;
+        font-size: 10.5px;
+      }
+      .rt {
+        overflow: hidden;
+        font-family: var(--display);
+        font-size: 15.5px;
+        font-weight: 700;
+        line-height: 1.35;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .rq {
+        grid-column: 2 / 4;
+        overflow: hidden;
+        color: var(--ink2);
+        font-size: 13px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .rm {
+        grid-column: 2 / 4;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 2px 10px;
+        margin-top: 3px;
+        color: var(--ink2);
+        font-size: 12.5px;
+      }
+      .hn {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        color: var(--ink2);
+        font-size: 12.5px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+      .grp {
+        padding: 14px 12px 6px;
+        color: var(--ink2);
+        font-size: 12px;
+        font-weight: 650;
+      }
+      .qfoot {
+        padding: 12px;
+        border: 0;
+        background: none;
+        color: var(--link);
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      /* the decision: a conversation that ends in an answer */
+      .canvas {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        container-type: inline-size;
+      }
+      .scroll {
+        overflow-y: auto;
+        flex: 1;
+      }
+      .col {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 20px clamp(16px, 4cqw, 36px) 40px;
+      }
+      .top {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--ink2);
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .top .sp {
+        flex: 1;
+      }
+      .ib {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 32px;
+        min-width: 32px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: var(--r);
+        background: var(--muted);
+        color: var(--ink);
+        font-family: var(--display);
+        font-size: 13px;
+        font-weight: 700;
+      }
+      .ib:hover {
+        background: var(--hover);
+      }
+      .back {
+        display: none;
+      }
+      .route {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 18px 0 10px;
+        color: var(--ink2);
+        font-size: 13px;
+      }
+      .route s {
+        color: var(--ink3);
+        text-decoration: none;
+      }
+      .dt {
+        max-width: 24ch;
+        margin: 0 0 12px;
+        font-size: clamp(24px, 4.4cqw, 32px);
+        font-weight: 800;
+        line-height: 1.1;
+        letter-spacing: -0.01em;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 22px;
+      }
+      /* The question stands on the asking panel, and Kitman sits on it with the ball: both only while it waits for you. */
+      .ask {
+        position: relative;
+        padding: 16px 18px 18px;
+        border-radius: var(--R);
+        background: var(--att-s);
+      }
+      .ask.done {
+        background: var(--card);
+      }
+      .ask .dog {
+        position: absolute;
+        right: 28px;
+        bottom: calc(100% - 2px);
+        width: 96px;
+      }
+      /* No room above the panel. */
+      @container (max-width: 640px) {
+        .ask .dog {
+          display: none;
+        }
+      }
+      .msg {
+        display: grid;
+        grid-template-columns: 32px minmax(0, 1fr);
+        gap: 12px;
+        margin: 18px 0 0;
+      }
+      .ask .msg {
+        margin: 0;
+      }
+      .msg .av {
+        width: 32px;
+        height: 32px;
+      }
+      .ask .av {
+        background: var(--elevated);
+      }
+      .msg .who {
+        margin-bottom: 3px;
+        color: var(--ink2);
+        font-size: 13px;
+      }
+      .msg .who b {
+        color: var(--ink);
+      }
+      .bub {
+        max-width: 64ch;
+        font-size: 16px;
+        line-height: 1.5;
+      }
+      .bub p {
+        margin: 0 0 6px;
+      }
+      .bub p:last-child {
+        margin: 0;
+      }
+      .bub .q {
+        font-family: var(--display);
+        font-size: 21px;
+        font-weight: 700;
+        line-height: 1.25;
+      }
+      .msg.me .bub {
+        width: fit-content;
+        padding: 10px 14px;
+        border-radius: 6px var(--R) var(--R) var(--R);
+        background: var(--pri-s);
+      }
+      .typing i {
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        margin-right: 4px;
+        border-radius: 50%;
+        background: var(--ink3);
+        animation: writing 1s infinite;
+      }
+      .typing i:nth-child(2) {
+        animation-delay: 0.15s;
+      }
+      .typing i:nth-child(3) {
+        animation-delay: 0.3s;
+      }
+      @keyframes writing {
+        50% {
+          opacity: 0.2;
+        }
+      }
+
+      /* the blocks the asker chose, and its options */
+      .blk {
+        margin: 24px 0 0;
+      }
+      .blk > h3,
+      .bh h3 {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 700;
+      }
+      .bh {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-bottom: 12px;
+      }
+      .bh .sp {
+        flex: 1;
+      }
+      .seg {
+        display: inline-flex;
+        gap: 6px;
+      }
+      .seg button {
+        min-height: 32px;
+        padding: 4px 14px;
+        border: 0;
+        border-radius: 999px;
+        background: var(--muted);
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .seg button:hover {
+        background: var(--pri-s);
+      }
+      .seg button.on {
+        background: var(--ink);
+        color: var(--canvas);
+      }
+      .compare {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+        gap: 12px;
+        align-items: start;
+      }
+      .opt {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        padding: 0;
+        border: 3px solid transparent;
+        border-radius: var(--R);
+        background: var(--card);
+        text-align: left;
+        cursor: pointer;
+        transition:
+          border-color 120ms var(--ease),
+          background-color 120ms var(--ease);
+      }
+      .opt:hover {
+        background: var(--hover);
+      }
+      .opt.sel {
+        border-color: var(--pri);
+        background: var(--elevated);
+      }
+      .opt.new {
+        animation: arrive 0.5s var(--bounce);
+      }
+      @keyframes arrive {
+        from {
+          opacity: 0;
+          transform: translateY(12px) scale(0.98);
+        }
+      }
+      .oh {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        padding: 12px 13px 0;
+        font-family: var(--display);
+        font-size: 16px;
+        font-weight: 700;
+        line-height: 1.4;
+      }
+      .letter {
+        display: grid;
+        width: 24px;
+        height: 24px;
+        flex: none;
+        place-items: center;
+        border-radius: 8px;
+        background: var(--muted);
+        font-size: 13px;
+        font-weight: 800;
+      }
+      .opt.sel .letter {
+        background: var(--pri);
+        color: var(--on-pri);
+      }
+      .oh .pill {
+        flex: none;
+        margin: 2px 0 0 auto;
+        font-family: var(--text);
+      }
+      .cons {
+        padding: 2px 13px 13px 47px;
+        color: var(--ink2);
+        font-size: 13.5px;
+      }
+      .stage {
+        flex: 1;
+        margin: 0 7px 7px;
+        padding: 10px;
+        border-radius: var(--r);
+        background: var(--muted);
+      }
+      .note {
+        margin: 0 7px 7px;
+        padding: 8px 12px;
+        border-radius: var(--r);
+        background: var(--pri-s);
+        font-size: 13px;
+      }
+      .shots {
+        display: flex;
+        gap: 10px;
+        overflow-x: auto;
+        padding-bottom: 4px;
+      }
+      .shot {
+        flex: 0 0 min(300px, 80%);
+        overflow: hidden;
+        padding: 0;
+        border: 0;
+        border-radius: var(--R);
+        background: var(--card);
+        text-align: left;
+      }
+      .shot img {
+        width: 100%;
+        height: 150px;
+        border-bottom: 1px solid var(--line);
+        object-fit: cover;
+        object-position: top left;
+      }
+      .shot span {
+        display: block;
+        padding: 10px 14px;
+        color: var(--ink2);
+        font-size: 13px;
+      }
+      /* Screenshots of a private Workspace are not in the public repository; their captions say what they showed. */
+      .shot.gone {
+        cursor: default;
+      }
+      details.plan {
+        margin-top: 24px;
+        padding-top: 14px;
+        border-top: 1px solid var(--line);
+      }
+      details.plan > summary {
+        cursor: pointer;
+        font-family: var(--display);
+        font-size: 16px;
+        font-weight: 700;
+      }
+      details.plan > summary small {
+        margin-left: 8px;
+        color: var(--ink2);
+        font-family: var(--text);
+        font-size: 13px;
+        font-weight: 400;
+      }
+      .pbody {
+        display: grid;
+        gap: 18px;
+        margin-top: 14px;
+      }
+      .pbody h3 {
+        margin: 0 0 8px;
+        font-size: 16px;
+      }
+      .pbody ul {
+        margin: 0;
+        padding-left: 18px;
+        color: var(--ink2);
+      }
+
+      /* the answer bar: the reply composer and the one named action */
+      .bar {
+        padding: 12px clamp(12px, 4cqw, 36px) 14px;
+        border-top: 1px solid var(--line);
+        background: var(--surface);
+      }
+      .barin {
+        display: grid;
+        gap: 8px;
+        max-width: 1048px;
+        margin: 0 auto;
+      }
+      .sugg {
+        display: flex;
+        gap: 6px;
+        overflow-x: auto;
+      }
+      .sugg button {
+        flex: none;
+        min-height: 32px;
+        padding: 4px 13px;
+        border: 0;
+        border-radius: 999px;
+        background: var(--muted);
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .sugg button:hover {
+        background: var(--pri-s);
+      }
+      .compose {
+        display: flex;
+        gap: 8px;
+        align-items: flex-end;
+      }
+      .compose textarea {
+        flex: 1;
+        min-height: 44px;
+        max-height: 120px;
+        padding: 10px 13px;
+        border: 1px solid var(--line2);
+        border-radius: var(--r);
+        background: var(--surface);
+        font-size: 15px;
+        line-height: 1.45;
+        resize: none;
+      }
+      .compose ::placeholder {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 44px;
+        padding: 0 16px;
+        border: 1px solid var(--line2);
+        border-radius: var(--r);
+        background: var(--surface);
+        font-family: var(--display);
+        font-size: 15px;
+        font-weight: 700;
+        white-space: nowrap;
+        transition:
+          transform 180ms var(--bounce),
+          background-color 120ms var(--ease);
+      }
+      .btn:hover {
+        background: var(--hover);
+        transform: translateY(-1px);
+      }
+      .btn:active {
+        transform: translateY(1px) scale(0.98);
+      }
+      .btn.p {
+        border-color: var(--pri);
+        background: var(--pri);
+        color: var(--on-pri);
+      }
+      .btn.p:hover {
+        background: color-mix(in oklab, var(--pri) 90%, var(--canvas));
+      }
+      .kb {
+        padding: 0 5px;
+        border: 1px solid currentColor;
+        border-radius: 5px;
+        font-family: var(--mono);
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 16px;
+        opacity: 0.75;
+      }
+      .fine {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        align-items: center;
+        color: var(--ink2);
+        font-size: 12.5px;
+      }
+      .fine > span:first-child {
+        flex: 1 1 16rem;
+      }
+      .fine button {
+        flex: none;
+        padding: 4px 0;
+        border: 0;
+        background: none;
+        color: var(--link);
+        font-weight: 600;
+      }
+
+      /* caught up: what your decisions turned into, and Kitman asleep */
+      .caught {
+        max-width: 880px;
+        padding-top: 6vh;
+      }
+      .caught .dog {
+        width: 112px;
+        margin: 0 0 14px 20px;
+      }
+      .caught h2 {
+        margin: 0 0 8px;
+        font-size: 32px;
+        font-weight: 800;
+        line-height: 1.1;
+        letter-spacing: -0.01em;
+      }
+      .caught > p {
+        max-width: 60ch;
+        margin: 0 0 24px;
+        color: var(--ink2);
+        font-size: 16px;
+      }
+      .ship {
+        padding: 20px;
+        border-radius: var(--R);
+        background: var(--card);
+      }
+      .ship h3 {
+        margin: 0 0 4px;
+        font-size: 18px;
+      }
+      .ship .sub {
+        margin: 0 0 18px;
+        color: var(--ink2);
+        font-size: 13px;
+      }
+      .bars {
+        display: grid;
+        grid-template-columns: repeat(14, minmax(0, 1fr));
+        gap: 6px;
+        align-items: end;
+        height: 180px;
+        border-bottom: 1px solid var(--line2);
+      }
+      .bars > div {
+        position: relative;
+        display: flex;
+        flex-direction: column-reverse;
+        gap: 2px;
+        justify-content: flex-start;
+        height: 100%;
+      }
+      .bars i {
+        display: block;
+        width: min(100%, 24px);
+        margin-inline: auto;
+        background: var(--seg);
+      }
+      .bars i:last-of-type {
+        border-radius: 4px 4px 0 0;
+      }
+      /* Ink, not coral: nothing about a day you decided waits for you. */
+      .bars b,
+      .shipnote .dec::before {
+        border: 3px solid var(--ink);
+        border-radius: 50%;
+        background: var(--card);
+      }
+      .bars b {
+        position: absolute;
+        left: 50%;
+        width: 12px;
+        height: 12px;
+        transform: translateX(-50%);
+      }
+      .days {
+        display: grid;
+        grid-template-columns: repeat(14, minmax(0, 1fr));
+        gap: 6px;
+        margin-top: 6px;
+        color: var(--ink2);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        text-align: center;
+      }
+      .shipnote {
+        display: flex;
+        gap: 6px 16px;
+        flex-wrap: wrap;
+        margin-top: 14px;
+        color: var(--ink2);
+        font-size: 12.5px;
+      }
+      .shipnote .dec::before {
+        box-sizing: border-box;
+        width: 12px;
+        height: 12px;
+        vertical-align: -2px;
+      }
+      .info {
+        max-width: 70ch;
+        padding: 16px 18px;
+        border-radius: var(--R);
+        background: var(--card);
+        font-size: 15px;
+      }
+
+      /* lightbox and toast */
+      dialog.lb {
+        max-width: min(1200px, 94vw);
+        max-height: 92vh;
+        padding: 0;
+        border: 0;
+        border-radius: var(--paper);
+        background: var(--elevated);
+        color: var(--ink);
+      }
+      dialog.lb::backdrop {
+        background: var(--scrim);
+      }
+      dialog.lb img {
+        width: auto;
+        max-height: 80vh;
+        margin: 0 auto;
+      }
+      dialog.lb p {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        margin: 0;
+        padding: 12px 20px;
+        color: var(--ink2);
+      }
+      dialog.lb p span {
+        flex: 1;
+      }
+      .toast {
+        position: fixed;
+        z-index: 9;
+        bottom: 150px;
+        left: 50%;
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        max-width: calc(100vw - 32px);
+        padding: 8px 8px 8px 16px;
+        border-radius: var(--R);
+        background: var(--ink);
+        color: var(--canvas);
+        opacity: 0;
+        pointer-events: none;
+        transform: translate(-50%, 20px);
+        transition:
+          transform 300ms var(--bounce),
+          opacity 180ms var(--ease);
+      }
+      .toast.on {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translate(-50%, 0);
+      }
+      .toast button {
+        flex: none;
+        padding: 6px 12px;
+        border: 0;
+        border-radius: var(--r);
+        background: color-mix(in oklab, var(--canvas) 18%, transparent);
+        color: inherit;
+        font-family: var(--display);
+        font-weight: 700;
+      }
+
+      /* Kitman: its moving parts turn about their own joints (packages/brand/src/dog.css) */
+      .dog {
+        display: block;
+        flex: none;
+        height: auto;
+        aspect-ratio: 88 / 60;
+        overflow: visible;
+      }
+      .dog-body {
+        transform-origin: 32px 58.3px;
+      }
+      .dog-tail {
+        transform-origin: 10px 52px;
+      }
+      .dog-eye {
+        transform-origin: 25.2px 21.4px;
+      }
+      .dog-ear {
+        transform-origin: 17px 6.5px;
+      }
+      .wags .dog-tail {
+        animation: wag 1.3s ease-in-out infinite alternate;
+      }
+      .wags .dog-eye {
+        animation: blink 4.2s linear infinite;
+      }
+      .sleeps .dog-body {
+        animation: breathe 2.6s ease-in-out infinite alternate;
+      }
+      @keyframes wag {
+        from {
+          transform: rotate(-9deg);
+        }
+        to {
+          transform: rotate(12deg);
+        }
+      }
+      @keyframes blink {
+        0%,
+        93%,
+        100% {
+          transform: scaleY(1);
+        }
+        96% {
+          transform: scaleY(0.06);
+        }
+      }
+      @keyframes breathe {
+        from {
+          transform: scale(1.02, 0.97);
+        }
+        to {
+          transform: scale(0.99, 1.01);
+        }
+      }
+      .bnav {
+        display: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .meter i,
+        .opt,
+        .btn,
+        .nav,
+        .toast {
+          transition: none;
+        }
+        .btn:is(:hover, :active) {
+          transform: none;
+        }
+        .opt.new,
+        .typing i,
+        .dog * {
+          animation: none !important;
+        }
+      }
+
+      /* tablet: the sidebar puts each label under its icon, and the decision stays beside the list */
+      @media (max-width: 1023px) {
+        .app {
+          grid-template-columns: 96px minmax(0, 1fr);
+        }
+        .rail {
+          padding: 12px 8px;
+        }
+        .brand {
+          justify-content: center;
+          padding: 0;
+        }
+        .brand .word {
+          display: none;
+        }
+        .brand .mark {
+          display: block;
+        }
+        .navs > p,
+        .nav .d {
+          display: none;
+        }
+        .nav {
+          position: relative;
+          flex-direction: column;
+          gap: 3px;
+          padding: 7px 2px 6px;
+          font-size: 11.5px;
+          font-weight: 600;
+          line-height: 1.2;
+          text-align: center;
+        }
+        .nav .n {
+          position: absolute;
+          top: 3px;
+          left: calc(50% + 6px);
+          min-width: 18px;
+          padding-inline: 5px;
+          font-size: 11px;
+          line-height: 18px;
+        }
+        .paper {
+          grid-template-columns: minmax(260px, 316px) minmax(0, 1fr);
+        }
+        .find {
+          width: 44px;
+          padding: 0;
+          justify-content: center;
+          color: var(--ink);
+        }
+        .find span,
+        .find .kb {
+          display: none;
+        }
+        .qhead {
+          padding-inline: 16px;
+        }
+        .tab {
+          padding-inline: 9px;
+          font-size: 12.5px;
+        }
+        .tab span {
+          margin-left: 4px;
+        }
+      }
+      /* under 834px the list and the decision take turns */
+      @media (max-width: 833px) {
+        .paper {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .queue {
+          border: 0;
+        }
+        .canvas {
+          display: none;
+        }
+        .app.open .queue {
+          display: none;
+        }
+        .app.open .canvas {
+          display: flex;
+        }
+        .back {
+          display: inline-flex;
+        }
+      }
+      /* phone: a bottom bar, one decision per screen, options swipe */
+      @media (max-width: 599px) {
+        .app {
+          grid-template-columns: minmax(0, 1fr);
+          height: calc(100% - 60px);
+        }
+        .rail {
+          display: none;
+        }
+        .head {
+          min-height: 60px;
+          padding: 8px 16px;
+        }
+        .head .btn {
+          width: 44px;
+          justify-content: center;
+          padding: 0;
+        }
+        .head .btn span,
+        .head .btn .ico:last-child {
+          display: none;
+        }
+        .paper {
+          margin: 0;
+          border-radius: var(--paper) var(--paper) 0 0;
+        }
+        .bnav {
+          position: fixed;
+          inset: auto 0 0 0;
+          display: grid;
+          grid-template-columns: repeat(4, 1fr);
+          height: 60px;
+          padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+          background: var(--side);
+        }
+        .bnav .nav {
+          padding: 5px 2px;
+          font-size: 11px;
+        }
+        .compare {
+          display: flex;
+          gap: 10px;
+          margin: 0 -16px;
+          padding: 0 16px 6px;
+          overflow-x: auto;
+          scroll-snap-type: x mandatory;
+        }
+        .opt {
+          flex: 0 0 100%;
+          scroll-snap-align: center;
+        }
+        .msg {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .msg > .av {
+          display: none;
+        }
+        .bub {
+          font-size: 15.5px;
+        }
+        .bub .q {
+          font-size: 18px;
+        }
+        .fine,
+        #send {
+          display: none;
+        }
+        .bar {
+          padding: 8px 12px;
+        }
+        .ib,
+        .tab,
+        .seg button,
+        .sugg button {
+          min-height: 44px;
+        }
+      }
+      .sr {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 10px;
+        border-radius: 999px;
+        background: var(--muted);
+        color: var(--ink2);
+        font-size: 12.5px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .pill i {
+        width: 9px;
+        height: 9px;
+        border-radius: 3px;
+        background: var(--seg);
+      }
+      .pill.att {
+        background: var(--att-s);
+        color: var(--att);
+      }
+      .pill.live {
+        background: var(--live-s);
+        color: var(--live);
+      }
+      .pill.ok {
+        background: var(--ok-s);
+        color: var(--ok);
+      }
+      .pill.warn {
+        background: var(--warn-s);
+        color: var(--warn);
+      }
+      /* What Kitman would pick is butter, everywhere. */
+      .pill.pick {
+        background: var(--butter);
+        color: var(--coat);
+        font-weight: 700;
+      }
+      .pill.pri {
+        background: var(--pri-s);
+        color: var(--ink);
+      }
+      .empty {
+        padding: 32px 14px;
+        color: var(--ink2);
+      }
+      .empty b {
+        display: block;
+        margin-bottom: 4px;
+        color: var(--ink);
+        font-family: var(--display);
+        font-size: 18px;
+      }
+      .cap {
+        margin-top: 8px;
+        color: var(--ink2);
+        font-size: 13px;
+      }
+      .frame {
+        container-type: inline-size;
+        width: 100%;
+        margin: 0 auto;
+        transition: max-width var(--ease) 0.18s;
+      }
+      .frame[data-w='tablet'] {
+        max-width: 560px;
+      }
+      .frame[data-w='phone'] {
+        max-width: 340px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .frame {
+          transition: none;
+        }
+      }
+      .cover {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      table.spec {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+      .spec th,
+      .spec td {
+        padding: 9px 12px;
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+      }
+      .spec tr:last-child td {
+        border-bottom: 0;
+      }
+      .spec th {
+        color: var(--ink2);
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .tw {
+        overflow-x: auto;
+        border-radius: var(--R);
+        background: var(--card);
+      }
+
+      /* ---------- mock primitives (what the product would render) ---------- */
+      .m {
+        overflow: hidden;
+        border-radius: 14px;
+        background: var(--canvas);
+        font-size: 13px;
+      }
+      .mp {
+        padding: 14px 16px;
+      }
+      .mcr {
+        display: flex;
+        gap: 5px;
+        min-height: 16px;
+        color: var(--ink2);
+        font-size: 11.5px;
+        font-weight: 600;
+      }
+      .mh {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin: 2px 0 8px;
+      }
+      .mh b {
+        font-family: var(--display);
+        font-size: 19px;
+        font-weight: 800;
+        line-height: 1.2;
+      }
+      .mh .ma {
+        display: flex;
+        gap: 6px;
+        margin-left: auto;
+      }
+      .mb {
+        padding: 4px 11px;
+        border: 1px solid var(--line2);
+        border-radius: 9px;
+        background: var(--canvas);
+        font-family: var(--display);
+        font-size: 12.5px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+      .mb.p {
+        border-color: var(--pri);
+        background: var(--pri);
+        color: var(--on-pri);
+      }
+      .mb.s {
+        border-color: transparent;
+        background: var(--muted);
+      }
+      .ms {
+        margin: 14px 0 6px;
+        font-family: var(--display);
+        font-size: 14px;
+        font-weight: 700;
+      }
+      .mrows {
+        display: grid;
+      }
+      .mr {
+        display: grid;
+        grid-template-columns: 16px auto minmax(0, 1fr) auto auto auto;
+        gap: 8px;
+        align-items: center;
+        padding: 8px 2px;
+        border-top: 1px solid var(--line);
+      }
+      .mr .k {
+        color: var(--ink2);
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      .mr .t {
+        overflow: hidden;
+        font-weight: 600;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .mr .c {
+        display: flex;
+        gap: 4px;
+      }
+      .mr .tm {
+        color: var(--ink2);
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      .mr .who {
+        display: grid;
+        width: 18px;
+        height: 18px;
+        place-items: center;
+        margin: 0;
+        border-radius: 6px;
+        background: var(--pri-s);
+        font-size: 9px;
+        font-weight: 800;
+      }
+      .mchip {
+        padding: 1px 8px;
+        border-radius: 999px;
+        background: var(--muted);
+        color: var(--ink2);
+        font-size: 11.5px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .g {
+        display: inline-block;
+        width: 14px;
+        height: 14px;
+        flex: none;
+        border: 2px solid currentColor;
+        border-radius: 50%;
+      }
+      .g.live {
+        border-style: dashed;
+        color: var(--live);
+      }
+      .g.ok {
+        background: var(--ok);
+        color: var(--ok);
+      }
+      .g.att {
+        background: var(--att-s);
+        color: var(--att);
+      }
+      .g.err {
+        color: var(--err);
+      }
+      .g.wait {
+        color: var(--stop);
+      }
+      .g.warn {
+        background: var(--warn-s);
+        color: var(--warn);
+      }
+      @container (max-width:520px) {
+        .mr {
+          grid-template-columns: 16px auto minmax(0, 1fr) auto;
+          grid-template-areas: 'g k . tm' '. t t t';
+          row-gap: 2px;
+        }
+        .mr .g {
+          grid-area: g;
+        }
+        .mr .k {
+          grid-area: k;
+        }
+        .mr .tm {
+          grid-area: tm;
+        }
+        .mr .t {
+          grid-area: t;
+          display: -webkit-box;
+          white-space: normal;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: 2;
+        }
+        .mr .c,
+        .mr .who {
+          display: none;
+        }
+        .mh .ma .mb:not(.p) {
+          display: none;
+        }
+      }
+      .ev {
+        display: grid;
+        grid-template-columns: 22px minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: start;
+        padding: 8px 0;
+        border-top: 1px solid var(--line);
+      }
+      .ev .tm {
+        color: var(--ink2);
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      .ev .ic {
+        display: grid;
+        width: 22px;
+        height: 22px;
+        place-items: center;
+        border-radius: 7px;
+        background: var(--pri-s);
+        color: var(--ink);
+        font-family: var(--display);
+        font-size: 10px;
+        font-weight: 800;
+      }
+      .ev .ic.you {
+        border-radius: 50%;
+        background: var(--ink);
+        color: var(--canvas);
+      }
+      .ev em {
+        font-style: normal;
+        font-weight: 600;
+      }
+      .msum {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 0;
+        border-top: 1px solid var(--line);
+        color: var(--ink2);
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .props {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        margin-bottom: 8px;
+        color: var(--ink2);
+        font-size: 12.5px;
+      }
+      .props span b {
+        color: var(--ink);
+        font-weight: 600;
+      }
+      .bar2 {
+        height: 8px;
+        margin: 4px 0;
+        overflow: hidden;
+        border-radius: 999px;
+        background: var(--muted);
+      }
+      .bar2 i {
+        display: block;
+        height: 100%;
+        border-radius: 999px;
+        background: var(--ok);
+      }
+      .mtabs {
+        display: flex;
+        width: fit-content;
+        max-width: 100%;
+        gap: 2px;
+        margin: 6px 0 10px;
+        padding: 3px;
+        overflow-x: auto;
+        border-radius: 999px;
+        background: var(--muted);
+        color: var(--ink2);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .mtabs span {
+        flex: none;
+        padding: 3px 10px;
+        border-radius: 999px;
+      }
+      .mtabs .on {
+        background: var(--tab);
+        color: var(--ink);
+      }
+      .step {
+        display: grid;
+        grid-template-columns: 16px minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: center;
+        padding: 8px 0;
+        border-top: 1px solid var(--line);
+      }
+      .step .nm {
+        font-weight: 600;
+      }
+      .step .sub,
+      .step .tm {
+        color: var(--ink2);
+        font-size: 12px;
+      }
+      .stepper {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin: 6px 0 10px;
+      }
+      .stepper span {
+        display: inline-flex;
+        gap: 5px;
+        align-items: center;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: var(--muted);
+        color: var(--ink2);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .stepper span.ok {
+        background: var(--ok-s);
+        color: var(--ok);
+      }
+      .stepper span.live {
+        background: var(--live-s);
+        color: var(--live);
+      }
+      .stepper i {
+        color: var(--ink3);
+        font-style: normal;
+      }
+      .stat {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .stat small {
+        color: var(--ink2);
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .field {
+        display: grid;
+        grid-template-columns: 96px minmax(0, 1fr);
+        gap: 8px;
+        align-items: start;
+        padding: 6px 0;
+        font-size: 12.5px;
+      }
+      .field .l {
+        padding-top: 3px;
+        color: var(--ink2);
+      }
+      .field .v {
+        padding: 3px 6px;
+        border-radius: 8px;
+        font-weight: 600;
+      }
+      .field .v:hover {
+        background: var(--hover);
+      }
+      .field .v small {
+        color: var(--ink2);
+        font-weight: 500;
+      }
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+        gap: 8px;
+      }
+      .card {
+        display: grid;
+        gap: 4px;
+        padding: 10px;
+        border-radius: 12px;
+        background: var(--card);
+      }
+      .card .sh {
+        height: 48px;
+        border-radius: 8px;
+        background: var(--mint);
+      }
+      .tbl {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12.5px;
+      }
+      .tbl th {
+        padding: 6px;
+        border-bottom: 1px solid var(--line);
+        color: var(--ink2);
+        font-size: 12px;
+        font-weight: 600;
+        text-align: left;
+        white-space: nowrap;
+      }
+      .tbl td {
+        padding: 8px 6px;
+        border-bottom: 1px solid var(--line);
+        vertical-align: top;
+      }
+      .tbl td .t {
+        font-weight: 600;
+      }
+      @container (max-width:700px) {
+        .tbl .d1 {
+          display: none;
+        }
+      }
+      @container (max-width:520px) {
+        .tbl .d2 {
+          display: none;
+        }
+      }
+      @container (max-width:380px) {
+        .tbl .d3 {
+          display: none;
+        }
+      }
+      .pair {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .pair > div {
+        container-type: inline-size;
+      }
+      @container (max-width:600px) {
+        .pair {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      @container (max-width:300px) {
+        .field {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 0;
+        }
+      }
+      .pair .lb {
+        margin-bottom: 4px;
+        color: var(--ink2);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .pair .m {
+        background: var(--card);
+      }
+      .phone {
+        max-width: 300px;
+        margin: 0 auto;
+        overflow: hidden;
+        border: 8px solid var(--coat);
+        border-radius: 32px;
+        background: var(--canvas);
+      }
+      .phone .pin {
+        padding: 12px 14px 0;
+        font-size: 12.5px;
+      }
+      .phone .pbar {
+        display: grid;
+        gap: 6px;
+        padding: 10px 12px 14px;
+        border-top: 1px solid var(--line);
+      }
+    </style>
+  </head>
+  <body>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs>
+        <!-- Kitman and its wordmark: packages/brand/src/dog.ts -->
+        <path
+          id="k-tail"
+          d="M11 58.3C-4 58.8 -15.6 53.4 -19.6 43C-20.73 40 -21.15 36.8 -20.92 33.7H-20.8C-17.8 31.3 -14.6 30.9 -12.4 32.9C-11 30.7 -9 29.9 -6.6 31.5H-6.4C-7.12 34.34 -6.21 37.34 -3.6 39.4C0.4 42.4 6 42.6 11 42.4Z"
+        />
+        <path
+          id="k-tip"
+          d="M-6.57 32.4H-6.6C-9 30.8 -11 31.6 -12.4 33.8C-14.6 31.8 -17.8 32.2 -20.8 34.6H-20.97C-20.78 29.11 -18.57 23.84 -14.6 20.4C-11 17.2 -5.4 17 -3 20.6C-1.4 23 -2.4 25.6 -4.4 27.8C-5.64 29.19 -6.36 30.79 -6.57 32.4Z"
+        />
+        <path
+          id="k-leg"
+          d="M16.71 30.23C16.64 29.52 16.89 28.83 17.41 28.34C17.92 27.84 18.63 27.62 19.33 27.72L36.33 30.22C36.87 30.3 37.37 30.57 37.73 30.99L51.5 46.78Q40.29 49.55 31.83 48.73L26.42 42.73L19.85 42.29C18.73 42.22 17.82 41.35 17.71 40.23Z"
+        />
+        <path id="k-sock" d="M50.86 46.04 55.96 51.88Q45.76 53.96 36.24 53.6L30.93 47.73Q39.44 48.77 50.86 46.04Z" />
+        <path
+          id="k-toe"
+          d="M55.29 51.12 58.23 54.49C58.82 55.17 58.96 56.13 58.59 56.95C58.22 57.77 57.4 58.3 56.5 58.3H41.5C40.85 58.3 40.23 58.02 39.79 57.54L35.39 52.67Q44.99 53.14 55.29 51.12Z"
+        />
+        <path
+          id="k-stem"
+          d="M5.7 15C5.7 8.54 10.94 3.3 17.4 3.3H18.6C23.6 3.3 26.6 6 28.4 11.4L29.8 17V56C29.8 57.27 28.77 58.3 27.5 58.3H8C6.73 58.3 5.7 57.27 5.7 56V15Z"
+        />
+        <path
+          id="k-snout"
+          d="M20 12 27 14.6 36.92 9.3Q37.55 20.4 45.33 26.48L37.75 34L28.58 42.67C27.98 43.23 27.13 43.44 26.34 43.2L16.34 40.2C15.33 39.9 14.66 38.95 14.7 37.9L16 16Z"
+        />
+        <path id="k-cheek" d="M44.94 26.86Q36.84 20.89 36.05 9.76L41.9 6.63V6.7Q43.01 16.4 50.61 21.24Z" />
+        <path
+          id="k-muzzle"
+          d="M50.27 21.58Q42.31 16.85 41.05 7.09L44.2 5.4C45.06 4.94 46.02 4.7 47 4.7H53.2C55.57 4.7 57.7 6.14 58.59 8.35C59.47 10.55 58.92 13.06 57.2 14.7L50.27 21.58Z"
+        />
+        <path
+          id="k-rim"
+          d="M50.27 21.58Q42.31 16.85 41.05 7.09L44.2 5.4C45.06 4.94 46.02 4.7 47 4.7H50C51.19 3.12 53.07 2.1 55.2 2.1C58.79 2.1 61.7 5.01 61.7 8.6C61.7 11.54 59.75 14.02 57.07 14.83Z"
+        />
+        <path
+          id="k-nose"
+          d="M50.2 8.6C50.2 5.84 52.44 3.6 55.2 3.6C57.96 3.6 60.2 5.84 60.2 8.6C60.2 11.36 57.96 13.6 55.2 13.6C52.44 13.6 50.2 11.36 50.2 8.6Z"
+        />
+        <path
+          id="k-ear"
+          d="M17.6 3.3C9.6 3.1 4.4 7.4 3.7 14.6C3.2 20 3.3 25.6 4.8 29.4C6.2 33 9.8 33.2 12.2 30.2C16 25.4 18.6 18 19.4 9.8C19.7 6.4 19.2 3.4 17.6 3.3Z"
+        />
+        <path
+          id="k-gap"
+          d="M20.55 9.9C19.75 18.2 17.1 25.8 13.1 30.9C11.4 33.1 9.8 33.7 8.1 33.5C6.1 33.25 4.5 31.9 3.6 29.6L2.7 26.6"
+        />
+        <path
+          id="k-mark"
+          fill-rule="evenodd"
+          d="M17.6 3.3H18.6C23.6 3.3 26.6 6 28.4 11.4L28.94 13.56L44.2 5.4C45.06 4.94 46.02 4.7 47 4.7H53.2C55.57 4.7 57.7 6.14 58.59 8.35C59.47 10.55 58.92 13.06 57.2 14.7L39.15 32.61L58.23 54.49C58.82 55.17 58.96 56.13 58.59 56.95C58.22 57.77 57.4 58.3 56.5 58.3H41.5C40.85 58.3 40.23 58.02 39.79 57.54L29.8 46.47V56C29.8 57.27 28.77 58.3 27.5 58.3H8C6.73 58.3 5.7 57.27 5.7 56V33.93Q6.72 34.49 7.97 34.64Q11.35 35.04 14 31.61Q20.4 23.46 21.69 10.01Q21.74 9.54 21.44 9.17Q21.13 8.8 20.66 8.76Q20.19 8.71 19.82 9.01Q19.45 9.32 19.41 9.79Q18.34 20.86 13.7 28.07C13.23 28.82 12.72 29.54 12.2 30.2C12.11 30.31 12.02 30.42 11.93 30.52Q10.18 32.59 8.23 32.36Q6.71 32.17 5.7 30.98V30.96C5.35 30.54 5.04 30.02 4.8 29.4C3.3 25.6 3.2 20 3.7 14.6C4.4 7.4 9.6 3.1 17.6 3.3ZM21.9 21.4C21.9 23.22 23.38 24.7 25.2 24.7C27.02 24.7 28.5 23.22 28.5 21.4C28.5 19.58 27.02 18.1 25.2 18.1C23.38 18.1 21.9 19.58 21.9 21.4Z"
+        />
+        <path
+          id="k-mark-small"
+          fill-rule="evenodd"
+          d="M17.6 3.3H18.6C23.6 3.3 26.6 6 28.4 11.4L28.94 13.56L44.2 5.4C45.06 4.94 46.02 4.7 47 4.7H53.2C55.57 4.7 57.7 6.14 58.59 8.35C59.47 10.55 58.92 13.06 57.2 14.7L39.15 32.61L58.23 54.49C58.82 55.17 58.96 56.13 58.59 56.95C58.22 57.77 57.4 58.3 56.5 58.3H41.5C40.85 58.3 40.23 58.02 39.79 57.54L29.8 46.47V56C29.8 57.27 28.77 58.3 27.5 58.3H8C6.73 58.3 5.7 57.27 5.7 56V34.67Q6.7 35.14 7.89 35.29Q11.64 35.73 14.52 32.01Q21.03 23.71 22.34 10.07Q22.38 9.72 22.27 9.37Q22.17 9.03 21.94 8.76Q21.71 8.48 21.4 8.31Q21.08 8.14 20.72 8.11Q20.37 8.07 20.02 8.18Q19.73 8.27 19.48 8.45C19.47 8.89 19.44 9.34 19.4 9.8C18.6 18 16 25.4 12.2 30.2C9.8 33.2 6.2 33 4.8 29.4C3.3 25.6 3.2 20 3.7 14.6C4.4 7.4 9.6 3.1 17.6 3.3ZM21.7 21.8C21.7 24.17 23.63 26.1 26 26.1C28.37 26.1 30.3 24.17 30.3 21.8C30.3 19.43 28.37 17.5 26 17.5C23.63 17.5 21.7 19.43 21.7 21.8Z"
+        />
+        <path
+          id="k-word"
+          d="M74.7 58.3L63.97 58.3A1.6 1.6 0 0 1 62.37 56.7L62.37 22.4A1.6 1.6 0 0 1 63.97 20.8L74.7 20.8A1.6 1.6 0 0 1 76.3 22.4L76.3 56.7A1.6 1.6 0 0 1 74.7 58.3ZM100.73 58.91Q93.54 58.91 89.48 55.66Q85.43 52.41 85.43 44.75L85.43 21.26L85.3 21.01A0.58 0.58 0 0 1 85.27 20.58L87.76 12.51A1.6 1.6 0 0 1 89.29 11.39L97.68 11.39A1.6 1.6 0 0 1 99.28 12.99L99.28 40.32Q99.28 43.3 100.58 44.45Q101.88 45.6 104.1 45.6Q105.17 45.6 106.21 45.37Q107.24 45.14 107.93 44.91L107.93 57.92Q106.32 58.45 104.6 58.68Q102.88 58.91 100.73 58.91ZM79.53 31.98L79.53 22.4A1.6 1.6 0 0 1 81.13 20.8L106.33 20.8A1.6 1.6 0 0 1 107.93 22.4L107.93 31.98A1.6 1.6 0 0 1 106.33 33.58L81.13 33.58A1.6 1.6 0 0 1 79.53 31.98ZM113.16 56.7L113.16 22.4A1.6 1.6 0 0 1 114.76 20.8L122.19 20.8A1.6 1.6 0 0 1 123.71 21.88L125.31 26.57A1.49 1.49 0 0 1 123.71 28.53L120.81 28.15Q122.65 26.08 125.21 24.17Q127.77 22.25 130.87 20.99Q133.97 19.73 137.42 19.73Q140.94 19.73 143.19 20.99Q145.45 22.25 146.71 24.4Q147.98 26.54 148.51 29.29Q149.05 32.05 149.05 35.03L149.05 56.7A1.6 1.6 0 0 1 147.45 58.3L136.8 58.3A1.6 1.6 0 0 1 135.2 56.7L135.2 37.41Q135.2 34.81 134.55 34.04Q133.9 33.27 132.75 33.27Q131.22 33.27 129.61 34.08Q128 34.88 125.86 36.49L123.36 31.59A1.26 1.26 0 0 1 124.48 29.75L125.41 29.75A1.6 1.6 0 0 1 127.01 31.35L127.01 56.7A1.6 1.6 0 0 1 125.41 58.3L114.76 58.3A1.6 1.6 0 0 1 113.16 56.7ZM157.16 56.7L157.16 37.41Q157.16 34.81 156.55 34.04Q155.94 33.27 154.79 33.27Q153.26 33.27 151.65 34.08Q150.04 34.88 147.9 36.49L142.85 28.15Q144.69 26.08 147.25 24.17Q149.81 22.25 152.91 20.99Q156.01 19.73 159.38 19.73Q162.9 19.73 165.2 20.99Q167.49 22.25 168.76 24.4Q170.02 26.54 170.55 29.29Q171.09 32.05 171.09 35.03L171.09 56.7A1.6 1.6 0 0 1 169.49 58.3L158.76 58.3A1.6 1.6 0 0 1 157.16 56.7ZM187.03 59.29Q183.21 59.29 180.14 57.69Q177.08 56.08 175.32 53.25Q173.56 50.42 173.56 46.82Q173.56 42.69 175.51 39.93Q177.47 37.18 180.57 35.76Q183.67 34.35 187.19 34.35Q192.85 34.35 196.48 36.95Q200.12 39.55 201.11 44.75L196.99 43.56A1.6 1.6 0 0 1 195.83 42.02L195.83 35.11Q195.83 33.27 194.49 32.09Q193.16 30.9 190.63 30.9Q188.56 30.9 185.85 31.44Q183.13 31.97 180.14 33.5L176.17 23.86Q179.69 22.1 183.93 20.91Q188.18 19.73 192.85 19.73Q198.36 19.73 202.15 21.68Q205.94 23.63 207.85 27.27Q209.76 30.9 209.76 35.95L209.76 56.7A1.6 1.6 0 0 1 208.16 58.3L198.99 58.3A1.6 1.6 0 0 1 197.47 57.19L195.87 52.25A1.6 1.6 0 0 1 196.9 50.23L201.11 48.89Q199.97 53.56 196.6 56.42Q193.23 59.29 187.03 59.29ZM192.08 50.34Q193.84 50.34 194.92 49.31Q195.99 48.27 195.99 46.82Q195.99 45.37 194.92 44.33Q193.84 43.3 192.08 43.3Q190.17 43.3 189.14 44.33Q188.1 45.37 188.1 46.82Q188.1 48.27 189.14 49.31Q190.17 50.34 192.08 50.34ZM238.64 19.73Q242.31 19.73 244.72 20.99Q247.13 22.25 248.51 24.4Q249.89 26.54 250.42 29.29Q250.96 32.05 250.96 35.03L250.96 56.7A1.6 1.6 0 0 1 249.36 58.3L238.71 58.3A1.6 1.6 0 0 1 237.11 56.7L237.11 37.41Q237.11 34.81 236.46 34.04Q235.81 33.27 234.28 33.27Q233.28 33.27 232.17 33.62Q231.06 33.96 229.8 34.69Q228.54 35.42 227.08 36.49L224.58 31.59A1.26 1.26 0 0 1 225.71 29.75L226.63 29.75A1.6 1.6 0 0 1 228.23 31.35L228.23 56.7A1.6 1.6 0 0 1 226.63 58.3L215.98 58.3A1.6 1.6 0 0 1 214.38 56.7L214.38 22.4A1.6 1.6 0 0 1 215.98 20.8L223.41 20.8A1.6 1.6 0 0 1 224.93 21.88L226.54 26.57A1.49 1.49 0 0 1 224.94 28.53L222.03 28.15Q223.87 26.08 226.43 24.17Q229 22.25 232.1 20.99Q235.19 19.73 238.64 19.73Z"
+        />
+        <!-- Lucide -->
+        <symbol id="i-inbox" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+            <path d="M22 12h-6l-2 3h-4l-2-3H2" />
+            <path
+              d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11"
+            />
+          </g>
+        </symbol>
+        <symbol id="i-target" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+            <circle cx="12" cy="12" r="10" />
+            <circle cx="12" cy="12" r="6" />
+            <circle cx="12" cy="12" r="2" />
+          </g>
+        </symbol>
+        <symbol id="i-activity" viewBox="0 0 24 24">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"
+          />
+        </symbol>
+        <symbol id="i-flag" viewBox="0 0 24 24">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528"
+          />
+        </symbol>
+        <symbol id="i-box" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+            <path
+              d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"
+            />
+            <path d="m3.3 7l8.7 5l8.7-5M12 22V12" />
+          </g>
+        </symbol>
+        <symbol id="i-tag" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+            <path
+              d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"
+            />
+            <circle cx="7.5" cy="7.5" r=".5" fill="currentColor" />
+          </g>
+        </symbol>
+        <symbol id="i-layout-list" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+            <rect width="7" height="7" x="3" y="3" rx="1" />
+            <rect width="7" height="7" x="3" y="14" rx="1" />
+            <path d="M14 4h7m-7 5h7m-7 6h7m-7 5h7" />
+          </g>
+        </symbol>
+        <symbol id="i-repeat" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+            <path d="m17 2l4 4l-4 4" />
+            <path d="M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4l4-4" />
+            <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+          </g>
+        </symbol>
+        <symbol id="i-brain" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+            <path
+              d="M12 18V5m3 8a4.17 4.17 0 0 1-3-4a4.17 4.17 0 0 1-3 4m8.707-6.706A3 3 0 1 0 12 5a3 3 0 1 0-5.707 1.294"
+            />
+            <path d="M17.996 5.125a4 4 0 0 1 2.526 5.77" />
+            <path d="M18 18a4 4 0 0 0 2-7.465" />
+            <path d="M19.967 17.482a4 4 0 1 1-7.967.517a4 4 0 1 1-7.967-.517" />
+            <path d="M6 18a4 4 0 0 1-2-7.465" />
+            <path d="M6.004 5.125a4 4 0 0 0-2.526 5.77" />
+          </g>
+        </symbol>
+        <symbol id="i-puzzle" viewBox="0 0 24 24">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M15.39 4.39a1 1 0 0 0 1.68-.474a2.5 2.5 0 1 1 3.014 3.015a1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474a2.5 2.5 0 1 0-3.014 3.015a1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474a2.5 2.5 0 1 1-3.014-3.015a1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474a2.5 2.5 0 1 0 3.014-3.015a1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"
+          />
+        </symbol>
+        <symbol id="i-settings" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+            <path
+              d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0a2.34 2.34 0 0 0 3.319 1.915a2.34 2.34 0 0 1 2.33 4.033a2.34 2.34 0 0 0 0 3.831a2.34 2.34 0 0 1-2.33 4.033a2.34 2.34 0 0 0-3.319 1.915a2.34 2.34 0 0 1-4.659 0a2.34 2.34 0 0 0-3.32-1.915a2.34 2.34 0 0 1-2.33-4.033a2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"
+            />
+            <circle cx="12" cy="12" r="3" />
+          </g>
+        </symbol>
+        <symbol id="i-chevron-down" viewBox="0 0 24 24">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="m6 9l6 6l6-6"
+          />
+        </symbol>
+        <symbol id="i-search" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+            <path d="m21 21l-4.34-4.34" />
+            <circle cx="11" cy="11" r="8" />
+          </g>
+        </symbol>
+        <symbol id="i-plus" viewBox="0 0 24 24">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M5 12h14m-7-7v14"
+          />
+        </symbol>
+        <symbol id="i-menu" viewBox="0 0 24 24">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M4 5h16M4 12h16M4 19h16"
+          />
+        </symbol>
+      </defs>
+    </svg>
+    <div class="app" id="app">
+      <nav class="rail" aria-label="Main">
+        <span class="brand">
+          <svg class="word" viewBox="5.7 2.7 245.26 56.59" width="121.3" height="28" role="img" aria-label="Kitman">
+            <use href="#k-mark" fill="currentColor" />
+            <use href="#k-word" fill="currentColor" />
+            <circle cx="70.6" cy="10.4" r="7.6" fill="var(--ball)" />
+          </svg>
+          <svg class="mark" viewBox="0 0 48 60" width="30" height="36" aria-hidden="true">
+            <use href="#k-mark-small" fill="currentColor" />
+          </svg>
+        </span>
+        <div class="navs">
+          <a class="nav on" href="#" aria-current="page"
+            ><svg class="ico" aria-hidden="true"><use href="#i-inbox" /></svg>Inbox<span class="n" data-n></span
+          ></a>
+          <a class="nav" href="#"
+            ><svg class="ico" aria-hidden="true"><use href="#i-target" /></svg>My work</a
+          >
+          <a class="nav" href="#"
+            ><svg class="ico" aria-hidden="true"><use href="#i-activity" /></svg>Runs</a
+          >
+        </div>
+        <div class="navs">
+          <p>Teams</p>
+          <a class="nav" href="#"><span class="team" aria-hidden="true">K</span>Kitman</a>
+        </div>
+        <div class="navs">
+          <p>Workspace</p>
+          <a class="nav" href="#"
+            ><svg class="ico" aria-hidden="true"><use href="#i-flag" /></svg>Visions</a
+          >
+          <a class="nav" href="#"
+            ><svg class="ico" aria-hidden="true"><use href="#i-box" /></svg>Missions</a
+          >
+          <a class="nav" href="#"
+            ><svg class="ico" aria-hidden="true"><use href="#i-tag" /></svg>Releases</a
+          >
+          <a class="nav" href="#"
+            ><svg class="ico" aria-hidden="true"><use href="#i-layout-list" /></svg>Views</a
+          >
+          <a class="nav" href="#"
+            ><svg class="ico" aria-hidden="true"><use href="#i-repeat" /></svg>Loops</a
+          >
+          <a class="nav" href="#"
+            ><svg class="ico" aria-hidden="true"><use href="#i-brain" /></svg>Knowledge</a
+          >
+          <a class="nav" href="#"
+            ><svg class="ico" aria-hidden="true"><use href="#i-puzzle" /></svg>Marketplace</a
+          >
+        </div>
+        <div class="navs foot">
+          <a class="nav" href="#"
+            ><span class="ico" style="display: grid; place-items: center"
+              ><span class="dot" style="background: var(--warn)"></span></span
+            >1 slowed<span class="d">1 online</span></a
+          >
+          <a class="nav" href="#"
+            ><svg class="ico" aria-hidden="true"><use href="#i-settings" /></svg>Settings</a
+          >
+          <a class="nav" href="#"><span class="me" aria-hidden="true">RV</span>Robin Vale</a>
+        </div>
+      </nav>
+      <div class="shell">
+        <header class="head">
+          <span class="ws"><span aria-hidden="true">O</span>Orchard</span>
+          <span class="find"
+            ><svg class="ico" aria-hidden="true"><use href="#i-search" /></svg
+            ><span>Search work and knowledge</span></span
+          >
+          <button class="btn" aria-label="New work">
+            <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg><span>New work</span
+            ><svg class="ico" aria-hidden="true"><use href="#i-chevron-down" /></svg>
+          </button>
+        </header>
+        <div class="paper">
+          <section class="queue" aria-label="Decisions">
+            <div class="qhead">
+              <h1>Inbox<i id="ball" aria-hidden="true"></i></h1>
+              <div class="held">
+                <p><b id="held-n">0</b>Tasks wait on your decisions</p>
+                <div class="meter" id="meter" aria-hidden="true"></div>
+                <div class="legend">
+                  <span style="--seg: var(--m1)">Mission: Kitman speaks plainly</span
+                  ><span style="--seg: var(--m2)">Mission: Decision Inbox</span
+                  ><span style="--seg: var(--mint)">Unblocked by you</span>
+                </div>
+              </div>
+              <button class="pmline" id="pmline">
+                <span class="av s">PM</span
+                ><span><b>PMs answered 14 today</b> without you. See what they decided.</span>
+              </button>
+              <div class="tabs" role="tablist">
+                <button class="tab on" role="tab" id="tab-need">Needs you<span id="c-need"></span></button>
+                <button class="tab" role="tab" id="tab-prog">In progress<span id="c-prog"></span></button>
+                <button class="tab" role="tab" id="tab-done">Closed<span id="c-done"></span></button>
+              </div>
+            </div>
+            <div class="rows" id="queue-rows"></div>
+          </section>
+          <main class="canvas" id="canvas"></main>
+        </div>
+      </div>
+    </div>
+    <nav class="bnav" aria-label="Main">
+      <a class="nav on" href="#" aria-current="page"
+        ><svg class="ico" aria-hidden="true"><use href="#i-inbox" /></svg>Inbox<span class="n" data-n></span
+      ></a>
+      <a class="nav" href="#"
+        ><svg class="ico" aria-hidden="true"><use href="#i-target" /></svg>My work</a
+      >
+      <a class="nav" href="#"
+        ><svg class="ico" aria-hidden="true"><use href="#i-activity" /></svg>Runs</a
+      >
+      <a class="nav" href="#"
+        ><svg class="ico" aria-hidden="true"><use href="#i-menu" /></svg>More</a
+      >
+    </nav>
+    <div class="toast" id="toast" role="status">
+      <span id="toast-t"></span><button id="toast-u">Undo <span class="kb">Z</span></button>
+    </div>
+    <dialog class="lb" id="lb">
+      <img id="lb-img" alt="" />
+      <p><span id="lb-cap"></span><button class="ib" id="lb-x">Close</button></p>
+    </dialog>
+    <script>
+      {
+        const IMG = 'audit/crops/'
+        const SHOT = 'audit/screenshots/'
+        const esc = s =>
+          String(s).replace(
+            /[&<>"']/g,
+            c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
+          )
+
+        /* ---------- reusable mock fragments ---------- */
+        const row = (g, k, t, chips, who, tm) =>
+          `<div class="mr"><span class="g ${g}"></span><span class="k">${k}</span><span class="t">${t}</span><span class="c">${chips.map(c => `<span class="mchip">${c}</span>`).join('')}</span><span class="who">${who}</span><span class="tm">${tm}</span></div>`
+        const rowsSample = [
+          [
+            'att',
+            'KIT-1028',
+            'program-run.store lock-order tests hang to their timeout and fail the tests after them when the host is loaded',
+            ['Bug', 'Tests'],
+            'B',
+            '11h'
+          ],
+          [
+            'ok',
+            'KIT-1002',
+            'A Release that finds its commit already released leaves the Task In review',
+            ['Release'],
+            'S',
+            '5h'
+          ],
+          ['live', 'KIT-1060', 'Rebuild the Target branch field like the other sidebar fields', ['UI'], 'B', '2m'],
+          [
+            'wait',
+            'KIT-936',
+            'A Runner with automatic updates spends much of a release-heavy day draining, so queued work waits for hours',
+            ['Runner'],
+            'M',
+            '13h'
+          ],
+          [
+            'err',
+            'KIT-1004',
+            'Run Files are stored raw, so 10 GiB holds about a week and most check output is refused',
+            ['Storage'],
+            'B',
+            '13h'
+          ]
+        ]
+        const rowsMock = `<div class="m"><div class="mp"><div class="mcr">Kitman</div><div class="mh"><b>Tasks</b><span class="ma"><span class="mb">Filter</span><span class="mb p">New task</span></span></div><div class="mrows">${rowsSample.map(r => row(...r)).join('')}</div></div></div>`
+
+        const ev = (ic, html, tm) =>
+          `<div class="ev"><span class="ic">${ic}</span><span>${html}</span><span class="tm">${tm}</span></div>`
+        const missionHead = `<div class="mcr">Missions</div><div class="mh"><b>Builds that finish</b><span class="ma"><span class="mb">Write update</span><span class="mb p">Plan next</span></span></div>
+<div class="props"><span>Lead <b>Robin</b></span><span>Target <b>15 Jan</b></span><span>Health <b>On track</b></span><span>Team <b>Kitman</b></span></div>
+<div class="bar2"><i style="width:73%"></i></div><div class="props"><span><b>59 of 81</b> Tasks done</span></div>`
+        const missionBody = `<div class="ms">Problem</div><div>Builds stop half way: a Runner restarts, a check hangs, or a Step loses its harness, and a person has to notice and retry.</div>
+<div class="ms">Tasks in progress</div><div class="mrows">${rowsSample
+          .slice(0, 3)
+          .map(r => row(...r))
+          .join('')}</div>`
+        const activity =
+          ev(
+            'PM',
+            '<em>PM</em> asked whether the checks.json guard needs Postgres, and the Run answered: only for the contract tests.',
+            '5h ago'
+          ) +
+          ev('PM', '<em>PM</em> released <em>6 Tasks</em> from Backlog to Ready: nothing blocks them.', '5h ago') +
+          ev('B', '<em>Build agent</em> moved <em>KIT-1002</em> to In review.', '6h ago') +
+          ev('PM', '<em>PM</em> read 14 Task changes.', '6h ago')
+        const missionA = `<div class="m"><div class="mp">${missionHead}${missionBody}<details open><summary class="msum">Activity · 48 events today</summary>${activity}</details></div></div>`
+        const missionB = `<div class="m"><div class="mp">${missionHead}<div class="mtabs"><span>Overview</span><span>Tasks 81</span><span class="on">Activity</span></div>${activity}</div></div>`
+
+        const stepsA = `<div class="m"><div class="mp"><div class="mcr">Runs › KIT-1056</div><div class="mh"><b>Build · KIT-1056</b><span class="pill live"><span class="g live" style="width:10px;height:10px"></span>Reviewing</span><span class="ma"><span class="mb">Stop</span></span></div>
+<div class="props"><span>Started <b>32 min ago</b></span><span>Runner <b>build-box</b></span><span>Lands on <b>master</b></span></div>
+<div class="mtabs"><span class="on">Steps</span><span>Transcript</span><span>Files</span><span>Changes</span></div>
+${[
+  ['ok', 'Prepare workspace', 'Checkout, setup, 2 services', '1m'],
+  ['ok', 'Reproduce', 'Wrote a failing test', '6m'],
+  ['ok', 'Implement', 'Build agent · 4 files changed', '14m'],
+  ['ok', 'Verify', '4 of 4 checks passed', '3m'],
+  ['live', 'Review', 'Reviewer · round 1 of up to 3', '2m'],
+  ['wait', 'Land', 'Waits for review', '']
+]
+  .map(
+    s =>
+      `<div class="step"><span class="g ${s[0]}"></span><span><span class="nm">${s[1]}</span><br><span class="sub">${s[2]}</span></span><span class="tm">${s[3]}</span></div>`
+  )
+  .join('')}
+<div class="msum" style="border-top:1px solid var(--line)">Show Loop outline</div></div></div>`
+        const stepsB = `<div class="m"><div class="mp"><div class="mcr">Runs › KIT-1056</div><div class="mh"><b>Build · KIT-1056</b><span class="pill live">Reviewing</span></div>
+<div class="stepper"><span class="ok">✓ Prepare</span><i>›</i><span class="ok">✓ Reproduce</span><i>›</i><span class="ok">✓ Implement</span><i>›</i><span class="ok">✓ Verify</span><i>›</i><span class="live">Review</span><i>›</i><span>Land</span></div>
+<div class="ms">Review · round 1</div><div>Reviewer is reading 4 changed files against the Task's acceptance criteria.</div></div></div>`
+
+        const statusChip = `<span class="stat"><span class="g warn"></span>Slowed <small>· other processes use 89% of the CPU</small></span>`
+        const statusA = `<div class="m"><div class="mp"><div class="mcr">Runners</div><div class="mh"><b>Runners</b></div>
+<table class="tbl"><thead><tr><th>Runner</th><th>Status</th><th class="d2">Working on</th><th class="d1">Version</th></tr></thead><tbody>
+<tr><td><span class="t">build-box</span></td><td>${statusChip}<div style="margin-top:4px"><span class="mb s">See load</span></div></td><td class="d2">Build · KIT-1039<br>Review · KIT-1027</td><td class="d1">0.27.3</td></tr>
+<tr><td><span class="t">ci-shared</span></td><td><span class="stat"><span class="g ok"></span>Online</span></td><td class="d2">Nothing</td><td class="d1">0.27.3</td></tr></tbody></table>
+<div class="ms">The same value in the sidebar</div><span class="stat"><span class="dot" style="background:var(--warn)"></span>1 Runner slowed</span></div></div>`
+        const statusB = `<div class="m"><div class="mp"><div class="mh"><b>Runners</b></div>
+<table class="tbl"><thead><tr><th>Runner</th><th>Status</th><th>Health</th></tr></thead><tbody>
+<tr><td><span class="t">build-box</span></td><td><span class="stat"><span class="g ok"></span>Online</span></td><td><span class="pill warn">Degraded</span></td></tr>
+<tr><td><span class="t">ci-shared</span></td><td><span class="stat"><span class="g ok"></span>Online</span></td><td><span class="pill ok">Healthy</span></td></tr></tbody></table></div></div>`
+
+        const frameA = `<div class="m"><div class="mp">
+<div class="mcr" style="outline:1px dashed var(--m1);outline-offset:2px">Work › Kitman</div>
+<div class="mh" style="outline:1px dashed var(--m2);outline-offset:2px"><b>Tasks</b><span class="ma"><span class="mb">Board</span><span class="mb p">New task</span></span></div>
+<div class="mtabs" style="outline:1px dashed var(--m4);outline-offset:2px"><span class="on">Active</span><span>Backlog</span><span>Triage</span><span>Done</span></div>
+<div class="mrows">${rowsSample
+          .slice(0, 2)
+          .map(r => row(...r))
+          .join('')}</div>
+<div class="props" style="margin-top:8px"><span class="sw" style="--seg:var(--m1)">crumb row: always there, 16px, empty on top-level pages</span><span class="sw" style="--seg:var(--m2)">title + actions: one filled button</span><span class="sw" style="--seg:var(--m4)">views as tabs, never a second title</span></div></div></div>`
+        const frameB = `<div class="m"><div class="mp"><div class="mh"><span style="font-size:11.5px;color:var(--ink3);font-weight:600">Work ›</span><b>Tasks</b><span class="ma"><span class="mb p">New task</span></span></div><div class="mtabs"><span class="on">Active</span><span>Backlog</span></div><div class="mrows">${rowsSample
+          .slice(0, 2)
+          .map(r => row(...r))
+          .join('')}</div></div></div>`
+        const sidebar = `<div class="m"><div class="mp"><div class="ms" style="margin-top:0">Task sidebar, after</div>
+${[
+  ['State', 'In progress'],
+  ['Priority', 'High'],
+  ['Assignee', 'Build agent <small>· queued</small>'],
+  ['Type', 'Bug'],
+  ['Target branch', 'master <small>· from the Workspace</small>'],
+  ['Mission', 'Builds that finish']
+]
+  .map(f => `<div class="field"><span class="l">${f[0]}</span><span class="v">${f[1]}</span></div>`)
+  .join('')}</div></div>`
+
+        const sidebarBefore = `<div class="m"><div class="mp"><div class="ms" style="margin-top:0">Task sidebar, before</div>
+${[
+  ['State', 'In progress'],
+  ['Priority', 'High']
+]
+  .map(f => `<div class="field"><span class="l">${f[0]}</span><span class="v">${f[1]}</span></div>`)
+  .join(
+    ''
+  )}<div class="field" style="align-items:center"><span class="l">Target branch</span><span class="v"><b>Target branch</b><br><span class="k" style="font-style:italic;color:var(--ink2)">The Workspace's, or the default</span><br><span class="mb" style="display:inline-block;margin-top:6px">Save</span></span></div></div></div>`
+
+        const relA = `<div class="m"><div class="mp"><div class="mcr"></div><div class="mh"><b>Releases</b></div>
+${[
+  ['kitman', '0.27.3', '2h ago', '4 changes waiting', true],
+  ['kitman-runner', '0.27.3', '2h ago', 'Nothing waiting', false]
+]
+  .map(
+    r =>
+      `<div class="mr" style="grid-template-columns:16px minmax(0,1fr) auto auto"><span class="g ${r[4] ? 'att' : 'ok'}"></span><span><span class="t">${r[0]}</span> <span class="k" style="font-size:12px;color:var(--ink3)">v${r[1]}</span><br><span style="font-size:11.5px;color:var(--ink3);font-weight:600">Released ${r[2]} · ${r[3]}</span></span><span class="tm"></span>${r[4] ? '<span class="mb p">Release now</span>' : '<span></span>'}</div>`
+  )
+  .join('')}
+<div class="ms">Waiting in kitman</div><div class="mrows">${rowsSample
+          .slice(1, 3)
+          .map(r => row('ok', r[1], r[2], [], r[4], 'merged ' + r[5]))
+          .join('')}</div></div></div>`
+        const relB = `<div class="m"><div class="mp"><div class="mcr">Settings › Repositories</div><div class="mh"><b>kitman</b></div><div class="props"><span>Latest <b>v0.27.3</b></span><span>Released <b>2h ago</b></span><span><b>4</b> changes waiting</span></div><div class="ms">Releases move here; the rail loses Releases.</div></div></div>`
+
+        const runsTbl = `<div class="m"><div class="mp"><div class="mcr"></div><div class="mh"><b>Runs</b><span class="ma"><span class="mb p">New run</span></span></div>
+<table class="tbl"><thead><tr><th>Run</th><th>Status</th><th class="d2">Steps</th><th class="d3">Time</th><th class="d1">Started</th></tr></thead><tbody>
+${[
+  ['Build · KIT-1056', 'Rebuild the Target branch field', 'live', 'Reviewing', '5 of 6', '32m', '12:40'],
+  [
+    'Shepherd · KIT-1002',
+    'A Release that finds its commit already released…',
+    'ok',
+    'Succeeded <small>· 1 retry</small>',
+    '20 of 20',
+    '18m',
+    '11:02'
+  ],
+  [
+    'Build · KIT-1061',
+    'Narrate Mission events as sentences',
+    'wait',
+    'Queued <small>· 3rd, behind 2 Builds</small>',
+    '—',
+    '—',
+    '—'
+  ]
+]
+  .map(
+    r =>
+      `<tr><td><span class="t">${r[0]}</span><br><span style="color:var(--ink3)">${r[1]}</span></td><td><span class="stat"><span class="g ${r[2]}"></span>${r[3]}</span></td><td class="d2">${r[4]}</td><td class="d3">${r[5]}</td><td class="d1">${r[6]}</td></tr>`
+  )
+  .join('')}</tbody></table></div></div>`
+        const runsCards = `<div class="m"><div class="mp"><div class="mh"><b>Runs</b></div><div class="cards">${['Build · KIT-1056', 'Shepherd · KIT-1002', 'Build · KIT-1061'].map(t => `<div class="card"><b>${t}</b><span class="stat"><span class="g live"></span>Reviewing</span><small style="color:var(--ink3)">32m · 5 of 6 steps</small></div>`).join('')}</div></div></div>`
+
+        const listRows = `<div class="m"><div class="mp"><div class="mh"><b>Inbox</b></div><div class="mtabs"><span class="on">Needs you 4</span><span>In progress 6</span><span>Closed</span></div>
+${[
+  [
+    'B',
+    'Merge !1152 · Target branch field',
+    'Look found nothing blocking; 2 before/after pairs.',
+    'Blocks 2 Tasks',
+    'att'
+  ],
+  ['P', 'Which Mission page layout?', 'I would collapse Activity at the end.', 'Blocks 6 Tasks', 'pri'],
+  ['R', 'Retry KIT-936 on ci-shared?', 'build-box is slowed; ci-shared is free.', 'Uses Retry on Mon', 'warn']
+]
+  .map(
+    r =>
+      `<div class="ev" style="grid-template-columns:22px minmax(0,1fr) auto"><span class="ic">${r[0]}</span><span><em>${r[1]}</em><br><span style="color:var(--ink2)">${r[2]}</span><br><span class="mchip">${r[3]}</span></span><span class="tm">2h</span></div>`
+  )
+  .join('')}</div></div>`
+        const listCards = `<div class="m"><div class="mp"><div class="mh"><b>Inbox</b></div><div class="cards">${['Merge !1152', 'Mission page layout', 'Retry KIT-936'].map(t => `<div class="card"><div class="sh"></div><b>${t}</b><small style="color:var(--ink3)">Blocks 2 Tasks</small></div>`).join('')}</div></div></div>`
+
+        const phoneA = `<div class="phone"><div class="pin"><div class="mcr">Inbox › 2 of 4</div><b style="font-size:16px">Which Mission page layout?</b><div style="margin:6px 0;color:var(--ink2)">I would collapse Activity at the end: the Problem and Tasks come first.</div>
+<div class="card" style="margin-bottom:6px"><div class="sh"></div><b>A · Activity at the end</b><small style="color:var(--ink3)">Recommended</small></div><div class="card"><div class="sh" style="opacity:.6"></div><b>B · Activity tab</b></div></div>
+<div class="pbar" style="margin-top:10px"><span class="mb p" style="text-align:center;padding:8px">Use A</span><span style="display:flex;justify-content:space-between;font-size:12px;color:var(--ink2);font-weight:600"><span>Use B</span><span>Discuss</span><span>Skip</span></span></div></div>`
+        const phoneB = `<div class="phone"><div class="pin" style="padding-bottom:12px"><div class="card" style="transform:rotate(-3deg);margin:10px 4px"><div class="sh" style="height:120px"></div><b>Mission page layout</b><small style="color:var(--ink3)">Swipe right for A, left for B</small></div></div></div>`
+
+        const lookCfg = `// kitman.config.ts: the repository's facts, a plain value
+export default defineRepository({
+  surfaces: {
+    web: {
+      up: { command: 'bun run --cwd apps/web dev --port $PORT' },
+      ports: ['PORT'],
+      ready: { module: './tools/surfaces/ready.ts' },
+      address: 'http://localhost:$PORT',
+      prepare: { module: './tools/surfaces/qa-sign-in.ts', secrets: ['QA_PASSWORD'] },
+      capture: { module: '@kitman-sh/capture-agent-browser' }, // our choice; any module or command works
+      paths: ['apps/web/**', 'packages/ui/**'],                // required: Look runs only when these change
+      guide: 'apps/web/DESIGN.md',
+      variants: { desktop: { width: 1440, height: 900 }, tablet: { width: 834, height: 1112 },
+                  phone: { width: 390, height: 844 }, dark: { colorScheme: 'dark' } },
+    },
+  },
+})`
+        const lookSdk = `// any Loop composes the same primitives
+const touched = yield* changedSurfaces()                       // by required paths, no model judgement
+const web     = yield* surface('web')                          // scoped: ports, services, up, ready, prepare, teardown
+const judged  = yield* agent('look', { surfaces: [web], output: LookOutput }) // Findings + targets
+const shots   = yield* capture(web, { targets: judged.targets, variants: ['desktop', 'phone'] })
+const pairs   = yield* captureBaseline(shots, { at: 'base' })  // settled head only, isolated, cached`
+        const lookCap = `// a capture module: typed code; { command } speaks the same contract as JSON over stdin/stdout
+export default defineCapture<{ width: number; height: number; colorScheme?: 'light' | 'dark' }>(
+  async ({ address, targets, variant, out, state }) => { /* any tool */ return captures })`
+        const mergeA = `<div class="m"><div class="mp"><div class="mcr">Inbox</div><div class="mh"><b>Merge !1152 · Target branch field</b></div>
+<div class="props"><span><b>4 of 4</b> checks passed</span><span>Review <b>approved</b></span><span>Look <b>no P1 or P2</b></span></div>
+<div class="ms">Look · Task sidebar at 390px</div><div class="pair"><div><div class="lb">Before · master</div>${sidebarBefore}</div><div><div class="lb">After · this change</div>${sidebar}</div></div>
+<div class="ms">One P3 finding</div><div style="color:var(--ink2)">At 390px the Mission value wraps under its label. Rebutted: allowed by DESIGN.md.</div>
+<div style="margin-top:10px;display:flex;gap:6px"><span class="mb p">Merge !1152</span><span class="mb">Discuss</span></div></div></div>`
+        const mergeB = `<div class="m"><div class="mp"><div class="mh"><b>Look finding · Task sidebar</b></div><div style="color:var(--ink2)">One decision per finding: At 390px the Mission value wraps under its label.</div><div style="margin-top:8px;display:flex;gap:6px"><span class="mb p">Accept</span><span class="mb">Ask for a fix</span></div></div></div>`
+
+        const guardTbl = `<div class="tw"><table class="spec"><thead><tr><th>Guard</th><th>Fails when</th><th>Audit findings it stops</th></tr></thead><tbody>
+${[
+  [
+    'no-raw-identifiers',
+    'Visible text holds a UUID, an ISO timestamp, a dotted or snake_case event name, a source path like src/build.ts:876, or a scheduler line',
+    'P1 #4, #5, #9; Runners, Runs, Visions'
+  ],
+  [
+    'keys-never-truncate',
+    'An element marked as an entity key has scrollWidth larger than clientWidth at any viewport',
+    'P1 #2, #3'
+  ],
+  ['titles-render', 'An entity row at 390px has a title box narrower than 40% of the row', 'P1 #1'],
+  [
+    'one-page-frame',
+    'A page renders its title outside CommonPageFrame, or two h1, or none',
+    'Theme 5; Task and Mission without h1'
+  ],
+  [
+    'no-heading-paragraph',
+    'A paragraph sits between the page title and the first content block',
+    'Theme 4; Runners, Knowledge, Marketplace, Board, Schedules'
+  ],
+  ['no-drawers', 'A page imports USlideover or a drawer', 'P1 #15'],
+  ['no-sideways-scroll', 'The page or a table scrolls horizontally at 834px or 390px', 'P1 #12, #13'],
+  ['status-from-projection', 'A component computes an entity status instead of reading the projection', 'P1 #8, #9'],
+  ['one-filled-button', '(exists today) More than one solid primary per screen', 'Team Tasks toolbar']
+]
+  .map(r => `<tr><td><code>${r[0]}</code></td><td>${r[1]}</td><td>${r[2]}</td></tr>`)
+  .join('')}</tbody></table></div>`
+
+        const narrTbl = `<div class="tw"><table class="spec"><thead><tr><th>Raw (today)</th><th>Narrated</th></tr></thead><tbody>
+${[
+  [
+    '2026-12-19T08:53:11.611Z released task 01a28d68-…: Released from Backlog to pickup state 01a15579-…: nothing blocks it (×6)',
+    'PM released 6 Tasks from Backlog to Ready: nothing blocks them. · 5h ago'
+  ],
+  ['task.state_changed mission 01a23bf5-…: Read task.state_changed (×14)', 'PM read 14 Task changes. · 6h ago'],
+  [
+    'on failure src/build.ts:876 · input.words === undefined && input.taskId === undefined',
+    '(hidden; under Show Loop outline)'
+  ],
+  ['In implemented/reproducing', 'Reproducing'],
+  ['program: #29 in the queue, behind 3 Runs', 'Queued · 29th, behind 3 Runs'],
+  ['CPU PSI some=29.5%', 'Other processes use 89% of the CPU'],
+  ['Run 01a28dfc-14dc-… (tab title)', 'Build · KIT-1056']
+]
+  .map(r => `<tr><td><code>${esc(r[0])}</code></td><td>${r[1]}</td></tr>`)
+  .join('')}</tbody></table></div>`
+
+        const statusSpec = `<pre>// one projection per entity, computed on the server, read everywhere
+type Status = {
+  state: 'live' | 'needs-you' | 'blocked' | 'failed' | 'done' | 'stopped' | 'waiting'  // the role, glyph and colour
+  word: string          // 'Slowed', 'Queued', 'Succeeded'
+  reason?: string       // 'other processes use 89% of the CPU', '1 retry'
+  since: string         // ISO, rendered relative by the Narrator
+  action?: { label: string; to: string }  // 'See load'
+}</pre>`
+
+        const rowSpec = `<div class="tw"><table class="spec"><thead><tr><th>Slot</th><th>Shrinks</th><th>Drops at</th></tr></thead><tbody>
+${[
+  ['Status glyph', 'never', 'never'],
+  ['Key (mono, muted)', 'never', 'never'],
+  ['Title (16px/600, ink)', 'first, with ellipsis; two lines on a phone', 'never'],
+  ['Chips (type, labels)', 'no', '520px'],
+  ['Assignee', 'no', '520px; never an empty avatar'],
+  ['Time', 'never', 'moves to line 1 on a phone']
+]
+  .map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`)
+  .join('')}</tbody></table></div>`
+
+        const schemaCode = `<pre>// what a Loop emits; the Inbox only renders this
+type Decision = {
+  question: string                     // 'Which Mission page layout?'
+  recommendation: { option: string; why: string }
+  options: Array<{ id: string; label: string; consequence: string; preview?: Block }>
+  body: Block[]                        // the agent composes these
+  unanswered: { waits: true } | { applies: string /* option id */; on: string /* date */ } // reversible only
+  blocks: { runs: number; tasks: number }   // ranking: blocked work, then age
+  waitsOn: { runId: string }           // ends with the Run: closes as 'No longer needed'
+  action: { label: string }            // 'Merge !1152', 'Use option B'
+}
+type Block =
+  | { kind: 'options' } | { kind: 'image'; asset: string } | { kind: 'table'; rows: Cell[][] }
+  | { kind: 'chart'; spec: ChartSpec } | { kind: 'before-after'; pairs: Pair[] }
+  | { kind: 'diff'; changeRequest: string } | { kind: 'artifact'; slug: string /* sandboxed */ }</pre>`
+
+        const pmClosed = `<div class="m"><div class="mp"><div class="mh"><b>Inbox</b></div><div class="mtabs"><span>Needs you 2</span><span>In progress 6</span><span class="on">Closed</span></div>
+${[
+  [
+    'PM',
+    'Retry KIT-936 on ci-shared',
+    'Answered by PM · precedent: Decision D-41, retry infra-killed Runs',
+    'Updated nothing · Started Build 01a2…',
+    'ok'
+  ],
+  [
+    'PM',
+    'Merge !1149 into integration/decision-inbox',
+    'Answered by PM · precedent: the Mission lands on its integration branch',
+    'Merged · Mission at 64%',
+    'ok'
+  ],
+  [
+    'You',
+    'Which Mission page layout?',
+    'You chose A · replaces nothing',
+    'PM updated Mission A scope · Filed KIT-1071 · Proposed a taste memory',
+    'pri'
+  ]
+]
+  .map(
+    r =>
+      `<div class="ev" style="grid-template-columns:22px minmax(0,1fr) auto"><span class="ic${r[0] === 'You' ? ' you' : ''}">${r[0] === 'You' ? 'Y' : r[0]}</span><span><em>${r[1]}</em><br><span style="color:var(--ink2)">${r[2]}</span><br><span class="mchip">${r[3]}</span></span><span class="tm">${r[0] === 'PM' ? '<span class="mb">Overturn</span>' : '1h'}</span></div>`
+  )
+  .join('')}</div></div>`
+        const pmDigest = `<div class="m"><div class="mp"><div class="mh"><b>Review 23 PM answers from this week</b></div><div style="color:var(--ink2)">A weekly decision that lists every answer the PMs gave, to approve or overturn in bulk.</div><div style="margin-top:8px;display:flex;gap:6px"><span class="mb p">Approve all</span><span class="mb">Open list</span></div></div></div>`
+        const pmLog = `<div class="m"><div class="mp"><div class="mcr">Missions</div><div class="mh"><b>Kitman speaks plainly</b></div><div class="ms">Decisions</div>
+${[
+  ['You', 'Mission page: Activity goes at the end, collapsed and narrated', '19 Dec · taste'],
+  ['You', 'A slowed Runner is its own status, everywhere', '19 Dec · direction'],
+  ['PM', "Look runs only when a surface's paths change", '19 Dec · precedent: ADR-0112 §5'],
+  ['You', 'Releases keeps its page; Schedules join Loops', '19 Dec · replaces D-12']
+]
+  .map(r => ev(r[0] === 'PM' ? 'PM' : 'Y', r[1], r[2]))
+  .join('')}</div></div>`
+        const pmSpec = `<pre>// kits/software-engineering/src/pm-ask.ts, widened
+export const PmQuestionKind = Schema.Literals([
+  'mission_scope', 'irreversible', 'person_approval', 'deadline',
+  'taste',      // what people see or read, with no guide section or Decision covering it
+  'direction',  // a Vision's end goal, a Mission's Promise or scope, the long-term plan
+])
+// every PmAnswer cites what it stands on
+PmAnswer = { value, reason, precedent: { decisionId } | { guide: path } | { mission: section } }
+
+// one record per settled decision, the PMs' shared memory
+type Decision = { id; scope: { mission | vision }; question; choice; by: person | pm;
+                  why; kind; replaces?: DecisionId; writeBacks: WriteBack[] }</pre>`
+
+        /* ---------- decisions ---------- */
+        const D = [
+          {
+            id: 'inbox',
+            title: 'The Inbox becomes the Decision Inbox',
+            mission: 'Mission B',
+            blocks: 'Blocks Mission B',
+            tm: 'now',
+            q: 'How should a decision show in the list?',
+            ask: 'Rows with the ask and why it matters, or cards with a picture?',
+            rec: 'Rows. They scan fastest, and the picture belongs on the decision itself.',
+            before: [
+              [
+                'F01-inbox-key-truncation.png',
+                'Today: every event is a link-blue row; 508 items, 347 of them one Runner.'
+              ]
+            ],
+            opts: [
+              [
+                'Rows: asker, title, ask, blocked work',
+                'Fast to scan with J/K; works the same at every width. This page is built this way.',
+                listRows,
+                true
+              ],
+              [
+                'Cards with the first visual block',
+                'Richer at a glance, but three times taller, and most decisions have no picture yet.',
+                listCards
+              ]
+            ],
+            spec: `<h3>Decision schema</h3>${schemaCode}<div class="cap">Needs you holds only decisions. In progress shows running work with its projected status. Closed keeps what was decided, with Undo where the action can be reversed. Review queue, Questions, Proposals and the Decisions rail item fold in.</div>`,
+            rej: [
+              "An event feed with filters: it is today's Inbox, which buries 9 decisions under 500 events.",
+              'A separate Insights layer: graphs live inside the decision they help with.',
+              'Free-form HTML per decision: brings back the inconsistency the audit found; the artifact block is the escape hatch.'
+            ],
+            cover: ['P2 Inbox (all)', 'P1 #7', 'Review queue', 'ADR-0055']
+          },
+          {
+            id: 'mission',
+            title: 'Mission pages open with the work, not the log',
+            mission: 'Mission A',
+            blocks: 'Blocks 6 Tasks',
+            tm: '1m',
+            q: "Where does a Mission's activity go?",
+            ask: 'At the end, collapsed, or on its own tab?',
+            rec: 'At the end, narrated and collapsed. The Problem, progress and Tasks come first.',
+            before: [
+              [
+                'F04-mission-raw-event-log.png',
+                'Today: about 50 lines of raw event log open the page; the content starts 1,500px down.'
+              ]
+            ],
+            opts: [
+              [
+                'Activity at the end, collapsed',
+                'One scroll for everything; repeated events grouped into one sentence.',
+                missionA,
+                true
+              ],
+              [
+                'Activity on its own tab',
+                'Cleaner overview, but one more click, and a tab that is mostly empty on new Missions.',
+                missionB
+              ]
+            ],
+            spec: `<h3>The Narrator: raw data in, a sentence out</h3>${narrTbl}<div class="cap">One module turns events, ids, times and step paths into words. Runs of the same event collapse into one line. Guard: no-raw-identifiers.</div>`,
+            rej: [
+              "Hiding activity entirely: the PM's reasoning is evidence people need.",
+              'Formatting in each component: the reason the audit found three date formats.'
+            ],
+            cover: ['P1 #4', 'P1 #12', 'P2 Missions and Visions', 'Theme 1']
+          },
+          {
+            id: 'steps',
+            title: 'Run Steps show the work that ran',
+            mission: 'Mission A',
+            blocks: 'Blocks 3 Tasks',
+            tm: '3m',
+            q: 'How should a Run show its Steps?',
+            ask: 'A list of the Steps that ran, or a phase stepper?',
+            rec: 'The list. It holds a sub-line per Step and the time each took; the Loop outline stays one click away.',
+            before: [
+              [
+                'F05-run-steps-show-source-code.png',
+                "Today: the Loop's source outline, conditions and Not taken branches lead the tab."
+              ]
+            ],
+            opts: [
+              [
+                'Steps that ran, with the outline behind a toggle',
+                'Shows what happened and how long it took; wrappers and branches only on request.',
+                stepsA,
+                true
+              ],
+              [
+                'Phase stepper with the current phase below',
+                'Compact, but loses per-Step timing and sub-lines.',
+                stepsB
+              ]
+            ],
+            spec: `<div class="cap">Run header: one status (live, with its word), three facts (started, Runner, lands on). Token usage once, under Files. Tab title: Build · KIT-1056. Stop moves to the overflow menu as a red ghost action.</div>`,
+            rej: ['Removing the outline: Loop authors need it to debug.'],
+            cover: ['P1 #5', 'P1 #14', 'P2 Run detail', 'P2 Runs list (step paths)']
+          },
+          {
+            id: 'rows',
+            title: 'Rows shrink the title, never the key',
+            mission: 'Mission A',
+            blocks: 'Blocks 9 Tasks',
+            tm: '5m',
+            q: 'How does an entity row behave on a phone?',
+            ask: 'Two lines with the title kept, or one line with less?',
+            rec: 'Two lines: key and time on top, the title under it in up to two lines. Try the Phone and Tablet buttons.',
+            before: [
+              ['F07-mobile-task-titles-missing.png', 'Today at 390px: the title vanishes.'],
+              ['F01-inbox-key-truncation.png', 'Today: keys truncate to KIT-10… before titles do.']
+            ],
+            opts: [
+              [
+                'Two-line row on narrow widths',
+                'The title always shows; chips and the assignee drop first.',
+                rowsMock,
+                true
+              ],
+              [
+                'One line, chips dropped, title ellipsised',
+                'Denser, but long titles become unreadable at 390px.',
+                rowsMock
+                  .replace('class="m"', 'class="m" style="--x:1"')
+                  .replaceAll('<span class="t">', '<span class="t" style="-webkit-line-clamp:1">')
+              ]
+            ],
+            spec: `<h3>EntityRow: one component, fixed priorities</h3>${rowSpec}<div class="cap">Keys are always mono and muted; titles are ink, never the colour of a link. No empty avatars, no lone priority dot. Used by Inbox, Tasks, Runs, Missions and search.</div>`,
+            rej: ['Per-page row markup: the reason keys are bold sans in one list and mono in another.'],
+            cover: ['P1 #1', 'P1 #2', 'P1 #3', 'Team Tasks rows', 'Inbox alignment', 'Theme 2']
+          },
+          {
+            id: 'status',
+            title: 'One status, computed once',
+            mission: 'Mission A',
+            blocks: 'Blocks 4 Tasks',
+            tm: '8m',
+            q: 'How does a slowed Runner show?',
+            ask: 'As its own state everywhere, or Online with a health badge?',
+            rec: 'Its own state. One value with a reason and an action, rendered the same in the sidebar, the Runners page and any decision.',
+            before: [
+              [
+                SHOT + '01-inbox.png',
+                'Today: the top Inbox item says build-box needs attention; the sidebar says All Runners online.',
+                true
+              ]
+            ],
+            opts: [
+              [
+                'Slowed is a state with a reason',
+                'No surface can disagree; the sidebar says 1 Runner slowed.',
+                statusA,
+                true
+              ],
+              [
+                'Online plus a Health column',
+                'Keeps Online true, but two signals can still contradict each other.',
+                statusB
+              ]
+            ],
+            spec: `<h3>Status projection</h3>${statusSpec}<div class="cap">The server computes it for Runner, Run, Task, Mission and Release. Components only render it. A Running Run never shows a queue position; Succeeded with a retried Step says 1 retry, not 1 failed.</div>`,
+            rej: ["Fixing each page's wording: the contradictions come from three separate computations."],
+            cover: ['P1 #8', 'P1 #9', 'P1 #10', 'Sidebar wording', 'Theme 3']
+          },
+          {
+            id: 'frame',
+            title: 'Every page has the same frame',
+            mission: 'Mission A',
+            blocks: 'Blocks 12 Tasks',
+            tm: '12m',
+            q: 'Where does the breadcrumb live?',
+            ask: 'A row that is always there, or only on detail pages?',
+            rec: 'Always there, so the title sits at the same height on every page.',
+            before: [
+              ['F03-task-target-branch-field.png', "Today: the Target branch field breaks the sidebar's pattern."],
+              ['F08-release-apology-text.png', 'Today: a page explains a missing feature under its title.']
+            ],
+            opts: [
+              [
+                'A crumb row on every page',
+                'Titles line up everywhere; top-level pages leave it empty.',
+                frameA + '<div style="height:8px"></div>' + sidebar,
+                true
+              ],
+              ['Crumbs inline before the title', 'Saves 16px, but the title moves sideways instead of down.', frameB]
+            ],
+            spec: `<div class="cap">CommonPageFrame: crumbs, title, actions (one filled), tabs. No paragraph under the title. One create entry: the header's New work menu has New task and New run; pages drop their own copies. Detail pages get an h1. Browser tab titles use names, never ids.</div>`,
+            rej: ['Leaving it to each page: the audit found titles at y=144 and y=169.'],
+            cover: ['P1 #6', 'P1 #15', 'Theme 4', 'Theme 5', 'Global shell', 'Settings', 'Task detail']
+          },
+          {
+            id: 'releases',
+            title: 'Releases shows releases',
+            mission: 'Mission A',
+            blocks: 'Blocks 2 Tasks',
+            tm: '20m',
+            q: 'What should the Releases page be?',
+            ask: 'A list of releases with Release now, or no page at all?',
+            rec: 'A real page: latest version, when, what is waiting, and Release now.',
+            before: [
+              [
+                'F08-release-apology-text.png',
+                'Today: two repository names, a stale branch with 63 ChangeRequests, and an apology.'
+              ]
+            ],
+            opts: [
+              [
+                'Per repository: version, date, waiting, Release now',
+                'Answers what shipped and what will ship next in one look.',
+                relA,
+                true
+              ],
+              [
+                'Remove the page; show releases on the repository',
+                'One page fewer, but nobody looks in Settings for what shipped.',
+                relB
+              ]
+            ],
+            spec: `<div class="cap">Same treatment for the other pages with no clear job: Schedules become a column on Loops (Runs weekly on Mon at 07:00 · On), Views suggests the most active Team, Review queue folds into the Inbox.</div>`,
+            rej: ["Keeping branch lists here: that is ChangeRequests' job."],
+            cover: ['P1 #11', 'P1 #10 (Schedules)', 'Views empty state', 'Loops, Agents and Schedules']
+          },
+          {
+            id: 'runs',
+            title: 'Tables drop columns before they scroll',
+            mission: 'Mission A',
+            blocks: 'Blocks 3 Tasks',
+            tm: '25m',
+            q: 'What happens to the Runs table on a tablet?',
+            ask: 'Drop columns by priority, or switch to cards?',
+            rec: 'Drop columns: Started first, then Steps, then Time. Run and Status never drop.',
+            before: [
+              [SHOT + '60-t834-runs.png', 'Today at 834px: 1,068px of table in a 666px box, scrolling sideways.', true]
+            ],
+            opts: [
+              ['Drop columns by priority', 'Same table at every width; try Tablet and Phone.', runsTbl, true],
+              ['Cards under 900px', 'Roomier, but scanning many Runs gets slower.', runsCards]
+            ],
+            spec: `<div class="cap">Every table declares a priority per column; the shared table drops them by container width. Run titles never wrap to four lines, and the scheduler line becomes the projected status.</div>`,
+            rej: ['Horizontal scroll with a sticky first column: DESIGN.md forbids it, and it stalls phones.'],
+            cover: ['P1 #13', 'P2 Runs list', 'Theme 6', 'Runners Working on']
+          },
+          {
+            id: 'look',
+            title: 'Look shows its evidence in the merge decision',
+            mission: 'Mission A, factory',
+            blocks: 'Blocks every UI Task',
+            tm: '40m',
+            q: "Where do Look's results go?",
+            ask: 'Inside the merge decision, or one decision per finding?',
+            rec: 'Inside the merge decision: before/after pairs and findings next to checks and review, with one Merge action.',
+            before: [],
+            opts: [
+              [
+                'Before/after inside the merge decision',
+                'One decision per change; P1 findings never reach you, they go back to implement.',
+                mergeA,
+                true
+              ],
+              ['A decision per Look finding', 'Precise, but floods the Inbox with small items.', mergeB]
+            ],
+            spec: `<h3>Repository facts</h3><pre>${esc(lookCfg)}</pre><h3 style="margin-top:12px">Composable primitives</h3><pre>${esc(lookSdk)}</pre><h3 style="margin-top:12px">Capture: code first, a protocol underneath</h3><pre>${esc(lookCap)}</pre><div class="cap">Kitman never picks a tool. Every hook is { module } or { command }. Look runs inside the review rally after verify, only when the diff touches the surface's paths. P1 is an objective defect or an explicit guide breach. The weekly UX patrol is the same primitives on a Schedule.</div>`,
+            rej: [
+              "kind: browser | desktop with Runner-supplied tools: Kitman would choose people's tools.",
+              'A separate Look retry loop before review: duplicates the rally.',
+              'paths defaulting to everything: Look would run, and cost, on every Build.'
+            ],
+            cover: ['Factory', 'Patrol sites in a real browser', 'ADR-0112 amendment']
+          },
+          {
+            id: 'guards',
+            title: 'Rules that fail the build',
+            mission: 'Mission A, factory',
+            blocks: 'Blocks 9 Tasks',
+            tm: '1h',
+            q: 'How are the design rules enforced?',
+            ask: 'DOM tests over rendered pages, or template lint rules?',
+            rec: 'DOM tests over mounted pages at three widths. They catch what a lint rule cannot see, like truncation and overflow.',
+            before: [],
+            opts: [
+              [
+                'DOM tests over mounted pages',
+                'Run in the web suite and in Look; catch rendered problems.',
+                guardTbl,
+                true
+              ],
+              [
+                'Lint rules on templates',
+                'Cheaper, but blind to layout and to text that arrives from the server.',
+                '<div class="m"><div class="mp">Template rules: no USlideover import, no &lt;p&gt; after the page title, no inline date formatting.</div></div>'
+              ]
+            ],
+            spec: '',
+            rej: ['Prose rules alone: DESIGN.md already had most of them, and the audit found them broken.'],
+            cover: ['Factory', 'All themes']
+          },
+          {
+            id: 'pm',
+            title: 'PMs answer first and write your decisions back',
+            mission: 'Mission B',
+            blocks: 'Blocks Mission B',
+            tm: 'now',
+            q: 'How do you see what the PMs answered for you?',
+            ask: 'In Closed with Overturn, or in a weekly review decision?',
+            rec: 'In Closed, each with the precedent it cited, what it changed, and Overturn. Nothing to review in bulk.',
+            before: [],
+            opts: [
+              [
+                'Closed shows PM answers with precedent and Overturn',
+                'Trust by inspection; overturning becomes the next precedent and a taste memory.',
+                pmClosed + '<div style="height:8px"></div>' + pmLog,
+                true
+              ],
+              [
+                'A weekly review decision of all PM answers',
+                'Feels safe, but it is a status digest in disguise and trains you to click Approve all.',
+                pmDigest
+              ]
+            ],
+            spec: `<h3>Routing, precedent and the decision log</h3>${pmSpec}<div class="cap">A decision goes to its Mission's PM, then the Vision's PM, then a person. Only handed-on decisions reach Needs you: mission_scope, irreversible, person_approval, deadline, taste without precedent, and every direction question. After you decide, the PM owning the subject writes it back: Mission scope and Promise, the Vision, affected Tasks, and a taste memory or guide/ADR proposal when it generalises. Your chat steers the Run that asked; the PM reads along.</div>`,
+            rej: [
+              'You talk to the PM and it relays to the Run: one more hop, and detail gets lost.',
+              'PMs answering direction questions once they have learned enough: the end goal is always yours.',
+              'A feed of PM activity: the Inbox has no event feed.'
+            ],
+            cover: ['Mission B', 'PM Loops', 'Visions and Missions', 'Review queue staleness']
+          },
+          {
+            id: 'phone',
+            title: 'Deciding on a phone',
+            mission: 'Mission B',
+            blocks: 'Blocks Mission B',
+            tm: '2h',
+            q: 'How does a decision work on a phone?',
+            ask: 'One decision per screen with a fixed action bar, or swipe cards?',
+            rec: 'One per screen, options stacked, the named action fixed at the bottom.',
+            before: [[SHOT + '50-m390-inbox.png', 'Today at 390px.', true]],
+            opts: [
+              ['One per screen, fixed action bar', 'Deliberate, and every option stays visible.', phoneA, true],
+              ['Swipe cards', 'Fast, but a swipe is too easy for a merge or a release.', phoneB]
+            ],
+            spec: '',
+            rej: ['Push-to-talk replies: later, with outside sources.'],
+            cover: ['Mission B', 'Theme 6']
+          }
+        ]
+
+        const PMANS = [
+          {
+            id: 'a-1',
+            title: 'Retry KIT-936 on ci-shared',
+            body: 'Answered by the Mission PM: retry on ci-shared, since build-box is slowed. Precedent: Decision D-41, retry Runs that infrastructure killed. Changed: started a new Build. Sample data.'
+          },
+          {
+            id: 'a-2',
+            title: 'Merge !1149 into integration/decision-inbox',
+            body: "Answered by the Mission PM: merge, since the Mission lands on its integration branch and the release is manual. Precedent: the Mission's target branch. Changed: merged; Mission at 64%. Sample data."
+          }
+        ]
+        const PROG = [
+          {
+            id: 'p-a',
+            title: 'Plan Run · Kitman speaks plainly',
+            st: ['wait', 'Queued', 'waits for this design'],
+            ask: 'Mission A: primitives, audit fixes and the factory slice.'
+          },
+          {
+            id: 'p-b',
+            title: 'Plan Run · Decision Inbox',
+            st: ['wait', 'Waiting', 'starts when Mission A has Tasks'],
+            ask: 'Mission B, on integration/decision-inbox.'
+          }
+        ]
+        const SETTLED = [
+          [
+            'Look',
+            "Kitman's own since 26 December: brand-spec.md, packages/brand and apps/web/DESIGN.md. Coral only where something waits for you, butter for the recommendation, mint for where you are and what runs, and four colours for Missions. Layout and words did not change."
+          ],
+          [
+            'Root cause',
+            'Five missing primitives: Narrator, status projection, row and page frame, guards, the factory. Every finding maps to one or is a one-off.'
+          ],
+          ['Fix the factory', 'Its own slice, done first, so UI fixes land through it.'],
+          ['Server changes', 'In scope wherever the truth is decided.'],
+          ['Pages without a job', 'Releases, Schedules, Views and Review queue may change or go; rail order stays.'],
+          ['Design direction', 'One opinionated direction with considered-and-rejected notes.'],
+          ['Where the design lives', 'Committed in the repo next to today-workspace.html, plus this private copy.'],
+          ['DESIGN.md', 'The design ships a DESIGN.md diff.'],
+          [
+            'Two Missions',
+            'A: Kitman speaks plainly, on master. B: Decision Inbox, on integration/decision-inbox, depends on A.'
+          ],
+          ['Vision', 'People decide, agents do the rest.'],
+          [
+            'What is a decision',
+            'A question, options, consequences, a recommendation and what happens if nobody answers.'
+          ],
+          [
+            'Unanswered decisions',
+            'Waits for you, or applies the recommendation on a shown date for reversible choices only.'
+          ],
+          ['Decisions close themselves', 'When nothing waits on them any more.'],
+          ['Typed blocks', 'Agents compose decisions from typed blocks, plus a sandboxed artifact block.'],
+          ['Tabs', 'Needs you, In progress, Closed. No event notifications.'],
+          ['Acting', 'One named action, a drafted answer, chat steers the Run that asked, auto-advance, Z to undo.'],
+          ['Ranking', 'By blocked work, then age; choices saved as memory proposals.'],
+          ['Clean cutover', 'All asking Loops emit the decision schema in one Kit release.'],
+          ['Out of scope', 'Voice and outside sources, noted for later.'],
+          [
+            'Surfaces',
+            'Replace commands.start; required paths; every hook is { module } or { command }; Kitman never picks a tool.'
+          ],
+          ['PMs answer first', 'Mission PM, then Vision PM, then you; only handed-on decisions reach Needs you.'],
+          [
+            'Always handed on',
+            'mission_scope, irreversible, person_approval, deadline, taste without precedent, direction.'
+          ],
+          [
+            'Decision log',
+            'Every settled decision is a record on its Mission or Vision; PMs answer from it and cite precedent.'
+          ],
+          [
+            'Write-back',
+            'The owning PM updates Missions, Visions, Tasks and proposes memories or guide changes, and lists what it changed.'
+          ],
+          [
+            'Overturn',
+            'PM answers sit in Closed with precedent and Overturn; an overturn becomes precedent and a taste memory.'
+          ],
+          ['Taste is learned, direction is not', 'PMs may answer taste from clear precedent; never direction.'],
+          ['First user', "Kitman's own repo declares the web surface; A's UI Tasks go through Look."]
+        ]
+
+        /* ---------- what each decision holds, and why a PM handed it on ---------- */
+        const HELD = {
+          look: 18,
+          frame: 12,
+          rows: 9,
+          guards: 9,
+          inbox: 8,
+          mission: 6,
+          status: 4,
+          pm: 4,
+          steps: 3,
+          runs: 3,
+          releases: 2,
+          phone: 2
+        }
+        const HANDED = {
+          inbox: ['direction', 'it replaces ADR-0055'],
+          mission: ['taste', 'no guide section says where activity goes'],
+          steps: ['taste', 'no guide section covers Run Steps'],
+          rows: ['taste', 'two-line titles on a phone are new'],
+          status: ['taste', 'a new status word people will read'],
+          frame: ['taste', 'DESIGN.md has no page frame yet'],
+          releases: ['mission_scope', 'it removes a page from the rail'],
+          runs: ['taste', 'no earlier decision on narrow tables'],
+          look: ['direction', 'it changes Build for every repository'],
+          guards: ['direction', 'new rules fail every suite'],
+          pm: ['direction', 'it changes what PMs may decide'],
+          phone: ['taste', 'no earlier decision on phone layout']
+        }
+        const AGO = {
+          look: '40m',
+          frame: '12m',
+          rows: '5m',
+          guards: '1h',
+          inbox: '2h',
+          mission: '1m',
+          status: '8m',
+          pm: 'now',
+          steps: '3m',
+          runs: '25m',
+          releases: '20m',
+          phone: '2h'
+        }
+        const mColor = d => (d.mission.startsWith('Mission B') ? 'var(--m2)' : 'var(--m1)')
+        const mName = d => (d.mission.startsWith('Mission B') ? 'Decision Inbox' : 'Kitman speaks plainly')
+        const ranked = [...D].sort((a, b) => HELD[b.id] - HELD[a.id])
+        const L = i => String.fromCharCode(65 + i)
+
+        /* a drafted option the agent can return, per decision; others get a generic draft */
+        const missionC = `<div class="m"><div class="mp">${missionHead}<div class="ms">Today in this Mission</div><div>PM released 6 Tasks to Ready · 2 Builds merged · 1 Build waits on review</div>${missionBody}<details><summary class="msum">Activity · 48 events today</summary>${activity}</details></div></div>`
+        const DRAFTS = {
+          mission: [
+            'A, with a three-line summary on top',
+            'Today in one glance up top; the full narrated log stays collapsed at the end.',
+            missionC
+          ]
+        }
+
+        /* ---------- state ---------- */
+        const KEY = 'kitman-di-choices-v2'
+        let choices = {}
+        try {
+          choices = JSON.parse(localStorage.getItem(KEY) || '{}')
+        } catch (e) {
+          choices = {}
+        }
+        let db = null
+        let tab = 'need'
+        let cur = null
+        let last = null
+        let caught = false
+        const sel = {}
+        const width = {}
+        const thread = {}
+        const extra = {}
+        const $ = id => document.getElementById(id)
+        const app = $('app')
+
+        const needList = () => ranked.filter(d => !choices[d.id])
+        const doneList = () => ranked.filter(d => choices[d.id])
+        const opts = d => [...d.opts, ...(extra[d.id] || [])]
+        const recI = d => d.opts.findIndex(o => o[3])
+        const heldNow = () => needList().reduce((n, d) => n + HELD[d.id], 0)
+
+        function saveLocal() {
+          try {
+            localStorage.setItem(KEY, JSON.stringify(choices))
+          } catch (e) {}
+        }
+        async function persist(id) {
+          saveLocal()
+          if (!db) return
+          try {
+            if (choices[id]) await db.doc('choices/' + id).set(choices[id])
+            else await db.doc('choices/' + id).delete()
+          } catch (e) {}
+        }
+
+        /* ---------- the queue ---------- */
+        function meter() {
+          $('held-n').textContent = heldNow()
+          $('meter').innerHTML = [...needList(), ...doneList()]
+            .map(
+              d =>
+                `<i data-id="${d.id}" class="${choices[d.id] ? 'gone' : ''}${cur === d.id ? ' on' : ''}" style="--n:${HELD[d.id]};--seg:${mColor(d)}" title="${esc(d.title)}: ${choices[d.id] ? 'unblocked' : 'holds'} ${HELD[d.id]} Tasks in ${mName(d)}"></i>`
+            )
+            .join('')
+          const n = needList().length
+          document.querySelectorAll('[data-n]').forEach(b => {
+            b.textContent = n || ''
+            b.hidden = !n
+          })
+          $('ball').hidden = !n
+          $('c-need').textContent = n
+          $('c-prog').textContent = PROG.length
+          $('c-done').textContent = doneList().length + PMANS.length + SETTLED.length
+        }
+        const rowHtml = d => {
+          const c = choices[d.id]
+          return `<button class="row dec${cur === d.id ? ' on' : ''}" data-id="${d.id}" style="--seg:${mColor(d)}"><span class="mbar" aria-hidden="true"></span><span class="rt">${esc(d.title)}</span><span class="hn" title="${c ? 'Tasks this decision unblocked' : 'Tasks this decision holds'}">${HELD[d.id]} Tasks</span><span class="rq">${esc(c ? 'You chose ' + L(c.option) + ': ' + c.label : d.ask)}</span><span class="rm"><span class="mn">${mName(d)}</span>${c ? `<span>Unblocked ${HELD[d.id]} Tasks</span>` : `<span>${AGO[d.id] === 'now' ? 'now' : AGO[d.id] + ' ago'}</span><span>${esc(HANDED[d.id][0] === 'direction' ? 'Direction' : HANDED[d.id][0] === 'taste' ? 'Taste' : 'Scope')}</span>`}</span></button>`
+        }
+        function renderList() {
+          let h = ''
+          if (tab === 'need') {
+            const l = needList()
+            h = l.length
+              ? `<div class="grp">Ranked by the work each holds</div>` + l.map(rowHtml).join('')
+              : `<div class="empty"><b>Nothing needs you</b>Agents are working. New decisions land here.</div>`
+            h += `<button class="qfoot" id="see-caught">See the caught-up screen</button>`
+          } else if (tab === 'prog')
+            h = PROG.map(
+              p =>
+                `<button class="row${cur === p.id ? ' on' : ''}" data-id="${p.id}"><span class="av">P</span><span class="rt">${esc(p.title)}</span><span></span><span class="rq">${esc(p.ask)}</span><span class="rm"><span class="pill">${esc(p.st[1])}</span><span>${esc(p.st[2])}</span></span></button>`
+            ).join('')
+          else
+            h =
+              (doneList().length ? `<div class="grp">Decided by you</div>` + doneList().map(rowHtml).join('') : '') +
+              `<div class="grp">Answered by PMs</div>` +
+              PMANS.map(
+                a =>
+                  `<button class="row${cur === a.id ? ' on' : ''}" data-id="${a.id}"><span class="av">PM</span><span class="rt">${esc(a.title)}</span><span></span><span class="rq">${esc(a.body)}</span><span class="rm"><span>Precedent cited</span><span>Overturn available</span></span></button>`
+              ).join('') +
+              `<div class="grp">Settled in the design session</div>` +
+              SETTLED.map(
+                (s, i) =>
+                  `<button class="row${cur === 's' + i ? ' on' : ''}" data-id="s${i}"><span class="av">✓</span><span class="rt">${esc(s[0])}</span><span></span><span class="rq">${esc(s[1])}</span></button>`
+              ).join('')
+          $('queue-rows').innerHTML = h
+          document.querySelectorAll('.tab').forEach(t => {
+            t.classList.toggle('on', t.id === 'tab-' + tab)
+            t.setAttribute('aria-selected', t.id === 'tab-' + tab)
+          })
+          meter()
+        }
+
+        /* ---------- a decision ---------- */
+        /* Kitman holds the ball while a decision waits for you, and sleeps when none does. */
+        const kitman = asleep =>
+          `<svg class="dog ${asleep ? 'sleeps' : 'wags'}" viewBox="-26 0 88 60" aria-hidden="true"><g class="dog-body"><g class="dog-tail"><use href="#k-tail" fill="var(--dog)"/><use href="#k-tip" fill="var(--dog-tip)"/></g><use href="#k-leg" fill="var(--dog)"/><use href="#k-sock" fill="var(--gold)"/><use href="#k-toe" fill="var(--dog-tip)"/>${asleep ? '' : '<circle cx="46.5" cy="32" r="8" fill="var(--ball)"/>'}<use href="#k-stem" fill="var(--dog)"/><use href="#k-snout" fill="var(--dog)"/><use href="#k-cheek" fill="var(--gold)"/><use href="#k-muzzle" fill="var(--dog-muzzle)"/><use href="#k-rim" fill="var(--dog-rim)"/><use href="#k-nose" fill="var(--coat)"/><circle cx="25" cy="13.9" r="2.2" fill="var(--gold)"/>${asleep ? '<path d="M21.6 21.6q3.7 2.6 7.4 0" fill="none" stroke="var(--canvas)" stroke-width="2" stroke-linecap="round"/>' : '<circle class="dog-eye" cx="25.2" cy="21.4" r="3.3" fill="var(--canvas)"/>'}<g class="dog-ear"><use href="#k-gap" fill="none" stroke="var(--canvas)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/><use href="#k-ear" fill="var(--dog)"/></g></g></svg>`
+        const frame = (d, i, html) => `<div class="frame" data-w="${width[d.id] || 'desktop'}">${html}</div>`
+        function optCard(d, o, i) {
+          const s = sel[d.id] ?? (choices[d.id] ? choices[d.id].option : recI(d))
+          return `<div class="opt${s === i ? ' sel' : ''}${o[4] ? ' new' : ''}" role="radio" tabindex="0" aria-checked="${s === i}" data-opt="${i}" id="f-${d.id}${i}"><div class="oh"><span class="letter">${L(i)}</span><span>${esc(o[0])}</span>${o[3] ? '<span class="pill pick">Recommended</span>' : o[4] ? '<span class="pill pri">From your reply</span>' : ''}</div><div class="cons">${esc(o[1])}</div><div class="stage">${frame(d, i, o[2])}</div>${o[5] ? `<div class="note">You asked: ${esc(o[5])}</div>` : ''}</div>`
+        }
+        function threadHtml(d) {
+          return (thread[d.id] || [])
+            .map(m =>
+              m.me
+                ? `<div class="msg me"><span></span><div><div class="bub">${esc(m.t)}</div></div></div>`
+                : `<div class="msg"><span class="av">D</span><div><div class="who"><b>Design agent</b></div><div class="bub">${m.typing ? '<span class="typing" aria-label="Writing"><i></i><i></i><i></i></span>' : `<p>${esc(m.t)}</p>`}</div></div></div>`
+            )
+            .join('')
+        }
+        function renderDecision(d) {
+          caught = false
+          const c = choices[d.id]
+          const os = opts(d)
+          const s = sel[d.id] ?? (c ? c.option : recI(d))
+          const idx = needList().findIndex(x => x.id === d.id)
+          const w = width[d.id] || 'desktop'
+          const shots = d.before.length
+            ? `<div class="blk"><div class="bh"><h3>Today</h3></div><div class="shots">${d.before
+                .map(
+                  b =>
+                    `<button class="shot" data-src="${b[2] ? b[0] : IMG + b[0]}" data-cap="${esc(b[1])}"><img src="${b[2] ? b[0] : IMG + b[0]}" alt="" loading="lazy" /><span>${esc(b[1])}</span></button>`
+                )
+                .join('')}</div></div>`
+            : ''
+          const [kind, why] = HANDED[d.id]
+          $('canvas').innerHTML = `<div class="scroll" id="scroll"><div class="col">
+  <div class="top"><button class="ib back" id="back">‹ Inbox</button><span>${c ? 'Decided' : idx >= 0 ? `${idx + 1} of ${needList().length}` : ''}</span><span class="sp"></span><button class="ib" id="prev" aria-label="Previous decision">↑ <span class="kb">K</span></button><button class="ib" id="next" aria-label="Next decision">↓ <span class="kb">J</span></button></div>
+  <div class="route"><span class="av s">PM</span><span>The Mission PM handed this on: <b>${esc(kind.replace('_', ' '))}</b>, ${esc(why)}.</span></div>
+  <h2 class="dt">${esc(d.title)}</h2>
+  <div class="chips"><span class="pill" style="--seg:${mColor(d)}"><i></i>Mission: ${mName(d)}</span><span class="pill">Holds ${HELD[d.id]} Tasks</span><span class="pill ${c ? 'ok' : 'att'}">${c ? 'You chose ' + L(c.option) : 'Waits for you'}</span><span class="pill">Asked ${AGO[d.id] === 'now' ? 'now' : AGO[d.id] + ' ago'}</span></div>
+  <div class="ask${c ? ' done' : ''}">${c ? '' : kitman(false)}<div class="msg"><span class="av">D</span><div><div class="who"><b>Design agent</b> in the Plan Run for ${mName(d)}</div>
+    <div class="bub"><p class="q">${esc(d.q)} ${esc(d.ask)}</p><p>I'd use ${L(recI(d))}. ${esc(d.rec)}</p></div></div></div></div>
+    ${shots}
+    <div class="blk"><div class="bh"><h3>Options</h3><span class="sp"></span><div class="seg" role="group" aria-label="Preview width">${['desktop', 'tablet', 'phone'].map(x => `<button data-w="${x}" class="${w === x ? 'on' : ''}" aria-pressed="${w === x}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div></div>
+      <div class="compare" role="radiogroup" aria-label="Options">${os.map((o, i) => optCard(d, o, i)).join('')}</div></div>
+    <details class="plan"><summary>For the plan<small>Spec, rejected options, audit findings</small></summary><div class="pbody">${d.spec ? `<div>${d.spec}</div>` : ''}<div><h3>Considered and rejected</h3><ul>${d.rej.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div><div><h3>Audit findings this covers</h3><div class="cover">${d.cover.map(x => `<span class="pill">${esc(x)}</span>`).join('')}</div></div></div></details>
+  <div id="thread">${threadHtml(d)}</div>
+</div></div>
+<div class="bar"><div class="barin">
+  <div class="sugg" aria-label="Suggested replies">${[`Why not ${L(recI(d) === 0 ? 1 : 0)}?`, 'Show them on a phone', `Draft a mix of A and B`].map(t => `<button data-say="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+  <div class="compose"><label for="reply" class="sr">Reply to the Design agent</label><textarea id="reply" rows="1" placeholder="Ask why, or tell it what to change">${''}</textarea><button class="btn" id="send">Send</button><button class="btn p" id="use">Use ${L(s)} <span class="kb">↵</span></button></div>
+  <div class="fine"><span>Your reply goes to the Run that asked; the Mission PM reads along and updates the Mission when you decide.</span><button id="skip">Not now</button><button id="copy">Copy all choices</button></div>
+</div></div>`
+          bind(d)
+        }
+        function renderInfo(title, body, chip) {
+          $('canvas').innerHTML =
+            `<div class="scroll"><div class="col"><div class="top"><button class="ib back" id="back">‹ Inbox</button></div><h2 class="dt" style="margin-top:22px">${esc(title)}</h2><div class="chips">${chip}</div><div class="info">${esc(body)}</div></div></div>`
+          $('back').onclick = () => app.classList.remove('open')
+        }
+        function renderCaught() {
+          caught = true
+          cur = null
+          const days = ['6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19']
+          const A = [2, 3, 1, 4, 3, 0, 0, 5, 4, 6, 3, 5, 7, 4]
+          const B = [0, 0, 0, 1, 0, 0, 0, 1, 2, 1, 2, 3, 2, 3]
+          const dec = [3, 7, 12, 13]
+          const max = 12
+          $('canvas').innerHTML =
+            `<div class="scroll"><div class="col caught"><div class="top"><button class="ib back" id="back">‹ Inbox</button></div>
+  ${kitman(true)}<h2>You're all caught up</h2><p>Agents are working on what you decided. The next decision will land here when one needs you; the PMs answer the rest.</p>
+  <div class="ship"><h3>Merged Tasks, last 14 days</h3><p class="sub">Each ring is a day you decided something; work speeds up after it. Sample data.</p>
+  <div class="bars" role="img" aria-label="Merged Tasks per day for 14 days, split by Mission">${days.map((_, i) => `<div>${A[i] ? `<i style="height:${(A[i] / max) * 100}%;--seg:var(--m1)"></i>` : ''}${B[i] ? `<i style="height:${(B[i] / max) * 100}%;--seg:var(--m2)"></i>` : ''}${dec.includes(i) ? `<b style="bottom:calc(${((A[i] + B[i]) / max) * 100}% + 8px)"></b>` : ''}</div>`).join('')}</div>
+  <div class="days">${days.map(x => `<span>${x}</span>`).join('')}</div>
+  <div class="shipnote"><span style="--seg:var(--m1)">Mission: Kitman speaks plainly</span><span style="--seg:var(--m2)">Mission: Decision Inbox</span><span class="dec">You decided</span></div></div>
+  <ol class="sr">${days.map((x, i) => `<li>Dec ${x}: ${A[i]} Tasks in Kitman speaks plainly, ${B[i]} in Decision Inbox${dec.includes(i) ? ', you decided' : ''}</li>`).join('')}</ol>
+</div></div>`
+          $('back').onclick = () => app.classList.remove('open')
+          app.classList.add('open')
+          renderList()
+        }
+
+        /* ---------- conversation: scripted replies in this prototype ---------- */
+        function say(d, text) {
+          text = text.trim()
+          if (!text) return
+          const t = (thread[d.id] ||= [])
+          t.push({ me: true, t: text })
+          t.push({ typing: true })
+          paintThread(d)
+          const low = text.toLowerCase()
+          setTimeout(() => {
+            t.pop()
+            if (/phone|mobile|390/.test(low)) {
+              width[d.id] = 'phone'
+              t.push({ t: 'Here they are at 390px. Swipe or scroll between them; the action bar stays put.' })
+              renderDecision(d)
+            } else if (/why/.test(low)) {
+              t.push({ t: `I weighed it. ${d.rej[0]} So I'd still use ${L(recI(d))}: ${d.rec}` })
+              paintThread(d)
+            } else if (/mix|draft|another|instead|what if|could|change|combine|option/.test(low)) {
+              const draft = DRAFTS[d.id] || [
+                'Your variant',
+                `${d.opts[recI(d)][0]}, changed as you asked. I'll mock it up properly when you pick it.`,
+                d.opts[recI(d)][2]
+              ]
+              extra[d.id] = [
+                ...(extra[d.id] || []),
+                [draft[0], draft[1], draft[2], false, true, DRAFTS[d.id] ? '' : text]
+              ]
+              sel[d.id] = opts(d).length - 1
+              t.push({
+                t: `Drafted option ${L(opts(d).length - 1)} and selected it. Compare it with the others, then use it or keep talking.`
+              })
+              renderDecision(d)
+              $('f-' + d.id + (opts(d).length - 1))?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+            } else {
+              t.push({ t: `Noted. I'll carry it into the plan with whichever option you use.` })
+              paintThread(d)
+            }
+          }, 900)
+        }
+        function paintThread(d) {
+          $('thread').innerHTML = threadHtml(d)
+          const sc = $('scroll')
+          sc.scrollTo({
+            top: sc.scrollHeight,
+            behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+          })
+        }
+
+        /* ---------- acting ---------- */
+        function use(d, i) {
+          const o = opts(d)[i]
+          const note = (thread[d.id] || [])
+            .filter(m => m.me)
+            .map(m => m.t)
+            .join(' / ')
+          last = d.id
+          choices[d.id] = { id: d.id, option: i, label: o[0], note, at: new Date().toISOString() }
+          persist(d.id)
+          toast(`Used ${L(i)} on ${d.title}. Unblocked ${HELD[d.id]} Tasks in ${mName(d)}.`)
+          const n = needList()[0]
+          if (n) open(n.id)
+          else renderCaught()
+        }
+        function undo() {
+          if (!last) return
+          delete choices[last]
+          persist(last)
+          tab = 'need'
+          open(last)
+          last = null
+          $('toast').classList.remove('on')
+        }
+        let tt
+        function toast(t) {
+          $('toast-t').textContent = t
+          $('toast').classList.add('on')
+          clearTimeout(tt)
+          tt = setTimeout(() => $('toast').classList.remove('on'), 6000)
+        }
+        function summary() {
+          return D.map(d => {
+            const c = choices[d.id]
+            return `- ${d.title}: ${c ? `${L(c.option)}, ${c.label}${c.note ? ` (note: ${c.note})` : ''}` : 'not decided'}`
+          }).join('\n')
+        }
+
+        function bind(d) {
+          const c = $('canvas')
+          c.querySelectorAll('.opt').forEach(el => {
+            el.onclick = e => {
+              if (e.target.closest('a,button,summary')) return
+              sel[d.id] = +el.dataset.opt
+              renderDecision(d)
+            }
+            el.onkeydown = e => {
+              if (e.key === ' ') {
+                e.preventDefault()
+                el.click()
+              }
+            }
+          })
+          c.querySelectorAll('.seg button').forEach(
+            b => (b.onclick = () => ((width[d.id] = b.dataset.w), renderDecision(d)))
+          )
+          c.querySelectorAll('.shot').forEach(b => {
+            const image = b.querySelector('img')
+            b.onclick = () => image.isConnected && lightbox(b.dataset.src, b.dataset.cap)
+            image.onerror = () => {
+              image.remove()
+              b.classList.add('gone')
+            }
+          })
+          c.querySelectorAll('[data-say]').forEach(b => (b.onclick = () => say(d, b.dataset.say)))
+          const r = $('reply')
+          r.oninput = () => {
+            r.style.height = 'auto'
+            r.style.height = r.scrollHeight + 'px'
+          }
+          r.onkeydown = e => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault()
+              say(d, r.value)
+              r.value = ''
+            }
+          }
+          $('send').onclick = () => (say(d, r.value), (r.value = ''))
+          $('use').onclick = () => use(d, sel[d.id] ?? (choices[d.id] ? choices[d.id].option : recI(d)))
+          $('skip').onclick = () => step(1)
+          $('copy').onclick = () =>
+            navigator.clipboard?.writeText(summary()).then(() => toast('Copied every choice as a list.'))
+          $('back').onclick = () => app.classList.remove('open')
+          $('prev').onclick = () => step(-1)
+          $('next').onclick = () => step(1)
+        }
+        function lightbox(src, cap) {
+          $('lb-img').src = src
+          $('lb-img').alt = cap
+          $('lb-cap').textContent = cap
+          $('lb').showModal()
+        }
+        function step(dir) {
+          const l = tab === 'need' ? needList() : tab === 'prog' ? PROG : [...doneList(), ...PMANS]
+          const i = l.findIndex(x => x.id === cur)
+          const n = l[Math.max(0, Math.min(l.length - 1, i + dir))]
+          if (n) open(n.id)
+        }
+        function open(id) {
+          cur = id
+          const d = D.find(x => x.id === id)
+          if (d) {
+            if (choices[id] && tab === 'need') tab = 'done'
+            renderDecision(d)
+          } else if (id.startsWith('p-')) {
+            const p = PROG.find(x => x.id === id)
+            renderInfo(
+              p.title,
+              p.ask + ' ' + p.st[1] + ': ' + p.st[2] + '.',
+              `<span class="pill live">${esc(p.st[1])}</span>`
+            )
+          } else if (id.startsWith('a-')) {
+            const a = PMANS.find(x => x.id === id)
+            renderInfo(
+              a.title,
+              a.body +
+                ' Overturning reopens it in Needs you, applies your choice, and proposes a taste memory so the PM learns from it.',
+              `<span class="pill live">Answered by the Mission PM</span><button class="ib" onclick="this.textContent='Overturned in a real Inbox'">Overturn</button>`
+            )
+          } else if (id.startsWith('s')) {
+            const s = SETTLED[+id.slice(1)]
+            renderInfo(s[0], s[1], '<span class="pill ok">Settled</span>')
+          }
+          history.replaceState(null, '', '#' + id)
+          app.classList.add('open')
+          renderList()
+          document.querySelector(`.row[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' })
+        }
+
+        $('queue-rows').onclick = e => {
+          const r = e.target.closest('.row')
+          if (r) open(r.dataset.id)
+          if (e.target.id === 'see-caught') renderCaught()
+        }
+        $('meter').onclick = e => e.target.dataset.id && open(e.target.dataset.id)
+        $('meter').onmouseover = e => {
+          document.querySelectorAll('.row.hl').forEach(r => r.classList.remove('hl'))
+          e.target.dataset.id && document.querySelector(`.row[data-id="${e.target.dataset.id}"]`)?.classList.add('hl')
+        }
+        $('meter').onmouseleave = () => document.querySelectorAll('.row.hl').forEach(r => r.classList.remove('hl'))
+        $('pmline').onclick = () => {
+          tab = 'done'
+          open(PMANS[0].id)
+        }
+        document.querySelectorAll('.tab').forEach(
+          t =>
+            (t.onclick = () => {
+              tab = t.id.slice(4)
+              renderList()
+            })
+        )
+        $('toast-u').onclick = undo
+        $('lb-x').onclick = () => $('lb').close()
+        addEventListener('keydown', e => {
+          if (e.target.closest('textarea,input') || e.metaKey || e.ctrlKey || e.altKey) return
+          const d = D.find(x => x.id === cur)
+          if (e.key === 'j') step(1)
+          else if (e.key === 'k') step(-1)
+          else if (e.key === 'z') undo()
+          else if (e.key === 'r' && d) (e.preventDefault(), $('reply').focus())
+          else if (e.key === 'Enter' && d && !e.target.closest('button,summary,.opt')) use(d, sel[d.id] ?? recI(d))
+          else if (d && /^[1-9]$/.test(e.key) && opts(d)[+e.key - 1]) {
+            sel[d.id] = +e.key - 1
+            renderDecision(d)
+          } else if (e.key === 'Escape') app.classList.remove('open')
+        })
+        addEventListener('claude:export', e =>
+          e.detail.setRows(
+            '#rows',
+            D.map(d => ({
+              Decision: d.title,
+              Question: d.q,
+              'Holds Tasks': String(HELD[d.id]),
+              'Handed on because': HANDED[d.id].join(': '),
+              Recommended: d.opts.find(o => o[3])[0],
+              Choice: choices[d.id] ? choices[d.id].label : '',
+              Note: choices[d.id]?.note || ''
+            }))
+          )
+        )
+
+        const start = (location.hash || '').slice(1)
+        open(D.find(d => d.id === start) ? start : (needList()[0] || ranked[0]).id)
+        if (innerWidth < 834 && !start) app.classList.remove('open')
+
+        ;(async () => {
+          try {
+            const c = window.claude
+            if (!c || !c.use) return
+            const d = await c.use('db')
+            if (!d) return
+            db = d
+            const snap = await db.collection('choices').get()
+            if (!snap.metadata || !snap.metadata.fromCache || snap.docs.length) {
+              snap.docs.forEach(s => {
+                const v = { ...s.data() }
+                choices[v.id || s.id] = v
+              })
+              saveLocal()
+            }
+            if (cur && D.find(x => x.id === cur)) open(cur)
+            else renderList()
+          } catch (e) {}
+        })()
+      }
+    </script>
+  </body>
+</html>

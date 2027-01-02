@@ -53,6 +53,8 @@ export const accounts = pgTable(
     refreshTokenExpiresAt: timestamp('refresh_token_expires_at'),
     scope: text('scope'),
     password: text('password'),
+    /** The avatar on the GitHub or GitLab profile this account last signed in or linked with. */
+    avatarUrl: text('avatar_url'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at')
       .$onUpdate(() => sql`now()`)
@@ -85,7 +87,9 @@ export const organizations = pgTable('organizations', {
   createdAt: timestamp('created_at').notNull(),
   /** Immutable start timestamp for Signal emission/catch-up; set on creation (or migration backfill) and never changed. */
   signalsStartedAt: timestamp('signals_started_at', { withTimezone: true }).defaultNow().notNull(),
-  metadata: text('metadata')
+  metadata: text('metadata'),
+  /** When a Runner may last have lost reach to the Workspace's work; `runnerReachChanged` writes it. */
+  runnerReachChangedAt: timestamp('runner_reach_changed_at')
 })
 
 export const teams = pgTable(

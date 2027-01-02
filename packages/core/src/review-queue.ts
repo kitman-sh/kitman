@@ -2,6 +2,8 @@ import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
 import { Question } from './loop'
 import { Memory } from './memory'
+import type { RunProjectedStatus, TaskProjectedStatus } from './projected-status'
+import { RowSubject } from './row-subject'
 
 export const ReviewQueueKinds = ['change_request', 'plan', 'question', 'memory'] as const
 
@@ -33,6 +35,8 @@ export const ReviewQueueItem = Schema.Struct({
   key: Schema.String,
   kind: Schema.Literals(ReviewQueueKinds),
   title: Schema.String,
+  /** Empty for a Memory, which is about itself, whatever Run proposed it or Task it is for. */
+  subject: RowSubject,
   task: Schema.optionalKey(ReviewQueueTask),
   run: Schema.optionalKey(ReviewQueueRun),
   askedBy: ReviewQueueAsker,
@@ -55,6 +59,11 @@ type QueueRun = (typeof ReviewQueueRun)['Type'] & { readonly taskId?: string; re
 export type ReviewQueueSnapshot = {
   readonly tasks: readonly (typeof ReviewQueueTask)['Type'][]
   readonly runs: readonly QueueRun[]
+  /** The projected statuses of `tasks` and `runs`, by id. */
+  readonly statuses: {
+    readonly tasks: ReadonlyMap<string, TaskProjectedStatus>
+    readonly runs: ReadonlyMap<string, RunProjectedStatus>
+  }
   readonly people: readonly { readonly id: string; readonly name: string }[]
   /** Open Questions. */
   readonly questions: readonly Question[]
@@ -130,6 +139,13 @@ export const buildReviewQueue = (snapshot: ReviewQueueSnapshot): ReviewQueue => 
     }
   }
 
+  const subjectOf = (runId: string | undefined, taskId: string | undefined): RowSubject => {
+    const run = runId === undefined ? undefined : snapshot.statuses.runs.get(runId)
+    const task = taskId === undefined ? undefined : snapshot.statuses.tasks.get(taskId)
+
+    return { ...(run === undefined ? undefined : { run }), ...(task === undefined ? undefined : { task }) }
+  }
+
   const items: ReviewQueueItem[] = []
 
   for (const question of snapshot.questions) {
@@ -140,6 +156,7 @@ export const buildReviewQueue = (snapshot: ReviewQueueSnapshot): ReviewQueue => 
       key: `question:${question.id}`,
       kind: plans.has(question.runId) ? 'plan' : 'question',
       title: question.prompt,
+      subject: subjectOf(about?.run.id, task?.id),
       ...(about === undefined ? undefined : { run: about.run }),
       ...(task === undefined ? undefined : { task }),
       askedBy: about?.askedBy ?? { kind: 'run', name: 'A Run' },
@@ -162,6 +179,7 @@ export const buildReviewQueue = (snapshot: ReviewQueueSnapshot): ReviewQueue => 
       key: `change_request:${waiting.changeRequest.id}`,
       kind: 'change_request',
       title: waiting.changeRequest.title,
+      subject: subjectOf(about?.run.id, task?.id),
       ...(task === undefined ? undefined : { task }),
       ...(about === undefined ? undefined : { run: about.run }),
       askedBy:
@@ -188,6 +206,7 @@ export const buildReviewQueue = (snapshot: ReviewQueueSnapshot): ReviewQueue => 
       key: `memory:${memory.id}`,
       kind: 'memory',
       title: memory.content,
+      subject: {},
       ...(task === undefined ? undefined : { task }),
       ...(about === undefined ? undefined : { run: about.run }),
       askedBy: proposer,

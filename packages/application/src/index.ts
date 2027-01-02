@@ -113,6 +113,8 @@ export { ReleaseTriggers, ReleaseTriggersLive, resolveReleaseTriggerIn } from '.
 
 export * from './release-records'
 
+export { listReleaseStatuses } from './release-statuses'
+
 export * from './deploy-records'
 
 export { DeliveryTargets, DeliveryTargetsLive, resolveDeliveryTargetIn } from './delivery-target'
@@ -142,7 +144,11 @@ export * from './my-teams'
 
 export * from './review-queue'
 
+export { recordRunDisplays } from './run-display-record'
+
 export * from './run-displays'
+
+export { currentStepTitles } from './run-graph'
 
 export { isDeployVerification, runsBesideSlots } from './named-deploys'
 
@@ -158,9 +164,14 @@ export { servedRepository } from './step-checkpoints'
 
 export { drainWaits, onlineRunnersOf, runsHeldBy, runsNamed, type OnlineRunner } from './runner-fit'
 
+export { replicaEnded, replicaHeartbeat } from './runner-presence'
+
+export { recordRunnerReachChange } from './runner-reach'
+
 export { notifyRunnerPeople } from './runner-people'
 
 export {
+  kitPins,
   ownerChainKits,
   programAgents,
   programLoopDetail,
@@ -168,6 +179,7 @@ export {
   resolvedAgent,
   resolveProgramAgent,
   resolveProgramLoop,
+  unboundSchedules,
   type LoopScope
 } from './loop-catalog'
 
@@ -259,6 +271,12 @@ export * from './judge-agent'
 
 export * from './task-events'
 
+export { TaskRunsLive } from './task-runs'
+
+export { taskEvent } from './task-event-envelope'
+
+export { runEvent } from './run-events'
+
 export * from './mission-events'
 
 export * from './vision-events'
@@ -278,6 +296,8 @@ export * from './workspace-storage'
 export * from './workspace-deletion'
 
 export * from './run-file.store'
+
+export * from './task-evidence'
 
 export * from './run-file-search'
 

@@ -67,7 +67,7 @@ export const usesPostgres = {
     'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
 
 export default defineRepository({
-  checks: { database: 'true' },
+  checks: { database: 'true', again: 'true' },
   sandbox: { services: [{ kind: 'postgres', checks: ['database', 'again'] }] }
 })
 `,

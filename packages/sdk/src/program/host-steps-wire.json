@@ -599,20 +599,6 @@
                     }
                   ]
                 },
-                "paths": {
-                  "anyOf": [
-                    {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "maxItems": 100
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "priority": {
                   "anyOf": [
                     {
@@ -626,6 +612,33 @@
                 },
                 "hold": {
                   "type": "boolean"
+                },
+                "evidence": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "paths": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 100
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": ["key", "title", "body", "acceptanceCriteria", "blockedBy"],
@@ -652,6 +665,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "hold": {
+            "type": "boolean"
           }
         },
         "required": ["tickets"],
@@ -2645,7 +2661,8 @@
                       "read_mission",
                       "draft_update",
                       "record_measure",
-                      "run_command"
+                      "run_command",
+                      "surfaces"
                     ]
                   }
                 }
@@ -4683,6 +4700,7 @@
                         "reason": {
                           "type": "string"
                         },
+                        "fact": {},
                         "failure": {
                           "type": "object",
                           "properties": {
@@ -4936,6 +4954,7 @@
                         "reason": {
                           "type": "string"
                         },
+                        "fact": {},
                         "failure": {
                           "type": "object",
                           "properties": {
@@ -4995,6 +5014,9 @@
               "taskId": {
                 "type": "string"
               },
+              "fromStateId": {
+                "type": "string"
+              },
               "stateId": {
                 "type": "string"
               }
@@ -5051,6 +5073,9 @@
         "type": "object",
         "properties": {
           "taskId": {
+            "type": "string"
+          },
+          "fromStateId": {
             "type": "string"
           },
           "stateId": {
@@ -5529,6 +5554,9 @@
               "type": "object",
               "properties": {
                 "taskId": {
+                  "type": "string"
+                },
+                "fromStateId": {
                   "type": "string"
                 },
                 "stateId": {
@@ -7863,6 +7891,33 @@
             "additionalProperties": true
           }
         ]
+      },
+      "definitions": {}
+    }
+  },
+  "runFileRoom": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "not": {
+          "type": "null"
+        }
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "files": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["files"],
+        "additionalProperties": true
       },
       "definitions": {}
     }

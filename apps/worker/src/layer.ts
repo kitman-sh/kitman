@@ -40,6 +40,7 @@ import {
   taskEmbeddingSource,
   TaskEventAdmissionLive,
   MissionEventsLive,
+  TaskRunsLive,
   VisionEventAdmissionLive,
   MeasureSchedulesLive,
   unconfiguredObjectStorage
@@ -60,7 +61,8 @@ const WorkerOrchestrationPortsLive = Layer.mergeAll(
   VisionEventAdmissionLive,
   MeasureSchedulesLive,
   RunLauncherLive,
-  MissionEventsLive
+  MissionEventsLive,
+  TaskRunsLive
 ).pipe(Layer.provide(Layer.merge(WorkerKitmanDbLive, NotificationsPgLive.pipe(Layer.provide(PgClientLive)))))
 
 const WorkerDatabaseLive = Layer.merge(

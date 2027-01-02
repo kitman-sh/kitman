@@ -1,3 +1,4 @@
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
@@ -16,6 +17,7 @@ const task: TeamTask = {
   acceptanceCriteria: [],
   type: { id: 'type-1', name: 'Feature', color: '#000000' },
   state: { id: 'todo', name: 'Todo', category: 'unstarted', color: '#000000', position: 0, agentPickup: false },
+  projectedStatus: shownTaskStatus({ name: 'Todo', category: 'unstarted' }),
   priority: 'none',
   creator: { type: 'agent', id: 'run:1' },
   origin: { kind: 'manual' },

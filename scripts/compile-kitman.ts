@@ -66,7 +66,8 @@ try {
     'tcp-forwarder',
     'half-close-relay',
     'unresolved-dependencies',
-    'jsonc'
+    'jsonc',
+    'surface-hook'
   ].flatMap(name => {
     if (helperScriptDirectory === undefined) return []
 

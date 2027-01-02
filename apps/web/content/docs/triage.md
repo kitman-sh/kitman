@@ -16,6 +16,8 @@ With Triage on, a new Task goes to the Team's Triage when:
 - someone created it from the Triage view;
 - someone who is not a member moves it in from another Team.
 
+Two kinds of Task a Run files skip Triage: a follow-up to the Run's own Task, and a ticket a Loop files with `hold`, which waits in the Team's first Backlog state with agent pickup off.
+
 Every other Task goes to the state its creator chose, or the Team's default state. A Task in Triage shows why it is there. Team views leave Triage Tasks out unless a view asks for them, and the navigation shows how many are waiting.
 
 ## Working the queue

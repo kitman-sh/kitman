@@ -14,6 +14,10 @@ export * from './catalog-measure'
 
 export * from './mission'
 
+export * from './mission-status'
+
+export * from './mission-work'
+
 export * from './label'
 
 export * from './membership'
@@ -35,6 +39,8 @@ export * from './task'
 export * from './task-key'
 
 export * from './task-query'
+
+export * from './task-status'
 
 export * from './task-template'
 

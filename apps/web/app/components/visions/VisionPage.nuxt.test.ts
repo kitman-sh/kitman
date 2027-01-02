@@ -1,4 +1,5 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
+import { shownMissionStatus } from '@kitman/core/mission-status.test-support'
 import { KitmanEffectClient, type Measure, type Vision } from '@kitman-sh/sdk/effect'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import VisionsPage from '~/pages/visions/index.vue'
@@ -44,7 +45,14 @@ const growth: Vision = {
   progress: { completed: 3, total: 4 },
   health: { off_track: 0, at_risk: 0, on_track: 1, no_update: 0 },
   projects: [
-    { id: 'launch', name: 'Launch', status: 'active', progress: { completed: 3, total: 4 }, health: 'on_track' }
+    {
+      id: 'launch',
+      name: 'Launch',
+      status: 'active',
+      progress: { completed: 3, total: 4 },
+      health: 'on_track',
+      projectedStatus: shownMissionStatus('active', { completed: 3, total: 4 })
+    }
   ],
   removedVisionLinks: [],
   visibility: 'workspace',
@@ -669,13 +677,15 @@ describe('the Vision routes', () => {
 
   test('stops showing the measures once the API refuses them, even after another failure', async () => {
     const wrapper = await mountVision()
+    const measuresRead = visionMeasuresAtom('ws-1')('growth')
 
     expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(true)
 
     for (const status of [403, 503]) {
       await forgetUnheld()
       measuresStatus = status
-      wrapper.registry.refresh(visionMeasuresAtom('ws-1')('growth'))
+      wrapper.registry.refresh(measuresRead)
+      await vi.waitFor(() => expect(wrapper.registry.get(measuresRead).waiting).toBe(false))
       await flushPromises()
 
       await vi.waitFor(() => {

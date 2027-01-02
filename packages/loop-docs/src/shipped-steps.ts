@@ -58,6 +58,7 @@ const definedStepsOf = (outline: LoopOutline): string[] =>
         return node.paths.flatMap(way => definedStepsOf(way.nodes))
       case 'repeat':
       case 'many':
+      case 'phase':
         return definedStepsOf(node.nodes)
       default:
         return []

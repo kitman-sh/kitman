@@ -38,6 +38,7 @@
       "name": "@kitman/api",
       "dependencies": {
         "@better-auth/agent-auth": "^0.6.2",
+        "@better-auth/core": "~1.7.18",
         "@better-auth/drizzle-adapter": "~1.7.18",
         "@better-auth/oauth-provider": "~1.7.18",
         "@effect/platform-bun": "4.1.2",
@@ -192,6 +193,7 @@
       "devDependencies": {
         "@effect/platform-bun": "4.1.2",
         "@effect/sql-pg": "4.1.2",
+        "@kitman/agent-runtime": "workspace:*",
         "@kitman/application": "workspace:*",
         "@kitman/core": "workspace:*",
         "@kitman/db": "workspace:*",
@@ -243,6 +245,20 @@
         "typescript": "^6.0.3",
       },
     },
+    "packages/capture-agent-browser": {
+      "name": "@kitman-sh/capture-agent-browser",
+      "dependencies": {
+        "@kitman-sh/sdk": "workspace:*",
+        "effect": "4.1.2",
+      },
+    },
+    "packages/capture-agent-desktop": {
+      "name": "@kitman-sh/capture-agent-desktop",
+      "dependencies": {
+        "@kitman-sh/sdk": "workspace:*",
+        "effect": "4.1.2",
+      },
+    },
     "packages/context": {
       "name": "@kitman/context",
       "dependencies": {
@@ -276,7 +292,12 @@
       },
       "devDependencies": {
         "@effect/platform-bun": "4.1.2",
+        "@kitman-sh/sdk": "workspace:*",
+        "@kitman/application": "workspace:*",
+        "@kitman/tasks": "workspace:*",
+        "better-auth": "~1.7.18",
         "drizzle-kit": "1.0.0-rc.5",
+        "uuid": "^14.0.3",
       },
     },
     "packages/live": {
@@ -590,6 +611,10 @@
     "@jridgewell/sourcemap-codec": ["@jridgewell/sourcemap-codec@1.6.0", "", {}, "sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw=="],
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
+
+    "@kitman-sh/capture-agent-browser": ["@kitman-sh/capture-agent-browser@workspace:packages/capture-agent-browser"],
+
+    "@kitman-sh/capture-agent-desktop": ["@kitman-sh/capture-agent-desktop@workspace:packages/capture-agent-desktop"],
 
     "@kitman-sh/cli": ["@kitman-sh/cli@workspace:apps/cli"],
 

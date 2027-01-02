@@ -239,6 +239,15 @@ describe('moving a Task to another Team', () => {
     expect(event?.task).toMatchObject({ stateCategory: 'backlog', triagedAt: later })
   })
 
+  test('keeps when the Task entered its category, unless the destination puts it in another', () => {
+    const task = engTask(WorkflowStateId.make('eng-progress'))
+    const [kept] = Result.getOrThrow(move(task, ops))
+    const [diverted] = Result.getOrThrow(move(task, ops, bob))
+
+    expect(kept?.task.categorySince).toEqual(task.categorySince)
+    expect(diverted?.task.categorySince).toEqual(later)
+  })
+
   test('changes nothing when the Task is already in the Team, and refuses a Team it was not given', () => {
     const task = engTask()
 

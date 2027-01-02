@@ -17,6 +17,7 @@ import { ApplicationError } from './errors'
 import { markLivePairElementOutputIn } from './experiment-pair-elements'
 import { isExperimentSideAttempt, settleExperimentSideAttemptIn } from './experiment-side-attempts'
 import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
+import { recordRunDisplays } from './run-display-record'
 import { insertAgentStepUnit, rootRunCreatedAt, type Transaction } from './program-run/agent-step-unit'
 import { classifierStepSettledIn, isClassifierStep } from './program-run/classifier-step'
 import { wakeStepsWaitingOnClassificationIn } from './program-run/classification-wait'
@@ -186,8 +187,8 @@ export const stepNode = (name: string) => {
 }
 
 /**
- * Settles a program's agent Step: the attempt, the Step's deferred, and the Run's next resume. An accepted Output is
- * a boundary Oversight checks. A judge StepAttempt settles its Judgement instead.
+ * Settles a program's agent or `capture` Step: the attempt, the Step's deferred, and the Run's next resume. An agent's
+ * accepted Output is a boundary Oversight checks. A judge StepAttempt settles its Judgement instead.
  */
 export const settleAgentStep = (
   tx: Transaction,
@@ -274,6 +275,7 @@ export const settleAgentStep = (
       .update(questions)
       .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
       .where(and(ofStepOf(tx, attempt), eq(questions.status, 'open')))
+    yield* recordRunDisplays(tx, [attempt.runId], now)
 
     if (isJudgement(attempt))
       return yield* judgementSettledIn(
@@ -305,7 +307,12 @@ export const settleAgentStep = (
       yield* enqueueRunDiffStatIn(tx, { runId: attempt.runId, headSha: result.revision })
     }
 
-    if (result.status === 'completed' && !isBaseSync(attempt) && !isChangeApply(attempt))
+    if (
+      result.status === 'completed' &&
+      attempt.captureJson === null &&
+      !isBaseSync(attempt) &&
+      !isChangeApply(attempt)
+    )
       yield* boundaryReachedIn(tx, attempt, result)
 
     yield* settleDeferred(

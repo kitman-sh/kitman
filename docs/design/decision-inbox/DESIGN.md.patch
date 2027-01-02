@@ -1,0 +1,166 @@
+diff --git a/apps/web/DESIGN.md b/apps/web/DESIGN.md
+index eff791d0..0f81d650 100644
+--- a/apps/web/DESIGN.md
++++ b/apps/web/DESIGN.md
+@@ -34,21 +34,30 @@ names the error. See `app/utils/team-atoms.ts` and `app/utils/task-atoms.ts`.
+ 
+ ## Product model and information architecture
+ 
+-The Inbox is the default route, at `/inbox` (ADR-0055). It holds one row per
+-Task, Run or Proposal the person is told about, newest first: the Task's key or
+-the subject's title, what happened, who did it, when, and an unread mark. A row
+-that asks for something carries its action as a button: _Answer_, _Review_,
+-_Decide_, _Retry_ or _Runner offline_; the row leaves the Inbox once the action
+-is taken anywhere. Filters show Unread, Snoozed and Done items, and a _For me_ /
+-_My Teams_ switch shows instead the Runs on Tasks of the person's Teams and Runs
+-with no Task, in Needs you, Waiting on you, Working and Finished. With nothing
+-left it says "You're all caught up." A new Notification arrives live and brings
+-a done or snoozed item back.
+-
+-The sidebar's order is fixed: Inbox, Review queue, My work and Runs; the Teams;
+-the Workspace's Visions, Missions, Releases, Views, Loops, Knowledge and
++The Inbox is the default route, at `/inbox`: the Decision Inbox (the ADR that
++replaces ADR-0055). It holds only decisions: something a person's choice changes,
++with a question, options, a consequence for each, the asker's recommendation and
++what happens if nobody answers (_Waits for you_, or, for a reversible choice,
++_Uses B on Mon_). A decision first goes to its Mission's PM, then its Vision's
++PM; only one they hand on (scope, irreversible, approval, deadline, taste without
++precedent, direction) reaches a person. Tabs are _Needs you_ (ranked by the work
++it blocks, then age, with the reason in one line), _In progress_ (running work,
++each with its projected status) and _Closed_ (what was decided, by whom, with
++Undo or _Overturn_ where they apply, and what the PM wrote back). A decision
++closes itself as _No longer needed_ when nothing waits on it. There are no event
++notifications: _Shepherd finished_ is a fact on the Run, not an Inbox row.
++
++A decision's page is its title, its chips, the asker's question in bold and its
++recommendation, then the typed blocks the asker chose (option cards, image,
++table, chart, before/after, diff, artifact), and one action bar: the main action
++named for this decision (_Merge !1152_, _Use B_), the drafted answer, and a chat
++that steers the Run that asked. After acting, the next decision opens and Z
++undoes. With nothing left it says "You're all caught up."
++
++The sidebar's order is fixed: Inbox, My work and Runs; the Teams; the
++Workspace's Visions, Missions, Releases, Views, Loops, Knowledge and
+ Marketplace; Favourites; and at its foot the Runners, Settings and the member
+-menu. The Inbox item shows the person's unread count.
++menu. The Inbox item shows how many decisions need the person.
+ 
+ My work opens at `/work/my-tasks` (the Tasks assigned to, created by
+ or followed by the person, latest change first). Each Team's view of its Tasks is at
+@@ -77,8 +86,8 @@ check it against these rules:
+   explaining the page; the rail and tabs already say where you are. Every page
+   lies on one sheet of paper (`.kitman-paper`) at the shell's width (`.kitman-page`); only detail pages
+   (Task, Mission, Settings) narrow their own column. The title is `text-title`
+-  in `.kitman-page-heading`. Breadcrumbs, where a page has them, are
+-  `CommonBreadcrumbs` inside the page's header, its crumbs split by a chevron.
++  in `.kitman-page-heading`. `CommonPageFrame` draws all of it, with
++  `CommonBreadcrumbs` above the title, its crumbs split by a chevron.
+ - **Empty and error states are one line.** A title, one sentence, and at most
+   one action. Never print request URLs or operation codes.
+ - **Act directly when the change is reversible.** Archive, attach, approve,
+@@ -116,6 +125,20 @@ check it against these rules:
+ - **Don't explain governance in the UI.** No banners restating policy
+   ("consequence before confirmation", "immutable", "governed"). Show the fact
+   that matters, e.g. "3 tasks use this type".
++- **Say it, don't dump it.** Primary content never shows a UUID, an ISO
++  timestamp, an event name such as `task.state_changed`, a source location or a
++  step path. `useNarrator` turns events into sentences that name people, Tasks
++  and Missions, groups a run of the same event into one line, renders times
++  relative with the exact time in a tooltip, and names step paths. Raw values
++  live behind a _Details_ or _Show Loop outline_ control.
++- **One status, from the server.** Runner, Run, Task, Mission and Release
++  carry a projected status (`state`, `word`, `reason`, `since`, `action`)
++  computed once on the server. `CommonStatus` renders it the same way in rows,
++  headers, the sidebar and decisions; components never derive a status.
++- **Rows shrink titles, never keys.** `CommonEntityRow` is the one row: glyph,
++  key (mono, muted, never shrinks), title (ink, shrinks first, two lines on a
++  phone), then chips and assignee, which drop under 520px. No empty avatars and
++  no lone priority dot.
+ - **One control per job.** Don't duplicate a tab with a button, a select with
+   a list, or a title with a second title.
+ 
+@@ -142,13 +165,11 @@ Use Nuxt UI primitives rather than recreating controls:
+   while someone is typing or a dialog is open. Task lists take J/K to move
+   between rows, Enter to open, S/P/A/L/T for the row's state, Priority, assignee,
+   Labels and Type menus, C to create and ? for the cheat sheet, which the _Keyboard shortcuts_
+-  button also opens. On an open Task, T opens the sidebar's Type picker. The Inbox takes J/K and Enter the same way, E for _Done_,
+-  U to toggle _Read_ and H for the _Snooze_ menu (later today, tomorrow, next
+-  week), each also a button on the row. Enter opens the item beside the list on
+-  wide screens and in its place on narrow ones, Esc closes it, and the item acts
+-  in place: S/P/A on a Task, C to reply, R to start a run, and the item's own
+-  _Answer_, _Retry_ or _Decide_. After _Done_ or _Snooze_ focus moves to the next
+-  row and Z undoes.
++  button also opens. On an open Task, T opens the sidebar's Type picker. In the
++  Inbox J/K move between decisions, 1–9 choose an option, Enter uses it, R goes to
++  the reply and Z undoes, each also a button on the decision. A decision opens
++  beside the list from 834px and in its place below that, where Esc or _Inbox_ goes
++  back to the list.
+ - A Task's Type shows as a coloured chip on its row and in its sidebar. _Start
+   run_ starts the Type's default Loop; with none, or one no longer deployed, it
+   opens the Loop menu instead. _Settings → Task Types_ edits Types inline:
+@@ -161,6 +182,11 @@ Use Nuxt UI primitives rather than recreating controls:
+   reload.
+ - Prefer grouped rows, list-detail layouts, timelines, steppers, collapsibles,
+   and compact status labels over nested cards and dashboard grids.
++- `CommonPageFrame` is every page's header: a crumb row that is always there
++  (empty on top-level pages), the title (`h1`), its actions and its tabs. The
++  browser tab title uses names, never ids.
++- Tables declare a priority per column, and the shared table drops the lowest
++  first as its container narrows; Run and status columns never drop.
+ - `USkeleton`, `UEmpty`, and `UAlert` make loading, empty, stale, unavailable,
+   denied, and recovery states explicit. Toasts only confirm an already visible
+   outcome.
+@@ -213,10 +239,23 @@ Three of the brand's colours say something:
+   done in setup. Sign-in and a lost page stand on it.
+ - **Butter** is Kitman's pick: _Recommended_ (`.kitman-pick`), and the next step in
+   setup. A Team's badge wears it too.
+-- **Coral** is what waits for you, and only that: a Question's panel and _Needs
+-  you_, and, while the Inbox has something unread, its count, the dot after its
+-  title and the ball in Kitman's mouth. A failure is raspberry, and a warning
+-  honey.
++- **Coral** is what waits for you, and only that: the asker's question on a
++  decision and _Needs you_, and, while a decision needs you, the Inbox's count, the
++  dot after its title and the ball in Kitman's mouth. A failure is raspberry, and a
++  warning honey.
++
++Missions are told apart by four colours that say nothing else: in the Inbox's
++meter, on the bar before a decision and in the caught-up chart. A Mission takes its
++colour from the order of the Missions and keeps it, whatever its place in the list; a
++fifth Mission and a decision without one are `stopped`. The Mission's name is
++always beside its colour, in ink.
++
++| Token (`--kitman-*`) | Light                      | Dark                       |
++| -------------------- | -------------------------- | -------------------------- |
++| `mission-1`          | `oklch(0.65 0.107 240.6)`  | `oklch(0.693 0.119 235.9)` |
++| `mission-2`          | `oklch(0.58 0.142 345.2)`  | `oklch(0.588 0.17 349.3)`  |
++| `mission-3`          | `oklch(0.66 0.134 112.5)`  | `oklch(0.68 0.114 114.3)`  |
++| `mission-4`          | `oklch(0.468 0.141 288.9)` | `oklch(0.57 0.176 284.3)`  |
+ 
+ Status roles keep their names; every status shows its glyph and its word, so
+ colour never carries meaning alone.
+@@ -243,11 +282,12 @@ of the brand's `dog.css`. It shows where it helps, at most once on a screen:
+ 
+ - on sign-in, setup, a lost page, and an empty list: asleep where nothing needs
+   you, waiting where there is nothing yet;
+-- beside a Run (`RunsRunKitman`): doing its Loop's trick while it works, and
+-  sitting on the Question with the ball in its mouth while it asks;
++- beside a Run (`RunsRunKitman`), doing its Loop's trick while it works, and on a
++  decision, sitting on the asker's question with the ball in its mouth while it
++  waits for you;
+ - on the review page, a hop when the ChangeRequest has merged;
+-- in the browser tab (`InboxTabIcon`): the ball is in its mouth while the Inbox
+-  has something unread.
++- in the browser tab (`InboxTabIcon`): the ball is in its mouth while a decision
++  needs you.
+ 
+ It is decoration to a screen reader (`aria-hidden`), it never stands between a
+ person and their work, it leaves a phone's Run page to the Run, and it is never
+@@ -311,4 +351,7 @@ never gates content.
+ Breakpoints are under 600px (phone), 600 to 1023px (tablet) and 1024px and up
+ (desktop). Controls are at least 32px on desktop, and 44px on touch pointers
+ and under 600px. Verify layout and interaction at 390, 834 and 1440px in light
+-and dark mode. A visual graph must have an ordered accessible list equivalent.
++and dark mode: a change under `apps/web` passes Look on the `web` surface at
++those widths before review, and the guards in `app/guards/` fail the suite on
++raw identifiers, truncated keys, a second page frame, a paragraph under a page
++title, a drawer, or sideways scrolling. A visual graph must have an ordered accessible list equivalent.

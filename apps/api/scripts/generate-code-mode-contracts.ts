@@ -290,6 +290,13 @@ function sdkBooleanFields(file: typeof source) {
   return found
 }
 
+/** The boolean fields of an SDK type alias, or of each alias an intersection such as `A & B` names. */
+function booleanFieldsOf(type: string): ReadonlySet<string> | undefined {
+  const parts = type.split('&').map(part => booleanFields.get(part.trim()))
+
+  return parts.includes(undefined) ? undefined : new Set(parts.flatMap(part => [...(part ?? [])]))
+}
+
 /** Per type alias of the SDK, its comma-separated array query fields and their AST type text. */
 function sdkArrayFields(file: typeof source) {
   const found = new Map<string, ReadonlyMap<string, string>>()
@@ -466,7 +473,7 @@ function decodedQueryField(field: OpenApiObject, method: string, name: string) {
 /** `query` as the SDK method takes it: a flag, text on the wire, is the boolean the method's options declare; a comma-separated list is its array. */
 function decodedQuery(query: OpenApiObject, method: string, name: string) {
   const type = parameterTypes.get(method)?.get(name)
-  const booleans = type === undefined ? undefined : booleanFields.get(type)
+  const booleans = type === undefined ? undefined : booleanFieldsOf(type)
   const arrays = type === undefined ? undefined : arrayFields.get(type)
   const fields = isRecord(query.properties) ? query.properties : {}
 

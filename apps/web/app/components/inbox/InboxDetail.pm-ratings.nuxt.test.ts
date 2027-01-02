@@ -4,6 +4,7 @@ import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import InboxItems from './InboxItems.vue'
 
 mockNuxtImport('useSignedInPersonId', () => () => computed(() => 'lead'))
@@ -57,6 +58,7 @@ const overview = (runId: string, questions: readonly Question[], taskId?: string
   },
   header: { loopTitle: 'Build' },
   display: { state: 'running', retried: false },
+  projectedStatus: shownRunStatus('running'),
   graph: { columns: [], needs: [] },
   steps: [],
   questions,

@@ -334,6 +334,12 @@
           "acceptanceCriteria": []
         }
       },
+      "run_file_room/room/1": {
+        "_tag": "Success",
+        "value": {
+          "files": 199
+        }
+      },
       "task_split/split/1": {
         "_tag": "Success",
         "value": {}
@@ -994,6 +1000,9 @@
     },
     "criteria": {
       "acceptanceCriteria": []
+    },
+    "room": {
+      "files": 199
     },
     "split": {},
     "pmStood": {
@@ -1728,6 +1737,14 @@
       "status": "succeeded",
       "result": {
         "acceptanceCriteria": []
+      }
+    },
+    {
+      "name": "room",
+      "kind": "run_file_room",
+      "status": "succeeded",
+      "result": {
+        "files": 199
       }
     },
     {

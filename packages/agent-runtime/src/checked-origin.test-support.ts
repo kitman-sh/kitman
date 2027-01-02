@@ -109,7 +109,7 @@ export const checkedWork = (
 
 /** An agent Step that merges the origin's `other` into its `feature`, and pushes that to `synced`. */
 export const syncWork = (repository: { readonly url: string; readonly feature: string }): AgentStepWorkUnit => {
-  const { kind: _kind, revision, checks: _checks, ...unit } = checkedWork(repository, [])
+  const { kind: _kind, revision, checks: _checks, surfaces: _surfaces, ...unit } = checkedWork(repository, [])
 
   return {
     ...unit,

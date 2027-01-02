@@ -20,8 +20,8 @@ import { awaitDocker } from './project-image'
 
 const image = `registry.example.test/acme/dev@sha256:${'a'.repeat(64)}`
 
-const config = (sandbox: string) =>
-  `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ sandbox: ${sandbox} })\n`
+const config = (sandbox: string, checks = '{}') =>
+  `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ checks: ${checks}, sandbox: ${sandbox} })\n`
 
 const named = { 'kitman.config.ts': config(`{ image: '${image}' }`) }
 
@@ -403,7 +403,12 @@ describe.skipIf(process.platform !== 'linux')("a project's own image", () => {
   it.live('without Docker fails a check that is given a Postgres and a pipeline check by name, before any starts', () =>
     Effect.gen(function* () {
       const services = `{ image: '${image}', services: [{ kind: 'postgres', checks: ['database'] }] }`
-      const { here, verify } = yield* project({ main: { 'kitman.config.ts': config(services) }, feature: {} }, {})
+
+      const { here, verify } = yield* project(
+        { main: { 'kitman.config.ts': config(services, "{ database: 'true' }") }, feature: {} },
+        {}
+      )
+
       const pipeline = { name: 'pipeline', command: './pipeline.sh', pipeline: true }
 
       expect(yield* verify([tool, { name: 'database', command: 'true' }, pipeline])).toMatchObject({

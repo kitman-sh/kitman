@@ -1,7 +1,7 @@
 import { cpus, homedir, hostname, tmpdir, totalmem } from 'node:os'
 import { currentDate, toIso } from '@kitman/core/time'
 import { Compression } from '@kitman/core/compression'
-import { waitingOnWords } from '@kitman/core/waiting-on'
+import { waitingOnWords, type WaitingOn } from '@kitman/core/waiting-on'
 import { drainWaitRunLabel, otherRunsWords, queueWords } from '@kitman/core/run-queue'
 import { type JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -12,6 +12,7 @@ import type {
   Release,
   ReleaseChangeRequest,
   ReleaseListItem,
+  RepositoryReleaseStatus,
   UnreleasedBranch,
   UnreleasedBranches,
   Deploy,
@@ -33,6 +34,7 @@ import type {
   RunIntent,
   RunIntentAmend,
   RunClosureKind,
+  ProjectedRunner,
   Runner,
   RunnerEmbedderReport,
   RunnerHarnessModelReport,
@@ -101,12 +103,14 @@ import type {
   InboxFilter,
   InboxItem,
   Question,
+  RunProjectedStatus,
   RunShow,
   TokenUsage,
   RunGraphColumn,
   RunGraphNode,
   RunGraphTicket,
   RunDisplayState,
+  GraphlessRunListItem,
   RunListItem,
   KitPlanResult,
   ChoiceExplainResponse,
@@ -184,7 +188,6 @@ import {
   formatAgentRuleMatch,
   isBranchName,
   isRunFileRefusalReason,
-  listedSummary,
   maxRunFileTextBytes,
   inputSourceWords,
   loopInputFields,
@@ -525,6 +528,8 @@ export type CommandFlags = {
   end?: boolean
   /** `run start --no-team`: launch in the Workspace, not the active Team nor the checkout's. */
   noTeam?: boolean
+  /** `run list --no-graph`: leave out each Run's mini graph and Step states. */
+  noGraph?: boolean
   overrideBlockers?: boolean
   /** `run start --sandbox`: where the Run and its Child Runs work, over what a Runner's settings say. */
   runSandbox?: RunSandbox
@@ -815,6 +820,8 @@ export function runEffect(args: readonly string[]) {
 
     if (command === 'verify') return yield* verifyCommand(args)
 
+    if (command === 'surface') return yield* (yield* loadSurface).surfaceCommand(rest)
+
     if (command === 'secret') return yield* secretCommand(args)
 
     if (command === 'registry') return yield* registryCommand(args)
@@ -896,6 +903,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--take-over') flags.takeOver = true
     else if (arg === '--end') flags.end = true
     else if (arg === '--no-team') flags.noTeam = true
+    else if (arg === '--no-graph') flags.noGraph = true
     else if (arg === '--override-blockers') flags.overrideBlockers = true
     else if (arg === '--local') flags.local = true
     else if (arg === '--stdin') flags.stdin = true
@@ -4098,6 +4106,47 @@ const deployTargetsViewLines = (view: DeployTargetsView) => [
   ])
 ]
 
+const repositoryStatusLines = ({
+  repository,
+  latestRelease,
+  latestReleaseHidden,
+  missions,
+  projectedStatus
+}: RepositoryReleaseStatus) => [
+  [
+    repository,
+    projectedStatus.word,
+    projectedStatus.reason,
+    latestRelease !== undefined
+      ? `latest ${latestRelease.tag} published ${latestRelease.publishedAt}`
+      : latestReleaseHidden
+        ? 'latest is a Release you may not see'
+        : undefined
+  ]
+    .filter(part => part !== undefined)
+    .join('  '),
+  ...(missions.length === 0 ? [] : [`  ${missionNoun.plural}: ${missions.map(mission => mission.name).join(', ')}`]),
+  ...(projectedStatus.action?.kind === 'release-now'
+    ? projectedStatus.action.missions.map(
+        mission =>
+          `  Release ${mission.name} now: kitman ${missionNoun.command} release ${mission.id} --repository ${shellWord(repository)}`
+      )
+    : [])
+]
+
+/** `release status`: each repository's latest Release, what merged since, and the Missions Release now can ship. */
+function releaseStatusCommand(client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) {
+  return Effect.gen(function* () {
+    const statuses = yield* client.listReleaseStatuses(workspaceId)
+
+    if (command.flags.json) return yield* printJson(statuses)
+
+    return yield* Console.log(
+      statuses.items.length === 0 ? 'No repositories yet' : statuses.items.flatMap(repositoryStatusLines).join('\n')
+    )
+  })
+}
+
 /** The id of the Runner `ref` names by id or name; `ref` itself for one the caller may not list. */
 const deployRunnerId = (listed: readonly Runner[], ref: string) => {
   const matches = listed.some(runner => runner.id === ref) ? [] : listed.filter(runner => runner.name === ref)
@@ -4238,6 +4287,8 @@ function releaseTriggerCommand(args: readonly string[]) {
 
     if (command.action === 'list' || command.action === 'show')
       return yield* releaseRecordsCommand(client, workspaceId, command)
+
+    if (command.action === 'status') return yield* releaseStatusCommand(client, workspaceId, command)
 
     if (command.action === 'targets') return yield* releaseTargetsCommand(client, workspaceId, command)
 
@@ -4722,7 +4773,7 @@ function runnerCommand(args: readonly string[]) {
     if (command.action === 'list') {
       const response = yield* client.listRunners(workspaceId)
 
-      return yield* printRows(response.items.map(runnerRow), command.flags.json)
+      return yield* printRunners(response.items, command.flags.json)
     }
 
     if (command.action === 'show') {
@@ -4754,8 +4805,7 @@ function runnerCommand(args: readonly string[]) {
         )
       )
 
-      const shownRow = {
-        ...runnerRow(shown),
+      const extra = {
         ...room,
         ...(environments === undefined ? undefined : environmentsRow(environments)),
         ...(shown.unclaimedEnvironments === undefined
@@ -4767,7 +4817,9 @@ function runnerCommand(args: readonly string[]) {
         yield* printJson({
           items: [
             {
-              ...shownRow,
+              ...runnerRow(shown),
+              ...extra,
+              projectedStatus: shown.projectedStatus,
               ...(holdsAndUsage === undefined
                 ? undefined
                 : {
@@ -4802,7 +4854,7 @@ function runnerCommand(args: readonly string[]) {
                   .join('; ')
               }
 
-        yield* printRows([{ ...shownRow, ...holdsSummary }], false)
+        yield* printRows([{ ...projectedRunnerRow(shown), ...extra, ...holdsSummary }], false)
       }
 
       return yield* room === undefined ? Effect.void : Console.error(roomStartsNothing)
@@ -4845,7 +4897,11 @@ function runnerCommand(args: readonly string[]) {
 
       if (changed.settings === undefined) return yield* keepsNone
 
-      yield* printRows(settingRows(changed.settings, changed.appliedSettings), command.flags.json)
+      const rows = settingRows(changed.settings, changed.appliedSettings)
+
+      yield* command.flags.json === true
+        ? printJson({ items: rows, projectedStatus: changed.projectedStatus })
+        : printRows(rows)
 
       return yield* changesRoom(runnerSettings) ? Console.error(roomStartsNothing) : Effect.void
     }
@@ -4885,7 +4941,7 @@ function runnerCommand(args: readonly string[]) {
       if (ownership === undefined) return yield* new CliError({ message: 'runner rescope requires an ownership scope' })
       const response = yield* client.rescopeRunner(runner.id, { ownership } satisfies RunnerRescope)
 
-      return yield* printRows([runnerRow(response)], command.flags.json)
+      return yield* printRunners([response], command.flags.json)
     }
 
     if (command.action === 'grant') {
@@ -5578,6 +5634,9 @@ function startCanonicalHerdrRunnerCommand(input: {
       afterMergeRunner,
       agentContainerProcesses,
       agentStepExecutor,
+      captureCache,
+      captureCacheBytesFromEnv,
+      captureExecutor,
       agentStepSandboxPolicy,
       agentStepExecutionLimit,
       agentStepOutOfTime,
@@ -5665,6 +5724,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       removeAttemptTerminals,
       removeRunnerTerminals,
       makeStepProcesses,
+      surfacesWorkUnitId,
+      stepSurfaces,
       stepHerdrCores,
       workspaceRetention,
       ensureRunnerDataDir,
@@ -5677,6 +5738,10 @@ function startCanonicalHerdrRunnerCommand(input: {
       WorkAvailable,
       StepProcesses,
       stepProcessesUncontained,
+      rpcApproveBaseline,
+      rpcApprovedSurface,
+      rpcCheckBaseline,
+      rpcSurfacePrepareSecrets,
       rpcCommandRepositories,
       rpcRegistryPush,
       rpcForgeAccess,
@@ -6220,6 +6285,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     )
 
     const cacheMaxBytes = yield* packageCacheMaxBytesFromEnv
+    const captureCacheBytes = yield* captureCacheBytesFromEnv
     // srt hides only a path that exists when a Step starts.
     const bundleCache = yield* bundleCacheDir
     yield* fs.makeDirectory(bundleCache, { recursive: true })
@@ -7690,6 +7756,25 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const spending = new Map<string, HarnessSpend>()
 
+          const surfaces = {
+            rootDir: layout.root,
+            approvedSurface: rpcApprovedSurface(rpc),
+            prepareSecrets: rpcSurfacePrepareSecrets(rpc),
+            postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),
+            processes: workProcesses
+          }
+
+          const runCapture = captureExecutor({
+            surfaces,
+            sandbox: () => live.sandbox,
+            forgeAccess: rpcForgeAccess(rpc),
+            checkBaseline: rpcCheckBaseline(rpc),
+            approveBaseline: rpcApproveBaseline(rpc),
+            cache: captureCache({ directory: layout.captures, maxBytes: captureCacheBytes }),
+            runFiles: rpc,
+            storage
+          })
+
           const runAgentStep = agentStepExecutor({
             rootDir: layout.root,
             spending,
@@ -7729,6 +7814,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             runnerScope: scope,
             logins: runnerLoginTexts({ dataDir: runnerDataDir, runnerId: input.runnerId }),
             holdConstraints: rpcHoldConstraints(rpc),
+            bringUpSurfaces: stepSurfaces(surfaces),
             get projectPlatforms() {
               return projectPlatformsNow()
             },
@@ -8235,6 +8321,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                     failedWhenUnrun('agent Step'),
                     onHost
                   )
+              case 'capture':
+                return updater
+                  .handsOver(runInClass(permits, 'io')(runCapture(work)))
+                  .pipe(Effect.provide(Compression.layer), Effect.provideContext(platform), failedWhenUnrun('capture'))
               case 'verification':
                 return runVerification(work).pipe(
                   Effect.provideContext(platform),
@@ -8353,7 +8443,15 @@ function startCanonicalHerdrRunnerCommand(input: {
               reap: work =>
                 work.kind === 'orchestration'
                   ? Effect.void
-                  : Effect.suspend(() => (reapedAttempts.delete(work.id) ? Effect.void : workProcesses.reap(work.id))),
+                  : Effect.suspend(() =>
+                      reapedAttempts.delete(work.id) ? Effect.void : workProcesses.reap(work.id)
+                    ).pipe(
+                      Effect.andThen(
+                        work.kind === 'capture' || (work.kind === 'agent_step' && work.surfaces !== undefined)
+                          ? workProcesses.reap(surfacesWorkUnitId(work.id))
+                          : Effect.void
+                      )
+                    ),
               checksRunning: work => checksRunning(work.id)
             },
             signals
@@ -8764,8 +8862,8 @@ function taskCommand(args: readonly string[]) {
         tasks.push(...page.items)
       }
 
-      return yield* printRows(
-        tasks.flatMap(task => (inState(task, command.flags.status) ? [taskRow(task)] : [])),
+      return yield* printTasks(
+        tasks.filter(task => inState(task, command.flags.status)),
         command.flags.json
       )
     }
@@ -8790,6 +8888,7 @@ function taskCommand(args: readonly string[]) {
           items: [
             {
               ...row,
+              projectedStatus: task.projectedStatus,
               ...(task.plannedPaths === undefined || task.plannedPaths.length === 0
                 ? undefined
                 : { plannedPaths: task.plannedPaths })
@@ -10745,12 +10844,21 @@ const displayGlyphs: Record<RunDisplayState, string> = {
   partial: '◑'
 }
 
-const runListLine = (item: RunListItem) =>
+/** A Run's word and reason, then the retries its reason does not already name. */
+const runStatusWords = ({ word, reason, facts: { retries } }: RunProjectedStatus) => {
+  const retried = retries === 0 ? undefined : `${retries} ${retries === 1 ? 'retry' : 'retries'}`
+
+  return [word, reason, reason === retried ? undefined : retried]
+    .flatMap(part => (part === undefined ? [] : [terminalText(part)]))
+    .join(' · ')
+}
+
+const runListLine = (item: RunListItem | GraphlessRunListItem) =>
   [
-    `${runDisplayLabels[item.display.state]}${item.display.retried ? ' · Retried' : ''}`,
-    item.miniGraph.map(state => displayGlyphs[state]).join(''),
+    runStatusWords(item.projectedStatus),
+    'miniGraph' in item ? item.miniGraph.map(state => displayGlyphs[state]).join('') : '',
     item.task === undefined ? item.loop.title : `${item.task.key} ${item.task.title}`,
-    item.display.summary === undefined ? '' : listedSummary(item.display.summary),
+    'stepTitle' in item && item.stepTitle !== undefined ? terminalText(item.stepTitle) : '',
     item.run.id
   ]
     .filter(part => part !== '')
@@ -10786,8 +10894,10 @@ const ranInLines = (graph: RunShow['graph']) => {
 }
 
 const runShowLines = (shown: RunShow) => [
-  `Run ${shown.run.id}: ${runDisplayLabels[shown.display.state]}${shown.display.retried ? ' · Retried' : ''}`,
-  ...(shown.display.summary === undefined ? [] : [`Now: ${shown.display.summary}`]),
+  `Run ${shown.run.id}: ${runStatusWords(shown.projectedStatus)}`,
+  ...(shown.display.summary === undefined || shown.display.summary === shown.projectedStatus.reason
+    ? []
+    : [`Now: ${shown.display.summary}`]),
   ...(shown.graph.outline === undefined
     ? runGraphLayout(shown.graph).map((column, index) => `${index + 1}. ${graphColumnText(column)}`)
     : [
@@ -10871,7 +10981,7 @@ const myTeamsCardLine = (card: MyTeams['needsYou'][number]) => {
     ...card.questions.map(question => `asks: ${question.prompt}`),
     ...card.changeRequests.map(changeRequest => `review ${changeRequest.url}`),
     ...card.proposals.map(proposal => `decide: ${proposal.title}`),
-    ...(latest === undefined ? [] : [runDisplayLabels[latest.display.state]])
+    ...(latest === undefined ? [] : [latest.projectedStatus.word])
   ].join(' · ')
 }
 
@@ -11390,13 +11500,14 @@ function runCommand(args: readonly string[]): CliEffect {
     }
 
     if (command.action === 'list') {
-      const { team, loop, states, limit } = command.flags
+      const { team, loop, states, limit, noGraph } = command.flags
 
       const listed = yield* client.listRuns(yield* activeWorkspaceId(command.flags), {
         ...(team === undefined ? undefined : { teamId: team }),
         ...(loop === undefined ? undefined : { loop }),
         ...(states === undefined ? undefined : { states }),
-        ...(limit === undefined ? undefined : { limit })
+        ...(limit === undefined ? undefined : { limit }),
+        ...(noGraph === true ? { graph: false } : undefined)
       })
 
       return yield* print(listed, value => (value.items.length === 0 ? ['No Runs'] : value.items.map(runListLine)))
@@ -11812,6 +11923,8 @@ const currentRepoBinding = (client: Effect.Success<ReturnType<typeof loopClientF
   })
 
 const loadVerify = Effect.promise(() => import('./verify'))
+
+const loadSurface = Effect.promise(() => import('./surface'))
 
 function verifyCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
@@ -13446,7 +13559,25 @@ function repoBindingCredentialRefLabel(ref: RepoBindingCredentialRef) {
   return `runner-secret:${ref.runnerSecretName}:${ref.providerType}`
 }
 
-function runnerRow(runner: Runner) {
+/** Runners as a read returned them: `--json` carries each projected status whole, for a program to read. */
+const printRunners = (runners: readonly ProjectedRunner[], json?: boolean) =>
+  json
+    ? printJson({ items: runners.map(runner => ({ ...runnerRow(runner), projectedStatus: runner.projectedStatus })) })
+    : printRows(runners.map(projectedRunnerRow))
+
+const projectedRunnerRow = (runner: ProjectedRunner) => {
+  const { word, reason, facts } = runner.projectedStatus
+
+  // A table takes its columns from its first row, so every row has a reason.
+  return runnerRow(runner, { state: word, reason: reason ?? '', openProblems: facts.openProblems })
+}
+
+function runnerRow(
+  runner: Runner,
+  state: { readonly state: string; readonly reason?: string; readonly openProblems?: number } = {
+    state: runner.state.kind
+  }
+) {
   const ownership = runner.ownership
   let effectiveTeamAccess: string
 
@@ -13459,7 +13590,7 @@ function runnerRow(runner: Runner) {
     name: runner.name,
     role: runner.role,
     status: runner.status,
-    state: runner.state.kind,
+    ...state,
     credentialStatus: runner.credentialStatus,
     agentIdentityId: runner.agentIdentityId,
     harnesses: runner.capabilities.harnesses.join(','),
@@ -13794,13 +13925,22 @@ const printDiagnoses = (
     }
   })
 
-function taskRow(task: Task) {
+type ShownTask = Task & { readonly waitingOn?: WaitingOn | undefined }
+
+/** Tasks as a read returned them: `--json` carries each projected status whole, for a program to read. */
+const printTasks = (tasks: readonly ShownTask[], json?: boolean) =>
+  json
+    ? printJson({ items: tasks.map(task => ({ ...taskRow(task), projectedStatus: task.projectedStatus })) })
+    : printRows(tasks.map(taskRow))
+
+function taskRow(task: ShownTask) {
   return {
     id: task.id,
     key: task.taskKey,
     title: task.title,
     state: task.state.name,
-    priority: task.priority
+    priority: task.priority,
+    ...(task.waitingOn === undefined ? undefined : { waitingOn: waitingOnWords(task.waitingOn) })
   }
 }
 

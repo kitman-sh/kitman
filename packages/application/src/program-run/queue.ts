@@ -79,6 +79,7 @@ import {
   agentStepEnvironment,
   agentStepNeedColumns,
   agentStepRunSandbox,
+  captureNeed,
   claimantsOf,
   drainingForUpdate,
   heldBackByHostPressure,
@@ -122,6 +123,9 @@ export const launchable = sql<readonly AgentChoice[]>`CASE
   ELSE coalesce(${stepAttempts.launchJson}->'choices', ${launchedChoice})
 END`
 
+/** The title the Run's Kit version declares for its Loop, else the Loop's id. */
+const loopTitle = sql<string>`coalesce(jsonb_path_query_first(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop)', jsonb_build_object('loop', ${runs.loopId}::text)) ->> 'title', ${runs.loopId})`
+
 const stepLaunch = (row: {
   readonly choices: readonly AgentChoice[]
   readonly failedToStart: NonNullable<ProgramStepLaunch['failedToStart']> | null
@@ -162,11 +166,13 @@ const workNeed = (
     readonly toolless: boolean | null
     readonly isClassifier: boolean | null
     readonly appliesChange: boolean
+    readonly usesSurfaces: boolean
     readonly finishedWork: boolean
     readonly onSubscription: boolean
     readonly subscriptionsBlockedBy: PolicyLevel | null
     readonly secrets: readonly string[]
     readonly inRepository: boolean
+    readonly captures: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean
     readonly deployCommand: boolean
@@ -175,6 +181,7 @@ const workNeed = (
     readonly resolve: boolean
     readonly versions: boolean
     readonly compare: boolean
+    readonly surfaces: boolean
     readonly profileChange: boolean
     readonly releaseBuild: boolean
     readonly command: boolean
@@ -199,6 +206,8 @@ const workNeed = (
     case 'orchestration':
       return { kind: 'orchestration', openNetwork: row.openNetwork, environment: 'programs', ...ranOut }
     case 'agent_step': {
+      if (row.captures) return captureNeed
+
       const environment = agentStepEnvironment(row)
 
       return {
@@ -259,10 +268,13 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
   Effect.gen(function* () {
     const reader = yield* TeamReader
 
-    const workspaces = db
-      .select({ id: runs.workspaceId })
+    // Only a running Run's work queues, and planning the read of the queue is costly.
+    const workspaces = yield* db
+      .selectDistinct({ id: runs.workspaceId })
       .from(runs)
-      .where(inArray(runs.id, [...runIds]))
+      .where(and(inArray(runs.id, [...runIds]), eq(runs.status, 'running')))
+
+    if (workspaces.length === 0) return new Map<string, QueueEntry[]>()
 
     const readerIsMember =
       reader === undefined
@@ -293,6 +305,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           overdueSince: workUnits.overdueSince,
           rootRunCreatedAt: workUnits.rootRunCreatedAt,
           createdAt: workUnits.createdAt,
+          loopId: runs.loopId,
+          loopTitle,
           step: stepAttempts.stepKey,
           check: runVerifications.step,
           choices: launchable,
@@ -304,6 +318,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           > | null>`${stepAttempts.launchJson}->'cannotServe'`,
           sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
           ...agentStepNeedColumns,
+          captures: sql<boolean>`${stepAttempts.captureJson} IS NOT NULL`,
           toolless: sql<
             boolean | null
           >`(${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL OR (${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`,
@@ -341,8 +356,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         )
 
     const toQueued = (found: Effect.Success<ReturnType<typeof queuedIn>>) =>
-      found.map(({ queuedInWorkspace, servedInWorkspace, latestOverdue, ...row }) => ({
+      found.map(({ queuedInWorkspace, servedInWorkspace, latestOverdue, loopId, loopTitle: title, ...row }) => ({
         ...row,
+        loop: { id: loopId, title },
         throughput: { queued: queuedInWorkspace, served: servedInWorkspace, latestOverdue },
         rank: claimRankOf(row.claimRank, row.ships),
         heldFor: row.devStatus === 'dev' ? row.devFor : null,
@@ -350,7 +366,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       }))
 
     const wanted = new Set(runIds)
-    const own = toQueued(yield* queuedIn(inArray(workUnits.workspaceId, workspaces)))
+    const workspaceIds = workspaces.map(workspace => workspace.id)
+    const own = toQueued(yield* queuedIn(inArray(workUnits.workspaceId, workspaceIds)))
     const ownOnline = yield* onlineRunnersIn(db, own, now)
     const ownWorkspaces = [...ownOnline.keys()]
 
@@ -719,8 +736,14 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       if (place === undefined) continue
 
       const { movesUpAt, slotByAgingAt, ...placed }: QueuePlace = needsNoSlot(row)
-        ? { position: place.position, reason: reasonBesideSlots(place.position) }
+        ? {
+            position: place.position,
+            reason: reasonBesideSlots(place.position),
+            ...(place.ahead === undefined ? undefined : { ahead: place.ahead })
+          }
         : place
+
+      const unseenRunners = unseenBy(row)
 
       const entry: QueueEntry = {
         kind: 'queue',
@@ -728,7 +751,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         workUnitId: row.id,
         rank: row.rank,
         ...placed,
-        reason: withUnseenWork(reasonWithSlotsHeld(placed.reason, namedFullRunnersOf(row)), unseenBy(row)),
+        reason: withUnseenWork(reasonWithSlotsHeld(placed.reason, namedFullRunnersOf(row)), unseenRunners),
+        ...(unseenRunners.length === 0 ? undefined : { unseenWork: true }),
         ...(movesUpAt === undefined ? undefined : { movesUpAt: movesUpAt.toISOString() }),
         ...(slotByAgingAt === undefined ? undefined : { slotByAgingAt: slotByAgingAt.toISOString() }),
         ...unrunnableOf(row),

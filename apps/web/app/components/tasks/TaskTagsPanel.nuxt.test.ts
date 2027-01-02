@@ -1,4 +1,5 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import type { TaskClassifierTagsResponse } from '@kitman/core'
@@ -26,6 +27,7 @@ const task: TeamTask = {
   title: 'Ship it',
   acceptanceCriteria: [],
   state: { id: 's1', name: 'Todo', category: 'unstarted', position: 1, color: '#94a3b8', agentPickup: false },
+  projectedStatus: shownTaskStatus({ name: 'Todo', category: 'unstarted' }),
   priority: 'none',
   creator: { type: 'human', id: 'user-1' },
   origin: { kind: 'manual' },

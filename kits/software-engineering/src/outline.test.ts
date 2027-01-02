@@ -32,6 +32,7 @@ const nodesIn = (outline: LoopOutline, { intoSteps = true } = {}): OutlineNode[]
         return [node, ...node.paths.flatMap(path => within(path.nodes))]
       case 'repeat':
       case 'many':
+      case 'phase':
         return [node, ...within(node.nodes)]
       case 'step':
         return intoSteps ? [node, ...within(node.outline ?? [])] : [node]
@@ -155,6 +156,9 @@ describe('the shipped Loops read for their outlines', () => {
       'blockersAwaited',
       'reproduced',
       'implemented',
+      'split-filed',
+      'reproduced',
+      'reproduced',
       'implemented',
       'split-filed',
       'rallied',

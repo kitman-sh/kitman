@@ -29,6 +29,12 @@ const missionRename = '20261207104805_mission_rename'
 /** The Work Unit column the resume reads that a migration after the rename adds. */
 const workUnitsOverdueSince = '20261220093444_work_units_overdue_since'
 
+/** The Event column the capture Step's migration indexes. */
+const eventSequence = '20261208120000_event_sequence'
+
+/** The StepAttempt column the resume reads that a migration after the rename adds. */
+const captureStep = await Effect.runPromise(migrationNamed('mission_status_since'))
+
 const verifyRequest = '20261209164702_verify_request'
 
 const runnerReplicaClaimTurn = '20261223130909_runner_replica_claim_turn'
@@ -108,7 +114,7 @@ contract('keeping checkpoint sessions as Run Files', () => {
               createdAt: now,
               updatedAt: now
             })
-            // Raw rows: later migrations rename or add columns the typed schema already names.
+            // Raw rows, the Workspace's too: later migrations rename or add columns the typed schema already names.
             yield* sql`INSERT INTO runners (id, workspace_id, agent_identity_id, name, status, capabilities_json, created_at, updated_at)
               VALUES (${lease.leaseOwnerId}, 'workspace', 'agent', 'Runner', 'active', ${encodeJsonStringSync({
                 harnesses: [],
@@ -198,10 +204,12 @@ contract('keeping checkpoint sessions as Run Files', () => {
             const migrations = yield* Migrations
             yield* Effect.forEach(
               [
+                eventSequence,
                 workUnitsOverdueSince,
                 verifyRequest,
                 runnerReplicaClaimTurn,
                 resourceClasses,
+                captureStep,
                 workUnitHostCause,
                 unrecordedLeases,
                 unrecordedClaims,

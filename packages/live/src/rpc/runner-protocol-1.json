@@ -618,27 +618,10 @@
           "agentId": {
             "type": "string"
           },
-          "applyChange": {
-            "type": "object",
-            "properties": {
-              "changeRequestId": {
-                "type": "string"
-              },
-              "revert": {
-                "type": "boolean"
-              }
-            },
-            "required": ["changeRequestId"],
-            "additionalProperties": true
-          },
-          "domain": {
-            "type": "string",
-            "enum": ["frontend", "design", "backend", "devops", "performance", "general"]
-          },
           "prompt": {
             "type": "string"
           },
-          "mergeTarget": {
+          "skill": {
             "type": "string",
             "minLength": 1
           },
@@ -658,10 +641,6 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
-          "skill": {
-            "type": "string",
-            "minLength": 1
-          },
           "questions": {
             "type": "string",
             "enum": ["refuse"]
@@ -669,6 +648,59 @@
           "steers": {
             "type": "string",
             "enum": ["leave"]
+          },
+          "mergeTarget": {
+            "type": "string",
+            "minLength": 1
+          },
+          "applyChange": {
+            "type": "object",
+            "properties": {
+              "changeRequestId": {
+                "type": "string"
+              },
+              "revert": {
+                "type": "boolean"
+              }
+            },
+            "required": ["changeRequestId"],
+            "additionalProperties": true
+          },
+          "surfaces": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "repoBindingId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "baseCommit": {
+                  "type": "string",
+                  "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                },
+                "definitionDigest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "commit": {
+                  "type": "string",
+                  "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                }
+              },
+              "required": ["name", "repoBindingId", "baseCommit", "definitionDigest", "commit"],
+              "additionalProperties": true
+            },
+            "maxItems": 10
+          },
+          "domain": {
+            "type": "string",
+            "enum": ["frontend", "design", "backend", "devops", "performance", "general"]
           }
         },
         "required": ["lease", "step", "deferredName", "role", "agentId", "prompt", "outputSchema"],
@@ -877,6 +909,10 @@
           "isolated": {
             "type": "boolean"
           },
+          "changedSince": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+          },
           "measure": {
             "type": "object",
             "properties": {
@@ -1064,6 +1100,93 @@
             },
             "required": ["base", "head"],
             "additionalProperties": true
+          },
+          "surfaces": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["describe"]
+                  }
+                },
+                "required": ["kind"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["changed"]
+                  },
+                  "from": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "to": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "surfaces": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "paths": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4000
+                          },
+                          "maxItems": 500
+                        }
+                      },
+                      "required": ["name", "paths"],
+                      "additionalProperties": true
+                    },
+                    "maxItems": 100
+                  }
+                },
+                "required": ["kind", "from", "to", "surfaces"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["deleted"]
+                  },
+                  "from": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "to": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "maxItems": 500
+                  }
+                },
+                "required": ["kind", "from", "to", "files"],
+                "additionalProperties": true
+              }
+            ]
           },
           "releaseBuild": {
             "type": "object",
@@ -4443,6 +4566,214 @@
             "additionalProperties": true
           }
         ]
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "StartCapture": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "deferredName": {
+            "type": "string"
+          },
+          "surface": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["address"]
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "repoBindingId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "baseCommit": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "definitionDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 2048
+                  }
+                },
+                "required": ["kind", "name", "repoBindingId", "baseCommit", "definitionDigest", "url"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "repoBindingId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "baseCommit": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  },
+                  "definitionDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "commit": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+                  }
+                },
+                "required": ["name", "repoBindingId", "baseCommit", "definitionDigest", "commit"],
+                "additionalProperties": true
+              }
+            ]
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "locator": {}
+              },
+              "required": ["id", "locator"],
+              "additionalProperties": true
+            },
+            "minItems": 1,
+            "maxItems": 100
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "baseline": {
+            "type": "object",
+            "properties": {
+              "remove": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "maxItems": 500,
+                "uniqueItems": true
+              }
+            },
+            "required": ["remove"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["lease", "step", "deferredName", "surface", "targets"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "stepAttemptId": {
+            "type": "string"
+          }
+        },
+        "required": ["stepAttemptId"],
+        "additionalProperties": true
       },
       "definitions": {}
     },

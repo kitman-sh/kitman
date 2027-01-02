@@ -1,4 +1,5 @@
 import {
+  findingId,
   isBlocking,
   pipelineStatus,
   testsNotRunReasons,
@@ -11,6 +12,7 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Struct from 'effect/Struct'
 import { type Conclusion, conclusionSection } from './conclusion'
+import { lookSection, type SurfaceLook } from './look'
 import { outOfScopeSection } from './out-of-scope'
 import { verifyPastOverload } from './runner-stopped'
 
@@ -147,9 +149,12 @@ const rebuttedNote = (minor: Minor) =>
 /** A minor as "Left for later" lists it. */
 export const laterLine = (minor: Minor) => `${minor.finding.id}: ${minor.finding.detail}${rebuttedNote(minor)}`
 
-/** A minor as the follow-up Task's acceptance criterion: its file, line and detail. */
+/** Where a finding is: its file and line, or its place on a Surface; nothing for one of the whole change. */
+const placeOf = (finding: MergedFinding) => (finding.file === '' ? '' : `${findingId(finding)}: `)
+
+/** A minor as the follow-up Task's acceptance criterion: its place and detail. */
 export const minorCriterion = ({ finding, ...minor }: Minor) =>
-  `${finding.file === '' ? '' : `${finding.file}:${finding.line}: `}${finding.detail}${rebuttedNote({ finding, ...minor })}`
+  `${placeOf(finding)}${finding.detail}${rebuttedNote({ finding, ...minor })}`
 
 /** The findings that still block, open or disputed. */
 export const unsettledIds = (settled: SettledRound): readonly string[] =>
@@ -232,19 +237,27 @@ export const flakySection = (head: VerifyResult) => {
       )
 }
 
+/** The checks a change-scoped verify skipped, so they do not read as checks the repository lacks. */
+const skippedSection = ({ skipped = [] }: VerifyResult) =>
+  skipped.length === 0
+    ? undefined
+    : `Not run, as the change touches none of their paths: ${skipped.map(check => `\`${check.name}\``).join(', ')}.`
+
 export const evidenceTable = (head: VerifyResult) => {
+  const skipped = skippedSection(head)
   const flaky = flakySection(head)
   const notVerified = notVerifiedSection(head)
 
   return [
     `Collected by a Runner for revision \`${head.revision}\`, tree \`${head.tree}\`; it holds for any revision with this tree.`,
-    '',
-    '| Check | Command | Result |',
-    '| --- | --- | --- |',
+    ...(head.checks.length === 0 && skipped !== undefined
+      ? []
+      : ['', '| Check | Command | Result |', '| --- | --- | --- |']),
     ...head.checks.map(
       entry =>
         `| ${entry.name}${entry.suggested === true ? ' (suggested by the agent)' : ''} | \`${entry.command}\` | ${entry.status}${entry.status === 'failed' && (entry.preExisting || head.unchanged === true) ? ' (also fails where the branch began)' : entry.status === 'passed' && entry.environmentFailure !== undefined ? ' (flaky, passed on recheck)' : ''} |`
     ),
+    ...(skipped === undefined ? [] : ['', skipped]),
     ...(flaky === undefined ? [] : ['', flaky]),
     ...(notVerified === undefined ? [] : ['', notVerified]),
     ...(head.checks.some(entry => entry.suggested === true)
@@ -275,6 +288,8 @@ export const changeRequestBody = (build: {
   readonly laterNote?: string
   /** The findings in cases the Task lists as Out of scope; they never hold the change. */
   readonly outOfScope?: readonly string[]
+  /** What the last review round saw of each Surface the change touches. */
+  readonly look?: readonly SurfaceLook[] | undefined
   readonly rounds: number
   readonly stopped: string
 }) =>
@@ -283,6 +298,7 @@ export const changeRequestBody = (build: {
     ...conclusionSection(build.conclusion),
     '## Evidence',
     evidenceTable(build.head),
+    ...lookSection(build.look),
     ...(build.criteria === undefined || build.criteria.length === 0
       ? []
       : ['## Acceptance criteria', ...build.criteria.map(answer => `- ${answer}`)]),

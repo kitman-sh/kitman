@@ -30,6 +30,13 @@ import type { ReleaseCommandSpec, VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import { stepFailureMessage } from '@kitman/core/program-failure'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
+import {
+  isAddressRef,
+  surfaceAddressRefused,
+  type CapturedRef,
+  type CaptureRequest,
+  type SurfaceRef
+} from '@kitman/core/surface'
 import { StepTime } from '@kitman/core/step-time'
 import type { PlatformDigests } from '@kitman/core/build-digests'
 import type { MeasurePlan } from '@kitman/core/work-unit'
@@ -143,6 +150,7 @@ export type StepKind =
   | 'let_go'
   | 'first'
   | 'converse'
+  | 'capture'
   | 'action'
   | HostStepKind
 
@@ -229,6 +237,8 @@ export type AgentWorkLaunch = Launch & {
   readonly leavesConflicts?: true
   /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: ChangeToApply
+  /** The Surfaces its Runner brings up for it before the agent starts. */
+  readonly surfaces?: readonly SurfaceRef[]
   /** The agent may ask nobody: Kitman refuses its every Question with NeedsDecision and fails the Step. */
   readonly questions?: QuestionsPolicy
   /** The agent is handed no steers: they wait for the Run's next agent Step that takes them. */
@@ -298,6 +308,11 @@ export type VerificationLaunch = Launch & {
    * only does git work, and is always `io`.
    */
   readonly resourceClass?: ResourceClass
+  /**
+   * Runs only the checks whose `paths` match a file changed between this full commit SHA and the revision, those with
+   * none and those it names.
+   */
+  readonly changedSince?: string
   /** Benchmarks the revision against `base` (the Run's base branch head when left out) in place of checks. */
   readonly measure?: MeasureLaunch
   /** Only reads the Repository Profile at the head of a branch, in place of checks. */
@@ -310,6 +325,8 @@ export type VerificationLaunch = Launch & {
   readonly versions?: VersionsLaunch
   /** Compares two revisions' histories, in place of checks. */
   readonly compare?: CompareLaunch
+  /** Reads the repository's Surfaces, or which of them a change touches, in place of checks. */
+  readonly surfaces?: SurfacesLaunch
   /** Reads how the Repository Profile differs between two revisions, in place of checks. */
   readonly profileChange?: ProfileChangeLaunch
   /** Reads what a release tag builds, in place of checks. */
@@ -344,6 +361,17 @@ export type ReleaseBuildLaunch = { readonly tag: string }
 
 export type CompareLaunch = { readonly base: string; readonly head: string }
 
+/** What `surfaces`, `changedSurfaces` and `deletedFiles` ask a Runner to read. */
+export type SurfacesLaunch =
+  | { readonly kind: 'describe' }
+  | {
+      readonly kind: 'changed'
+      readonly from: string
+      readonly to: string
+      readonly surfaces: readonly { readonly name: string; readonly paths: readonly string[] }[]
+    }
+  | { readonly kind: 'deleted'; readonly from: string; readonly to: string; readonly files: readonly string[] }
+
 export type ProfileChangeLaunch = { readonly base: string; readonly head: string }
 
 /** `branch` starts with `kitman/train/`; what it held is replaced. */
@@ -370,6 +398,8 @@ export type MeasureLaunch = {
   readonly samples: number
   readonly calibrate: boolean
 }
+
+export type CaptureLaunch = Launch & CaptureRequest
 
 export type ClaimLaunch = Launch & {
   readonly resource: string
@@ -431,6 +461,7 @@ export class LoopHost extends Context.Service<
     readonly admitChild: (launch: ChildLaunch) => Effect.Effect<void, StepFailed>
     readonly awaitEvent: (launch: EventWaitLaunch) => Effect.Effect<void, StepFailed>
     readonly startVerification: (launch: VerificationLaunch) => Effect.Effect<void, StepFailed>
+    readonly startCapture: (launch: CaptureLaunch) => Effect.Effect<void, StepFailed>
     readonly claimResource: (launch: ClaimLaunch) => Effect.Effect<void, StepFailed>
     /** Opens an attended conversation the Run's starter claims; no Runner takes it. */
     readonly openConversation: (launch: ConversationLaunch) => Effect.Effect<void, StepFailed>
@@ -644,6 +675,13 @@ type AgentWork<Out> = {
    * benchmark; `io` when left out, since an agent mostly waits on its model.
    */
   readonly resourceClass?: ResourceClass
+  /**
+   * Surfaces the Runner that takes the Step brings up before the agent starts, each from its own checkout at the
+   * reference's commit, so the agent's edits never change what it looks at. Their addresses are in its brief and their
+   * `skills` are given to it; they are torn down when the attempt ends, and a retry brings them up anew. The Loop
+   * needs the `surfaces` capability.
+   */
+  readonly surfaces?: readonly SurfaceRef[]
   /** The Loop's round number for this Step (positive integer), kept unchanged across retries and send-back rounds. */
   readonly round?: number
 }
@@ -715,6 +753,19 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
     if (undeclared !== undefined)
       return yield* new CapabilityDenied({ step, capability: 'agent_work', secret: undeclared })
 
+    if (options.surfaces !== undefined && options.surfaces.length > 0 && !run.granted.has('surfaces'))
+      return yield* new CapabilityDenied({ step, capability: 'surfaces' })
+
+    const given: readonly CapturedRef[] = options.surfaces ?? []
+    const address = given.find(isAddressRef)
+
+    if (address !== undefined)
+      return yield* new StepFailed({
+        step,
+        code: surfaceAddressRefused,
+        reason: `Surface ${address.name} at ${address.url} cannot be given to an agent: only capture takes an address. Give the agent a surface().`
+      })
+
     if (agentId === undefined)
       return yield* new StepFailed({ step, reason: `The Loop declares no agent "${options.agent}" in its agents` })
 
@@ -750,6 +801,9 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
           ...(options.mergeTarget === undefined ? undefined : { mergeTarget: options.mergeTarget }),
           ...(options.leavesConflicts === undefined ? undefined : { leavesConflicts: options.leavesConflicts }),
           ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
+          ...(options.surfaces === undefined || options.surfaces.length === 0
+            ? undefined
+            : { surfaces: options.surfaces }),
           ...(questions === undefined ? undefined : { questions }),
           ...(leavesSteers ? { steers: 'leave' as const } : undefined),
           ...(options.domain === undefined ? undefined : { domain: options.domain }),
@@ -1393,6 +1447,12 @@ export const verify = (
     readonly isolated?: boolean
     /** What the checks mostly use; `exclusive` when `isolated`, else `compute`, when left out. */
     readonly resourceClass?: ResourceClass
+    /**
+     * Scopes the checks to the change since this full commit SHA, such as the review base a Build pinned: a check whose
+     * `paths` match none of the files changed between it and the revision is skipped, and the result names it. A check
+     * this names in `checks` or `extra` always runs.
+     */
+    readonly changedSince?: string
   }
 ) =>
   takeStep(name, 'verify', 'verify', name =>
@@ -1416,6 +1476,7 @@ export const verify = (
           ...(request.extra === undefined || request.extra.length === 0 ? undefined : { extra: request.extra }),
           ...(request.rerunFailed === true ? { rerunFailed: true } : undefined),
           ...(request.reuseProof === true ? { reuseProof: true } : undefined),
+          ...(request.changedSince === undefined ? undefined : { changedSince: request.changedSince }),
           ...inClass,
           token
         })

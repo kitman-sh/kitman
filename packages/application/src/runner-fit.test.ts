@@ -11,6 +11,7 @@ import {
   ableRunners,
   agentStepCapabilities,
   agentStepRunSandbox,
+  captureNeed,
   claimantsOf,
   drainingForUpdate,
   pausedForDiskLow,
@@ -385,6 +386,7 @@ describe('why no online Runner can run a Work Unit', () => {
     profile: false,
     heldWork: false,
     profileOnly: false,
+    surfaces: false,
     resourceClass: 'compute' as const,
     requestedByUserId: null,
     verificationPlatform: null,
@@ -462,6 +464,36 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(unrunnable([current], inTeam, verify)).toBeUndefined()
   })
 
+  test('work with Surfaces waits for a Runner that brings them up', () => {
+    const read = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, surfaces: true })
+
+    const look = {
+      kind: 'agent_step',
+      choices: [{ harness: 'claude' }],
+      sandbox: null,
+      capabilities: ['surfaces']
+    } as const
+
+    const inTeam = { ...teamless, teamId: 'team-1' }
+
+    for (const need of [read, look]) {
+      expect(unrunnable([personal('ada', {})], inTeam, need)?.why).toContain('does not run Surfaces')
+      expect(unrunnable([personal('ada', { surfaces: true, harnesses: ['claude'] })], inTeam, need)).toBeUndefined()
+    }
+  })
+
+  test("a capture waits for a personal Runner that runs a branch's code on its host", () => {
+    const inTeam = { ...teamless, teamId: 'team-1' }
+    const host = personal('ada', { surfaces: true, capture: true })
+    const { personalOwnerUserId: _owner, ...shared } = host
+    const whyNot = (runner: OnlineRunner) => unrunnable([runner], inTeam, captureNeed)?.why
+
+    expect(whyNot(host)).toBeUndefined()
+    expect(whyNot(personal('ada'))).toContain('does not run Surfaces')
+    expect(whyNot(personal('ada', { surfaces: true }))).toBe('Runner "ada-laptop" does not run Steps on its host')
+    expect(whyNot(shared)).toBe('Runner "ada-laptop" does not run Steps on its host')
+  })
+
   test('a verification that only reads the Repository Profile needs no Environment, as one that runs checks does', () => {
     const verify = { ...verification, deploy: false, deployScriptFound: false, profile: true }
 
@@ -530,7 +562,12 @@ describe('why no online Runner can run a Work Unit', () => {
   test('an agent Step in a repository waits for a Runner that reads the Repository Profile', () => {
     const need = (inRepository: boolean) => ({
       ...codexStep,
-      capabilities: agentStepCapabilities({ appliesChange: false, finishedWork: false, inRepository })
+      capabilities: agentStepCapabilities({
+        appliesChange: false,
+        finishedWork: false,
+        usesSurfaces: false,
+        inRepository
+      })
     })
 
     const older = personal('ada', { harnesses: ['codex'] })
@@ -725,6 +762,7 @@ describe('why no online Runner can run the work of a Run started in a chosen san
       resolve: false,
       versions: false,
       compare: false,
+      surfaces: false,
       profileChange: false,
       releaseBuild: false,
       command: false,
@@ -781,6 +819,7 @@ describe('which work a Runner claims beside its slots', () => {
     profile: false,
     heldWork: false,
     profileOnly: false,
+    surfaces: false,
     resourceClass: 'compute' as const,
     requestedByUserId: 'ada',
     verificationPlatform: null,

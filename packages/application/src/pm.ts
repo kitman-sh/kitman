@@ -1,6 +1,7 @@
 import {
   auditedThroughAgent,
   createId,
+  kitmanActorIds,
   safeFailureSummary,
   proposalsRequestedEvent,
   type DecisionThroughAgent,
@@ -100,7 +101,7 @@ export const proposalsRequestedOf = (
 }
 
 /** Who Kitman pauses and resumes a PM Run as when its subject is paused or resumed. */
-const subjectFollower: RunActorRef = { actorType: 'agent', actorId: 'kitman-pm-subject' }
+const subjectFollower: RunActorRef = { actorType: 'agent', actorId: kitmanActorIds.pmSubject }
 
 /** A PM Run and its Child Runs work on no Task, so stopping them moves none. */
 const noTask = () => Effect.die(new Error('A PM Run has no Task to move'))

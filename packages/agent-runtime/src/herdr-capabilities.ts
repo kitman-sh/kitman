@@ -256,6 +256,8 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     ...(input.acceptedDeploys === undefined ? undefined : { acceptedDeploys: input.acceptedDeploys }),
     versions: true,
     compare: true,
+    surfaces: true,
+    ...(input.shared !== true && input.agentSandbox === 'host' ? { capture: true } : undefined),
     command: true,
     profile: true,
     profileChange: true,

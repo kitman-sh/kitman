@@ -22,6 +22,8 @@ export type RunnerDataLayout = {
   readonly cache: string
   /** Ephemeral scratch directories for Steps with no checkout (`<root>/scratch/<attemptId>`). */
   readonly scratch: string
+  /** The captures of review bases this Runner keeps to use again (`<root>/captures/<digest>`). */
+  readonly captures: string
   /** Each Runner's Engine (`<root>/engines/<runnerId>`), made when it is installed. */
   readonly engines: string
   /** Each Runner's Egress (`<root>/egress/<runnerId>`), made when it is installed. */
@@ -53,6 +55,7 @@ export const runnerDataLayout = (dataDir: string): RunnerDataLayout => {
     bases: `${normalized}/bases`,
     cache: `${normalized}/cache`,
     scratch: `${normalized}/scratch`,
+    captures: `${normalized}/captures`,
     engines: `${normalized}/engines`,
     egress: `${normalized}/egress`,
     engineArchive: `${normalized}/engine-archive.tar.gz`,

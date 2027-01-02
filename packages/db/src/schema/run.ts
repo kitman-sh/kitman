@@ -25,6 +25,7 @@ import type {
   SelectedCheck,
   GateProof,
   HeldVerification,
+  SkippedCheck,
   VerifyRequest,
   MeasureSpec,
   ResolveSpec,
@@ -34,7 +35,9 @@ import type {
   ReleasedDeploy,
   VersionsSpec,
   CompareSpec,
+  DescribedSurfacesReading,
   ProfileChangeSpec,
+  SurfacesSpec,
   ReleaseBuildSpec,
   TrainSpec,
   CommandLaunched,
@@ -758,6 +761,30 @@ export const runFiles = pgTable(
   ]
 )
 
+/**
+ * A Run File a Task keeps as evidence, linked, never copied: the Run that filed the Task made it. Retention and quota
+ * pruning skip it while the Task is open.
+ */
+export const taskEvidence = pgTable(
+  'task_evidence',
+  {
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    runFileId: text('run_file_id')
+      .notNull()
+      .references(() => runFiles.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id').notNull(),
+    /** Where the ticket listed it. */
+    position: integer('position').notNull(),
+    ...immutableTimestamps
+  },
+  table => [
+    primaryKey({ columns: [table.taskId, table.runFileId] }),
+    index('task_evidence_run_file_idx').on(table.runFileId)
+  ]
+)
+
 /** A human's decision about a top-level Run; append-only, so earlier decisions stay in its history. */
 export const runClosures = pgTable(
   'run_closures',
@@ -916,6 +943,8 @@ export const runVerifications = pgTable(
     revision: text('revision').notNull(),
     /** The checks to run, selected from the base's Repository Profile once its Runner has read it. */
     checksJson: jsonb('checks_json').$type<readonly SelectedCheck[]>().notNull(),
+    /** The checks Kitman left out of `checksJson` for the files the change touched. */
+    skippedJson: jsonb('skipped_json').$type<readonly SkippedCheck[]>(),
     /** Every check of the Repository Profile its Runner read at the base, which pipeline and target reads go by. */
     profileChecksJson: jsonb('profile_checks_json').$type<readonly RepositoryCheck[]>(),
     /** The branch and commit its Runner read that Repository Profile at; null before Runners reported them. */
@@ -942,6 +971,10 @@ export const runVerifications = pgTable(
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */
     compareJson: jsonb('compare_json').$type<CompareSpec>(),
+    /** What a `surfaces`, `changedSurfaces` or `deletedFiles` Step reads in place of checks. */
+    surfacesJson: jsonb('surfaces_json').$type<SurfacesSpec>(),
+    /** The Surfaces a `surfaces` Step's Runner read, with the definitions a Step given one of them is held to. */
+    surfacesReadJson: jsonb('surfaces_read_json').$type<DescribedSurfacesReading>(),
     /** A `profileChange` Step's revisions, between which it reads the Repository Profile's difference in place of checks. */
     profileChangeJson: jsonb('profile_change_json').$type<ProfileChangeSpec>(),
     /** A `releaseBuild` Step's tag, whose commit and platforms it reads in place of checks. */

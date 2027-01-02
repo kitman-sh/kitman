@@ -1,5 +1,6 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { RunListItem } from '@kitman/core'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -33,6 +34,7 @@ const run = (id: string): RunListItem => ({
   loop: { id: 'build', title: 'Build' },
   task: { id: `task-${id}`, key: id, title: '' },
   display: { state: 'running', retried: false },
+  projectedStatus: shownRunStatus('running'),
   miniGraph: [],
   steps: []
 })

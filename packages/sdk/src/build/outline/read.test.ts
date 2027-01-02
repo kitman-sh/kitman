@@ -18,7 +18,7 @@ const outlineOf = (loop: string, others: { readonly [path: string]: string } = {
   return outline
 }
 
-const head = `import { ask, call, defineLoop, first, step, agent, verify, waitFor } from '@kitman-sh/sdk/loop'
+const head = `import { ask, call, defineLoop, first, phase, step, agent, verify, waitFor } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 `
@@ -56,6 +56,69 @@ describe('readLoopOutlines', () => {
         at: 'loop.ts:16'
       },
       { kind: 'end', at: 'loop.ts:19' }
+    ])
+  })
+
+  it('holds a phase by its title around what it runs, with the ends of an Effect the Loop returns through it', () => {
+    const outline = outlineOf(
+      loopOf(`
+      yield* phase('Prepare', verify('ready', {}))
+      const checked = yield* phase('Check', round('gate'), { round: 1, maxRounds: 3 })
+
+      return yield* phase(
+        'Land',
+        Effect.gen(function* () {
+          if (checked.passed) return { status: 'landed' }
+          yield* ask('late', { prompt: 'p', freeText: true, recommendationReason: 'r' })
+
+          return { status: 'left_open' }
+        })
+      )`).replace(
+        'export default',
+        `const round = (name: string) => verify(name, {})
+
+export default`
+      )
+    )
+
+    expect(outlineText(outline)).toBe(
+      [
+        '- phase Prepare  (loop.ts:18)',
+        '  - verify ready  (loop.ts:18)',
+        '- phase Check  (loop.ts:19)',
+        '  - verify gate  (loop.ts:5)',
+        '- phase Land  (loop.ts:21)',
+        '  - branch  (loop.ts:24)',
+        '    - checked.passed:',
+        '      - end landed  (loop.ts:24)',
+        '  - ask late  (loop.ts:25)',
+        '  - end left_open  (loop.ts:27)'
+      ].join('\n')
+    )
+    expect(outlineMermaid('Loop', outline)).toContain('subgraph n1 ["phase Prepare"]')
+  })
+
+  it('names the end of an Effect returned through a phase by what that Effect gives', () => {
+    expect(
+      outlineOf(
+        loopOf(`
+      return yield* phase('Land', Effect.succeed({ status: 'landed' }))`)
+      )
+    ).toEqual([
+      { kind: 'phase', title: 'Land', nodes: [], at: 'loop.ts:16' },
+      { kind: 'end', statuses: ['landed'], at: 'loop.ts:16' }
+    ])
+  })
+
+  it('leaves out a phase whose title the source does not write out, and keeps what it runs', () => {
+    expect(
+      outlineOf(
+        loopOf(`
+      yield* phase(input.title, verify('ready', {}))`)
+      )
+    ).toEqual([
+      { kind: 'step', step: 'verify', names: ['ready'], at: 'loop.ts:16' },
+      { kind: 'end', at: 'loop.ts:17' }
     ])
   })
 

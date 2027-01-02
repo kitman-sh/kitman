@@ -44,6 +44,8 @@ const appWith = (store: Partial<SecretStoreValue>, workspaceRole: string) =>
           rewrapAll: Effect.fail(new TestFailure({ message: 'not used' })),
           deliver: () => Effect.fail(new TestFailure({ message: 'not used' })),
           deliverToStep: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          versions: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          deliverEach: () => Effect.fail(new TestFailure({ message: 'not used' })),
           revoked: () => Effect.fail(new TestFailure({ message: 'not used' })),
           redactor: () => Effect.fail(new TestFailure({ message: 'not used' })),
           redactorIn: () => Effect.fail(new TestFailure({ message: 'not used' })),

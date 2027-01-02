@@ -9,7 +9,7 @@ import {
   type ScheduleOverlapPolicy
 } from '@kitman/core'
 import { scheduleVersions, visionMeasures } from '@kitman/db'
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, ne, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -24,6 +24,8 @@ export type PublishScheduleVersionInput = {
   readonly workspaceId: string
   /** The Team its Runs work in; none for a Loop that works on no repository. */
   readonly teamId?: string
+  /** The repository its Runs work in, with `teamId`; none lets admission choose. */
+  readonly repoBindingId?: string
   /** Stable target for every new immutable schedule version. */
   readonly loopId: string
   readonly timezone: string
@@ -66,6 +68,7 @@ export function scheduleVersionFromRow(row: typeof scheduleVersions.$inferSelect
     workspaceId: row.workspaceId,
     ...(row.teamId === null ? undefined : { teamId: row.teamId }),
     ...(row.loopId === null ? undefined : { loopId: row.loopId }),
+    ...(row.repoBindingId === null ? undefined : { repoBindingId: row.repoBindingId }),
     ...(row.name === null ? undefined : { name: row.name }),
     version: row.version,
     status: row.status,
@@ -81,17 +84,37 @@ export function scheduleVersionFromRow(row: typeof scheduleVersions.$inferSelect
   }
 }
 
+/** Holds for the version that decides whether its Schedule fires: the newest that is not a draft. */
+export const isCurrentVersion = (): SQL =>
+  sql`(${scheduleVersions.status} <> 'draft' AND NOT EXISTS (SELECT 1 FROM ${scheduleVersions} AS newer_version WHERE newer_version.schedule_id = ${scheduleVersions.scheduleId} AND newer_version.version > ${scheduleVersions.version} AND newer_version.status <> 'draft'))`
+
+/** The Schedule's current version; none for an unknown or archived Schedule. */
+export const currentScheduleVersion = (db: KitmanDb['Service'] | Transaction, scheduleId: string) =>
+  Effect.map(
+    db
+      .select()
+      .from(scheduleVersions)
+      .where(
+        and(eq(scheduleVersions.scheduleId, scheduleId), ne(scheduleVersions.status, 'archived'), isCurrentVersion())
+      )
+      .limit(1),
+    ([row]) => row
+  )
+
+// There is no mutable schedule row to lock, so a publisher takes its Schedule's durable identity. Reentrant.
+const lockSchedule = (tx: Transaction, scheduleId: string) =>
+  tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${scheduleId}, 0))`)
+
 /** Publishes a Schedule version inside the caller's transaction; an unchanged definition returns the latest. */
 export const publishScheduleVersion = (
   tx: Transaction,
-  input: Omit<PublishScheduleVersionInput, 'loopId'> & { readonly loopId?: string }
+  input: Omit<PublishScheduleVersionInput, 'loopId'> & { readonly loopId?: string },
+  versionId?: string
 ) =>
   Effect.gen(function* () {
     const definitionDigest = scheduleDefinitionDigest(input)
 
-    // There is no mutable schedule row to lock. Serialize publication by the durable schedule identity so
-    // concurrent publishers cannot compute the same next version.
-    yield* tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${input.scheduleId}, 0))`)
+    yield* lockSchedule(tx, input.scheduleId)
 
     const [latest] = yield* tx
       .select()
@@ -126,11 +149,13 @@ export const publishScheduleVersion = (
     const [created] = yield* tx
       .insert(scheduleVersions)
       .values({
-        id: createId(),
+        id: versionId ?? createId(),
         scheduleId: input.scheduleId,
         workspaceId: input.workspaceId,
         teamId: input.teamId ?? null,
         loopId: input.loopId ?? null,
+        // A publish naming no repository, such as a rename, keeps the one its Team's latest version works in.
+        repoBindingId: input.repoBindingId ?? (latest?.teamId === (input.teamId ?? null) ? latest.repoBindingId : null),
         name: input.name ?? null,
         version: (latest?.version ?? 0) + 1,
         status: input.status ?? 'published',
@@ -154,6 +179,52 @@ export const publishScheduleVersion = (
       return yield* new ApplicationError('schedule_write_failed', 'Schedule version was not inserted')
 
     return scheduleVersionFromRow(created)
+  })
+
+/** Publishes a version of the Schedule that differs from `row` only in its status. */
+export const publishScheduleStatus = (
+  tx: Transaction,
+  row: typeof scheduleVersions.$inferSelect,
+  input: { readonly status: ScheduleVersion['status']; readonly actor: PublishScheduleVersionInput['actor'] }
+) => {
+  const {
+    contractVersion: _contract,
+    id: _id,
+    version: _version,
+    createdAt: _at,
+    ...definition
+  } = scheduleVersionFromRow(row)
+
+  return publishScheduleVersion(tx, { ...definition, ...input })
+}
+
+/**
+ * Turns a Schedule on or off with a version by `userId`, whom its scheduled Runs then act for; one already so stays at
+ * its current version. None when `teamId` has no such Schedule.
+ */
+export const setScheduleEnabled = (
+  tx: Transaction,
+  input: {
+    readonly scheduleId: string
+    /** The Team the caller may publish for, or null for the Workspace; the Schedule must still be its. */
+    readonly teamId: string | null
+    readonly enabled: boolean
+    readonly userId: string
+  }
+) =>
+  Effect.gen(function* () {
+    yield* lockSchedule(tx, input.scheduleId)
+    const current = yield* currentScheduleVersion(tx, input.scheduleId)
+
+    if (current === undefined || current.teamId !== input.teamId) return undefined
+    const status = input.enabled ? 'published' : 'disabled'
+
+    return current.status === status
+      ? scheduleVersionFromRow(current)
+      : yield* publishScheduleStatus(tx, current, {
+          status,
+          actor: { actorType: 'human', actorId: input.userId }
+        })
   })
 
 export const ScheduleVersionStoreLive = Layer.effect(

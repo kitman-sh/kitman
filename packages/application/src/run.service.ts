@@ -82,6 +82,7 @@ import { isClassifierStep } from './program-run/classifier-step'
 import { requestNetworkHostIn } from './network-host-requests'
 import type { RunFileScope } from './run-file.store'
 import { settleAgentStep, type Transaction } from './program-journal'
+import { lockRuns, recordRunDisplays } from './run-display-record'
 import { tellOfFoundLogin } from './runner-people'
 import { humanOnlyClass } from './program-run/human-only'
 import { startBudgetClock, stopBudgetClock } from './program-run/step-budget'
@@ -219,12 +220,13 @@ export function runFromRow(row: typeof runs.$inferSelect): Run {
 const {
   briefJson,
   launchJson: _launch,
+  captureJson: _capture,
   submittedOutputJson: _submittedOutput,
   ...summaryColumns
 } = getTableColumns(stepAttempts)
 
 /**
- * A Step Attempt's columns, less the brief, launch and submitted Output that can each run to many KB, with the lease of
+ * A Step Attempt's columns, less the brief, launch, capture and submitted Output that can each run to many KB, with the lease of
  * its Work Unit: the query left-joins `work_units` on the attempt's id.
  */
 export const stepAttemptSummaryColumns = {
@@ -245,7 +247,10 @@ const stepAttemptColumns = {
   skippedChoices: sql<readonly SkippedChoice[] | null>`${stepAttempts.launchJson}->'skipped'`
 }
 
-type StepAttemptRow = Omit<typeof stepAttempts.$inferSelect, 'briefJson' | 'launchJson' | 'submittedOutputJson'> & {
+type StepAttemptRow = Omit<
+  typeof stepAttempts.$inferSelect,
+  'briefJson' | 'launchJson' | 'captureJson' | 'submittedOutputJson'
+> & {
   readonly leaseOwnerId: string | null
   readonly leaseRunnerReplicaId: string | null
   readonly leaseId: string | null
@@ -667,6 +672,7 @@ export const RunServiceLive = Layer.effect(
           : startBudgetClock(tx, attempt.id, now, { answered: false })
 
         const taken = yield* takeDueDefault(tx, stored, now)
+        yield* recordRunDisplays(tx, [run.id], now)
 
         const askedRow = taken === undefined ? yield* announceQuestionWithPmTurnIn(tx, run, stored, now) : undefined
 
@@ -762,6 +768,7 @@ export const RunServiceLive = Layer.effect(
                   .update(stepAttempts)
                   .set({ submittedOutputJson: output, updatedAt: now })
                   .where(eq(stepAttempts.id, row.id))
+                yield* lockRuns(tx, [row.runId])
                 // The Output answers a refusal's Question the agent did not wait on.
                 yield* tx
                   .update(questions)
@@ -772,6 +779,7 @@ export const RunServiceLive = Layer.effect(
                     updatedAt: now
                   })
                   .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
+                yield* recordRunDisplays(tx, [row.runId], now)
                 yield* startBudgetClock(tx, row.id, now, { answered: false })
               } else yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
 

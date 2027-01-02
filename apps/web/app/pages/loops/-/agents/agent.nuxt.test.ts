@@ -19,6 +19,7 @@ const loop = (id: string, title: string, agents: Record<string, string>): Progra
   layer: 'workspace',
   digest: `digest-${id}`,
   offers: [],
+  schedules: [],
   publishedAt: '2026-11-01T00:00:00.000Z',
   kit: 'software',
   agents
