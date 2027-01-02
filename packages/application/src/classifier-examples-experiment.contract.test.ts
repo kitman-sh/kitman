@@ -779,12 +779,25 @@ contract('Classifier neighbourExamples Experiment (KIT-891)', () => {
           const offSignal = signalRows.find(row => row.subjectId === offTaskId)
 
           expect(onSignal?.valueBoolean).toBe(true)
-          expect(onSignal?.attributionJson?.experimentId).toBe(experiment.id)
-          expect(onSignal?.attributionJson?.arm).toBe('examples-on')
+          expect(onSignal?.attributionJson?.kind).toBe('classifier.agreement')
+          expect(
+            onSignal?.attributionJson?.kind === 'classifier.agreement'
+              ? onSignal.attributionJson.experimentId
+              : undefined
+          ).toBe(experiment.id)
+          expect(
+            onSignal?.attributionJson?.kind === 'classifier.agreement' ? onSignal.attributionJson.arm : undefined
+          ).toBe('examples-on')
 
           expect(offSignal?.valueBoolean).toBe(false)
-          expect(offSignal?.attributionJson?.experimentId).toBe(experiment.id)
-          expect(offSignal?.attributionJson?.arm).toBe('examples-off')
+          expect(
+            offSignal?.attributionJson?.kind === 'classifier.agreement'
+              ? offSignal.attributionJson.experimentId
+              : undefined
+          ).toBe(experiment.id)
+          expect(
+            offSignal?.attributionJson?.kind === 'classifier.agreement' ? offSignal.attributionJson.arm : undefined
+          ).toBe('examples-off')
 
           // querySignals groups classifier.agreement by arm cleanly.
           const queried = yield* run(
@@ -897,8 +910,16 @@ contract('Classifier neighbourExamples Experiment (KIT-891)', () => {
           )
 
           expect(cachedSignal?.valueBoolean).toBe(true)
-          expect(cachedSignal?.attributionJson?.experimentId).toBe(experiment.id)
-          expect(cachedSignal?.attributionJson?.arm).toBe('examples-off')
+          expect(
+            cachedSignal?.attributionJson?.kind === 'classifier.agreement'
+              ? cachedSignal.attributionJson.experimentId
+              : undefined
+          ).toBe(experiment.id)
+          expect(
+            cachedSignal?.attributionJson?.kind === 'classifier.agreement'
+              ? cachedSignal.attributionJson.arm
+              : undefined
+          ).toBe('examples-off')
         } finally {
           yield* run(withDb(db => stopExperiment(db, { workspaceId, teamId }, experiment.id, { userId })))
           yield* run(withDb(db => deleteAgentRule(db, { workspaceId, teamId }, routingRule.id, { userId })))
@@ -1052,8 +1073,12 @@ contract('Classifier neighbourExamples Experiment (KIT-891)', () => {
           )
 
           expect(signal?.valueBoolean).toBe(true)
-          expect(signal?.attributionJson?.experimentId).toBeUndefined()
-          expect(signal?.attributionJson?.arm).toBeUndefined()
+          expect(
+            signal?.attributionJson?.kind === 'classifier.agreement' ? signal.attributionJson.experimentId : undefined
+          ).toBeUndefined()
+          expect(
+            signal?.attributionJson?.kind === 'classifier.agreement' ? signal.attributionJson.arm : undefined
+          ).toBeUndefined()
         } finally {
           yield* run(withDb(db => stopExperiment(db, { workspaceId, teamId }, experiment.id, { userId })))
         }
@@ -1222,8 +1247,12 @@ contract('Classifier neighbourExamples Experiment (KIT-891)', () => {
             const sig = yield* readSignalForTask(taskId)
 
             expect(sig?.valueBoolean).toBe(true)
-            expect(sig?.attributionJson?.experimentId).toBeUndefined()
-            expect(sig?.attributionJson?.arm).toBeUndefined()
+            expect(
+              sig?.attributionJson?.kind === 'classifier.agreement' ? sig.attributionJson.experimentId : undefined
+            ).toBeUndefined()
+            expect(
+              sig?.attributionJson?.kind === 'classifier.agreement' ? sig.attributionJson.arm : undefined
+            ).toBeUndefined()
 
             if (spec.stopAt === undefined) {
               yield* run(withDb(db => stopExperiment(db, { workspaceId, teamId }, exp.id, { userId })))
@@ -1258,8 +1287,14 @@ contract('Classifier neighbourExamples Experiment (KIT-891)', () => {
           const activeSig = yield* readSignalForTask(activeTaskId)
 
           expect(activeSig?.valueBoolean).toBe(true)
-          expect(activeSig?.attributionJson?.experimentId).toBe(activeExp.id)
-          expect(activeSig?.attributionJson?.arm).toBe('examples-off')
+          expect(
+            activeSig?.attributionJson?.kind === 'classifier.agreement'
+              ? activeSig.attributionJson.experimentId
+              : undefined
+          ).toBe(activeExp.id)
+          expect(
+            activeSig?.attributionJson?.kind === 'classifier.agreement' ? activeSig.attributionJson.arm : undefined
+          ).toBe('examples-off')
         } finally {
           yield* run(
             withDb(db =>

@@ -38,6 +38,17 @@ export { AgentEfforts } from './loop-layers'
 export { antigravityRejectsEffort } from './model-profile'
 
 export {
+  MODEL_PRICE_CATALOGUE_VERSION,
+  ModelPriceCatalogue,
+  ModelPriceSourceLayers,
+  ModelPriceTokenClasses,
+  canonicalPriceModelId,
+  resolveCatalogueModelPrice,
+  resolveEffectiveModelPrice,
+  resolveModelContextWindow
+} from './model-price'
+
+export {
   AgentRuleInstructionModes,
   buildAgentRuleFactCatalogue,
   formatAgentRuleFlag,

@@ -339,6 +339,8 @@ export * from './runner-models'
 
 export * from './model-profile'
 
+export * from './model-price'
+
 export * from './agent-rule'
 
 export * from './experiment'

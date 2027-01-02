@@ -166,7 +166,8 @@ import {
   lockExperimentOfSideAttemptIn,
   markExperimentSideAttemptRunningIn,
   readExperimentSideAttemptOutputIn,
-  recordExperimentSideAttemptTokensIn
+  recordExperimentSideAttemptTokensIn,
+  supersedeExperimentSideAttemptPriceSignalIn
 } from '../experiment-side-attempts'
 import {
   evaluateGuardrailsForRun,
@@ -3171,13 +3172,25 @@ const recordTokens = (
         ? undefined
         : yield* storedRanModel(redactorFor, locked.runId, ranModel)
 
-    if (model !== undefined)
-      yield* tx
+    let ranModelChanged = false
+
+    if (model !== undefined) {
+      const updatedModels = yield* tx
         .update(stepAttempts)
         .set({
           launchJson: sql`jsonb_set(${stepAttempts.launchJson}, '{ranModel}', to_jsonb(${model}::text))`
         })
-        .where(and(eq(stepAttempts.id, lease.workUnitId), isNotNull(stepAttempts.launchJson)))
+        .where(
+          and(
+            eq(stepAttempts.id, lease.workUnitId),
+            isNotNull(stepAttempts.launchJson),
+            sql`${stepAttempts.launchJson}->>'ranModel' IS DISTINCT FROM ${model}::text`
+          )
+        )
+        .returning({ id: stepAttempts.id })
+
+      ranModelChanged = updatedModels.length > 0
+    }
 
     // What a Runner reports spent comes only from a Harness that started, so it is the attempt's proof that its agent ran.
     if (harnessRan)
@@ -3186,7 +3199,35 @@ const recordTokens = (
         .set({ launchJson: sql`${stepAttempts.launchJson} || '{"harnessRan": true}'::jsonb` })
         .where(and(eq(stepAttempts.id, lease.workUnitId), isNotNull(stepAttempts.launchJson)))
 
-    if (tokens === undefined) return
+    const refreshPriceSignalForLateRanModel = () =>
+      Effect.gen(function* () {
+        if (!ranModelChanged) return
+
+        const [currentAttempt] = yield* tx
+          .select()
+          .from(stepAttempts)
+          .where(eq(stepAttempts.id, lease.workUnitId))
+          .limit(1)
+
+        if (
+          currentAttempt === undefined ||
+          currentAttempt.completedAt === null ||
+          currentAttempt.tokensReported !== true
+        )
+          return
+
+        const now = yield* currentDate
+
+        if (isExperimentSideAttempt(currentAttempt))
+          yield* supersedeExperimentSideAttemptPriceSignalIn(tx, currentAttempt, now)
+        else yield* supersedeAttemptTokenSignalsIn(tx, currentAttempt, now)
+      })
+
+    if (tokens === undefined) {
+      yield* refreshPriceSignalForLateRanModel()
+
+      return
+    }
 
     const [updatedTokens] = yield* tx
       .update(stepAttempts)
@@ -3214,6 +3255,8 @@ const recordTokens = (
         yield* recordExperimentSideAttemptTokensIn(tx, updatedTokens, yield* currentDate)
       else if (updatedTokens.completedAt !== null)
         yield* supersedeAttemptTokenSignalsIn(tx, updatedTokens, yield* currentDate)
+    } else {
+      yield* refreshPriceSignalForLateRanModel()
     }
   })
 

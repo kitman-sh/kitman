@@ -364,6 +364,12 @@ export interface KitmanSdkNamespaces {
     readonly history: ClientMethod<'modelProfileHistory'>
     readonly restore: ClientMethod<'restoreModelProfile'>
   }
+  readonly prices: {
+    readonly list: ClientMethod<'listModelPrices'>
+    readonly show: ClientMethod<'showModelPrice'>
+    readonly override: ClientMethod<'overrideModelPrice'>
+    readonly history: ClientMethod<'modelPriceHistory'>
+  }
   readonly agentRules: {
     readonly list: ClientMethod<'listAgentRules'>
     readonly show: ClientMethod<'showAgentRule'>

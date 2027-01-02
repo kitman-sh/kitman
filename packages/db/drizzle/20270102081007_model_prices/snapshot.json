@@ -1,0 +1,1242 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "165278c0-0159-43ff-b291-b9da9862bb3f",
+  "prevIds": [
+    "3c7abeca-59b5-4c1e-8073-5b8d12ad7d0f"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_price_override_revisions"
+      ],
+      "writes": [
+        "s|tbl|public.model_price_override_revisions",
+        "n|tbl|public.model_price_override_revisions",
+        "e|tbl|public.model_price_override_revisions",
+        "n|rel|public.model_price_override_revisions",
+        "n|type|public.model_price_override_revisions",
+        "n|rel|public.model_price_override_revisions_pkey",
+        "n|rel|public.model_price_override_revisions_override_revision_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_price_overrides"
+      ],
+      "writes": [
+        "s|tbl|public.model_price_overrides",
+        "n|tbl|public.model_price_overrides",
+        "e|tbl|public.model_price_overrides",
+        "n|rel|public.model_price_overrides",
+        "n|type|public.model_price_overrides",
+        "n|rel|public.model_price_overrides_pkey",
+        "n|rel|public.model_price_overrides_scope_key_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "model_price_override_revisions",
+        "model_price_override_revisions_workspace_model_idx"
+      ],
+      "writes": [
+        "s|idx|public.model_price_override_revisions_workspace_model_idx",
+        "n|idx|public.model_price_override_revisions_workspace_model_idx",
+        "e|idx|public.model_price_override_revisions_workspace_model_idx",
+        "n|rel|public.model_price_override_revisions_workspace_model_idx"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_override_revisions",
+        "n|sch|public",
+        "n|col|public.model_price_override_revisions.workspace_id",
+        "n|col|public.model_price_override_revisions.model",
+        "n|col|public.model_price_override_revisions.team_id",
+        "n|col|public.model_price_override_revisions.profile_id",
+        "n|col|public.model_price_override_revisions.revision"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "model_price_overrides",
+        "model_price_overrides_workspace_model_idx"
+      ],
+      "writes": [
+        "s|idx|public.model_price_overrides_workspace_model_idx",
+        "n|idx|public.model_price_overrides_workspace_model_idx",
+        "e|idx|public.model_price_overrides_workspace_model_idx",
+        "n|rel|public.model_price_overrides_workspace_model_idx"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_overrides",
+        "n|sch|public",
+        "n|col|public.model_price_overrides.workspace_id",
+        "n|col|public.model_price_overrides.model"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "model_price_overrides",
+        "model_price_overrides_workspace_profile_idx"
+      ],
+      "writes": [
+        "s|idx|public.model_price_overrides_workspace_profile_idx",
+        "n|idx|public.model_price_overrides_workspace_profile_idx",
+        "e|idx|public.model_price_overrides_workspace_profile_idx",
+        "n|rel|public.model_price_overrides_workspace_profile_idx"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_overrides",
+        "n|sch|public",
+        "n|col|public.model_price_overrides.workspace_id",
+        "n|col|public.model_price_overrides.profile_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_price_override_revisions"
+      ],
+      "writes": [
+        "s|fk|public.model_price_override_revisions.model_price_override_revisions_cH9gnn25IP60_fkey",
+        "n|fk|public.model_price_override_revisions.model_price_override_revisions_cH9gnn25IP60_fkey",
+        "e|fk|public.model_price_override_revisions.model_price_override_revisions_cH9gnn25IP60_fkey",
+        "n|con|public.model_price_override_revisions.model_price_override_revisions_cH9gnn25IP60_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_override_revisions",
+        "n|sch|public",
+        "n|tbl|public.model_price_overrides",
+        "n|sch|public",
+        "n|col|public.model_price_override_revisions.override_id",
+        "n|col|public.model_price_overrides.id",
+        "e|uniqueness|public.model_price_overrides.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_price_override_revisions"
+      ],
+      "writes": [
+        "s|fk|public.model_price_override_revisions.model_price_override_revisions_aG1LMWTZ5yvA_fkey",
+        "n|fk|public.model_price_override_revisions.model_price_override_revisions_aG1LMWTZ5yvA_fkey",
+        "e|fk|public.model_price_override_revisions.model_price_override_revisions_aG1LMWTZ5yvA_fkey",
+        "n|con|public.model_price_override_revisions.model_price_override_revisions_aG1LMWTZ5yvA_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_override_revisions",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.model_price_override_revisions.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_price_override_revisions"
+      ],
+      "writes": [
+        "s|fk|public.model_price_override_revisions.model_price_override_revisions_team_id_teams_id_fkey",
+        "n|fk|public.model_price_override_revisions.model_price_override_revisions_team_id_teams_id_fkey",
+        "e|fk|public.model_price_override_revisions.model_price_override_revisions_team_id_teams_id_fkey",
+        "n|con|public.model_price_override_revisions.model_price_override_revisions_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_override_revisions",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.model_price_override_revisions.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_price_override_revisions"
+      ],
+      "writes": [
+        "s|fk|public.model_price_override_revisions.model_price_override_revisions_z7Ogl9ptUgmA_fkey",
+        "n|fk|public.model_price_override_revisions.model_price_override_revisions_z7Ogl9ptUgmA_fkey",
+        "e|fk|public.model_price_override_revisions.model_price_override_revisions_z7Ogl9ptUgmA_fkey",
+        "n|con|public.model_price_override_revisions.model_price_override_revisions_z7Ogl9ptUgmA_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_override_revisions",
+        "n|sch|public",
+        "n|tbl|public.model_profiles",
+        "n|sch|public",
+        "n|col|public.model_price_override_revisions.profile_id",
+        "n|col|public.model_profiles.id",
+        "e|uniqueness|public.model_profiles.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_price_override_revisions"
+      ],
+      "writes": [
+        "s|fk|public.model_price_override_revisions.model_price_override_revisions_team_workspace_fkey",
+        "n|fk|public.model_price_override_revisions.model_price_override_revisions_team_workspace_fkey",
+        "e|fk|public.model_price_override_revisions.model_price_override_revisions_team_workspace_fkey",
+        "n|con|public.model_price_override_revisions.model_price_override_revisions_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_override_revisions",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.model_price_override_revisions.team_id",
+        "n|col|public.model_price_override_revisions.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_price_overrides"
+      ],
+      "writes": [
+        "s|fk|public.model_price_overrides.model_price_overrides_workspace_id_organizations_id_fkey",
+        "n|fk|public.model_price_overrides.model_price_overrides_workspace_id_organizations_id_fkey",
+        "e|fk|public.model_price_overrides.model_price_overrides_workspace_id_organizations_id_fkey",
+        "n|con|public.model_price_overrides.model_price_overrides_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_overrides",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.model_price_overrides.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_price_overrides"
+      ],
+      "writes": [
+        "s|fk|public.model_price_overrides.model_price_overrides_team_id_teams_id_fkey",
+        "n|fk|public.model_price_overrides.model_price_overrides_team_id_teams_id_fkey",
+        "e|fk|public.model_price_overrides.model_price_overrides_team_id_teams_id_fkey",
+        "n|con|public.model_price_overrides.model_price_overrides_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_overrides",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.model_price_overrides.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_price_overrides"
+      ],
+      "writes": [
+        "s|fk|public.model_price_overrides.model_price_overrides_profile_id_model_profiles_id_fkey",
+        "n|fk|public.model_price_overrides.model_price_overrides_profile_id_model_profiles_id_fkey",
+        "e|fk|public.model_price_overrides.model_price_overrides_profile_id_model_profiles_id_fkey",
+        "n|con|public.model_price_overrides.model_price_overrides_profile_id_model_profiles_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_overrides",
+        "n|sch|public",
+        "n|tbl|public.model_profiles",
+        "n|sch|public",
+        "n|col|public.model_price_overrides.profile_id",
+        "n|col|public.model_profiles.id",
+        "e|uniqueness|public.model_profiles.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_price_overrides"
+      ],
+      "writes": [
+        "s|fk|public.model_price_overrides.model_price_overrides_team_workspace_fkey",
+        "n|fk|public.model_price_overrides.model_price_overrides_team_workspace_fkey",
+        "e|fk|public.model_price_overrides.model_price_overrides_team_workspace_fkey",
+        "n|con|public.model_price_overrides.model_price_overrides_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.model_price_overrides",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.model_price_overrides.team_id",
+        "n|col|public.model_price_overrides.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "signals"
+      ],
+      "writes": [
+        "s|ck|public.signals.signals_name_check"
+      ],
+      "reads": [
+        "n|tbl|public.signals",
+        "n|sch|public",
+        "n|col|public.signals.name",
+        "e|col|public.signals.name"
+      ],
+      "sqlHash": "61acd9c105b2326b"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "model_price_override_revisions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "model_price_overrides",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "override_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "profile_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "harness",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "input_usd_per_million",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "output_usd_per_million",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "cache_usd_per_million",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "profile_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "harness",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "input_usd_per_million",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "output_usd_per_million",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "cache_usd_per_million",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "current_revision_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_workspace_model_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "model",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "profile_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "revision",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_workspace_model_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "model",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_workspace_profile_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "profile_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"profile_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_cH9gnn25IP60_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "override_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "model_price_overrides",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_aG1LMWTZ5yvA_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_z7Ogl9ptUgmA_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "profile_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "model_profiles",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_profile_id_model_profiles_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "profile_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "model_profiles",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_override_revision_unique",
+        "nameExplicit": true,
+        "columns": [
+          "override_id",
+          "revision"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_scope_key_unique",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "team_id",
+          "model",
+          "harness",
+          "profile_id"
+        ],
+        "nullsNotDistinct": true,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_revision_check",
+        "value": "\"revision\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_model_nonempty_check",
+        "value": "length(trim(\"model\")) > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_harness_nonempty_check",
+        "value": "\"harness\" IS NULL OR length(trim(\"harness\")) > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_override_revisions",
+        "name": "model_price_override_revisions_prices_non_negative_check",
+        "value": "(\"input_usd_per_million\" IS NULL OR (\"input_usd_per_million\" >= 0 AND \"input_usd_per_million\" < 'Infinity'::double precision)) AND (\"output_usd_per_million\" IS NULL OR (\"output_usd_per_million\" >= 0 AND \"output_usd_per_million\" < 'Infinity'::double precision)) AND (\"cache_usd_per_million\" IS NULL OR (\"cache_usd_per_million\" >= 0 AND \"cache_usd_per_million\" < 'Infinity'::double precision))",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_revision_check",
+        "value": "\"revision\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_model_nonempty_check",
+        "value": "length(trim(\"model\")) > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_harness_nonempty_check",
+        "value": "\"harness\" IS NULL OR length(trim(\"harness\")) > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_price_overrides",
+        "name": "model_price_overrides_prices_non_negative_check",
+        "value": "(\"input_usd_per_million\" IS NULL OR (\"input_usd_per_million\" >= 0 AND \"input_usd_per_million\" < 'Infinity'::double precision)) AND (\"output_usd_per_million\" IS NULL OR (\"output_usd_per_million\" >= 0 AND \"output_usd_per_million\" < 'Infinity'::double precision)) AND (\"cache_usd_per_million\" IS NULL OR (\"cache_usd_per_million\" >= 0 AND \"cache_usd_per_million\" < 'Infinity'::double precision))",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"signals\",\"signals_name_check\"]",
+      "set": {
+        "value": "\"name\" IN ('tokens.input', 'tokens.output', 'tokens.cache', 'price.usd', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'finding.fate', 'finding.raised', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework', 'classifier.agreement', 'similar.click', 'similar.suggestion_decision')"
+      }
+    }
+  ]
+}

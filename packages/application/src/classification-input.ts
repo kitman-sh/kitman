@@ -8,6 +8,7 @@ import {
   redactCredentialText,
   resolveAgentRules,
   resolveAgentWithProvenance,
+  resolveModelContextWindow,
   type AgentEffort,
   type ClassificationExample,
   type Classifier,
@@ -341,21 +342,26 @@ const resolveClassifierCandidateWindows = (
     // Priority order per candidate:
     // 1. Model Profile `contextWindow`
     // 2. Smallest `contextWindow` reported by any counted Runner for that model
-    // (3. Price catalogue is out of scope for KIT-827.)
+    // 3. Shipped model price catalogue `contextWindow`
     return candidates.map(candidate => {
       const profileWindow =
         candidate.profileId === undefined ? undefined : profileById.get(candidate.profileId)?.contextWindow
 
-      const contextWindow =
-        profileWindow !== undefined
-          ? profileWindow
-          : candidate.harness !== undefined && candidate.model !== undefined
-            ? smallestRunnerContextWindow(countedRunners, {
-                harness: candidate.harness,
-                model: candidate.model,
-                effort: candidate.effort
-              })
-            : undefined
+      const runnerWindow =
+        profileWindow === undefined && candidate.harness !== undefined && candidate.model !== undefined
+          ? smallestRunnerContextWindow(countedRunners, {
+              harness: candidate.harness,
+              model: candidate.model,
+              effort: candidate.effort
+            })
+          : undefined
+
+      const contextWindow = resolveModelContextWindow({
+        profileContextWindow: profileWindow,
+        runnerContextWindow: runnerWindow,
+        harness: candidate.harness,
+        model: candidate.model
+      })
 
       return {
         ...(candidate.harness === undefined ? undefined : { harness: candidate.harness }),

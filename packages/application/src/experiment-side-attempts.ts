@@ -7,6 +7,7 @@ import {
   type AgentCapability,
   type AgentChoice,
   type AgentEffort,
+  type ChoiceRecord,
   type ChoiceRecordArm,
   type ExperimentSideAttempt,
   type ExperimentSideAttemptCheckout,
@@ -26,6 +27,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { emitOrSupersedeAttemptPriceSignalIn } from './model-price'
 import { pairSideAttemptWithReferenceIn } from './experiment-finding-pairings'
 import { cancelExperimentSideAttemptsIn, refreshPairElementOnSideOutputIn } from './experiment-pair-elements'
 import { insertAgentStepUnit, type Transaction } from './program-run/agent-step-unit'
@@ -498,36 +500,82 @@ export const recordExperimentSideAttemptOutputIn = (
     rows => rows.length > 0
   )
 
-/** Synchronizes reported tokens onto `experiment_side_attempts` (including late reports after yield). */
-export const recordExperimentSideAttemptTokensIn = (
+const isSettledPairSideAttempt = (row: { readonly status: string; readonly overhead: boolean }): boolean =>
+  !row.overhead && (row.status === 'completed' || row.status === 'failed' || row.status === 'canceled')
+
+type SideAttemptPriceInput = {
+  readonly id: string
+  readonly workspaceId: string
+  readonly teamId: string | null
+  readonly choiceRecordJson: ChoiceRecord | null
+  readonly launchJson: ProgramStepLaunch | null
+  readonly tokensReported: boolean | null
+  readonly inputTokens: number | null
+  readonly outputTokens: number | null
+  readonly cachedTokens: number | null
+  readonly completedAt: Date | null
+}
+
+/**
+ * Synchronizes reported tokens onto `experiment_side_attempts` (including late reports after yield)
+ * and emits/supersedes `price.usd` only for non-overhead settled attempts (yielded overhead never enters Signals).
+ */
+export const recordExperimentSideAttemptTokensIn = (tx: Transaction, attempt: SideAttemptPriceInput, now: Date) =>
+  Effect.gen(function* () {
+    const [row] = yield* (
+      attempt.tokensReported === true
+        ? tx
+            .update(experimentSideAttempts)
+            .set({
+              tokensReported: true,
+              inputTokens: attempt.inputTokens,
+              outputTokens: attempt.outputTokens,
+              cachedTokens: attempt.cachedTokens,
+              updatedAt: now
+            })
+            .where(eq(experimentSideAttempts.stepAttemptId, attempt.id))
+        : tx
+            .update(experimentSideAttempts)
+            .set({
+              tokensReported: sql`COALESCE(${experimentSideAttempts.tokensReported}, false)`,
+              updatedAt: now
+            })
+            .where(eq(experimentSideAttempts.stepAttemptId, attempt.id))
+    ).returning({
+      status: experimentSideAttempts.status,
+      overhead: experimentSideAttempts.overhead
+    })
+
+    if (row !== undefined && isSettledPairSideAttempt(row) && attempt.completedAt !== null) {
+      yield* emitOrSupersedeAttemptPriceSignalIn(tx, attempt, now, 'attempt.tokens_reported')
+    }
+  })
+
+/**
+ * Supersedes `price.usd` for a non-overhead settled Experiment side attempt when `launchJson.ranModel`
+ * changes without a new token report (e.g. a late `ranModel` with an already-applied `tokensLease`).
+ */
+export const supersedeExperimentSideAttemptPriceSignalIn = (
   tx: Transaction,
-  attempt: {
-    readonly id: string
-    readonly tokensReported: boolean | null
-    readonly inputTokens: number | null
-    readonly outputTokens: number | null
-    readonly cachedTokens: number | null
-  },
+  attempt: SideAttemptPriceInput,
   now: Date
 ) =>
-  attempt.tokensReported === true
-    ? tx
-        .update(experimentSideAttempts)
-        .set({
-          tokensReported: true,
-          inputTokens: attempt.inputTokens,
-          outputTokens: attempt.outputTokens,
-          cachedTokens: attempt.cachedTokens,
-          updatedAt: now
-        })
-        .where(eq(experimentSideAttempts.stepAttemptId, attempt.id))
-    : tx
-        .update(experimentSideAttempts)
-        .set({
-          tokensReported: sql`COALESCE(${experimentSideAttempts.tokensReported}, false)`,
-          updatedAt: now
-        })
-        .where(eq(experimentSideAttempts.stepAttemptId, attempt.id))
+  Effect.gen(function* () {
+    if (attempt.completedAt === null) return
+
+    const [row] = yield* tx
+      .select({
+        status: experimentSideAttempts.status,
+        overhead: experimentSideAttempts.overhead
+      })
+      .from(experimentSideAttempts)
+      .where(eq(experimentSideAttempts.stepAttemptId, attempt.id))
+      .limit(1)
+
+    if (row === undefined || !isSettledPairSideAttempt(row)) return
+
+    yield* emitOrSupersedeAttemptPriceSignalIn(tx, attempt, now, 'attempt.tokens_reported')
+  })
 
 /**
  * Settles an Experiment side attempt row. When `yielded: true`, marks the row `yielded` with `overhead: true`,
@@ -582,6 +630,14 @@ export const settleExperimentSideAttemptIn = (
 
       yield* pairSideAttemptWithReferenceIn(tx, completedRow ?? row, attempt, settled.output, now)
       yield* refreshPairElementOnSideOutputIn(tx, row.experimentId, row.pairElementId, now)
+
+      const finalRow = completedRow ?? row
+
+      if (isSettledPairSideAttempt({ status: 'completed', overhead: finalRow.overhead })) {
+        const endedAt = attempt.completedAt ?? now
+
+        yield* emitOrSupersedeAttemptPriceSignalIn(tx, { ...attempt, completedAt: endedAt }, endedAt, 'attempt.ended')
+      }
 
       return { yielded: false }
     }
@@ -687,7 +743,7 @@ export const settleExperimentSideAttemptIn = (
       return { yielded: true, requeuedStepAttemptId: nextStepAttemptId }
     }
 
-    yield* tx
+    const [settledRow] = yield* tx
       .update(experimentSideAttempts)
       .set({
         status: settled.status,
@@ -697,6 +753,16 @@ export const settleExperimentSideAttemptIn = (
         updatedAt: now
       })
       .where(eq(experimentSideAttempts.id, row.id))
+      .returning({
+        status: experimentSideAttempts.status,
+        overhead: experimentSideAttempts.overhead
+      })
+
+    if (settledRow !== undefined && isSettledPairSideAttempt(settledRow)) {
+      const endedAt = attempt.completedAt ?? now
+
+      yield* emitOrSupersedeAttemptPriceSignalIn(tx, { ...attempt, completedAt: endedAt }, endedAt, 'attempt.ended')
+    }
 
     return { yielded: false }
   })

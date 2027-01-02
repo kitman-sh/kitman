@@ -1179,15 +1179,15 @@ describe('Split and canary Experiments (KIT-851)', () => {
 
     expect(qualitySelect.element.disabled).toBe(true)
 
-    // Guardrail signal options exclude enum and price Signals
+    // Guardrail signal options include numeric/boolean Signals (including price.usd) and exclude enum Signals
     const guardrailSelect = body.get<HTMLSelectElement>('select[aria-label="Guardrail 1 signal"]')
     const optionValues = [...guardrailSelect.element.options].map(option => option.value)
 
     expect(optionValues).toContain('served')
     expect(optionValues).toContain('latency.ms')
+    expect(optionValues).toContain('price.usd')
     expect(optionValues).not.toContain('failed.reason')
     expect(optionValues).not.toContain('finding.fate')
-    expect(optionValues).not.toContain('price.usd')
 
     // Select 'served', fill canary steps, leave margin blank -> refuse to submit
     await guardrailSelect.setValue('served')
