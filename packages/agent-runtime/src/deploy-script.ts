@@ -1,7 +1,9 @@
 import {
+  commandTextLimit,
   deployCommandName,
   deployReportLine,
   deployScriptStatus,
+  redactCredentialText,
   redactedOutputTail,
   type DeployOutcome,
   type DeployWork,
@@ -177,11 +179,18 @@ const runDeploy = (
     })
 
     const output = redact(result.exitCode === undefined ? printed : result.output)
+    const status = deployScriptStatus(result.exitCode, output)
+
+    const outputTail =
+      status === 'failed' || status === 'rollback_failed' || status === 'rolled_back' || status === 'export_failed'
+        ? redactCredentialText(output).slice(-commandTextLimit)
+        : ''
 
     const deployed: DeployOutcome = {
-      status: deployScriptStatus(result.exitCode, output),
+      status,
       ...(result.exitCode === undefined ? undefined : { exitCode: result.exitCode }),
-      detail: deployDetail(output, result.exitCode, ran)
+      detail: deployDetail(output, result.exitCode, ran),
+      ...(outputTail === '' ? undefined : { outputTail })
     }
 
     return { ranAt: yield* headOf(checkout), deployed } as const

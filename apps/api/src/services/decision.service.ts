@@ -11,6 +11,7 @@ import {
   type ProposalSafeMetadata
 } from '@kitman/core'
 import { decisions, missions, proposalRevisions, proposals, visions } from '@kitman/db'
+import { enqueueEmbeddingSourceIn, resolveDecisionEffectiveTeamIn, type EmbeddingDb } from '@kitman/db/embeddings'
 import { readableMission, readableVision } from '@kitman/db/team-reader'
 import { and, desc, eq, isNull, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
@@ -460,6 +461,23 @@ export const DecisionServiceLive = Layer.effect(
           const operation = stringField(payload, 'operation')
           const now = yield* currentDate
 
+          const enqueueDecisionIn = (tx: EmbeddingDb, row: DecisionRow) =>
+            Effect.gen(function* () {
+              const resolved = yield* resolveDecisionEffectiveTeamIn(tx, row.workspaceId, row.scopeType, row.scopeId)
+
+              if (!resolved.eligible) return
+
+              yield* enqueueEmbeddingSourceIn(tx, {
+                workspaceId: row.workspaceId,
+                sourceType: 'decision',
+                sourceId: row.id,
+                parentType: 'decision',
+                parentId: row.id,
+                ownerTeamId: resolved.effectiveTeamId,
+                now
+              })
+            })
+
           const applied = yield* db.transaction(tx =>
             Effect.gen(function* () {
               if (operation === 'update') {
@@ -484,6 +502,8 @@ export const DecisionServiceLive = Layer.effect(
 
                 if (!updated) return yield* Effect.die(new Error('Decision update did not return a row'))
 
+                yield* enqueueDecisionIn(tx, updated)
+
                 return updated
               }
 
@@ -504,6 +524,8 @@ export const DecisionServiceLive = Layer.effect(
 
                 if (!deprecated) return yield* Effect.die(new Error('Decision deprecate did not return a row'))
 
+                yield* enqueueDecisionIn(tx, deprecated)
+
                 return deprecated
               }
 
@@ -518,7 +540,8 @@ export const DecisionServiceLive = Layer.effect(
                 supersededDecisionId = current.id
                 scopeType = current.scopeType
                 scopeId = current.scopeId
-                yield* tx
+
+                const [superseded] = yield* tx
                   .update(decisions)
                   .set({
                     status: 'superseded',
@@ -528,6 +551,8 @@ export const DecisionServiceLive = Layer.effect(
                   })
                   .where(eq(decisions.id, current.id))
                   .returning()
+
+                if (superseded !== undefined) yield* enqueueDecisionIn(tx, superseded)
               } else if (operation === 'create') {
                 scopeType = scopeTypeField(payload)
                 scopeId = stringField(payload, 'scopeId')
@@ -559,6 +584,8 @@ export const DecisionServiceLive = Layer.effect(
                 .returning()
 
               if (!decision) return yield* Effect.die(new Error('Decision insert did not return a row'))
+
+              yield* enqueueDecisionIn(tx, decision)
 
               return decision
             })

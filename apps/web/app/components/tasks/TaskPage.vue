@@ -19,6 +19,8 @@ import {
   type TaskChangeOutcome
 } from '~/utils/task-atoms'
 import { branchName, currentTaskPath } from '~/utils/task-view'
+import RelatedWork from '~/components/RelatedWork.vue'
+import FeedbackSimilar from './FeedbackSimilar.vue'
 import TaskAcceptanceCriteria from './TaskAcceptanceCriteria.vue'
 import TaskDelivery from './TaskDelivery.vue'
 import TaskLabelChips from './TaskLabelChips.vue'
@@ -28,9 +30,11 @@ import TaskPresence from './TaskPresence.vue'
 import TaskPromise from './TaskPromise.vue'
 import TaskProperties from './TaskProperties.vue'
 import TaskRelations from './TaskRelations.vue'
+import TaskRelationSuggestions from './TaskRelationSuggestions.vue'
 import TaskRunsPanel from './TaskRunsPanel.vue'
 import TaskStartRun from './TaskStartRun.vue'
 import TaskSubTasks from './TaskSubTasks.vue'
+import TaskTagsPanel from './TaskTagsPanel.vue'
 import TaskTimeline from './TaskTimeline.vue'
 
 // The description's editor (Tiptap, ProseMirror, markdown) is most of the page's code; the rest renders while it loads.
@@ -404,12 +408,20 @@ onBeforeUnmount(() => {
           :task="view.value"
         />
         <TaskRunsPanel :workspace-id="workspaceId" :task="view.value" />
+        <TaskTagsPanel :workspace-id="workspaceId" :task="view.value" />
         <TaskDelivery :task="view.value" :workspace-id="workspaceId" />
         <TaskDescription :task="view.value" :change="change" :reload="reload" />
         <TaskPromise :task="view.value" :change="change" />
         <TaskAcceptanceCriteria :task="view.value" :change="changeFrom" />
         <TaskOutOfScope :task="view.value" :change="changeFrom" />
         <TaskSubTasks :workspace-id="workspaceId" :task="view.value" />
+        <TaskRelationSuggestions :workspace-id="workspaceId" :task="view.value" />
+        <FeedbackSimilar
+          v-if="view.value.creator.type === 'system' && view.value.creator.id === 'kitman_feedback'"
+          :workspace-id="workspaceId"
+          :task="view.value"
+        />
+        <RelatedWork :workspace-id="workspaceId" kind="task" :id="view.value.id" />
       </div>
       <details class="kitman-task-side" :open="(wide && !inPane) || undefined">
         <summary>

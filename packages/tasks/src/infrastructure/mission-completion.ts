@@ -223,7 +223,8 @@ export const makeMissionCompletion = Effect.gen(function* () {
 
       if (completed === undefined) return undefined
 
-      yield* deliveryGrants.revokeDeliveryGrant(missionId, { reason: missionEndedReason, at })
+      if (!(yield* deliveryGrants.hasPendingCompletingRelease(missionId)))
+        yield* deliveryGrants.revokeDeliveryGrant(missionId, { reason: missionEndedReason, at })
 
       yield* events.completed({
         workspaceId: completed.workspaceId,

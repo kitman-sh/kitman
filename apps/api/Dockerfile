@@ -168,7 +168,7 @@ COPY packages/skill packages/skill
 COPY kits kits
 ARG KITMAN_VERSION=0.0.0-dev
 RUN KITMAN_VERSION="$KITMAN_VERSION" bun apps/api/scripts/build-kits.ts \
-  && for entry in packages/db/src/migrate.main.ts apps/api/scripts/store-kits.ts packages/application/src/rewrap-secrets.main.ts packages/application/src/redact-failure-summaries.main.ts; do \
+  && for entry in packages/db/src/migrate.main.ts apps/api/scripts/store-kits.ts packages/application/src/rewrap-secrets.main.ts packages/application/src/redact-failure-summaries.main.ts packages/application/src/signals-catch-up.main.ts; do \
     bun build --target=bun --format=esm "$entry" --outfile="/out/${entry%.ts}.js" || exit 1; \
   done \
   && cp -r packages/db/drizzle /out/packages/db/drizzle \
@@ -182,4 +182,4 @@ WORKDIR /app
 COPY --from=migrate-build --chown=1000:1000 /out /app
 USER 1000:1000
 # release:migrate, in its order.
-ENTRYPOINT ["/bin/sh", "-ec", "bun packages/db/src/migrate.main.js && bun apps/api/scripts/store-kits.js && bun packages/application/src/rewrap-secrets.main.js && bun packages/application/src/redact-failure-summaries.main.js"]
+ENTRYPOINT ["/bin/sh", "-ec", "bun packages/db/src/migrate.main.js && bun apps/api/scripts/store-kits.js && bun packages/application/src/rewrap-secrets.main.js && bun packages/application/src/redact-failure-summaries.main.js && bun packages/application/src/signals-catch-up.main.js"]

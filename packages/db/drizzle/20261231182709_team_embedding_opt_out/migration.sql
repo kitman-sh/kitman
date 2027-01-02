@@ -1,0 +1,1 @@
+ALTER TABLE "teams" ADD COLUMN "embedding_opted_out" boolean DEFAULT false NOT NULL;

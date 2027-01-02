@@ -1,0 +1,960 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "68a5f586-ea2f-47a5-8c17-a49bc9d0a934",
+  "prevIds": [
+    "68b34cdc-9578-490f-9275-55b0f545dde0"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_side_attempts"
+      ],
+      "writes": [
+        "s|tbl|public.experiment_side_attempts",
+        "n|tbl|public.experiment_side_attempts",
+        "e|tbl|public.experiment_side_attempts",
+        "n|rel|public.experiment_side_attempts",
+        "n|type|public.experiment_side_attempts",
+        "n|rel|public.experiment_side_attempts_pkey",
+        "n|rel|public.experiment_side_attempts_step_attempt_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "experiment_side_attempts",
+        "experiment_side_attempts_experiment_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.experiment_side_attempts_experiment_status_idx",
+        "n|idx|public.experiment_side_attempts_experiment_status_idx",
+        "e|idx|public.experiment_side_attempts_experiment_status_idx",
+        "n|rel|public.experiment_side_attempts_experiment_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_side_attempts",
+        "n|sch|public",
+        "n|col|public.experiment_side_attempts.experiment_id",
+        "n|col|public.experiment_side_attempts.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "experiment_side_attempts",
+        "experiment_side_attempts_experiment_pair_idx"
+      ],
+      "writes": [
+        "s|idx|public.experiment_side_attempts_experiment_pair_idx",
+        "n|idx|public.experiment_side_attempts_experiment_pair_idx",
+        "e|idx|public.experiment_side_attempts_experiment_pair_idx",
+        "n|rel|public.experiment_side_attempts_experiment_pair_idx"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_side_attempts",
+        "n|sch|public",
+        "n|col|public.experiment_side_attempts.experiment_id",
+        "n|col|public.experiment_side_attempts.pair_element_id",
+        "n|col|public.experiment_side_attempts.attempt_number"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "experiment_side_attempts",
+        "experiment_side_attempts_workspace_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.experiment_side_attempts_workspace_run_idx",
+        "n|idx|public.experiment_side_attempts_workspace_run_idx",
+        "e|idx|public.experiment_side_attempts_workspace_run_idx",
+        "n|rel|public.experiment_side_attempts_workspace_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_side_attempts",
+        "n|sch|public",
+        "n|col|public.experiment_side_attempts.workspace_id",
+        "n|col|public.experiment_side_attempts.run_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_side_attempts"
+      ],
+      "writes": [
+        "s|fk|public.experiment_side_attempts.experiment_side_attempts_workspace_id_organizations_id_fkey",
+        "n|fk|public.experiment_side_attempts.experiment_side_attempts_workspace_id_organizations_id_fkey",
+        "e|fk|public.experiment_side_attempts.experiment_side_attempts_workspace_id_organizations_id_fkey",
+        "n|con|public.experiment_side_attempts.experiment_side_attempts_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_side_attempts",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.experiment_side_attempts.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_side_attempts"
+      ],
+      "writes": [
+        "s|fk|public.experiment_side_attempts.experiment_side_attempts_team_id_teams_id_fkey",
+        "n|fk|public.experiment_side_attempts.experiment_side_attempts_team_id_teams_id_fkey",
+        "e|fk|public.experiment_side_attempts.experiment_side_attempts_team_id_teams_id_fkey",
+        "n|con|public.experiment_side_attempts.experiment_side_attempts_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_side_attempts",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.experiment_side_attempts.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_side_attempts"
+      ],
+      "writes": [
+        "s|fk|public.experiment_side_attempts.experiment_side_attempts_run_id_runs_id_fkey",
+        "n|fk|public.experiment_side_attempts.experiment_side_attempts_run_id_runs_id_fkey",
+        "e|fk|public.experiment_side_attempts.experiment_side_attempts_run_id_runs_id_fkey",
+        "n|con|public.experiment_side_attempts.experiment_side_attempts_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_side_attempts",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.experiment_side_attempts.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_side_attempts"
+      ],
+      "writes": [
+        "s|fk|public.experiment_side_attempts.experiment_side_attempts_step_attempt_id_step_attempts_id_fkey",
+        "n|fk|public.experiment_side_attempts.experiment_side_attempts_step_attempt_id_step_attempts_id_fkey",
+        "e|fk|public.experiment_side_attempts.experiment_side_attempts_step_attempt_id_step_attempts_id_fkey",
+        "n|con|public.experiment_side_attempts.experiment_side_attempts_step_attempt_id_step_attempts_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_side_attempts",
+        "n|sch|public",
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.experiment_side_attempts.step_attempt_id",
+        "n|col|public.step_attempts.id",
+        "e|uniqueness|public.step_attempts.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_side_attempts"
+      ],
+      "writes": [
+        "s|fk|public.experiment_side_attempts.experiment_side_attempts_urITtxcF9aEx_fkey",
+        "n|fk|public.experiment_side_attempts.experiment_side_attempts_urITtxcF9aEx_fkey",
+        "e|fk|public.experiment_side_attempts.experiment_side_attempts_urITtxcF9aEx_fkey",
+        "n|con|public.experiment_side_attempts.experiment_side_attempts_urITtxcF9aEx_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_side_attempts",
+        "n|sch|public",
+        "n|tbl|public.experiment_side_attempts",
+        "n|sch|public",
+        "n|col|public.experiment_side_attempts.yielded_from_attempt_id",
+        "n|col|public.experiment_side_attempts.id",
+        "e|uniqueness|public.experiment_side_attempts.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_side_attempts"
+      ],
+      "writes": [
+        "s|fk|public.experiment_side_attempts.experiment_side_attempts_experiment_workspace_fkey",
+        "n|fk|public.experiment_side_attempts.experiment_side_attempts_experiment_workspace_fkey",
+        "e|fk|public.experiment_side_attempts.experiment_side_attempts_experiment_workspace_fkey",
+        "n|con|public.experiment_side_attempts.experiment_side_attempts_experiment_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_side_attempts",
+        "n|sch|public",
+        "n|tbl|public.experiments",
+        "n|sch|public",
+        "n|col|public.experiment_side_attempts.experiment_id",
+        "n|col|public.experiment_side_attempts.workspace_id",
+        "n|col|public.experiments.id",
+        "n|col|public.experiments.workspace_id",
+        "e|uniqueness|public.experiments.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_side_attempts"
+      ],
+      "writes": [
+        "s|fk|public.experiment_side_attempts.experiment_side_attempts_team_workspace_fkey",
+        "n|fk|public.experiment_side_attempts.experiment_side_attempts_team_workspace_fkey",
+        "e|fk|public.experiment_side_attempts.experiment_side_attempts_team_workspace_fkey",
+        "n|con|public.experiment_side_attempts.experiment_side_attempts_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_side_attempts",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.experiment_side_attempts.team_id",
+        "n|col|public.experiment_side_attempts.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "experiment_side_attempts",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "step_attempt_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "arm",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "pair_element_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "pinned_commit_sha",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "checkout",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'queued'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "attempt_number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "yielded_from_attempt_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "failure_summary",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "output_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "tokens_reported",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "input_tokens",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "output_tokens",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "cached_tokens",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "overhead",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "completed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_experiment_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "experiment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_experiment_pair_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "experiment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "pair_element_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "attempt_number",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_workspace_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_step_attempt_id_step_attempts_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "step_attempt_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "step_attempts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_urITtxcF9aEx_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "yielded_from_attempt_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "experiment_side_attempts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_experiment_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "experiment_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "experiments",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_step_attempt_unique",
+        "nameExplicit": true,
+        "columns": [
+          "step_attempt_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_checkout_check",
+        "value": "\"checkout\" IN ('read', 'write')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_status_check",
+        "value": "\"status\" IN ('queued', 'running', 'completed', 'failed', 'canceled', 'yielded')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_attempt_number_check",
+        "value": "\"attempt_number\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_tokens_check",
+        "value": "(\"tokens_reported\" IS TRUE) = (\"input_tokens\" IS NOT NULL AND \"output_tokens\" IS NOT NULL AND \"cached_tokens\" IS NOT NULL)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_side_attempts",
+        "name": "experiment_side_attempts_yielded_overhead_check",
+        "value": "\"status\" <> 'yielded' OR \"overhead\" IS TRUE",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

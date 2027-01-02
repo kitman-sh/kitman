@@ -371,7 +371,7 @@ describe('createLiveEventFanoutRuntime', () => {
       expect(clients[1]?.endCount).toBe(1)
       expect(notifierConfigs[0]).toMatchObject({
         connectionTimeoutMillis: 10,
-        query_timeout: 10,
+        query_timeout: 1010,
         statement_timeout: 10
       })
     })

@@ -5,7 +5,8 @@ import {
   createId,
   decisionAnswerProblem,
   decodeAnswerSchema,
-  isLoopSafeText,
+  questionOptionsProblem,
+  questionTextProblem,
   type AnswerSchema,
   type AnswerSchemaJson,
   type DecisionDeclaration,
@@ -65,10 +66,16 @@ import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questio
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
 import { type DeliverySettings, deliverySettingsIn } from '../delivery-settings'
-import { type DeliveryGrantRow, liveDeliveryGrantIn } from '../mission-delivery-grant'
+import { type DeliveryGrantRow, completedScopeForRunIn, liveDeliveryGrantIn } from '../mission-delivery-grant'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
+import {
+  answerUndeliverableFeedbackIn,
+  isUndeliverableFeedbackDeferred,
+  parseUndeliverableFeedbackDeferred,
+  undeliverableFeedbackKind
+} from '../undeliverable-feedback-questions'
 import { allowThroughQuestionIn } from '../network-host-questions'
 import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
 import { drivingPmIn, runningRun } from './driving-pm'
@@ -767,6 +774,66 @@ export const needsDecision = (decision: string) =>
 
 const declarationRefused = (problem: string) => new ApplicationError('question_declaration_invalid', problem)
 
+/** Why a Question's options or option descriptions cannot be asked under the Output credential rule. */
+const questionPutOptionsProblem = (
+  options: readonly string[] | undefined,
+  optionDescriptions: Readonly<Record<string, string>> | undefined
+): string | undefined => {
+  const optionSet = new Set(options)
+
+  const optionsRefusal =
+    options === undefined
+      ? undefined
+      : questionOptionsProblem(
+          options.map(value => {
+            const description =
+              optionDescriptions !== undefined && Object.hasOwn(optionDescriptions, value)
+                ? optionDescriptions[value]
+                : undefined
+
+            return description === undefined ? value : { value, description }
+          })
+        )
+
+  if (optionsRefusal !== undefined) return optionsRefusal
+
+  if (optionDescriptions === undefined) return undefined
+
+  const extraFindings = Object.entries(optionDescriptions).flatMap(([value, description], index) => {
+    if (optionSet.has(value)) return []
+
+    const keyProblem = questionTextProblem(value, `optionDescriptions[${index}].option`)
+    const descriptionProblem = questionTextProblem(description, `optionDescriptions[${index}].description`)
+
+    return [keyProblem, descriptionProblem].filter(problem => problem !== undefined)
+  })
+
+  return extraFindings.length === 0 ? undefined : extraFindings.slice(0, 5).join('; ')
+}
+
+/** Why a Question's declared default or full-auto answers cannot be stored or taken as answers. */
+const questionDeclaredAnswersProblem = (question: {
+  readonly default?: string
+  readonly auto?: string
+  readonly unattendedAuto?: string
+}): string | undefined => {
+  const declared = [
+    ['default', question.default],
+    ['full-auto answer', question.auto],
+    ['unattended full-auto answer', question.unattendedAuto]
+  ] as const
+
+  for (const [what, answer] of declared) {
+    if (answer === undefined) continue
+
+    const problem = questionTextProblem(answer, what)
+
+    if (problem !== undefined) return `The ${what} is refused: ${problem}`
+  }
+
+  return undefined
+}
+
 /** Why a structured Question's own answers, its recommendation, default and full-auto answers, cannot be taken. */
 const declaredAnswerProblem = (
   schema: AnswerSchema,
@@ -786,9 +853,6 @@ const declaredAnswerProblem = (
 
   for (const [what, answer] of declared) {
     if (answer === undefined) continue
-
-    if (what !== 'recommended answer' && !isLoopSafeText(answer))
-      return `The ${what} is not text a Question's answer can be: too long, or holding a credential`
 
     const problem = answerProblem(schema, answer)
 
@@ -903,7 +967,7 @@ const applyDueUnansweredRules = ({ db, noticed }: Pick<StoreContext, 'db' | 'not
 /** Settles each open Question whose pending undoable answer is due by `now`; how many it settled. */
 const settleDuePendingAnswers = (storeContext: StoreContext, now: Date) =>
   Effect.gen(function* () {
-    const { db, noticed, feedbackFiler, tasteMemoryProposer } = storeContext
+    const { db, noticed, feedbackFiler, tasteMemoryProposer, taskCommands, redactorForIn } = storeContext
 
     const due = yield* db
       .select({ id: questions.id })
@@ -923,7 +987,7 @@ const settleDuePendingAnswers = (storeContext: StoreContext, now: Date) =>
 
     for (const { id } of due) {
       const outcome = yield* db
-        .transaction(tx => settlePendingAnswerIn(tx, id, now, feedbackFiler))
+        .transaction(tx => settlePendingAnswerIn(tx, id, now, feedbackFiler, taskCommands, redactorForIn))
         .pipe(
           noticed,
           Effect.catchIf(
@@ -968,6 +1032,7 @@ export const questionsStore = ({
   noticed,
   feedbackFiler,
   tasteMemoryProposer,
+  taskCommands,
   ...context
 }: StoreContext): QuestionsStore => ({
   putQuestion: (lease, question) =>
@@ -979,6 +1044,12 @@ export const questionsStore = ({
 
           if (question.questions === 'refuse') return yield* needsDecision(question.prompt)
 
+          if (isUndeliverableFeedbackDeferred(question.deferredName))
+            return yield* new ApplicationError(
+              'reserved_deferred_name',
+              `The deferred name prefix "${undeliverableFeedbackKind}/" is reserved for Kitman`
+            )
+
           const storedAs = and(eq(questions.runId, run.id), eq(questions.deferredName, question.deferredName))
           const [replayed] = yield* tx.select().from(questions).where(storedAs).limit(1)
 
@@ -988,6 +1059,16 @@ export const questionsStore = ({
           const now = yield* currentDate
 
           if (question.decision !== undefined) yield* refuseMixedContracts(question)
+
+          if (question.decision === undefined) {
+            const optionsRefusal = questionPutOptionsProblem(question.options, question.optionDescriptions)
+
+            if (optionsRefusal !== undefined) return yield* declarationRefused(optionsRefusal)
+
+            const declaredAnswerRefusal = questionDeclaredAnswersProblem(question)
+
+            if (declaredAnswerRefusal !== undefined) return yield* declarationRefused(declaredAnswerRefusal)
+          }
 
           if (
             question.default !== undefined &&
@@ -1226,7 +1307,7 @@ export const questionsStore = ({
     ),
   openQuestion: (lease, step, { timeoutMillis, ...question }) =>
     Effect.map(
-      questionsStore({ db, noticed, feedbackFiler, tasteMemoryProposer, ...context }).putQuestion(lease, {
+      questionsStore({ db, noticed, feedbackFiler, tasteMemoryProposer, taskCommands, ...context }).putQuestion(lease, {
         ...question,
         step,
         deferredName: `open_question/${step}`,
@@ -1319,12 +1400,26 @@ export const questionsStore = ({
                 return { question: questionFromRow(held, input.answeredByUserId), settled: false as const }
               }
 
-              const outcome = yield* settleLockedWithOverturnIn(tx, locked, answer, feedbackFiler)
+              const outcome = yield* settleLockedWithOverturnIn(
+                tx,
+                locked,
+                answer,
+                feedbackFiler,
+                taskCommands,
+                context.redactorForIn
+              )
 
               return { ...outcome, settled: true as const }
             }
 
-            const outcome = yield* answerWithOverturnIn(tx, input.questionId, answer, feedbackFiler)
+            const outcome = yield* answerWithOverturnIn(
+              tx,
+              input.questionId,
+              answer,
+              feedbackFiler,
+              taskCommands,
+              context.redactorForIn
+            )
 
             return { ...outcome, settled: true as const }
           })
@@ -1342,9 +1437,14 @@ export const questionsStore = ({
 
       // After the answer commits, so a retry with its idempotency key files what a failure here left unfiled.
       if (answered.split !== undefined)
-        yield* planTasksStore({ db, noticed, feedbackFiler, tasteMemoryProposer, ...context }).fileApprovedSplit(
-          answered.id
-        )
+        yield* planTasksStore({
+          db,
+          noticed,
+          feedbackFiler,
+          tasteMemoryProposer,
+          taskCommands,
+          ...context
+        }).fileApprovedSplit(answered.id)
 
       return answered
     }),
@@ -1688,11 +1788,14 @@ export const questionsStore = ({
         const recommendedAnswer = recommended?.answer ?? suggestion
         const conversation = yield* conversationForPm(tx, question)
 
+        const completedScope = yield* completedScopeForRunIn(tx, asking)
+
         const grant = yield* liveDeliveryGrantIn(tx, {
           workspaceId: mission.workspaceId,
           missionId: mission.id,
           now: yield* currentDate,
-          lock: false
+          lock: false,
+          completedScope
         })
 
         const readerInfo = yield* readerOf(tx, caller)
@@ -1841,7 +1944,7 @@ export const questionsStore = ({
 
       // Pending answers due by `now` settle BEFORE unanswered rules or defaults, so a due rule waits for them.
       const settledPending = yield* settleDuePendingAnswers(
-        { db, noticed, feedbackFiler, tasteMemoryProposer, ...context },
+        { db, noticed, feedbackFiler, tasteMemoryProposer, taskCommands, ...context },
         now
       )
 
@@ -2074,18 +2177,30 @@ const answerWithOverturnIn = (
   tx: Transaction,
   questionId: string,
   answer: Answer,
-  feedbackFiler?: ConfirmedFeedbackFilerValue
+  feedbackFiler?: ConfirmedFeedbackFilerValue,
+  taskCommands?: StoreContext['taskCommands'],
+  redactorForIn?: StoreContext['redactorForIn']
 ) =>
   Effect.gen(function* () {
     const locked = yield* lockToSettleIn(tx, questionId)
 
     return locked === undefined
       ? yield* new ApplicationNotFoundError('Question not found')
-      : yield* settleLockedWithOverturnIn(tx, locked, answer, feedbackFiler)
+      : yield* settleLockedWithOverturnIn(tx, locked, answer, feedbackFiler, taskCommands, redactorForIn)
   })
 
-const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackFiler?: ConfirmedFeedbackFilerValue) =>
-  Effect.map(answerWithOverturnIn(tx, questionId, answer, feedbackFiler), outcome => outcome.question)
+const answerIn = (
+  tx: Transaction,
+  questionId: string,
+  answer: Answer,
+  feedbackFiler?: ConfirmedFeedbackFilerValue,
+  taskCommands?: StoreContext['taskCommands'],
+  redactorForIn?: StoreContext['redactorForIn']
+) =>
+  Effect.map(
+    answerWithOverturnIn(tx, questionId, answer, feedbackFiler, taskCommands, redactorForIn),
+    outcome => outcome.question
+  )
 
 /**
  * Settles the Question with the option its unanswered rule applies, once it holds the Question's lock and still finds
@@ -2115,7 +2230,9 @@ const settlePendingAnswerIn = (
   tx: Transaction,
   questionId: string,
   now: Date,
-  feedbackFiler?: ConfirmedFeedbackFilerValue
+  feedbackFiler?: ConfirmedFeedbackFilerValue,
+  taskCommands?: StoreContext['taskCommands'],
+  redactorForIn?: StoreContext['redactorForIn']
 ) =>
   Effect.gen(function* () {
     const locked = yield* lockToSettleIn(tx, questionId)
@@ -2140,7 +2257,9 @@ const settlePendingAnswerIn = (
         idempotencyKey: pending.idempotencyKey,
         settlingPending: true
       },
-      feedbackFiler
+      feedbackFiler,
+      taskCommands,
+      redactorForIn
     )
   })
 
@@ -2202,6 +2321,10 @@ const validateAnswerForQuestion = (question: QuestionRow, answer: Answer) =>
       )
     }
 
+    const unsafe = questionTextProblem(answer.value, 'answer')
+
+    if (unsafe !== undefined) return yield* new ApplicationError('answer_not_accepted', `Answer refused: ${unsafe}`)
+
     const undecoded =
       question.answerSchemaJson === null || question.contract === 'decision' || drafted !== undefined
         ? undefined
@@ -2216,7 +2339,9 @@ const settleLockedWithOverturnIn = (
   tx: Transaction,
   { question, run, stopsClockOf }: LockedToSettle,
   answer: Answer,
-  feedbackFiler?: ConfirmedFeedbackFilerValue
+  feedbackFiler?: ConfirmedFeedbackFilerValue,
+  taskCommands?: StoreContext['taskCommands'],
+  redactorForIn?: StoreContext['redactorForIn']
 ): Effect.Effect<
   { readonly question: Question; readonly tasteOverturn?: TasteOverturnToPropose | undefined },
   Error,
@@ -2306,12 +2431,29 @@ const settleLockedWithOverturnIn = (
         ? undefined
         : yield* confirmThroughQuestionIn(tx, { ...question, confirmsFeedbackDraftId: confirms }, answer, feedbackFiler)
 
+    const undeliverable =
+      question.stepKey === undeliverableFeedbackKind && question.deferredName !== null
+        ? parseUndeliverableFeedbackDeferred(question.deferredName)
+        : undefined
+
+    if (undeliverable !== undefined) {
+      if (taskCommands === undefined)
+        return yield* new ApplicationError(
+          'task_commands_unavailable',
+          'Task commands are required to answer an undeliverable Feedback Question'
+        )
+
+      yield* answerUndeliverableFeedbackIn(tx, question, undeliverable, answer, taskCommands)
+    }
+
     const now = yield* currentDate
 
     const networkHostProposal =
       question.networkHost === null
         ? undefined
-        : yield* allowThroughQuestionIn(tx, { ...question, networkHost: question.networkHost }, answer, now)
+        : yield* allowThroughQuestionIn(tx, { ...question, networkHost: question.networkHost }, answer, now, {
+            ...(redactorForIn === undefined ? undefined : { redactorForIn })
+          })
 
     const answeringAgent = answer.answeredByAgent ?? (answer.byAgent === true ? delegatedAgent : undefined)
 

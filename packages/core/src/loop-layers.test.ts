@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   agentChoices,
+  applyInstructionSectionPatch,
   choiceLaunch,
   launchChoices,
+  mergeAgentInstructions,
   resolveAgent,
+  resolveAgentWithProvenance,
   resolveLayered,
   type AgentListing,
   type LayerListings
@@ -179,6 +182,46 @@ describe('resolveAgent', () => {
     expect(resolved({}, {})).toBeUndefined()
   })
 
+  it('inherits toolless, drops it when a child adds non-empty tools without setting toolless, and lets explicit toolless: false override it', () => {
+    const workspace: readonly AgentListing[] = [{ id: 'judge', harness: 'claude', toolless: true }]
+
+    const inherited = resolveAgentWithProvenance(
+      'judge',
+      agents({ team: [{ id: 'judge', extends: 'judge', effort: 'high' }], workspace })
+    )
+
+    expect(inherited?.agent.toolless).toBe(true)
+    expect(inherited?.fieldLayers.toolless).toBe('workspace')
+    expect(inherited?.fieldOrigins.toolless).toMatchObject({ id: 'judge', layer: 'workspace' })
+
+    const keptOnEmptyTools = resolveAgentWithProvenance(
+      'judge',
+      agents({ team: [{ id: 'judge', extends: 'judge', tools: [] }], workspace })
+    )
+
+    expect(keptOnEmptyTools?.agent.toolless).toBe(true)
+    expect(keptOnEmptyTools?.fieldLayers.toolless).toBe('workspace')
+
+    const dropped = resolveAgentWithProvenance(
+      'judge',
+      agents({ team: [{ id: 'judge', extends: 'judge', tools: ['web'] }], workspace })
+    )
+
+    expect(dropped?.agent.toolless).toBeUndefined()
+    expect(dropped?.agent.tools).toEqual(['web'])
+    expect(dropped?.fieldLayers.toolless).toBeUndefined()
+    expect(dropped?.fieldOrigins.toolless).toBeUndefined()
+
+    const explicitFalse = resolveAgentWithProvenance(
+      'judge',
+      agents({ team: [{ id: 'judge', extends: 'judge', toolless: false }], workspace })
+    )
+
+    expect(explicitFalse?.agent.toolless).toBe(false)
+    expect(explicitFalse?.fieldLayers.toolless).toBe('team')
+    expect(explicitFalse?.fieldOrigins.toolless).toMatchObject({ id: 'judge', layer: 'team' })
+  })
+
   describe('instructions merge by section heading', () => {
     const parent = {
       id: 'reviewer',
@@ -228,6 +271,146 @@ describe('resolveAgent', () => {
       expect(resolved?.agent.instructions).toBe(
         'You review our changes.\n\n## Findings\n\nGive each a file and line.\n\n## Rebuttals\n\nJudge on merits.'
       )
+    })
+
+    it('supports append mode while keeping replace as the default', () => {
+      const appended = mergeAgentInstructions(parent.instructions, '## Findings\n\nAlso note severity.', 'append')
+
+      expect(appended).toBe(
+        'You review changes.\n\n## Findings\n\nGive each a file and line.\n\nAlso note severity.\n\n## Rebuttals\n\nJudge on merits.'
+      )
+
+      const appendedTwice = mergeAgentInstructions(appended, '## Findings\n\nCheck tests too.', 'append')
+
+      expect(appendedTwice).toBe(
+        'You review changes.\n\n## Findings\n\nGive each a file and line.\n\nAlso note severity.\n\nCheck tests too.\n\n## Rebuttals\n\nJudge on merits.'
+      )
+
+      const replacedAfterAppend = mergeAgentInstructions(appendedTwice, '## Findings\n\nOnly blockers.', 'replace')
+
+      expect(replacedAfterAppend).toBe(
+        'You review changes.\n\n## Findings\n\nOnly blockers.\n\n## Rebuttals\n\nJudge on merits.'
+      )
+
+      expect(mergeAgentInstructions(parent.instructions, '## House rules\n\nNo new deps.', 'append')).toBe(
+        'You review changes.\n\n## Findings\n\nGive each a file and line.\n\n## Rebuttals\n\nJudge on merits.\n\n## House rules\n\nNo new deps.'
+      )
+
+      expect(mergeAgentInstructions(parent.instructions, 'Extra intro.', 'append')).toBe(
+        'You review changes.\n\nExtra intro.\n\n## Findings\n\nGive each a file and line.\n\n## Rebuttals\n\nJudge on merits.'
+      )
+
+      expect(mergeAgentInstructions(parent.instructions, '## Findings\n\nOnly blockers.')).toBe(
+        'You review changes.\n\n## Findings\n\nOnly blockers.\n\n## Rebuttals\n\nJudge on merits.'
+      )
+    })
+
+    it('ignores ## headings inside fenced code blocks and keeps CommonMark fence char/length rules', () => {
+      const withBackticks = [
+        '## Examples',
+        '',
+        '```markdown',
+        '## Summary',
+        '',
+        'Fake summary inside code block.',
+        '```',
+        '',
+        '## Summary',
+        '',
+        'Real summary.'
+      ].join('\n')
+
+      expect(mergeAgentInstructions(withBackticks, '## Summary\n\nAppended.', 'append')).toBe(
+        [
+          '## Examples',
+          '',
+          '```markdown',
+          '## Summary',
+          '',
+          'Fake summary inside code block.',
+          '```',
+          '',
+          '## Summary',
+          '',
+          'Real summary.',
+          '',
+          'Appended.'
+        ].join('\n')
+      )
+
+      const withNestedFence = [
+        '## Examples',
+        '',
+        '````markdown',
+        '```',
+        '## Summary',
+        '```',
+        '````',
+        '',
+        '## Summary',
+        '',
+        'Real summary.'
+      ].join('\n')
+
+      expect(mergeAgentInstructions(withNestedFence, '## Summary\n\nReplaced.', 'replace')).toBe(
+        ['## Examples', '', '````markdown', '```', '## Summary', '```', '````', '', '## Summary', '', 'Replaced.'].join(
+          '\n'
+        )
+      )
+
+      const withTildeFence = [
+        '## Examples',
+        '',
+        '~~~~md',
+        '~~~',
+        '## Summary',
+        '```',
+        '~~~~',
+        '',
+        '## Summary',
+        '',
+        'Real summary.'
+      ].join('\n')
+
+      expect(mergeAgentInstructions(withTildeFence, '## Summary\n\nUpdated.', 'append')).toBe(
+        [
+          '## Examples',
+          '',
+          '~~~~md',
+          '~~~',
+          '## Summary',
+          '```',
+          '~~~~',
+          '',
+          '## Summary',
+          '',
+          'Real summary.',
+          '',
+          'Updated.'
+        ].join('\n')
+      )
+
+      // Backtick info strings containing backticks do NOT open a fenced code block per CommonMark §4.5.
+      const withInlineBackticks = ['## Examples', '', '```inline```', '', '## Summary', '', 'Real summary.'].join('\n')
+
+      expect(mergeAgentInstructions(withInlineBackticks, '## Summary\n\nUpdated.', 'replace')).toBe(
+        ['## Examples', '', '```inline```', '', '## Summary', '', 'Updated.'].join('\n')
+      )
+    })
+
+    it('keeps applyInstructionSectionPatch strictly scoped to its target heading and avoids empty append reformatting', () => {
+      const base = '## Examples\n\nOld.\n\n## Summary\n\nReal summary.'
+      const unfencedBody = 'Line 1.\n\n## Other\n\nStill inside examples.'
+
+      expect(applyInstructionSectionPatch(base, '## Examples', unfencedBody, 'replace')).toBe(
+        '## Examples\n\nLine 1.\n\n## Other\n\nStill inside examples.\n\n## Summary\n\nReal summary.'
+      )
+
+      expect(applyInstructionSectionPatch('## Rules\r\n\r\nBase.', '## Rules', '', 'append')).toBe(
+        '## Rules\r\n\r\nBase.'
+      )
+      expect(applyInstructionSectionPatch('## Rules\nBase.', '## Rules', '   \n\t ', 'append')).toBe('## Rules\nBase.')
+      expect(mergeAgentInstructions('## Rules\r\n\r\nBase.', '## Rules\n\n   ', 'append')).toBe('## Rules\r\n\r\nBase.')
     })
   })
 

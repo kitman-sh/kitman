@@ -30,8 +30,8 @@ export const services = Layer.merge(BunServices.layer, Compression.layer)
 export const agentStepExecutor = (input: Parameters<typeof stepExecutorOf>[0]) =>
   stepExecutorOf({
     ...input,
-    runAgent: (unit, worktree, session, steered, refused, launched) =>
-      Effect.andThen(launched, input.runAgent(unit, worktree, session, steered, refused, launched))
+    runAgent: (unit, worktree, session, steered, refused, launched, outOfMemory) =>
+      Effect.andThen(launched, input.runAgent(unit, worktree, session, steered, refused, launched, outOfMemory))
   })
 
 /** A bare origin repository with one commit on `main`, standing in for the forge. */

@@ -111,3 +111,54 @@ export const UnclaimedEnvironments = Schema.Struct({
 })
 
 export type UnclaimedEnvironments = (typeof UnclaimedEnvironments)['Type']
+
+export const RunTerminalMode = Schema.Literals(['shell', 'attach'])
+
+export type RunTerminalMode = (typeof RunTerminalMode)['Type']
+
+/** Opens a shell or attaches to the agent's terminal in a Run's Environment on its Runner's machine. */
+export const RunTerminalOpenInput = Schema.Struct({
+  mode: RunTerminalMode,
+  /** Optional Runner on the local machine; verified against the Run's attempts when present. */
+  runnerId: Schema.optionalKey(Id)
+})
+
+export type RunTerminalOpenInput = (typeof RunTerminalOpenInput)['Type']
+
+export const RunTerminalOpenResult = Schema.Struct({
+  runId: Id,
+  runnerId: Id,
+  stepAttemptId: Schema.optionalKey(Id),
+  mode: RunTerminalMode
+})
+
+export type RunTerminalOpenResult = (typeof RunTerminalOpenResult)['Type']
+
+export const RunPortAction = Schema.Literals(['list', 'open', 'close'])
+
+export type RunPortAction = (typeof RunPortAction)['Type']
+
+export const TcpPort = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))
+
+export type TcpPort = (typeof TcpPort)['Type']
+
+/** Authorizes and audits listing, opening, or closing a forwarded TCP port in a Run's Environment on its Runner's machine. */
+export const RunPortsInput = Schema.Struct({
+  action: RunPortAction,
+  /** The TCP port inside the Environment; required for `open` and `close`. */
+  port: Schema.optionalKey(TcpPort),
+  /** Optional Runner on the local machine; verified against the Run's attempts when present. */
+  runnerId: Schema.optionalKey(Id)
+})
+
+export type RunPortsInput = (typeof RunPortsInput)['Type']
+
+export const RunPortsResult = Schema.Struct({
+  runId: Id,
+  runnerId: Id,
+  stepAttemptId: Schema.optionalKey(Id),
+  action: RunPortAction,
+  port: Schema.optionalKey(TcpPort)
+})
+
+export type RunPortsResult = (typeof RunPortsResult)['Type']

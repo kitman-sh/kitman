@@ -35,6 +35,16 @@ export const DeliveredTarget = Schema.Struct({
 
 export type DeliveredTarget = typeof DeliveredTarget.Type
 
+/** A repository's latest Release Run when it failed and has not been superseded. */
+export const FailedReleaseRun = Schema.Struct({
+  runId: Schema.String,
+  status: Schema.String,
+  outcome: Schema.optionalKey(Schema.String),
+  tag: Schema.optionalKey(Schema.String)
+})
+
+export type FailedReleaseRun = typeof FailedReleaseRun.Type
+
 /** One of a Task's merged ChangeRequests, the Releases that contain it and the Deploy Targets that run it. */
 export const ChangeDelivery = Schema.Struct({
   changeRequestId: Schema.String,
@@ -50,6 +60,13 @@ export const ChangeDelivery = Schema.Struct({
   branch: Schema.String,
   mergeRevision: Schema.optionalKey(Schema.String),
   status: ChangeDeliveryStatus,
+  /** Whether the repository has any Releases or Release Runs visible to the reader. */
+  hasReleases: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The repository's latest Release Run, when the change is not yet in a full Release (`merged` or `prerelease`) and
+   * that Release Run failed without a later full Release or Release Run superseding it.
+   */
+  latestFailedRelease: Schema.optionalKey(FailedReleaseRun),
   /** The prereleases that contain it, oldest first; none cut after it was reverted. */
   prereleases: Schema.Array(DeliveredRelease),
   /** The first full version that contains it; none cut after it was reverted. */

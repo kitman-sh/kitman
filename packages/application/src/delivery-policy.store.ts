@@ -26,6 +26,7 @@ import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { KitmanDb } from './db'
 import { linkBySignal, tasksOf } from './change-request-tasks'
 import { observedChangeRequest } from './notifications'
+import { enqueueChangeRequestDiffStatsIn } from './run-diff-stat-records'
 import { Notifications, TaskProgress } from '@kitman/tasks/application'
 
 type DeliverySafeEvidence = { readonly [key: string]: JsonValue }
@@ -486,7 +487,7 @@ export const DeliveryPolicyStoreLive = Layer.effect(
               actor: { type: changeRequest.createdByActorType, id: changeRequest.createdByActorId }
             })
 
-            if (observed !== undefined)
+            if (observed !== undefined) {
               yield* observedChangeRequest({
                 tx,
                 ...(providerExisting === undefined ? undefined : { before: providerExisting }),
@@ -494,6 +495,24 @@ export const DeliveryPolicyStoreLive = Layer.effect(
                 taskIds: yield* tasksOf(tx, observed.id),
                 observationId
               }).pipe(noticed)
+
+              const previousHead = providerExisting?.providerMetadataJson.headCommitSha
+              const nextHead = observed.providerMetadataJson.headCommitSha
+
+              if (
+                providerExisting?.providerMetadataJson.forked !== true &&
+                observed.providerMetadataJson.forked !== true &&
+                nextHead !== undefined &&
+                nextHead.toLowerCase() !== previousHead?.toLowerCase()
+              )
+                yield* enqueueChangeRequestDiffStatsIn(tx, {
+                  workspaceId: observed.workspaceId,
+                  repoBindingId: observed.repoBindingId,
+                  sourceBranch: observed.sourceBranch,
+                  changeRequestId: observed.id,
+                  headSha: nextHead
+                })
+            }
 
             yield* tx
               .insert(changeRequestObservations)

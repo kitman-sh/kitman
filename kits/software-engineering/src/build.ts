@@ -14,6 +14,7 @@ import {
   splitOff,
   step,
   surfaces,
+  syncBase,
   taskCriteria,
   taskSplit,
   testsNotRunReasons,
@@ -414,6 +415,19 @@ const gated = ({
 
   const reasons = verdict.settled ? [] : verdict.reasons
 
+  const passedOnTarget =
+    before._tag === 'Reproduced' && before.passedOnTarget !== undefined
+      ? { name: before.check.name, target: before.passedOnTarget, tree: before.base.tree }
+      : undefined
+
+  const reportedReasons =
+    passedOnTarget === undefined
+      ? reasons
+      : [
+          ...reasons.filter(reason => !reason.startsWith(`${passedOnTarget.name} does not fail on the base tree `)),
+          `${passedOnTarget.name} no longer fails on ${passedOnTarget.target} (tree ${passedOnTarget.tree}), so the reproduction is not taken for a fix`
+        ]
+
   const afterMerge = criteria.flatMap(answer =>
     answer.status === 'after_merge' && reviewedAs(answer, cases, scope)?.status === 'after_merge'
       ? [{ criterion: answer.criterion, detail: answer.detail }]
@@ -439,7 +453,7 @@ const gated = ({
   // An Outcome's gate may not read every check, so a failing one is reported here too, once.
   const unsettled = [
     ...new Set([
-      ...reasons,
+      ...reportedReasons,
       // The investigation gate settles on the conclusion alone, but this one ships with a change.
       ...notRun,
       ...brokenChecks(last.head).map(check => failsOn('head', check, last.head.tree)),
@@ -677,6 +691,27 @@ const build = defineLoop({
         })
       )
 
+      const targetLabel = target ?? 'the default branch'
+
+      // A Build that starts again takes in its target branch before its first check; a clean up-to-date sync runs nothing extra.
+      const targetSync =
+        continuing === undefined
+          ? undefined
+          : yield* syncBase('sync', { agent: 'implementer', ...(target === undefined ? undefined : { target }) })
+
+      if (targetSync?.status === 'merged' && targetSync.settled.length > 0)
+        yield* note('sync:resolved', {
+          text: `Merged ${targetLabel} into the branch before the first check and resolved conflicts in: ${targetSync.settled.join(', ')}.`
+        })
+      else if (targetSync?.status === 'conflict') {
+        const message = `Could not merge ${targetLabel} into the branch before the first check: ${targetSync.files.join(', ')} (${targetSync.reason}).`
+
+        yield* note('sync:conflict', { kind: 'blocker', text: message })
+
+        return yield* new BuildBlocked({ message })
+      }
+
+      const targetMerged = targetSync?.status === 'merged' ? targetLabel : undefined
       const cases = listedCases(input.taskOutOfScope)
 
       // Kitman files a split when a person approves it, whichever Step asked; splitOff here finds what it filed.
@@ -692,6 +727,7 @@ const build = defineLoop({
           words,
           outcome,
           continuing,
+          ...(targetMerged === undefined ? undefined : { targetMerged }),
           ...(domain === undefined ? undefined : { domain })
         })
 
@@ -729,6 +765,11 @@ const build = defineLoop({
               const repro = needsProofFromBefore(outcome)
                 ? yield* phase('Reproduce', runReproduced())
                 : yield* runReproduced()
+
+              if (repro._tag === 'Reproduced' && repro.passedOnTarget !== undefined)
+                yield* note('reproduced:passed-on-target', {
+                  text: `${repro.check.name} no longer fails on ${repro.passedOnTarget} (tree ${repro.base.tree}), so the reproduction is not taken for a fix.`
+                })
 
               const impl = yield* runImplemented(repro._tag === 'Reproduced' ? repro.check : undefined)
 
@@ -826,6 +867,7 @@ const build = defineLoop({
 
       let last: Rallied = rally
       let rounds = rally.round
+      let nextRound = (rally.lastRound ?? rally.round) + 1
       let claims = rally.claims
       let answers = firstAnswers
       let answersOn = answeredOn
@@ -858,6 +900,7 @@ const build = defineLoop({
 
         const again = yield* rallied({
           ...rallyingFrom(last),
+          firstRound: nextRound,
           maxRounds: 1,
           claims,
           reviewed: last.head.revision,
@@ -871,6 +914,7 @@ const build = defineLoop({
 
         last = again
         rounds += again.round
+        nextRound = (again.lastRound ?? nextRound + again.round - 1) + 1
         claims = again.claims
       }
 

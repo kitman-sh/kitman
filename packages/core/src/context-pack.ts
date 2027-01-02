@@ -1,6 +1,7 @@
 import * as Schema from 'effect/Schema'
 import * as RuntimeType from './runtime-type'
 import { ActorType, Id, Timestamp } from './common'
+import { SimilarKind, SimilarMatchedBy } from './similar'
 
 export const ContextPackModes = ['planning', 'implementation', 'debugging', 'review', 'handoff'] as const
 
@@ -87,11 +88,24 @@ export function normalizeContextPackVerificationCommands<InputType>(input: Input
     .filter(command => command.length > 0)
 }
 
+export const ContextPackRelatedRef = Schema.Struct({
+  kind: SimilarKind,
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  matchedBy: SimilarMatchedBy,
+  rank: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+export const ContextPackRelatedModes = ['hybrid', 'lexical_only', 'unavailable'] as const
+
+export const ContextPackRelatedMode = Schema.Literals(ContextPackRelatedModes)
+
 export const ContextPackRelevanceSummary = Schema.Struct({
   included: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
   omitted: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
   notes: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
-  readiness: Schema.optionalKey(ContextPackReadinessEvidence)
+  readiness: Schema.optionalKey(ContextPackReadinessEvidence),
+  relatedRefs: Schema.optionalKey(Schema.Array(ContextPackRelatedRef)),
+  relatedMode: Schema.optionalKey(ContextPackRelatedMode)
 })
 
 export const ContextPackBudget = Schema.Struct({
@@ -172,6 +186,10 @@ export type ContextPackIndexEntry = (typeof ContextPackIndexEntry)['Type']
 export type ContextPackRetrievalRef = (typeof ContextPackRetrievalRef)['Type']
 
 type ContextPackReadinessEvidence = (typeof ContextPackReadinessEvidence)['Type']
+
+export type ContextPackRelatedRef = (typeof ContextPackRelatedRef)['Type']
+
+export type ContextPackRelatedMode = (typeof ContextPackRelatedMode)['Type']
 
 export type ContextPackRelevanceSummary = (typeof ContextPackRelevanceSummary)['Type']
 

@@ -155,7 +155,12 @@ export const readOpenCodeLogin = (binary: string, source: string) =>
         ? Option.none<readonly JsonValue[]>()
         : yield* runOpenCode(binary, store, ['auth', 'export']).pipe(
             Effect.map(decodeExport),
-            Effect.orElseSucceed(() => Option.none<readonly JsonValue[]>())
+            Effect.catch(error =>
+              Effect.as(
+                Effect.logWarning('opencode_auth_export_failed', { binary, error: error.message }),
+                Option.none<readonly JsonValue[]>()
+              )
+            )
           )
 
     if (Option.isNone(exported)) {

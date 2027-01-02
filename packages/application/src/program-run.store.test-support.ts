@@ -445,6 +445,7 @@ export const createProgramRunHarness = (tag: string) => {
       readonly appliesChanges?: boolean
       readonly pushesFinishedWork?: boolean
       readonly environment?: EnvironmentClaim
+      readonly carriesOn?: readonly string[]
     } = {}
   ) =>
     withStore(store =>
@@ -467,6 +468,7 @@ export const createProgramRunHarness = (tag: string) => {
         readsProfiles: true,
         leaseDurationSeconds: 60,
         ...(input.owner === undefined ? undefined : { personalOwnerUserId: input.owner }),
+        ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
         ...(input.now === undefined ? undefined : { now: input.now })
       })
     )

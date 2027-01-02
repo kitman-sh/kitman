@@ -2994,6 +2994,124 @@ describe('pm-mission and a merge into the default branch under a manual release 
 
     expect(capabilitiesOf(release).filter(capability => !granted.includes(capability))).toEqual([])
   })
+
+  it('drains a completing merge emitted after mission.completed and starts its Release with the same idempotencyKey', async () => {
+    const done = completed()
+    const merged = landMerged()
+
+    const ran = await run({
+      recordedEvents: [done, merged],
+      hostSteps: {
+        [`mission:${merged.sequence}`]: {
+          ...mission({ status: 'completed' }),
+          deliveryGrant: tagGrant,
+          repositoryDeployTargets: [{ repoBindingId: missionRepository, deployTargets: ['staging'] }]
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releasesRequested(ran)).toEqual([
+      {
+        loop: 'release',
+        input: { revision: mergeRevision, repoBindingId: missionRepository, deploy: false },
+        purpose: 'pm:release',
+        missionId,
+        idempotencyKey: `pm-release:${missionId}:${missionRepository}:${mergeRevision}`
+      }
+    ])
+    expect(releaseActions(ran)).toMatchObject([
+      {
+        kind: 'release_started',
+        subject: { type: 'mission', id: missionId },
+        fact: {
+          kind: 'release_started',
+          missionId,
+          revision: mergeRevision
+        }
+      }
+    ])
+  })
+
+  it('drains a completing merge arriving in the same batch right after mission.completed without double-starting it', async () => {
+    const done = completed()
+    const merged = landMerged()
+
+    const ran = await run({
+      recordedEvents: [],
+      hostSteps: {
+        'events:1': { events: [done, merged], cursor: merged.sequence },
+        // `after` is already `merged.sequence`, so Postgres returns no rows on the drain read.
+        [`landed:${done.sequence}`]: { events: [], cursor: merged.sequence },
+        [`mission:${merged.sequence}`]: {
+          ...mission({ status: 'completed' }),
+          deliveryGrant: deployGrant('staging'),
+          repositoryDeployTargets: [{ repoBindingId: missionRepository, deployTargets: ['staging', 'production'] }]
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releasesRequested(ran)).toEqual([
+      {
+        loop: 'release',
+        input: {
+          revision: mergeRevision,
+          repoBindingId: missionRepository,
+          deploy: true,
+          deployTarget: 'staging',
+          deployPromote: false
+        },
+        purpose: 'pm:release',
+        missionId,
+        idempotencyKey: `pm-release:${missionId}:${missionRepository}:${mergeRevision}`
+      }
+    ])
+  })
+
+  it.each([
+    {
+      what: 'no live delivery grant covers tagging it',
+      grant: undefined,
+      cause: 'no-delivery-grant' as const
+    },
+    {
+      what: 'the delivery grant only goes up to merge',
+      grant: { ceiling: 'merge' as const, deployTargets: [] },
+      cause: 'merge-only-grant' as const
+    }
+  ])(
+    'journals release_not_started when a completing merge drained on mission.completed has $what',
+    async ({ grant, cause }) => {
+      const done = completed()
+      const merged = landMerged()
+
+      const ran = await run({
+        recordedEvents: [done, merged],
+        hostSteps: {
+          [`mission:${merged.sequence}`]: {
+            ...mission({ status: 'completed' }),
+            ...(grant === undefined ? undefined : { deliveryGrant: grant })
+          }
+        }
+      })
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(releasesRequested(ran)).toEqual([])
+      expect(releaseActions(ran)).toMatchObject([
+        {
+          kind: 'release_not_started',
+          subject: { type: 'mission', id: missionId },
+          fact: {
+            kind: 'release_not_started',
+            missionId,
+            revision: mergeRevision,
+            cause: { kind: cause }
+          }
+        }
+      ])
+    }
+  )
 })
 
 describe("pm-mission and a person's answer to its own Question", () => {
@@ -3389,6 +3507,34 @@ describe("pm-mission releasing its Mission's Backlog", () => {
     ])
   })
 
+  it('waits for its next Event only until Kitman says to release again, while Tasks wait for room', async () => {
+    const done = completed()
+    const againAt = '2026-12-16T00:15:00.000Z'
+    const waits: (string | undefined)[] = []
+
+    const ran = await run({
+      hostSteps: {
+        'release:1': { released: [{ taskId: 'task-a', stateId: 'ready-for-agents' }], againAt },
+        'release:2': { released: [{ taskId: 'task-b', stateId: 'ready-for-agents' }] }
+      },
+      activities: {
+        nextEvents: {
+          run: ({ after, until }: { readonly after: number; readonly until?: string | undefined }) =>
+            Effect.sync(() => {
+              waits.push(until)
+
+              return waits.length === 1 ? { events: [], cursor: after } : { events: [done], cursor: done.sequence }
+            })
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releases(ran)).toEqual(['release:1', 'release:2'])
+    expect(waits[0]).toBe(againAt)
+    expect(waits[1]).not.toBe(againAt)
+  })
+
   it('journals not_released once while Kitman refuses for the same reason, and again when the reason changes', async () => {
     const notFound = scriptedFailure('Mission mission-1 not found', 'not_found')
     const done = completed()
@@ -3648,6 +3794,50 @@ describe('pm-mission and a failed Release', () => {
     expect(ran.openedDecisions[0]?.decision.options?.map(option => option.id)).toEqual([retryRelease, handleIt])
   })
 
+  it('gives the agent why the Release and each Deploy that did not succeed ended, and names no tool it lacks', async () => {
+    const recorded = released({
+      runId: 'r-1',
+      outcome: 'published',
+      tag: '1.2.3',
+      failure: 'deploy_failed',
+      deploys: [
+        { runId: 'd-1', deployIds: ['dep-1'], status: 'failed' },
+        { runId: 'd-2', deployIds: ['dep-2'], status: 'succeeded' },
+        { runId: 'd-3', deployIds: [], status: 'failed' }
+      ]
+    })
+
+    const key = String(recorded.sequence)
+
+    const ran = await run({
+      recordedEvents: [recorded, completed()],
+      outputs: { [`judgeRelease:${key}`]: judged },
+      hostSteps: {
+        [`release_result:${key}`]: failedRun,
+        [`deploy_result:${key}:d-1`]: {
+          runId: 'd-1',
+          loop: 'deploy',
+          status: 'completed',
+          output: { status: 'deploy_failed', reason: 'The host refused the connection' }
+        },
+        [`deploy_result:${key}:d-3`]: {
+          runId: 'd-3',
+          loop: 'deploy',
+          status: 'failed',
+          failure: { summary: 'Its Runner stopped', code: 'RunnerStopped' }
+        }
+      }
+    })
+
+    const prompt = workLaunchesOf(ran.agentLaunches)[0]?.prompt
+
+    expect(prompt).toContain('- release Run r-1: failed, ended deploy_failed: Deploy failed')
+    expect(prompt).toContain('- deploy Run d-1: completed, ended deploy_failed: The host refused the connection')
+    expect(prompt).toContain('- deploy Run d-3: failed: Its Runner stopped; RunnerStopped')
+    expect(prompt).not.toContain('d-2:')
+    expect(prompt).not.toContain('Read with the Kitman MCP')
+  })
+
   it('recommends leaving it to the lead when the PM cannot judge it', async () => {
     const recorded = releaseFailed()
 
@@ -3875,6 +4065,19 @@ describe('pm-mission and a failed Release', () => {
     [
       { needed: false, why: 'superseded', byRunId: 'r-2' },
       { kind: 'superseded', byRunId: 'r-2' }
+    ],
+    [
+      {
+        needed: false,
+        why: 'superseded',
+        byRunId: 'r-2',
+        deployedBy: { runId: 'r-2', tag: 'v1.3.0', target: 'production' }
+      },
+      {
+        kind: 'superseded',
+        byRunId: 'r-2',
+        detail: 'a later Release Run r-2 (v1.3.0) already deployed this merge to production'
+      }
     ]
   ])('asks nobody about a failed Release that needs nothing now: %j', async (standing, cause) => {
     const recorded = releaseFailed()
@@ -3891,6 +4094,59 @@ describe('pm-mission and a failed Release', () => {
       kind: 'not_needed',
       fact: { kind: 'not_needed', runId: 'r-1', cause }
     })
+  })
+
+  it('names a later Release and its tag in the release-failed Question and recommends leaving it to the lead', async () => {
+    const deployedBy = { runId: 'r-2', tag: 'v1.3.0', target: 'production' }
+    const { ran, key } = await failing(releaseFailed(), undefined, { ...failedRun, deployedBy })
+
+    expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain(
+      'A later Release Run r-2 (v1.3.0) already deployed this merge to production.'
+    )
+    expect(ran.openedQuestions).toHaveLength(1)
+    expect(ran.openedQuestions[0]?.request.prompt).toContain(
+      'A later Release Run r-2 (v1.3.0) already deployed this merge to production.'
+    )
+    expect(ran.openedQuestions[0]?.request).toMatchObject({
+      recommended: handleIt,
+      recommendationReason: expect.stringContaining('r-2 (v1.3.0)'),
+      pm: { kind: 'irreversible', recommendation: handleIt, missionId }
+    })
+    expect(actions(ran.journal.activities).filter(action => action.kind === 'asked')).toMatchObject([
+      {
+        kind: 'asked',
+        subject: { type: 'release', id: 'r-1' },
+        fact: {
+          kind: 'release_asked',
+          runId: 'r-1',
+          recommendation: handleIt
+        }
+      }
+    ])
+    expect(ran.steps.map(step => step.name)).toContain(`release_result:${key}`)
+  })
+
+  it('falls back to standing.deployedBy when runResult does not include it', async () => {
+    const recorded = releaseFailed()
+    const key = String(recorded.sequence)
+
+    const ran = await run({
+      recordedEvents: [recorded, completed()],
+      outputs: { [`judgeRelease:${key}`]: judged },
+      hostSteps: {
+        [`release_standing:${key}`]: {
+          needed: true,
+          deployedBy: { runId: 'r-3', tag: 'v1.4.0', target: 'staging' }
+        },
+        [`release_result:${key}`]: failedRun
+      }
+    })
+
+    expect(ran.openedQuestions).toHaveLength(1)
+    expect(ran.openedQuestions[0]?.request.prompt).toContain(
+      'A later Release Run r-3 (v1.4.0) already deployed this merge to staging.'
+    )
+    expect(ran.openedQuestions[0]?.request.recommended).toBe(handleIt)
   })
 
   it.each([

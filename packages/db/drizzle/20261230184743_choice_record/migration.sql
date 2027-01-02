@@ -1,0 +1,2 @@
+ALTER TABLE "step_attempts" ADD COLUMN "choice_record_json" jsonb;--> statement-breakpoint
+ALTER TABLE "step_attempts" ADD CONSTRAINT "step_attempts_choice_record_object_check" CHECK ("choice_record_json" IS NULL OR jsonb_typeof("choice_record_json") = 'object');

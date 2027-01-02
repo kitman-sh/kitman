@@ -97,6 +97,7 @@ export const seedTask = (
     readonly acceptanceCriteria?: readonly string[]
     readonly promise?: string
     readonly outOfScope?: readonly string[]
+    readonly plannedPaths?: readonly string[]
     readonly labels?: readonly string[]
     readonly state?: SeedState
     /** The Workspace's default Task Type when left out. */
@@ -133,6 +134,7 @@ export const seedTask = (
       acceptanceCriteriaJson: [...(input.acceptanceCriteria ?? [])],
       ...(input.promise === undefined ? undefined : { promise: input.promise }),
       outOfScopeJson: [...(input.outOfScope ?? [])],
+      plannedPathsJson: [...(input.plannedPaths ?? [])],
       typeId: type.id,
       stateId: seededStateId(input.teamId, state),
       stateCategory: category,

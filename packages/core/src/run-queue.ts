@@ -17,7 +17,8 @@ export type ClaimRank = (typeof ClaimRanks)[number]
 
 /**
  * The ranks a Work Unit stores, by their index in `claim_rank`. Shipping is read at the claim instead, as a Release, a
- * Conductor holding its branch's merge turn, or a Child Run of either.
+ * Conductor holding its branch's merge turn, merged while a `drain` Release waits for it, or in the merge queue, or a
+ * Child Run of any.
  */
 export const StoredClaimRanks = ['in_progress', 'finishing', 'new'] as const satisfies readonly ClaimRank[]
 
@@ -296,6 +297,7 @@ export type RunnerCapability =
   | 'deployFromRelease'
   | 'deploySecrets'
   | 'measure'
+  | 'releaseBuild'
   | 'resolve'
   | 'versions'
   | 'command'
@@ -329,6 +331,8 @@ export type RunnerLack =
       readonly signIns?: readonly ProviderSignIn[]
       readonly models?: readonly string[]
       readonly subscriptions?: readonly string[]
+      /** Harnesses skipped because the Runner lacks tool-less sandboxed mode (empty when the Runner itself lacks it). */
+      readonly noToollessMode?: readonly string[]
       readonly apiKeys?: {
         readonly blockedBy: PolicyLevel
         /** `provider` for a key of one provider of a Harness that has others. */
@@ -368,6 +372,7 @@ const capabilityWords: Record<RunnerCapability, string> = {
   deployFromRelease: 'deploys from a released tag',
   deploySecrets: 'deploys with the Secrets of their target',
   measure: 'measures',
+  releaseBuild: 'release build reads',
   resolve: 'revision resolves',
   versions: 'version reads',
   command: 'commands',
@@ -411,6 +416,7 @@ const harnessLackWords = ({
   signIns = [],
   models = [],
   subscriptions = [],
+  noToollessMode,
   apiKeys
 }: Extract<RunnerLack, { readonly kind: 'harness' }>) => {
   const words = [
@@ -424,6 +430,11 @@ const harnessLackWords = ({
       : [
           `signs in to ${listed(subscriptions)} in vm only with a subscription, which serves only Runs its owner requested`
         ]),
+    ...(noToollessMode === undefined
+      ? []
+      : noToollessMode.length === 0
+        ? ['does not support tool-less sandboxed mode']
+        : [`does not support tool-less sandboxed mode for ${listed(noToollessMode)}`]),
     ...(apiKeys === undefined
       ? []
       : [
@@ -456,6 +467,15 @@ const runSandboxLackWords = ({
 
 /** An amount of memory as people read it. */
 export const inGib = (memoryMib: number) => `${Number((memoryMib / 1024).toFixed(1))} GiB`
+
+/** What a Transcript says of a command of the agent that its Environment had no memory for. */
+export const commandOutOfMemoryLine = ({
+  command,
+  memoryMib
+}: {
+  readonly command: string
+  readonly memoryMib: number
+}) => `The Environment ran out of its ${inGib(memoryMib)} of memory, which ended a command of the agent: ${command}`
 
 const lackWords = (runner: LackingRunner) => {
   switch (runner.lack.kind) {

@@ -16,6 +16,8 @@ export const prepareDockerHome = (input: {
   /** Claude Code is given it with `--add-dir`, so it is trusted with the workspace. */
   readonly configDir: string
   readonly environment: Readonly<Record<string, string>>
+  /** In `vm`, Codex authenticates with its `env_key` placeholder instead of writing `auth.json`. */
+  readonly sandbox?: 'docker' | 'vm'
 }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -36,12 +38,21 @@ export const prepareDockerHome = (input: {
       yield* trustClaudeWorkspace(input.home, input.configDir)
     }
 
-    if (input.adapter.id === 'codex' && openaiKey !== undefined) {
-      yield* fs.makeDirectory(`${input.home}/.codex`, { recursive: true })
-      yield* fs.writeFileString(
-        `${input.home}/.codex/auth.json`,
-        encodeJsonStringSync({ auth_mode: 'apikey', OPENAI_API_KEY: openaiKey }),
-        { mode: 0o600 }
-      )
+    if (input.adapter.id === 'codex') {
+      if (input.sandbox === 'vm') {
+        yield* fs.makeDirectory(`${input.home}/.codex`, { recursive: true })
+        yield* fs.writeFileString(
+          `${input.home}/.codex/config.toml`,
+          `[projects.${encodeJsonStringSync(input.workspace)}]\ntrust_level = "trusted"\n`,
+          { mode: 0o600 }
+        )
+      } else if (openaiKey !== undefined) {
+        yield* fs.makeDirectory(`${input.home}/.codex`, { recursive: true })
+        yield* fs.writeFileString(
+          `${input.home}/.codex/auth.json`,
+          encodeJsonStringSync({ auth_mode: 'apikey', OPENAI_API_KEY: openaiKey }),
+          { mode: 0o600 }
+        )
+      }
     }
   })

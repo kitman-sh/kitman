@@ -36,6 +36,10 @@ export interface KitmanSdkNamespaces {
       readonly get: ClientMethod<'getTranscriptRetention'>
       readonly set: ClientMethod<'setTranscriptRetention'>
     }
+    readonly embedder: {
+      readonly get: ClientMethod<'getWorkspaceEmbedder'>
+      readonly set: ClientMethod<'setWorkspaceEmbedder'>
+    }
     readonly modelRouting: ClientMethod<'getWorkspaceModelRouting'>
     readonly setup: ClientMethod<'getWorkspaceSetup'>
     readonly storage: ClientMethod<'getWorkspaceStorage'>
@@ -114,6 +118,11 @@ export interface KitmanSdkNamespaces {
       readonly list: ClientMethod<'listTeamTaskRelations'>
       readonly add: ClientMethod<'addTeamTaskRelation'>
       readonly remove: ClientMethod<'removeTeamTaskRelation'>
+    }
+    readonly suggestions: {
+      readonly list: ClientMethod<'listTaskRelationSuggestions'>
+      readonly accept: ClientMethod<'acceptTaskRelationSuggestion'>
+      readonly dismiss: ClientMethod<'dismissTaskRelationSuggestion'>
     }
     readonly previewMove: ClientMethod<'previewTeamTaskMove'>
     readonly move: ClientMethod<'moveTeamTask'>
@@ -297,7 +306,12 @@ export interface KitmanSdkNamespaces {
     readonly automaticStarts: ClientMethod<'listAutomaticStarts'>
   }
   readonly schedules: { readonly setEnabled: ClientMethod<'setScheduleVersionEnabled'>; readonly listUnbound: ClientMethod<'listUnboundSchedules'> }
-  readonly agents: { readonly listPrograms: ClientMethod<'listProgramAgents'> }
+  readonly agents: {
+    readonly listPrograms: ClientMethod<'listProgramAgents'>
+    readonly resolved: ClientMethod<'resolvedAgent'>
+    readonly resolve: ClientMethod<'resolveAgent'>
+    readonly report: ClientMethod<'reportAgents'>
+  }
   readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly apply: ClientMethod<'applyProposal'>; readonly listMission: ClientMethod<'listMissionProposals'>; readonly proposeMission: ClientMethod<'proposeMission'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'>; readonly decision: ClientMethod<'getProposalDecision'>; readonly decide: ClientMethod<'decideProposal'>; readonly messages: ClientMethod<'listProposalMessages'>; readonly reply: ClientMethod<'replyOnProposal'> }
   readonly decisions: { readonly list: ClientMethod<'listDecisions'>; readonly get: ClientMethod<'getDecision'>; readonly move: ClientMethod<'moveDecision'> }
   readonly artifacts: { readonly search: ClientMethod<'searchArtifacts'> }
@@ -337,6 +351,8 @@ export interface KitmanSdkNamespaces {
     readonly action: ClientMethod<'takeRunAction'>
     readonly resume: ClientMethod<'resumeRun'>
     readonly recover: ClientMethod<'recoverRun'>
+    readonly openTerminal: ClientMethod<'openRunTerminal'>
+    readonly ports: ClientMethod<'authorizeRunPorts'>
     readonly converse: {
       readonly open: ClientMethod<'openRunConversation'>
       readonly claim: ClientMethod<'claimRunConversation'>
@@ -358,15 +374,36 @@ export interface KitmanSdkNamespaces {
     readonly searchFiles: ClientMethod<'searchRunFiles'>
     readonly testFailures: ClientMethod<'listCheckTestFailures'>
   }
+  readonly profiles: {
+    readonly list: ClientMethod<'listModelProfiles'>
+    readonly show: ClientMethod<'showModelProfile'>
+    readonly create: ClientMethod<'createModelProfile'>
+    readonly update: ClientMethod<'updateModelProfile'>
+    readonly delete: ClientMethod<'deleteModelProfile'>
+    readonly history: ClientMethod<'modelProfileHistory'>
+    readonly restore: ClientMethod<'restoreModelProfile'>
+  }
+  readonly agentRules: {
+    readonly list: ClientMethod<'listAgentRules'>
+    readonly show: ClientMethod<'showAgentRule'>
+    readonly create: ClientMethod<'createAgentRule'>
+    readonly update: ClientMethod<'updateAgentRule'>
+    readonly delete: ClientMethod<'deleteAgentRule'>
+    readonly history: ClientMethod<'agentRuleHistory'>
+    readonly restore: ClientMethod<'restoreAgentRule'>
+    readonly reorder: ClientMethod<'reorderAgentRules'>
+  }
   readonly runners: {
     readonly list: ClientMethod<'listRunners'>
     readonly summary: ClientMethod<'getRunnerSummary'>
     readonly activity: ClientMethod<'listRunnerActivity'>
+    readonly models: ClientMethod<'listRunnerModels'>
     readonly listForeground: ClientMethod<'listForegroundRunners'>
     readonly rescope: ClientMethod<'rescopeRunner'>
     readonly update: ClientMethod<'updateRunner'>
     readonly get: ClientMethod<'getRunner'>
     readonly requestUpdate: ClientMethod<'requestRunnerUpdate'>
+    readonly drain: ClientMethod<'drainRunner'>
     readonly remove: ClientMethod<'removeRunner'>
     readonly updateSettings: ClientMethod<'updateRunnerSettings'>
     readonly settingsHistory: ClientMethod<'listRunnerSettingsHistory'>
@@ -374,6 +411,7 @@ export interface KitmanSdkNamespaces {
     readonly addTeamGrant: ClientMethod<'addRunnerTeamGrant'>
     readonly listTeamGrants: ClientMethod<'listRunnerTeamGrants'>
     readonly removeTeamGrant: ClientMethod<'removeRunnerTeamGrant'>
+    readonly listEmbedders: ClientMethod<'listRunnerEmbedders'>
     readonly listHarnessHolds: ClientMethod<'listRunnerHarnessHolds'>
     readonly clearHarnessHold: ClientMethod<'clearRunnerHarnessHold'>
     readonly attachWorkspace: ClientMethod<'attachRunnerWorkspace'>
@@ -406,16 +444,22 @@ export interface KitmanSdkNamespaces {
     readonly remove: ClientMethod<'removeTaskMember'>
   }
   readonly following: { readonly list: ClientMethod<'listWorkFollows'>; readonly follow: ClientMethod<'followWork'>; readonly unfollow: ClientMethod<'unfollowWork'> }
+  readonly findings: { readonly list: ClientMethod<'listFindings'> }
   readonly taskThread: { readonly listEntries: ClientMethod<'listTaskThreadEntries'>; readonly createEntry: ClientMethod<'createTaskThreadEntry'>; readonly answerQuestion: ClientMethod<'answerTaskQuestion'> }
   readonly taskDependencies: { readonly list: ClientMethod<'listTaskDependencies'>; }
   readonly taskLinks: { readonly list: ClientMethod<'listTaskLinks'>; readonly create: ClientMethod<'createTaskLink'>; readonly delete: ClientMethod<'deleteTaskLink'> }
   readonly assets: { readonly createTaskUpload: ClientMethod<'createTaskAssetUpload'>; readonly listForTask: ClientMethod<'listTaskAssets'>; readonly completeTaskUpload: ClientMethod<'completeTaskAssetUpload'>; readonly getTaskDownloadUrl: ClientMethod<'getTaskAssetDownloadUrl'>; readonly deleteTaskAsset: ClientMethod<'deleteTaskAsset'> }
   readonly memories: { readonly list: ClientMethod<'listMemories'>; readonly get: ClientMethod<'getMemory'>; readonly create: ClientMethod<'createMemory'>; readonly propose: ClientMethod<'proposeMemory'>; readonly edit: ClientMethod<'editMemory'>; readonly approve: ClientMethod<'approveMemory'>; readonly reject: ClientMethod<'rejectMemory'>; readonly deprecate: ClientMethod<'deprecateMemory'>; readonly withdraw: ClientMethod<'withdrawMemory'>; readonly move: ClientMethod<'moveMemory'> }
   readonly transcripts: { readonly search: ClientMethod<'searchTranscripts'> }
+  readonly similar: {
+    readonly find: ClientMethod<'findSimilar'>
+    readonly recordClick: ClientMethod<'recordSimilarClick'>
+  }
   readonly marketplace: { readonly list: ClientMethod<'listMarketplace'>; readonly add: ClientMethod<'addToMarketplace'> }
   readonly sessions: { readonly create: ClientMethod<'createSession'>; readonly listForTask: ClientMethod<'listSessions'>; readonly recordUpdate: ClientMethod<'recordSessionUpdate'>; readonly listUpdates: ClientMethod<'listSessionUpdates'>; readonly end: ClientMethod<'endSession'> }
   readonly contextPacks: { readonly generate: ClientMethod<'createContextPack'>; readonly getSnapshot: ClientMethod<'getContextPack'>; readonly getLatest: ClientMethod<'getLatestContextPack'>; readonly getRetrievalRef: ClientMethod<'getContextPackRetrievalRef'> }
   readonly feedback: { readonly preview: ClientMethod<'previewFeedback'>; readonly send: ClientMethod<'sendFeedback'>; readonly sendBug: ClientMethod<'sendFeedbackBug'>; readonly list: ClientMethod<'listFeedback'>; readonly draftIdea: ClientMethod<'draftFeedbackIdea'>; readonly prepareBug: ClientMethod<'prepareFeedbackBug'>; readonly confirmQuestion: ClientMethod<'confirmFeedbackQuestion'>; readonly drafts: ClientMethod<'listFeedbackDrafts'>; readonly editDraft: ClientMethod<'editFeedbackDraft'>; readonly discardDraft: ClientMethod<'discardFeedbackDraft'>; readonly get: ClientMethod<'getFeedback'>; readonly resolve: ClientMethod<'resolveFeedback'>; readonly block: ClientMethod<'blockOnFeedback'> }
+  readonly choices: { readonly explain: ClientMethod<'explainChoice'> }
 }
 
 function assertCompleteNamespaces(node: NamespaceNode): asserts node is NamespaceNode & KitmanSdkNamespaces {

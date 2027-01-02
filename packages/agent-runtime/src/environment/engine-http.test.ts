@@ -567,6 +567,38 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
       })
   )
 
+  it.live('passes a writable mount through as readonly: false and lists it back as writable', () =>
+    Effect.gen(function* () {
+      const stub = yield* servedStub('keng-')
+      const created = Schema.decodeEffect(Schema.fromJsonString(Schema.Json))
+
+      const listed = yield* Effect.flatMap(Engine, engine =>
+        Effect.gen(function* () {
+          yield* engine.create({
+            ...spec,
+            mounts: [
+              { source: '/srv/harness', target: '/opt/harness' },
+              { source: '/srv/login', target: '/opt/kitman-login', writable: true }
+            ]
+          })
+
+          return yield* engine.list({})
+        })
+      ).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
+
+      expect(yield* created(stub.received[0]?.body ?? '')).toMatchObject({
+        mounts: [
+          { source: '/srv/harness', target: '/opt/harness', readonly: true },
+          { source: '/srv/login', target: '/opt/kitman-login', readonly: false }
+        ]
+      })
+      expect(listed[0]?.mounts).toEqual([
+        { source: '/srv/harness', target: '/opt/harness' },
+        { source: '/srv/login', target: '/opt/kitman-login', writable: true }
+      ])
+    })
+  )
+
   const network: EnvironmentNetwork = {
     allowed: ['github.com', '*.example.com:443'],
     privateHosts: ['db.internal', '10.0.0.4:5432'],

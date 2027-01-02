@@ -8,10 +8,17 @@ import {
   paletteCommands,
   palettePermissions,
   searchResultRow,
+  similarResultRow,
   type Command,
   type CreateWhat,
   type SearchRow
 } from '~/utils/command-palette'
+import {
+  dedupeRelatedItems,
+  hasSearchWords,
+  RelatedWorkGroupLabel,
+  RelatedWorkLexicalNotice
+} from '~/utils/similar'
 import { visionsAtom } from '~/utils/visions'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { missionsAtom } from '~/utils/missions'
@@ -22,6 +29,8 @@ const props = defineProps<{
   /** The Team search reads through; results cover the whole workspace. */
   readonly searchTeamId: string
   readonly searchTeamKey?: string | undefined
+  /** The Team the current page is scoped to; undefined searches the whole Workspace for Related work. */
+  readonly scopeTeamId?: string | undefined
   readonly returnFocusSelector?: string
   readonly teams: readonly NavigationTeam[]
   readonly views: readonly NavigationView[]
@@ -51,6 +60,15 @@ const globalSearch = useGlobalSearchQuery(
   globalSearchOpen
 )
 
+const similarSearch = useSimilarSearchQuery(
+  selectedWorkspaceId,
+  computed(() => props.scopeTeamId),
+  globalSearchQuery,
+  globalSearchOpen
+)
+
+const hasRelatedWords = computed(() => hasSearchWords(globalSearchQuery.value))
+
 const paletteTask = usePaletteTask()
 
 const taskCommand = useTaskCommand()
@@ -73,20 +91,53 @@ const commands = computed(() =>
   })
 )
 
+const globalSearchResults = computed(() => globalSearch.groups.value.flatMap(group => group.results))
+
 /** Search results the commands do not already lead to, as rows of the same list. */
 const searchRows = computed<readonly SearchRow[]>(() => {
   if (globalSearchQuery.value.trim() === '') return []
 
   const reached = new Set(commands.value.flatMap(command => (command.run.kind === 'go' ? [command.run.to] : [])))
 
-  return globalSearch.groups.value
-    .flatMap(group => group.results)
+  return globalSearchResults.value
     .map(result => searchResultRow(result, props.searchTeamKey))
     .filter(row => row.run.kind !== 'go' || !reached.has(row.run.to))
 })
 
+/** Related work from similar(), excluding Tasks already shown in navigation results. */
+const relatedItems = computed(() => {
+  if (!hasRelatedWords.value) return []
+
+  const items = similarSearch.data.value?.items ?? []
+
+  if (items.length === 0) return []
+
+  const navTaskIds = new Set(
+    globalSearchResults.value.filter(result => result.kind === 'task').map(result => result.id)
+  )
+
+  const navTos = new Set(
+    [...commands.value, ...searchRows.value].flatMap(row => (row.run.kind === 'go' ? [row.run.to] : []))
+  )
+
+  return dedupeRelatedItems(items, navTaskIds, navTos)
+})
+
+const relatedItemByRowId = computed(() => new Map(relatedItems.value.map(item => [`similar:${item.kind}:${item.id}`, item])))
+
+const relatedRows = computed<readonly SearchRow[]>(() =>
+  relatedItems.value.flatMap(item => {
+    const row = similarResultRow(item, props.teams)
+
+    return row === undefined ? [] : [row]
+  })
+)
+
 const rows = computed(() =>
-  [...commands.value, ...searchRows.value].map((row, index) => ({ ...row, optionId: `command-palette-option-${index}` }))
+  [...commands.value, ...searchRows.value, ...relatedRows.value].map((row, index) => ({
+    ...row,
+    optionId: `command-palette-option-${index}`
+  }))
 )
 
 const groups = computed(() =>
@@ -249,6 +300,10 @@ const copyLink = async (key: string) => {
 function run(row: Command | undefined) {
   if (row === undefined) return
 
+  const clickedRelated = relatedItemByRowId.value.get(row.id)
+
+  if (clickedRelated !== undefined) similarSearch.recordClick(clickedRelated)
+
   const { run: does } = row
 
   switch (does.kind) {
@@ -344,7 +399,15 @@ function onKeydown(event: KeyboardEvent) {
           role="group"
           :aria-labelledby="`command-palette-group-${groupIndex}`"
         >
-          <div :id="`command-palette-group-${groupIndex}`" class="kitman-palette-group">{{ group.label }}</div>
+          <div :id="`command-palette-group-${groupIndex}`" class="kitman-palette-group">
+            <span>{{ group.label }}</span>
+            <span
+              v-if="group.label === RelatedWorkGroupLabel && similarSearch.mode.value === 'lexical_only'"
+              class="ms-2 font-normal text-muted"
+            >
+              {{ RelatedWorkLexicalNotice }}
+            </span>
+          </div>
           <div
             v-for="row in group.rows"
             :id="row.optionId"
@@ -370,7 +433,7 @@ function onKeydown(event: KeyboardEvent) {
           </div>
         </div>
       </div>
-      <div v-if="globalSearch.isPending.value" class="space-y-2 p-2" aria-hidden="true">
+      <div v-if="globalSearch.isPending.value || similarSearch.isPending.value" class="space-y-2 p-2" aria-hidden="true">
         <USkeleton v-for="item in 2" :key="item" class="h-8" />
       </div>
       <p v-else-if="rows.length === 0" class="px-3 py-6 text-center text-sm text-muted" role="status">
@@ -383,6 +446,25 @@ function onKeydown(event: KeyboardEvent) {
       <div v-else-if="globalSearch.hasNextPage.value" ref="more" class="space-y-2 p-2" aria-hidden="true">
         <USkeleton class="h-8" />
       </div>
+    </div>
+
+    <div
+      v-if="similarSearch.loadMoreError.value && hasRelatedWords"
+      class="border-t border-muted px-3 py-2 text-sm text-error"
+      role="alert"
+    >
+      More related work could not be loaded.
+      <UButton color="neutral" variant="link" size="sm" @click="similarSearch.fetchNextPage()">Try again</UButton>
+    </div>
+    <div v-else-if="similarSearch.hasNextPage.value && hasRelatedWords" class="border-t border-muted px-2 py-1">
+      <UButton
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        :loading="similarSearch.isFetchingNextPage.value"
+        label="Load more related work"
+        @click="similarSearch.fetchNextPage()"
+      />
     </div>
 
     <footer class="kitman-palette-foot" aria-hidden="true">

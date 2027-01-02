@@ -124,6 +124,7 @@ function stepAttemptRow(overrides: Partial<typeof stepAttempts.$inferSelect> = {
     required: true,
     attempt: 1,
     retryOfAttemptId: null,
+    waitingFor: null,
     deferredName: null,
     checkout: null,
     repoBindingId: null,
@@ -131,6 +132,7 @@ function stepAttemptRow(overrides: Partial<typeof stepAttempts.$inferSelect> = {
     baseRevision: null,
     revision: null,
     launchJson: null,
+    choiceRecordJson: null,
     submittedOutputJson: null,
     status: 'completed',
     // SAFETY: test double; only the members this test exercises are provided.
@@ -238,6 +240,7 @@ function changeRequestRow(
     mergeRevisionFailures: 0,
     mergeRevisionAskedAt: null,
     mergedAt: null,
+    mergeQueuedAt: null,
     mergedAfter: null,
     revertedAt: null,
     revertedByRevision: null,

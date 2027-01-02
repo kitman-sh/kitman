@@ -256,10 +256,12 @@ export function approvalCapabilities(input: {
   }
 }
 
+const escapeLike = (value: string) => value.replaceAll(/[\\%_]/g, character => `\\${character}`)
+
 function textFilter(value: string | undefined) {
   const trimmed = value?.trim()
 
-  return trimmed ? `%${trimmed}%` : undefined
+  return trimmed ? `%${escapeLike(trimmed)}%` : undefined
 }
 
 function proposalScopeCondition(scope: ApprovalQueueScope | undefined, teamId: string) {

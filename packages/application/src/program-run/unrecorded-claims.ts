@@ -9,7 +9,7 @@ import type { Transaction } from '../program-journal'
  */
 export const maxUnrecordedClaims = 10
 
-type Claimed = Pick<typeof workUnits.$inferSelect, 'runId' | 'unrecordedClaims' | 'unrecordedSince'>
+type Claimed = Pick<typeof workUnits.$inferSelect, 'unrecordedClaims' | 'unrecordedSince'> & { readonly runId: string }
 
 const recordedAfter = (tx: Pick<Transaction, 'select'>, runId: string, since: Date) => {
   const entryIn = (entries: typeof runJournalActivities | typeof runJournalDeferreds | typeof runJournalClocks) =>

@@ -300,6 +300,7 @@ const concernsTable = (disputed: readonly DisputedConcern[]) =>
 const ticketRules = [
   'Each ticket is one Build: a vertical slice an agent can implement, review and deliver as one ChangeRequest. Give it a short unique key, and list in blockedBy the keys of the tickets whose code it needs; tickets never block each other in a cycle. Set repoBindingId only when it changes another repository than the plan, keep one repository per ticket, and no cycle across repositories. Set outcome to the kind of change: feature, bug, refactor, docs, migration, investigation or performance.',
   'Keep each ticket within one primary domain (`frontend`, `design`, `backend`, `devops`, or `performance`) and set `domain` accordingly. Split cross-domain work along clean contract seams with `blockedBy` instead of bundling full-stack changes into one ticket.',
+  'List in `paths` the literal repository-relative file paths the ticket expects to change or create when you can name them; leaving `paths` out is fine. Use file paths only: no absolute paths, no `..` segments, no trailing `/`, and no glob characters (`* ? [ ] { }`). At most 100.',
   "Give each ticket its promise: one sentence that says what is true once it is done. List in its outOfScope the cases it does not handle. Two promises are two tickets. Each acceptance criterion serves its ticket's promise; a criterion for another outcome goes in another ticket.",
   "Each acceptance criterion is something a Build can show before its ChangeRequest: a behaviour a test or a check proves. A text search is never a criterion, nor is something the code already does. Outcomes only visible after merge go under afterMerge, not under a ticket's criteria."
 ].join('\n\n')
@@ -476,7 +477,7 @@ const storePlan = (
       kind: 'plan_tickets',
       title: `Tickets for ${plan.title}`,
       text: plan.tickets.map(ticketText).join('\n\n'),
-      data: plan.tickets.map(({ repoBindingId, outcome, domain, priority, ...ticket }) => ({
+      data: plan.tickets.map(({ repoBindingId, outcome, domain, paths, priority, ...ticket }) => ({
         ...ticket,
         acceptanceCriteria: [...ticket.acceptanceCriteria],
         blockedBy: [...ticket.blockedBy],
@@ -484,6 +485,7 @@ const storePlan = (
         ...(repoBindingId === undefined ? undefined : { repoBindingId }),
         ...(outcome === undefined ? undefined : { outcome }),
         ...(domain === undefined ? undefined : { domain }),
+        ...(paths === undefined ? undefined : { paths: [...paths] }),
         ...(priority === undefined ? undefined : { priority })
       }))
     })

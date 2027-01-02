@@ -1,5 +1,6 @@
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { index, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
+import { check, index, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
 
 export type HostedMcpApprovalStatus =
   | 'waiting_for_interaction'
@@ -34,6 +35,14 @@ export const hostedMcpApprovals = pgTable(
     index('hosted_mcp_approvals_workspace_status_idx').on(table.workspaceId, table.status, table.createdAt),
     index('hosted_mcp_approvals_actor_status_idx').on(table.approvalActorKey, table.status, table.createdAt),
     index('hosted_mcp_approvals_expiry_idx').on(table.status, table.expiresAt),
-    index('hosted_mcp_approvals_safe_search_trgm_idx').using('gin', table.safeSearchText.asc().op('gin_trgm_ops'))
+    index('hosted_mcp_approvals_safe_search_trgm_idx').using('gin', table.safeSearchText.asc().op('gin_trgm_ops')),
+    check(
+      'hosted_mcp_approvals_status_check',
+      sql`${table.status} IN ('waiting_for_interaction', 'accepted', 'rejected', 'settled', 'unknown', 'expired')`
+    ),
+    check(
+      'hosted_mcp_approvals_decision_action_check',
+      sql`${table.decisionAction} IS NULL OR ${table.decisionAction} IN ('accept', 'reject', 'decline', 'cancel')`
+    )
   ]
 )

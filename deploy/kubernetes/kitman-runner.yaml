@@ -32,6 +32,9 @@ spec:
   serviceName: kitman-runner
   # A pod that waits for its code holds up no other.
   podManagementPolicy: Parallel
+  # Pods are replaced one at a time, after each has drained and been deleted.
+  updateStrategy:
+    type: OnDelete
   selector:
     matchLabels:
       app.kubernetes.io/name: kitman-runner

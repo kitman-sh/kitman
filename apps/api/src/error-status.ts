@@ -115,10 +115,21 @@ const ApplicationConflictCodes = new Set([
   'owner_taken',
   'release_plan_changed',
   'run_file_unavailable',
+  'cursor_expired',
   'release_repository_moved',
   'feedback_confirm_refused',
   'feedback_confirm_pending',
-  'feedback_evidence_private'
+  'feedback_evidence_private',
+  'model_profile_name_taken',
+  'model_profile_in_use',
+  'classifier_name_taken',
+  'classifier_in_use',
+  'experiment_not_draft',
+  'experiment_invalid_transition',
+  'experiment_overlap',
+  'experiment_aa_required',
+  'proposal_target_stale',
+  'relation_suggestion_already_decided'
 ])
 
 const ApplicationBadRequestCodes = new Set<string>([
@@ -134,6 +145,11 @@ const ApplicationBadRequestCodes = new Set<string>([
   'private_team_link',
   'release_plan_unconfirmed',
   'invalid_cursor',
+  'invalid_similar_input',
+  'invalid_relation_suggestion',
+  'invalid_period',
+  'invalid_grouping',
+  'invalid_signal',
   'run_file_not_text',
   'run_file_page_too_large',
   'run_file_page_too_complex',
@@ -241,7 +257,20 @@ const ApplicationBadRequestCodes = new Set<string>([
   'question_addressee_refused',
   'deploy_runner_unknown',
   'deploy_runner_out_of_reach',
-  'deploy_runner_personal'
+  'deploy_runner_personal',
+  'unknown_harness',
+  'unknown_kit_skill',
+  'classifier_invalid',
+  'classifier_correction_invalid',
+  'classifier_missing',
+  'classifier_revision_deleted',
+  'model_profile_revision_deleted',
+  'model_profile_missing',
+  'agent_rule_invalid',
+  'agent_rule_revision_deleted',
+  'agent_rule_reorder_invalid',
+  'experiment_invalid',
+  'fact_invalid'
 ])
 
 const ApplicationNotFoundCodes = new Set([

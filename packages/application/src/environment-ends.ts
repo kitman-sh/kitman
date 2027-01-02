@@ -37,24 +37,39 @@ export const recordEnvironmentEnds = (
       )
     )
 
+    const carried = new Map<string, typeof runnerEnvironments.$inferInsert>()
+    const initial: (typeof runnerEnvironments.$inferInsert)[] = []
+
     for (const reported of input.ends) {
       const runId = runOf.get(reported.workUnitId)
 
-      if (runId === undefined) continue
+      if (runId === undefined || runId === null) continue
       const { environment, workUnitId, backend, carriedOn } = reported
-      const ended = { loss: reported.end === 'lost' ? reported.loss : null, reportedAt }
 
-      const inserting = db
-        .insert(runnerEnvironments)
-        .values({ runnerId: input.runnerId, environment, runId, workUnitId, backend, ...ended })
+      const row = {
+        runnerId: input.runnerId,
+        environment,
+        runId,
+        workUnitId,
+        backend,
+        loss: reported.end === 'lost' ? reported.loss : null,
+        reportedAt
+      }
 
-      yield* carriedOn === true
-        ? inserting.onConflictDoUpdate({
-            target: [runnerEnvironments.runnerId, runnerEnvironments.environment],
-            set: ended
-          })
-        : inserting.onConflictDoNothing()
+      if (carriedOn === true) carried.set(environment, row)
+      else initial.push(row)
     }
+
+    if (initial.length > 0) yield* db.insert(runnerEnvironments).values(initial).onConflictDoNothing()
+
+    if (carried.size > 0)
+      yield* db
+        .insert(runnerEnvironments)
+        .values([...carried.values()])
+        .onConflictDoUpdate({
+          target: [runnerEnvironments.runnerId, runnerEnvironments.environment],
+          set: { loss: sql`excluded.loss`, reportedAt: sql`excluded.reported_at` }
+        })
   })
 
 const lostTo = (loss: EnvironmentLoss) =>

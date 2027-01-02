@@ -65,6 +65,9 @@ import type {
   CallableLoopsStep,
   DeployTargetStep,
   BlockersInBaseStep,
+  FindingFatesStep,
+  SuggestRelationsStep,
+  SimilarStep,
   LiveBranchesStep,
   MergedChangeRequestStep,
   DraftUpdateStep,
@@ -82,11 +85,16 @@ import type {
   ProjectActivityStep,
   ProposeStep,
   RecordDeployStep,
+  PrepareCommandReleaseStep,
   RecordReleaseStep,
   ReleaseStep,
+  VerifyCommandReleaseStep,
   RerunPipelineStep,
   ReportPipelineStep,
   ReviewThreadsStep,
+  DeleteBranchStep,
+  RunTelemetryStep,
+  ComparisonTasksStep,
   TranscriptsStep,
   WriteBackStep,
   KitmanHostStep
@@ -120,6 +128,7 @@ import { type DeployOutcome, deployDeferred } from './deploy'
 import { type TagVersions, versionsDeferred } from './versions'
 import { type Comparison, compareDeferred } from './compare'
 import { type ProfileChange, profileChangeDeferred } from './profile-change'
+import { type ReleaseBuild, releaseBuildDeferred } from './release-build'
 import { type CommandResult, commandDeferred } from './command'
 import { conversationDeferred, type ConversationSettled } from './converse'
 import {
@@ -147,6 +156,7 @@ import {
   type CompareLaunch,
   type SurfacesLaunch,
   type ProfileChangeLaunch,
+  type ReleaseBuildLaunch,
   type TrainLaunch,
   type ConversationLaunch,
   type EventWaitLaunch,
@@ -244,8 +254,13 @@ export type HostActivities = {
   readonly release: {
     readonly run: RunOf<typeof ReleaseStep>
     readonly record: RunOf<typeof RecordReleaseStep>
+    readonly prepareCommand: RunOf<typeof PrepareCommandReleaseStep>
+    readonly verifyCommand: RunOf<typeof VerifyCommandReleaseStep>
   }
   readonly transcripts: { readonly run: RunOf<typeof TranscriptsStep> }
+  readonly runTelemetry: { readonly run: RunOf<typeof RunTelemetryStep> }
+  readonly comparisonTasks: { readonly run: RunOf<typeof ComparisonTasksStep> }
+  readonly deleteBranch: { readonly run: RunOf<typeof DeleteBranchStep> }
   readonly changeRequestRead: {
     readonly pipeline: RunOf<typeof PipelineStatusStep>
     readonly reviewThreads: RunOf<typeof ReviewThreadsStep>
@@ -268,6 +283,9 @@ export type HostActivities = {
   readonly missionWork: { readonly run: RunOf<typeof MissionWorkStep> }
   readonly nextEvents: { readonly run: RunOf<typeof ReadEventsStep> }
   readonly blockersInBase: { readonly run: RunOf<typeof BlockersInBaseStep> }
+  readonly similar: { readonly run: RunOf<typeof SimilarStep> }
+  readonly findingFates: { readonly run: RunOf<typeof FindingFatesStep> }
+  readonly suggestRelations: { readonly run: RunOf<typeof SuggestRelationsStep> }
 }
 
 type ActivityOverrides = { readonly [K in keyof HostActivities]?: Partial<HostActivities[K]> }
@@ -302,7 +320,12 @@ const overriddenSteps = (
     approveChangeRequest: overrides.mergeChangeRequest?.approve,
     release: overrides.release?.run,
     recordRelease: overrides.release?.record,
+    prepareCommandRelease: overrides.release?.prepareCommand,
+    verifyCommandRelease: overrides.release?.verifyCommand,
     transcripts: overrides.transcripts?.run,
+    runTelemetry: overrides.runTelemetry?.run,
+    comparisonTasks: overrides.comparisonTasks?.run,
+    deleteBranch: overrides.deleteBranch?.run,
     pipelineStatus: overrides.changeRequestRead?.pipeline,
     reviewThreads: overrides.changeRequestRead?.reviewThreads,
     openChangeRequests: overrides.changeRequestRead?.opened,
@@ -317,6 +340,9 @@ const overriddenSteps = (
     mergedChangeRequest: overrides.changeRequestRead?.merged,
     liveBranches: overrides.changeRequestRead?.liveBranches,
     blockersInBase: overrides.blockersInBase?.run,
+    similar: overrides.similar?.run,
+    findingFates: overrides.findingFates?.run,
+    suggestRelations: overrides.suggestRelations?.run,
     startRun: overrides.startRun?.run,
     missionStanding: overrides.missionStanding?.run,
     missionWork: overrides.missionWork?.run,
@@ -429,6 +455,11 @@ export type TestLoopScript = {
    * would resolve them.
    */
   readonly profileChanges?: { readonly [step: string]: ProfileChange | ScriptedFailure }
+  /**
+   * What each `releaseBuild` Step read, by Step name; one left out finds no platforms, no Release and no digests, at the
+   * commit `commits` gives its tag.
+   */
+  readonly releaseBuilds?: { readonly [step: string]: ReleaseBuild | ScriptedFailure }
   /** What each `buildTrain` Step built; one left out merges every head, its revisions made up from the heads. */
   readonly trains?: { readonly [step: string]: Train | ScriptedFailure }
   /** What each `surfaces` Step read; one left out reads a repository that declares none. */
@@ -530,6 +561,8 @@ export type TestLoopResult<Out, E> = {
   readonly compareLaunches: readonly CompareRecord[]
   /** Every `profileChange` started, in order. */
   readonly profileChangeLaunches: readonly ProfileChangeRecord[]
+  /** Every `releaseBuild` started, in order. */
+  readonly releaseBuildLaunches: readonly ReleaseBuildRecord[]
   readonly trainLaunches: readonly TrainRecord[]
   /** Every `surfaces`, `changedSurfaces` and `deletedFiles` started, in order. */
   readonly surfacesLaunches: readonly SurfacesRecord[]
@@ -608,6 +641,8 @@ type CompareRecord = { readonly step: string } & CompareLaunch
 
 type ProfileChangeRecord = { readonly step: string } & ProfileChangeLaunch
 
+type ReleaseBuildRecord = { readonly step: string } & ReleaseBuildLaunch
+
 type TrainRecord = { readonly step: string } & TrainLaunch
 
 type SurfacesRecord = { readonly step: string } & SurfacesLaunch
@@ -668,6 +703,7 @@ type AgentLaunchRecord = {
   readonly steers?: 'leave'
   readonly domain?: WorkDomain
   readonly resourceClass?: ResourceClass
+  readonly round?: number
 }
 
 type ChildLaunchRecord = {
@@ -899,6 +935,7 @@ const scriptedHost = (
   versionsLaunches: VersionsRecord[],
   compareLaunches: CompareRecord[],
   profileChangeLaunches: ProfileChangeRecord[],
+  releaseBuildLaunches: ReleaseBuildRecord[],
   trainLaunches: TrainRecord[],
   surfacesLaunches: SurfacesRecord[],
   captureLaunches: CaptureRecord[],
@@ -1259,7 +1296,8 @@ const scriptedHost = (
             ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
             ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
             ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
-            ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
+            ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
+            ...(launch.round === undefined ? undefined : { round: launch.round })
           })
         ),
         resolve(
@@ -1603,6 +1641,24 @@ const scriptedHost = (
                   problems: []
                 }
               )
+        )
+      }
+
+      if (launch.releaseBuild !== undefined) {
+        const read = script.releaseBuilds?.[launch.step]
+        const { tag } = launch.releaseBuild
+        const tagCommit = script.commits?.[tag]
+
+        releaseBuildLaunches.push({ step: launch.step, tag })
+
+        return resolve(
+          releaseBuildDeferred(launch.step),
+          launch.token,
+          read instanceof ScriptedFailure
+            ? refusedStep(launch.step, read)
+            : read === undefined && tagCommit === null
+              ? Exit.fail(new StepFailed({ step: launch.step, reason: `No tag named ${tag}` }))
+              : Exit.succeed(read ?? { platforms: [], tagCommit: tagCommit ?? madeUpCommit(tag), digests: {} })
         )
       }
 
@@ -1961,6 +2017,7 @@ export const testLoopTaking =
     const versionsLaunches: VersionsRecord[] = []
     const compareLaunches: CompareRecord[] = []
     const profileChangeLaunches: ProfileChangeRecord[] = []
+    const releaseBuildLaunches: ReleaseBuildRecord[] = []
     const trainLaunches: TrainRecord[] = []
     const surfacesLaunches: SurfacesRecord[] = []
     const captureLaunches: CaptureRecord[] = []
@@ -2074,6 +2131,7 @@ export const testLoopTaking =
             versionsLaunches,
             compareLaunches,
             profileChangeLaunches,
+            releaseBuildLaunches,
             trainLaunches,
             surfacesLaunches,
             captureLaunches,
@@ -2139,6 +2197,7 @@ export const testLoopTaking =
         versionsLaunches,
         compareLaunches,
         profileChangeLaunches,
+        releaseBuildLaunches,
         trainLaunches,
         surfacesLaunches,
         captureLaunches,

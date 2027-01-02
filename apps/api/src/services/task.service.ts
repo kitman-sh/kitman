@@ -40,6 +40,7 @@ const toTask = (
       acceptanceCriteria: row.acceptanceCriteriaJson,
       ...(row.promise === null ? undefined : { promise: row.promise }),
       ...(row.outOfScopeJson.length === 0 ? undefined : { outOfScope: row.outOfScopeJson }),
+      ...(row.plannedPathsJson.length === 0 ? undefined : { plannedPaths: row.plannedPathsJson }),
       ...(row.domain === null ? undefined : { domain: row.domain }),
       state: { id: row.stateId, name: state.name, category: row.stateCategory },
       projectedStatus,

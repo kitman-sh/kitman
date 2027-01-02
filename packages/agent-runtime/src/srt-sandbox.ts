@@ -1,3 +1,4 @@
+import { DANGEROUS_FILES, getDangerousDirectories } from '@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js'
 import type { AgentSandboxPolicy } from '@kitman/core'
 import { embeddedFile, extractEmbeddedFile } from '@kitman/core/embedded-files'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -5,6 +6,9 @@ import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
+import * as Semaphore from 'effect/Semaphore'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- lstat/unlink/rmdir avoid following symlinks and remove only empty directories atomically
+import { lstat, rmdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { optionalEnv } from './env'
@@ -189,3 +193,137 @@ export const srtArgv = (srtCommand: SrtCommand, settingsFile: string, argv: read
   '--',
   ...argv
 ]
+
+type CreatedPlaceholder = { readonly path: string; readonly kind: 'file' | 'dir' }
+
+type HeldPlaceholders = { count: number; readonly created: readonly CreatedPlaceholder[] }
+
+const heldPlaceholders = new Map<string, HeldPlaceholders>()
+
+const placeholderPermit = Semaphore.makeUnsafe(1)
+
+const isAtOrUnder = (candidate: string, root: string) =>
+  candidate === root || candidate.startsWith(root === '/' ? '/' : `${root}/`)
+
+const createPlaceholderFile = (fs: FileSystem.FileSystem, target: string) =>
+  fs.writeFileString(target, '', { flag: 'wx' }).pipe(
+    Effect.as<CreatedPlaceholder | undefined>({ path: target, kind: 'file' }),
+    Effect.orElseSucceed(() => undefined)
+  )
+
+const createPlaceholderDir = (fs: FileSystem.FileSystem, target: string) =>
+  fs.makeDirectory(target, { mode: 0o700 }).pipe(
+    Effect.as<CreatedPlaceholder | undefined>({ path: target, kind: 'dir' }),
+    Effect.orElseSucceed(() => undefined)
+  )
+
+const createMissingPlaceholders = (fs: FileSystem.FileSystem, path: Path.Path, cwd: string) =>
+  Effect.gen(function* () {
+    const created: CreatedPlaceholder[] = []
+    const seen = new Set<string>()
+
+    for (const file of DANGEROUS_FILES) {
+      const target = path.resolve(cwd, file)
+
+      if (seen.has(target)) continue
+      seen.add(target)
+      const made = yield* createPlaceholderFile(fs, target)
+
+      if (made !== undefined) created.push(made)
+    }
+
+    for (const dir of getDangerousDirectories()) {
+      const segments = dir.split('/').filter(segment => segment !== '')
+      let current = cwd
+
+      for (const segment of segments) {
+        current = path.join(current, segment)
+
+        if (seen.has(current)) continue
+        seen.add(current)
+        const made = yield* createPlaceholderDir(fs, current)
+
+        if (made !== undefined) created.push(made)
+      }
+    }
+
+    const dotGit = path.join(cwd, '.git')
+
+    const dotGitIsDir = yield* Effect.tryPromise(() => lstat(dotGit)).pipe(
+      Effect.map(stat => stat.isDirectory()),
+      Effect.orElseSucceed(() => false)
+    )
+
+    if (dotGitIsDir) {
+      const hooks = yield* createPlaceholderDir(fs, path.join(dotGit, 'hooks'))
+
+      if (hooks !== undefined) created.push(hooks)
+      const config = yield* createPlaceholderFile(fs, path.join(dotGit, 'config'))
+
+      if (config !== undefined) created.push(config)
+    }
+
+    return created
+  })
+
+const removeCreatedPlaceholders = (created: readonly CreatedPlaceholder[]) =>
+  Effect.forEach(
+    [...created].sort((a, b) => b.path.length - a.path.length),
+    ({ path: target, kind }) =>
+      Effect.ignore(
+        Effect.gen(function* () {
+          const stat = yield* Effect.tryPromise(() => lstat(target))
+
+          if (kind === 'file' && stat.isFile() && stat.size === 0) yield* Effect.tryPromise(() => unlink(target))
+          else if (kind === 'dir' && stat.isDirectory()) yield* Effect.tryPromise(() => rmdir(target))
+        })
+      )
+  )
+
+/**
+ * Holds srt's Linux mandatory-deny placeholders in `cwd` while a sandboxed command runs, so concurrent srt processes on
+ * one checkout never track them as their own to remove while another is still starting or running.
+ */
+export const holdSrtPlaceholders = (cwd: string, writablePaths: readonly string[]) =>
+  Effect.gen(function* () {
+    if (process.platform !== 'linux') return
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const real = (candidate: string) => fs.realPath(candidate).pipe(Effect.orElseSucceed(() => path.resolve(candidate)))
+    const key = yield* real(cwd)
+    const writableRoots = yield* Effect.forEach(writablePaths, real)
+
+    if (!writableRoots.some(root => isAtOrUnder(key, root))) return
+
+    yield* Effect.acquireRelease(
+      placeholderPermit.withPermits(1)(
+        Effect.gen(function* () {
+          const existing = heldPlaceholders.get(key)
+
+          if (existing !== undefined) {
+            existing.count += 1
+
+            return
+          }
+
+          const created = yield* createMissingPlaceholders(fs, path, key)
+          heldPlaceholders.set(key, { count: 1, created })
+        })
+      ),
+      () =>
+        Effect.ignore(
+          placeholderPermit.withPermits(1)(
+            Effect.gen(function* () {
+              const entry = heldPlaceholders.get(key)
+
+              if (entry === undefined) return
+              entry.count -= 1
+
+              if (entry.count > 0) return
+              heldPlaceholders.delete(key)
+              yield* removeCreatedPlaceholders(entry.created)
+            })
+          )
+        )
+    )
+  })

@@ -103,6 +103,8 @@ export class Task extends Schema.Class<Task>('Task')({
   promise: Schema.optionalKey(Schema.String),
   /** The cases the Task does not handle. */
   outOfScope: Schema.Array(Schema.String),
+  /** Literal repository-relative file paths the ticket that filed this Task planned to change. */
+  plannedPaths: Schema.Array(Schema.String),
   /** Primary work domain for dynamic model selection. */
   domain: Schema.optionalKey(TaskDomain),
   typeId: TaskTypeId,
@@ -142,6 +144,7 @@ export class CreateTask extends Schema.TaggedClass<CreateTask>()('CreateTask', {
   acceptanceCriteria: Schema.optionalKey(Schema.Array(Schema.String)),
   promise: Schema.optionalKey(Schema.String),
   outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+  plannedPaths: Schema.optionalKey(Schema.Array(Schema.String)),
   domain: Schema.optionalKey(TaskDomain),
   typeId: TaskTypeId,
   /** The Team's default state when left out. */
@@ -655,6 +658,7 @@ const create = (command: CreateTask, facts: TaskFacts) => {
     acceptanceCriteria: command.acceptanceCriteria ?? [],
     ...(promise === undefined || promise === '' ? undefined : { promise }),
     outOfScope: command.outOfScope ?? [],
+    plannedPaths: command.plannedPaths ?? [],
     ...(command.domain === undefined ? undefined : { domain: command.domain }),
     typeId: command.typeId,
     stateId: state.id,

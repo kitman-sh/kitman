@@ -139,8 +139,18 @@ describe("a Mission's target date at risk", () => {
       standings: () => standing({ at }),
       activities: {
         nextEvents: {
-          run: ({ until }: { readonly until?: string | undefined }) =>
+          run: ({
+            after,
+            types,
+            until
+          }: {
+            readonly after: number
+            readonly types?: readonly string[]
+            readonly until?: string | undefined
+          }) =>
             Effect.sync(() => {
+              if (types?.length === 1 && types[0] === 'mission.land_merged') return { events: [], cursor: after }
+
               untils.push(until)
 
               if (until === undefined) return { events: [completed], cursor: 900 }

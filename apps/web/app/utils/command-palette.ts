@@ -1,5 +1,5 @@
 import { missionCopy, missionPath } from '~~/shared/types/mission-copy'
-import type { Me } from '@kitman/core'
+import type { Me, SimilarItem } from '@kitman/core'
 import {
   navigationFor,
   type NavigationQuery,
@@ -9,6 +9,13 @@ import {
 import type { GlobalSearchKind, GlobalSearchResult } from '~~/shared/types/global-search'
 import { searchResultTo } from './route-team'
 import { goShortcuts } from './shortcut-keys'
+import {
+  isSafeInternalLink,
+  RelatedWorkGroupLabel,
+  similarKindIcons,
+  similarKindLabels,
+  similarOwnerLabel
+} from './similar'
 import { taskStateIcons } from './task-view'
 
 export type TaskAction = 'assignee' | 'loop' | 'state' | 'priority' | 'labels' | 'project' | 'copy-link'
@@ -220,6 +227,23 @@ export function searchResultRow(result: GlobalSearchResult, searchTeamKey: strin
     detail: state.name,
     icon: taskStateIcons[state.category],
     ...(state.color === '' ? undefined : { iconColor: state.color })
+  }
+}
+
+export function similarResultRow(
+  item: SimilarItem,
+  teams: readonly { readonly id?: string; readonly name: string }[]
+): SearchRow | undefined {
+  if (!isSafeInternalLink(item.link)) return undefined
+
+  return {
+    id: `similar:${item.kind}:${item.id}`,
+    group: RelatedWorkGroupLabel,
+    label: item.title,
+    detail: `${similarKindLabels[item.kind]} · ${similarOwnerLabel(item.owner, teams)}`,
+    icon: similarKindIcons[item.kind],
+    keys: [],
+    run: { kind: 'go', to: item.link }
   }
 }
 

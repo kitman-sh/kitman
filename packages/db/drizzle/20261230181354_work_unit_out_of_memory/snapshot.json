@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "206ce7a9-5df3-4932-85bd-dec7178fc2b5",
+  "prevIds": [
+    "2608c096-044a-4bce-b6cb-0b46580a33f7"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_units",
+        "out_of_memory_json"
+      ],
+      "writes": [
+        "s|col|public.work_units.out_of_memory_json",
+        "n|col|public.work_units.out_of_memory_json",
+        "e|col|public.work_units.out_of_memory_json"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "out_of_memory_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

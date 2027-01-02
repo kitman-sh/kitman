@@ -9,6 +9,9 @@ import {
   type DeployTargetResult,
   type LoopServices,
   type Comparison,
+  type CommandReleaseVerificationResult,
+  type CommandResult,
+  type PrepareCommandReleaseResult,
   type ReleaseChange,
   type ReleaseScope,
   scriptedFailure,
@@ -306,6 +309,7 @@ describe('release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'grant-order:ready',
           'ready/target',
           'notes/draft',
           'approve/ask',
@@ -313,6 +317,7 @@ describe('release', () => {
           'grant-order',
           'deploy-target',
           'ready#2/target',
+          'publish/prepare',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -1004,6 +1009,7 @@ describe('release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'grant-order:ready',
           'ready/target',
           'notes/draft',
           'approve/ask',
@@ -1011,6 +1017,7 @@ describe('release', () => {
           'grant-order',
           'deploy-target',
           'ready#2/target',
+          'publish/prepare',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -1356,13 +1363,213 @@ describe('release', () => {
       expect(claimed).toEqual(['deploy:production'])
     })
 
-    it("asks and lands nothing while the default target's SSH agent is unusable, as an approval would deploy there", async () => {
-      const { activities } = host()
+    it('checks only the granted target before drafting, ignoring an unusable default target agent', async () => {
+      const { activities, released } = host()
 
-      const { run, released } = await underGrant(
+      const { run, claimed, names } = await underGrant(
         {},
         {
           ...landing,
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.succeed({
+                  target,
+                  order: ['staging', 'production'],
+                  missionDeliveryGrant: deploysTo('staging'),
+                  ...(target === 'production'
+                    ? { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
+                    : undefined)
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'merge-1' })
+      expect(claimed).toEqual(['deploy:staging'])
+      expect(run.childLaunches.filter(launch => launch.loop === 'deploy').map(launch => launch.input)).toEqual([
+        { tag: 'v1.4.0', target: 'staging', promote: false, previous: 'v1.3.2' }
+      ])
+      expect(names.filter(name => name === 'grant-order:ready')).toHaveLength(1)
+      expect(names.filter(name => name === 'grant-order')).toHaveLength(1)
+      expect(names.indexOf('grant-order:ready')).toBeLessThan(names.indexOf('ready/target'))
+      expect(names.indexOf('grant-order')).toBeGreaterThan(names.indexOf('land/land'))
+      expect(released).toHaveLength(1)
+    })
+
+    it('stops before drafting when the granted target itself has an unusable SSH agent', async () => {
+      const { activities, released } = host()
+
+      const { run, names } = await underGrant(
+        {},
+        {
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.succeed({
+                  target,
+                  order: ['staging', 'production'],
+                  missionDeliveryGrant: deploysTo('staging'),
+                  ...(target === 'staging'
+                    ? { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
+                    : undefined)
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({
+        status: 'deploy_not_ready',
+        reason: expect.stringContaining('The deploy to staging needs')
+      })
+      expect(names.at(-1)).toBe('ready/target')
+      expect(run.questions).toEqual([])
+      expect(released).toEqual([])
+    })
+
+    it('checks only the promoted targets the grant reaches, ignoring an unusable later target agent', async () => {
+      const { activities } = host()
+      const asked: string[] = []
+
+      const { run } = await underGrant(
+        {},
+        {
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.sync(() => {
+                  asked.push(target)
+
+                  return {
+                    target,
+                    order: ['dev', 'staging', 'production'],
+                    missionDeliveryGrant: deploysTo('dev', 'staging'),
+                    ...(target === 'production'
+                      ? { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
+                      : undefined)
+                  }
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'deployed' })
+      // grant-order:ready reads defaultTarget, then ready checks staging and dev (and again post-approval), never failing on production.
+      expect(asked).toEqual(['production', 'staging', 'dev', 'production', 'staging', 'dev'])
+    })
+
+    it('respects `deployPromote: false` when checking a multi-target grant before drafting', async () => {
+      const { activities } = host()
+      const asked: string[] = []
+
+      const { run } = await underGrant(
+        {},
+        {
+          input: { deployPromote: false },
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.sync(() => {
+                  asked.push(target)
+
+                  return {
+                    target,
+                    order: ['dev', 'staging', 'production'],
+                    missionDeliveryGrant: deploysTo('dev', 'staging'),
+                    ...(target === 'dev'
+                      ? { unusableSshAgents: [{ runner: 'dev-runner', state: 'empty' as const }] }
+                      : undefined)
+                  }
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'deployed' })
+      expect(run.childLaunches[0]?.input).toMatchObject({ target: 'staging', promote: false })
+      expect(asked).toEqual(['production', 'staging', 'production', 'staging'])
+    })
+
+    it('skips the pre-draft SSH-agent check when the delivery grant has ceiling `tag`', async () => {
+      const { activities, released } = host()
+
+      const { run, names } = await underGrant(
+        {},
+        {
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.succeed({
+                  target,
+                  order: ['staging', 'production'],
+                  missionDeliveryGrant: upToTag,
+                  unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }]
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({
+        status: 'published',
+        reason: "v1.4.0 published; the Mission's delivery grant covers no deploy, so it was not deployed"
+      })
+      expect(names).toContain('grant-order:ready')
+      expect(names).not.toContain('ready/target')
+      expect(names).not.toContain('ready#2/target')
+      expect(released).toHaveLength(1)
+    })
+
+    it('skips the pre-draft SSH-agent check when `deriveGrantDeployPlan` asks a person', async () => {
+      const { activities, released } = host()
+
+      const { run, names } = await underGrant(
+        {},
+        {
+          answers: { 'grant-deploy-target': 'Publish without deploying' },
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.succeed({
+                  target,
+                  order: ['staging', 'production'],
+                  missionDeliveryGrant: deploysTo('production'),
+                  ...(target === 'production'
+                    ? { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
+                    : undefined)
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({
+        status: 'published',
+        reason: 'v1.4.0 published; a person chose to publish it without deploying'
+      })
+      expect(names).toContain('grant-order:ready')
+      expect(names).not.toContain('ready/target')
+      expect(run.questions.map(({ step }) => step)).toContain('grant-deploy-target')
+      expect(released).toHaveLength(1)
+    })
+
+    it('still checks the explicit `deployTarget` before drafting, ignoring the delivery grant', async () => {
+      const { activities, released } = host()
+
+      const { run, names } = await underGrant(
+        {},
+        {
+          input: { deployTarget: 'production' },
           activities: {
             ...activities,
             deploy: {
@@ -1384,29 +1591,37 @@ describe('release', () => {
         status: 'deploy_not_ready',
         reason: expect.stringContaining('The deploy to production needs')
       })
-      expect(run.questions).toEqual([])
-      expect(run.childLaunches).toEqual([])
+      expect(names).not.toContain('grant-order:ready')
+      expect(names.at(-1)).toBe('ready/target')
       expect(released).toEqual([])
     })
 
     it("looks at the SSH agents of the grant's targets right before it tags", async () => {
       const { activities } = host()
+      let approved = false
 
       const { run, names } = await underGrant(
         {},
         {
           activities: {
             ...activities,
+            artifact: {
+              run: request => {
+                approved = true
+
+                return activities.artifact.run(request)
+              }
+            },
             deploy: {
               target: ({ target }: { readonly target: string }) =>
-                Effect.succeed({
+                Effect.sync(() => ({
                   target,
                   order: ['staging', 'production'],
                   missionDeliveryGrant: deploysTo('staging'),
-                  ...(target === 'staging'
+                  ...(approved && target === 'staging'
                     ? { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
                     : undefined)
-                })
+                }))
             }
           }
         }
@@ -1651,6 +1866,7 @@ describe('release', () => {
         'repository',
         'cut/version',
         'cut/contents',
+        'grant-order:ready',
         'ready/target'
       ])
       expect(released).toEqual([])
@@ -1664,7 +1880,7 @@ describe('release', () => {
           input: {},
           outputs: { 'notes/draft': drafted },
           answers: { 'approve/ask': 'release' },
-          activities: { ...activities, deploy: targets([{}, empty]).deploy }
+          activities: { ...activities, deploy: targets([{}, {}, {}, empty]).deploy }
         })
       )
 
@@ -1682,13 +1898,19 @@ describe('release', () => {
     it('reads each target a promotion passes on its way, and none after', async () => {
       const { released, activities } = host()
       const order = ['dev', 'staging', 'production', 'later']
-      const read = targets([{ order }, {}, { unusableSshAgents: [{ runner: 'stage', state: 'unreachable' }] }])
+
+      const read = targets([
+        { order },
+        { order },
+        {},
+        { unusableSshAgents: [{ runner: 'stage', state: 'unreachable' }] }
+      ])
 
       const run = await Effect.runPromise(
         releaseRun({ input: { deployPromote: true }, activities: { ...activities, deploy: read.deploy } })
       )
 
-      expect(read.asked).toEqual(['production', 'dev', 'staging'])
+      expect(read.asked).toEqual(['production', 'production', 'dev', 'staging'])
       expect(value(run.result)).toMatchObject({
         status: 'deploy_not_ready',
         reason: expect.stringContaining('the SSH agent of Runner stage does not answer')
@@ -1699,11 +1921,16 @@ describe('release', () => {
     it("reads the targets the Deploy Loop's own Input Default has it promote through", async () => {
       const { released, activities } = host()
       const order = ['staging', 'production']
-      const read = targets([{ order, promotes: true }, { unusableSshAgents: [{ runner: 'stage', state: 'empty' }] }])
+
+      const read = targets([
+        { order, promotes: true },
+        { order, promotes: true },
+        { unusableSshAgents: [{ runner: 'stage', state: 'empty' }] }
+      ])
 
       const run = await Effect.runPromise(releaseRun({ input: {}, activities: { ...activities, deploy: read.deploy } }))
 
-      expect(read.asked).toEqual(['production', 'staging'])
+      expect(read.asked).toEqual(['production', 'production', 'staging'])
       expect(value(run.result)).toMatchObject({
         status: 'deploy_not_ready',
         reason: expect.stringContaining('the SSH agent of Runner stage holds no keys')
@@ -1725,7 +1952,7 @@ describe('release', () => {
       )
 
       expect(value(run.result)).toMatchObject({ status: 'deployed' })
-      expect(read.asked).toEqual(['production', 'production', 'production'])
+      expect(read.asked).toEqual(['production', 'production', 'production', 'production'])
       expect(released).toHaveLength(1)
     })
 
@@ -4455,12 +4682,14 @@ describe('a fork of Release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'grant-order:ready',
           'ready/target',
           'approve/ask',
           'release-notes',
           'grant-order',
           'deploy-target',
           'ready#2/target',
+          'publish/prepare',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -4855,11 +5084,13 @@ describe('release in two halves', () => {
         expect(run.steps.map(step => step.name)).toEqual([
           'gate/verify',
           'repository',
+          'grant-order:ready',
           'ready/target',
           'release-notes',
           'grant-order',
           'deploy-target',
           'ready#2/target',
+          'publish/prepare',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -4885,9 +5116,10 @@ describe('release in two halves', () => {
         })
 
         expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
-        expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 6)).toEqual([
           'gate/verify',
           'repository',
+          'grant-order:ready',
           'ready/target',
           'approve/ask',
           'release-notes'
@@ -4914,6 +5146,429 @@ describe('release in two halves', () => {
         expect(value(run.result)).toMatchObject({ status: 'gate_failed', revision: 'gated-1' })
         expect(released).toEqual([])
         expect(stored.map(artifact => artifact.kind)).toEqual(['gate_code_failure'])
+      })
+    ))
+})
+
+describe('commands.release inside publish', () => {
+  const proved = 'a'.repeat(40)
+  const branchHead = 'b'.repeat(40)
+  const otherCommit = 'c'.repeat(40)
+  const newCommit = 'd'.repeat(40)
+
+  const exited = (exitCode: number): CommandResult => ({
+    status: 'exited',
+    exitCode,
+    lastLine: exitCode === 0 ? 'released' : 'failed',
+    outputTail: exitCode === 0 ? 'released' : 'failed',
+    durationMs: 25
+  })
+
+  const runWithCommand = (options: {
+    readonly input?: { readonly [key: string]: Schema.Json }
+    readonly prepare?: PrepareCommandReleaseResult
+    readonly command?: CommandResult
+    readonly verify?: CommandReleaseVerificationResult
+  }) => {
+    const h = host()
+
+    const prepared: Array<{ readonly tag: string; readonly revision: string; readonly branch?: string | undefined }> =
+      []
+
+    const verified: Array<{
+      readonly tag: string
+      readonly revision: string
+      readonly branch: string
+      readonly preRunBranchHead: string | null
+      readonly preRunTags: Readonly<Record<string, string>>
+      readonly commandStatus: string
+    }> = []
+
+    const prepareResult: PrepareCommandReleaseResult = options.prepare ?? {
+      status: 'ready',
+      branch: 'main',
+      preRunBranchHead: branchHead,
+      preRunTags: { 'v1.3.2': branchHead }
+    }
+
+    const verifyResult: CommandReleaseVerificationResult = options.verify ?? {
+      status: 'published',
+      tag: 'v1.4.0',
+      revision: proved,
+      url: 'https://code.example/acme/app/releases/v1.4.0'
+    }
+
+    return Effect.gen(function* () {
+      const run = yield* releaseRun({
+        input: options.input ?? {},
+        outputs: { 'notes/draft': drafted },
+        answers: { 'approve/ask': 'Approve' },
+        verifications: { 'gate/verify': { revision: proved, tree: 't1', passed: true, checks: [] } },
+        commands: options.command === undefined ? {} : { 'publish/release': options.command },
+        activities: {
+          ...h.activities,
+          release: {
+            ...h.activities.release,
+            prepareCommand: request =>
+              Effect.sync(() => {
+                prepared.push(request)
+
+                return prepareResult
+              }),
+            verifyCommand: request =>
+              Effect.sync(() => {
+                verified.push(request)
+
+                return verifyResult
+              })
+          }
+        }
+      })
+
+      return { run, prepared, verified, released: h.released, stored: h.stored }
+    })
+  }
+
+  it('falls through unchanged with zero command launches when commands.release is none', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, prepared, verified, released } = yield* runWithCommand({ prepare: { status: 'none' } })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: proved })
+        expect(prepared).toEqual([{ tag: 'v1.4.0', revision: proved }])
+        expect(run.commandLaunches).toEqual([])
+        expect(verified).toEqual([])
+        expect(released).toHaveLength(1)
+      })
+    ))
+
+  it('falls through unchanged to release host effect when commands.release is missing', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, prepared, verified, released } = yield* runWithCommand({ command: { status: 'missing' } })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: proved })
+        expect(prepared).toEqual([{ tag: 'v1.4.0', revision: proved }])
+        expect(verified).toEqual([])
+        expect(released).toHaveLength(1)
+        expect(run.commandLaunches).toEqual([
+          {
+            step: 'publish/release',
+            run: 'release',
+            revision: proved,
+            release: { tag: 'v1.4.0', revision: proved, previousTag: 'v1.3.2' }
+          }
+        ])
+      })
+    ))
+
+  it('refreshes prepareCommandRelease snapshot after grant-fallback approval before launching release:2', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const h = host()
+
+        const prepareCalls: string[] = []
+
+        const verifyRequests: Array<{
+          readonly preRunBranchHead: string | null
+          readonly commandStep?: string | undefined
+        }> = []
+
+        const freshHead = 'e'.repeat(40)
+
+        const run = yield* releaseRun({
+          input: {},
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve', 'publish/grant-fallback:v1.4.0': 'Approve' },
+          verifications: { 'gate/verify': { revision: proved, tree: 't1', passed: true, checks: [] } },
+          commands: {
+            'publish/release': scriptedFailure('grant required', 'DeliveryGrantRequired'),
+            'publish/release:2': exited(0)
+          },
+          activities: {
+            ...h.activities,
+            release: {
+              ...h.activities.release,
+              prepareCommand: (_request, step) =>
+                Effect.sync(() => {
+                  prepareCalls.push(step)
+
+                  return {
+                    status: 'ready' as const,
+                    branch: 'main',
+                    preRunBranchHead: prepareCalls.length === 1 ? branchHead : freshHead,
+                    preRunTags: prepareCalls.length === 1 ? { 'v1.3.2': branchHead } : { 'v1.3.2': freshHead }
+                  }
+                }),
+              verifyCommand: request =>
+                Effect.sync(() => {
+                  verifyRequests.push({
+                    preRunBranchHead: request.preRunBranchHead,
+                    commandStep: request.commandStep
+                  })
+
+                  return { status: 'published' as const, tag: 'v1.4.0', revision: proved }
+                })
+            }
+          }
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: proved })
+        expect(prepareCalls).toEqual(['publish/prepare', 'publish/prepare:2'])
+        expect(run.commandLaunches.map(launch => launch.step)).toEqual(['publish/release', 'publish/release:2'])
+        expect(verifyRequests).toEqual([{ preRunBranchHead: freshHead, commandStep: 'publish/release:2' }])
+        expect(h.released).toEqual([])
+      })
+    ))
+
+  it('rejects a pre-existing tag as TagTaken before invoking commands.release', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, prepared, verified, released } = yield* runWithCommand({
+          input: { tag: 'v1.4.0' },
+          prepare: {
+            status: 'taken',
+            tag: 'v1.4.0',
+            reason: 'TAG_ELSEWHERE: tag "v1.4.0" already points at ' + otherCommit,
+            releasedByOther: false
+          }
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'version_taken',
+          tag: 'v1.4.0',
+          reason: expect.stringContaining('TAG_ELSEWHERE')
+        })
+        expect(prepared).toEqual([{ tag: 'v1.4.0', revision: proved }])
+        expect(run.commandLaunches).toEqual([])
+        expect(verified).toEqual([])
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
+      })
+    ))
+
+  it('stops before invoking commands.release when pre-run snapshot is unverifiable', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, verified, released } = yield* runWithCommand({
+          prepare: {
+            status: 'unverifiable',
+            tag: 'v1.4.0',
+            reason: 'Unable to snapshot forge state before releasing "v1.4.0"',
+            detail: 'forge 503'
+          }
+        })
+
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain('forge 503')
+        expect(run.commandLaunches).toEqual([])
+        expect(verified).toEqual([])
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
+      })
+    ))
+
+  it('succeeds and deploys when commands.release pushes the tag at the proved revision, never calling writer.publish', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, verified, released } = yield* runWithCommand({
+          command: exited(0),
+          verify: {
+            status: 'published',
+            tag: 'v1.4.0',
+            revision: proved,
+            url: 'https://code.example/acme/app/releases/v1.4.0'
+          }
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'deployed',
+          tag: 'v1.4.0',
+          revision: proved,
+          url: 'https://code.example/acme/app/releases/v1.4.0'
+        })
+        expect(run.commandLaunches).toEqual([
+          {
+            step: 'publish/release',
+            run: 'release',
+            revision: proved,
+            release: { tag: 'v1.4.0', revision: proved, previousTag: 'v1.3.2' }
+          }
+        ])
+        expect(verified).toEqual([
+          expect.objectContaining({
+            tag: 'v1.4.0',
+            revision: proved,
+            branch: 'main',
+            preRunBranchHead: branchHead,
+            preRunTags: { 'v1.3.2': branchHead },
+            commandStatus: 'succeeded',
+            commandStep: 'publish/release'
+          })
+        ])
+        expect(released).toEqual([])
+        expect(run.childLaunches).toHaveLength(1)
+      })
+    ))
+
+  it('stops before deployPublished when commands.release fails before pushing the tag', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, verified, released } = yield* runWithCommand({
+          command: exited(1),
+          verify: {
+            status: 'tag-missing',
+            tag: 'v1.4.0',
+            reason: 'Release tag "v1.4.0" was not found on the forge after the release command ran'
+          }
+        })
+
+        expect(verified[0]?.commandStatus).toBe('failed')
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain('was not found on the forge')
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
+      })
+    ))
+
+  it('stops before deployPublished on command-failed-after-push so retry uses continues without re-running commands.release', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, verified, released } = yield* runWithCommand({
+          command: exited(1),
+          verify: {
+            status: 'command-failed-after-push',
+            commandStatus: 'failed',
+            tag: 'v1.4.0',
+            revision: proved,
+            reason: `The release command failed after pushing tag "v1.4.0" at ${proved}`
+          }
+        })
+
+        expect(verified[0]?.commandStatus).toBe('failed')
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain(
+          `failed after pushing tag "v1.4.0" at ${proved}`
+        )
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
+
+        // Retry continues directly from the recorded release without re-cutting or re-running commands.release.
+        const continued = yield* releaseRun({
+          input: { continues: { runId: 'r-prev', tag: 'v1.4.0', revision: proved } },
+          activities: host().activities
+        })
+
+        expect(value(continued.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: proved })
+        expect(continued.commandLaunches).toEqual([])
+        expect(continued.childLaunches).toHaveLength(1)
+      })
+    ))
+
+  it.each([
+    {
+      name: 'tag missing after exit 0',
+      verify: {
+        status: 'tag-missing' as const,
+        tag: 'v1.4.0',
+        reason: 'Release tag "v1.4.0" was not found on the forge after the release command ran'
+      },
+      expected: 'was not found on the forge'
+    },
+    {
+      name: 'wrong revision violation',
+      verify: {
+        status: 'violation' as const,
+        tag: 'v1.4.0',
+        violations: [
+          { kind: 'wrong-revision' as const, tag: 'v1.4.0', expectedRevision: proved, actualRevision: otherCommit }
+        ],
+        reason: `Release verification failed for "v1.4.0": tag "v1.4.0" points at ${otherCommit}, expected ${proved}`
+      },
+      expected: `points at ${otherCommit}, expected ${proved}`
+    },
+    {
+      name: 'moved default branch violation',
+      verify: {
+        status: 'violation' as const,
+        tag: 'v1.4.0',
+        violations: [
+          { kind: 'branch-moved' as const, branch: 'main', expectedHead: branchHead, actualHead: newCommit }
+        ],
+        reason: `Release verification failed for "v1.4.0": branch "main" moved from ${branchHead} to ${newCommit}`
+      },
+      expected: `branch "main" moved from ${branchHead} to ${newCommit}`
+    },
+    {
+      name: 'extra tag on proved/new commit violation',
+      verify: {
+        status: 'violation' as const,
+        tag: 'v1.4.0',
+        violations: [{ kind: 'extra-tag' as const, tags: [{ name: 'v1.4.0-extra', revision: proved }] }],
+        reason: `Release verification failed for "v1.4.0": unexpected extra tag(s): v1.4.0-extra (${proved})`
+      },
+      expected: 'unexpected extra tag(s): v1.4.0-extra'
+    },
+    {
+      name: 'unverifiable forge state',
+      verify: {
+        status: 'unverifiable' as const,
+        tag: 'v1.4.0',
+        reason: 'Unable to verify release tag "v1.4.0" on the forge',
+        detail: 'listTags timed out'
+      },
+      expected: 'listTags timed out'
+    }
+  ])('stops before deployPublished on $name with exact reason', ({ verify, expected }) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, released } = yield* runWithCommand({ command: exited(0), verify })
+
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain(expected)
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
+      })
+    )
+  )
+
+  it('ignores unrelated new tag (verified published) and deploys, omitting empty url from report', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, released, stored } = yield* runWithCommand({
+          command: exited(0),
+          verify: { status: 'published', tag: 'v1.4.0', revision: proved }
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: proved })
+        expect(released).toEqual([])
+        expect(run.childLaunches).toHaveLength(1)
+        const report = stored.find(artifact => artifact.kind === 'release_report')
+
+        expect(report?.data).not.toHaveProperty('url')
+      })
+    ))
+
+  it('runs post-run check on Runner interrupted without re-running commands.release', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, verified, released } = yield* runWithCommand({
+          command: { status: 'interrupted' },
+          verify: {
+            status: 'command-failed-after-push',
+            commandStatus: 'interrupted',
+            tag: 'v1.4.0',
+            revision: proved,
+            reason: `The release command was interrupted after pushing tag "v1.4.0" at ${proved}`
+          }
+        })
+
+        expect(run.commandLaunches).toHaveLength(1)
+        expect(verified[0]?.commandStatus).toBe('interrupted')
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain('was interrupted after pushing')
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
       })
     ))
 })

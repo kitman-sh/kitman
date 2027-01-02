@@ -3305,4 +3305,76 @@ contract('ProgramRunStore journal against Postgres', () => {
         expect(yield* run(disposalOf(sessionKey))).toEqual([{ bytes: file.byteSize, purpose: 'checkpoint' }])
       })
   )
+
+  it.live('stores loopRound on every attempt including retries, and omits it when not declared', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+      const first = yield* run(
+        withStore(store =>
+          store.startAgentStep(lease, {
+            step: 'with-round',
+            deferredName: 'agent_work/with-round',
+            role: 'implementer',
+            agentId: 'agent-implementer',
+            prompt: 'Do work in round 2',
+            outputSchema: { type: 'object' },
+            round: 2
+          })
+        )
+      )
+
+      yield* run(withStore(store => store.suspend(lease)))
+      const claimedFirst = yield* run(claimStepOf(admitted.id, { now: toDate(wallClockMillis() - 10 * 60_000) }))
+      expect(claimedFirst.attempt.id).toBe(first.stepAttemptId)
+
+      yield* reofferEveryExpiredLease
+      const retry = yield* run(claimStepOf(admitted.id, { replica: replicaB }))
+      expect(retry.attempt.retryOfAttemptId).toBe(first.stepAttemptId)
+
+      const plainAdmitted = yield* run(admit())
+      const plainLease = leaseOf(yield* run(claimRun(plainAdmitted.id)))
+
+      const plain = yield* run(
+        withStore(store =>
+          store.startAgentStep(plainLease, {
+            step: 'without-round',
+            deferredName: 'agent_work/without-round',
+            role: 'implementer',
+            agentId: 'agent-implementer',
+            prompt: 'Do work without round',
+            outputSchema: { type: 'object' }
+          })
+        )
+      )
+
+      const attemptsWithRound = yield* run(
+        withDb(db =>
+          db
+            .select({ id: stepAttempts.id, attempt: stepAttempts.attempt, launchJson: stepAttempts.launchJson })
+            .from(stepAttempts)
+            .where(and(eq(stepAttempts.runId, admitted.id), eq(stepAttempts.stepKey, 'with-round')))
+            .orderBy(stepAttempts.attempt)
+        )
+      )
+
+      expect(attemptsWithRound.map(row => [row.attempt, row.launchJson?.loopRound])).toEqual([
+        [1, 2],
+        [2, 2]
+      ])
+
+      const [plainRow] = yield* run(
+        withDb(db =>
+          db
+            .select({ launchJson: stepAttempts.launchJson })
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, plain.stepAttemptId))
+        )
+      )
+
+      expect(plainRow?.launchJson).toBeDefined()
+      expect(Object.hasOwn(plainRow?.launchJson ?? {}, 'loopRound')).toBe(false)
+    })
+  )
 })

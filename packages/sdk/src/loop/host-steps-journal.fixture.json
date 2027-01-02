@@ -197,8 +197,7 @@
             "name": "project"
           },
           "runs": [],
-          "taskChanges": [],
-          "newestFirst": true
+          "taskChanges": []
         }
       },
       "pipeline_status/pipeline/1": {
@@ -299,7 +298,9 @@
       },
       "task_criteria/criteria/1": {
         "_tag": "Success",
-        "value": {}
+        "value": {
+          "acceptanceCriteria": []
+        }
       },
       "run_file_room/room/1": {
         "_tag": "Success",
@@ -744,14 +745,14 @@
       "start_child/child/1": {
         "_tag": "Success",
         "value": {
-          "runId": "test-child/build/child",
+          "runId": "test-child/child",
           "parentRunId": "test-run"
         }
       },
       "pause_child/held/1": {
         "_tag": "Success",
         "value": {
-          "runId": "test-child/build/child",
+          "runId": "test-child/child",
           "loop": "build",
           "step": "child",
           "status": "running",
@@ -761,7 +762,7 @@
       "resume_child/released/1": {
         "_tag": "Success",
         "value": {
-          "runId": "test-child/build/child",
+          "runId": "test-child/child",
           "loop": "build",
           "step": "child",
           "status": "running",
@@ -773,7 +774,7 @@
         "value": {
           "children": [
             {
-              "runId": "test-child/build/child",
+              "runId": "test-child/child",
               "loop": "build",
               "step": "child",
               "status": "running",
@@ -785,7 +786,7 @@
       "stop_child/stopped/1": {
         "_tag": "Success",
         "value": {
-          "runId": "test-child/build/child",
+          "runId": "test-child/child",
           "loop": "build",
           "step": "child",
           "status": "canceled",
@@ -812,6 +813,62 @@
       "run_artifact/run-artifact/1": {
         "_tag": "Success",
         "value": {}
+      },
+      "delete_branch/deleted/1": {
+        "_tag": "Success",
+        "value": {
+          "deleted": true
+        }
+      },
+      "prepare_command_release/prepared-release/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "none"
+        }
+      },
+      "verify_command_release/verified-release/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "published",
+          "tag": "1.0.0",
+          "revision": "1111111111111111111111111111111111111111"
+        }
+      },
+      "run_telemetry/telemetry/1": {
+        "_tag": "Success",
+        "value": {
+          "runs": []
+        }
+      },
+      "comparison_tasks/comparisonTasks/1": {
+        "_tag": "Success",
+        "value": {
+          "tasks": []
+        }
+      },
+      "similar/similar/1": {
+        "_tag": "Success",
+        "value": {
+          "items": [],
+          "mode": "lexical_only",
+          "lexicalReason": "no_embedder",
+          "pageInfo": {
+            "limit": 24,
+            "hasNextPage": false
+          }
+        }
+      },
+      "finding_fates/finding-fates/1": {
+        "_tag": "Success",
+        "value": {
+          "fates": []
+        }
+      },
+      "suggest_relations/suggest-relations/1": {
+        "_tag": "Success",
+        "value": {
+          "suggestions": []
+        }
       }
     },
     "deferreds": {}
@@ -916,8 +973,7 @@
         "name": "project"
       },
       "runs": [],
-      "taskChanges": [],
-      "newestFirst": true
+      "taskChanges": []
     },
     "pipeline": {
       "head": "head",
@@ -979,7 +1035,9 @@
       "revision": "merged-change-request-1",
       "tasks": []
     },
-    "criteria": {},
+    "criteria": {
+      "acceptanceCriteria": []
+    },
     "room": {
       "files": 199
     },
@@ -1269,14 +1327,14 @@
     },
     "child": {
       "held": {
-        "runId": "test-child/build/child",
+        "runId": "test-child/child",
         "loop": "build",
         "step": "child",
         "status": "running",
         "paused": true
       },
       "released": {
-        "runId": "test-child/build/child",
+        "runId": "test-child/child",
         "loop": "build",
         "step": "child",
         "status": "running",
@@ -1285,7 +1343,7 @@
       "listed": {
         "children": [
           {
-            "runId": "test-child/build/child",
+            "runId": "test-child/child",
             "loop": "build",
             "step": "child",
             "status": "running",
@@ -1294,7 +1352,7 @@
         ]
       },
       "stopped": {
-        "runId": "test-child/build/child",
+        "runId": "test-child/child",
         "loop": "build",
         "step": "child",
         "status": "canceled",
@@ -1314,6 +1372,38 @@
         "startedByRunId": "test-run"
       },
       "artifact": {}
+    },
+    "deleted": {
+      "deleted": true
+    },
+    "preparedRelease": {
+      "status": "none"
+    },
+    "verifiedRelease": {
+      "status": "published",
+      "tag": "1.0.0",
+      "revision": "1111111111111111111111111111111111111111"
+    },
+    "telemetry": {
+      "runs": []
+    },
+    "comparisonTasks": {
+      "tasks": []
+    },
+    "similar": {
+      "items": [],
+      "mode": "lexical_only",
+      "lexicalReason": "no_embedder",
+      "pageInfo": {
+        "limit": 24,
+        "hasNextPage": false
+      }
+    },
+    "findingFates": {
+      "fates": []
+    },
+    "suggestRelations": {
+      "suggestions": []
     }
   },
   "steps": [
@@ -1386,6 +1476,14 @@
       "kind": "discard_branch"
     },
     {
+      "name": "deleted",
+      "kind": "delete_branch",
+      "status": "succeeded",
+      "result": {
+        "deleted": true
+      }
+    },
+    {
       "name": "branchChecks",
       "kind": "branch_pipeline"
     },
@@ -1418,8 +1516,42 @@
       "kind": "record_release"
     },
     {
+      "name": "prepared-release",
+      "kind": "prepare_command_release",
+      "status": "succeeded",
+      "result": {
+        "status": "none"
+      }
+    },
+    {
+      "name": "verified-release",
+      "kind": "verify_command_release",
+      "status": "succeeded",
+      "result": {
+        "status": "published",
+        "tag": "1.0.0",
+        "revision": "1111111111111111111111111111111111111111"
+      }
+    },
+    {
       "name": "transcripts",
       "kind": "transcripts"
+    },
+    {
+      "name": "telemetry",
+      "kind": "run_telemetry",
+      "status": "succeeded",
+      "result": {
+        "runs": []
+      }
+    },
+    {
+      "name": "comparisonTasks",
+      "kind": "comparison_tasks",
+      "status": "succeeded",
+      "result": {
+        "tasks": []
+      }
     },
     {
       "name": "propose",
@@ -1496,6 +1628,18 @@
     {
       "name": "blockers",
       "kind": "blockers_in_base"
+    },
+    {
+      "name": "similar",
+      "kind": "similar"
+    },
+    {
+      "name": "finding-fates",
+      "kind": "finding_fates"
+    },
+    {
+      "name": "suggest-relations",
+      "kind": "suggest_relations"
     },
     {
       "name": "proposal",

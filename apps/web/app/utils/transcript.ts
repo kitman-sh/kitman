@@ -1,11 +1,14 @@
 import type { AgentEvent, TranscriptEntry } from '@kitman/core'
 import {
+  commandOutOfMemoryLine,
   LiveEventTypes,
+  loginOnlyProvidersIgnoredLine,
   loginRemovedLine,
   noWebSearchLine,
   openNetworkIgnoredLine,
   privateHostsIgnoredLine,
-  refusedNetworkHostText
+  refusedNetworkHostText,
+  terminalOpenedLine
 } from '@kitman/core/browser'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -76,11 +79,14 @@ export type TranscriptRow =
   | Row<'answer', { readonly text: string }>
   | Row<'steer', { readonly text: string }>
   | Row<'secret_refused', { readonly reference?: string; readonly host: string; readonly reason: string }>
+  | Row<'command_out_of_memory', { readonly text: string }>
   | Row<'network_host_refused', { readonly text: string }>
   | Row<'no_web_search', { readonly text: string }>
   | Row<'private_hosts_ignored', { readonly text: string }>
   | Row<'open_network_ignored', { readonly text: string }>
   | Row<'login_removed', { readonly text: string }>
+  | Row<'login_only_providers_ignored', { readonly text: string }>
+  | Row<'terminal_opened', { readonly text: string }>
   | Row<'harness_error', { readonly text: string }>
   | Row<'lifecycle', { readonly label: string }>
 
@@ -167,6 +173,9 @@ export const transcriptRows = (entries: readonly TranscriptEntry[]): readonly Tr
           reason: event.reason
         })
         break
+      case 'command_out_of_memory':
+        rows.push({ kind: 'command_out_of_memory', key, at, text: commandOutOfMemoryLine(event) })
+        break
       case 'network_host_refused':
         rows.push({ kind: 'network_host_refused', key, at, text: refusedNetworkHostText(event) })
         break
@@ -181,6 +190,12 @@ export const transcriptRows = (entries: readonly TranscriptEntry[]): readonly Tr
         break
       case 'login_removed':
         rows.push({ kind: 'login_removed', key, at, text: loginRemovedLine })
+        break
+      case 'login_only_providers_ignored':
+        rows.push({ kind: 'login_only_providers_ignored', key, at, text: loginOnlyProvidersIgnoredLine(event) })
+        break
+      case 'terminal_opened':
+        rows.push({ kind: 'terminal_opened', key, at, text: terminalOpenedLine(event) })
         break
       case 'harness_error':
         rows.push({ kind: 'harness_error', key, at, text: event.text })

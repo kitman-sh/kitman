@@ -44,7 +44,13 @@ export const secrets = pgTable(
       .where(sql`${table.teamId} IS NOT NULL AND ${table.deployTarget} IS NOT NULL`),
     check('secrets_deploy_target_check', sql`(${table.deployRepoBindingId} IS NULL) = (${table.deployTarget} IS NULL)`),
     // The unique indexes are partial, so none serves a Workspace's whole list (in this order) or its deletion.
-    index('secrets_workspace_team_name_idx').on(table.workspaceId, table.teamId, table.name)
+    index('secrets_workspace_team_name_idx').on(table.workspaceId, table.teamId, table.name),
+    index('secrets_team_idx')
+      .on(table.teamId)
+      .where(sql`${table.teamId} IS NOT NULL`),
+    index('secrets_deploy_repo_binding_idx')
+      .on(table.deployRepoBindingId)
+      .where(sql`${table.deployRepoBindingId} IS NOT NULL`)
   ]
 )
 

@@ -60,7 +60,11 @@ const plainCauses = [
   'feedback-off',
   'question-canceled',
   /** A person answered a Question of the PM's with no. */
-  'declined'
+  'declined',
+  /** No live delivery grant covers tagging a release. */
+  'no-delivery-grant',
+  /** The Mission's delivery grant stops at merge, not tag. */
+  'merge-only-grant'
 ] as const
 
 /** A Runner's host, by what is wrong with it; no Runner when nothing recorded which. */
@@ -73,7 +77,11 @@ export const PmCause = Schema.Union([
   /** A person's answer to a Question of the PM's. */
   Schema.Struct({ kind: Schema.Literal('answer'), questionId: Schema.String }),
   /** A later Run took the work on. */
-  Schema.Struct({ kind: Schema.Literal('superseded'), byRunId: Schema.optionalKey(Schema.String) }),
+  Schema.Struct({
+    kind: Schema.Literal('superseded'),
+    byRunId: Schema.optionalKey(Schema.String),
+    detail: Schema.optionalKey(Schema.String)
+  }),
   /** The Child Run that drove its Mission failed; `detail` is why. */
   Schema.Struct({ kind: Schema.Literal('child-failed'), runId: Schema.String, detail: Schema.String }),
   /** The PM's Loop has a version newer than the one its Child Run failed on. */

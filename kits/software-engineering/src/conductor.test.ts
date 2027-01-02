@@ -482,6 +482,66 @@ describe('conductor', () => {
     )
   })
 
+  it('names a later Release and its tag in release-failed when it already deployed the merge to the same target', async () => {
+    const reason = 'The deploy script exited 1'
+
+    const run = await Effect.runPromise(
+      conductorOn([green('h1')], {
+        fullAuto: true,
+        events: {
+          'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
+          'looked/approved': event('change_request.approval', {
+            changeRequestId: 'cr-1',
+            approved: true,
+            source: 'kitman'
+          })
+        },
+        children: { 'released/release': { status: 'deploy_failed', reason, tag: 'v1.4.0' } },
+        hostSteps: {
+          'released/release-failed-target': {
+            target: 'production',
+            deployedBy: { runId: 'rel-2', tag: 'v1.4.1', target: 'production' }
+          }
+        },
+        answers: { 'released/release-failed': 'Taken over' }
+      })
+    )
+
+    const asked = run.questions.find(question => question.step === 'released/release-failed')
+
+    expect(asked?.prompt).toContain('A later Release Run rel-2 (v1.4.1) already deployed this merge to production.')
+    expect(run.steps.map(step => step.name)).toContain('released/release-failed-target')
+  })
+
+  it('names the tag without a Run id when a forge-discovered Release deployed via CI event', async () => {
+    const run = await Effect.runPromise(
+      conductorOn([green('h1')], {
+        fullAuto: true,
+        events: {
+          'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
+          'looked/approved': event('change_request.approval', {
+            changeRequestId: 'cr-1',
+            approved: true,
+            source: 'kitman'
+          })
+        },
+        children: { 'released/release': { status: 'deploy_failed', reason: 'Deploy exited 1', tag: 'v1.4.0' } },
+        hostSteps: {
+          'released/release-failed-target': {
+            target: 'production',
+            deployedBy: { tag: 'v1.4.1', target: 'production' }
+          }
+        },
+        answers: { 'released/release-failed': 'Taken over' }
+      })
+    )
+
+    const asked = run.questions.find(question => question.step === 'released/release-failed')
+
+    expect(asked?.prompt).toContain('A later Release (v1.4.1) already deployed this merge to production.')
+    expect(asked?.prompt).not.toContain('undefined')
+  })
+
   it('asks a person when the Release it started did not deploy, and still reports the merge', async () => {
     const run = await Effect.runPromise(
       conductorOn([green('h1')], {
@@ -6526,9 +6586,51 @@ describe('conductor', () => {
     it('leaves it to a person on Wait, and merges nothing', async () => {
       const run = await refusedThen('wait')
 
-      expect(output(run.result)).toMatchObject({ status: 'ready', reason: expect.stringContaining('delivery grant') })
+      expect(output(run.result)).toMatchObject({
+        status: 'ready',
+        reason:
+          "Ready to merge, but the Mission's delivery grant no longer covers the merge; left for a person to merge"
+      })
       expect(run.merges).toHaveLength(1)
       expect(run.visits.map(({ name }) => name)).toContain('looked/mergedOnTurn/targetWatched')
+    })
+
+    describe('when the merge brings work outside this Mission', () => {
+      const crossMissionWhy =
+        'This merge needs a person\'s approval or a live delivery grant: it also merges work outside this Mission (Tasks: 1 in the Mission "Other")'
+
+      const crossMissionUngranted = new StepFailed({
+        step: 'merge',
+        reason: crossMissionWhy,
+        code: 'DeliveryGrantRequired'
+      })
+
+      it('explains the cross-Mission work instead of claiming the grant lapsed, and leaves it on Wait', async () => {
+        const run = await refusedThen('wait', { mergeResults: [crossMissionUngranted] })
+
+        expect(fallbacksOf(run)).toEqual([
+          expect.objectContaining({
+            step: fallback,
+            prompt: expect.stringContaining('this merge brings work outside this Mission'),
+            humanOnly: true
+          })
+        ])
+        expect(fallbacksOf(run)[0]?.prompt).toContain(crossMissionWhy)
+        expect(fallbacksOf(run)[0]?.prompt).not.toContain('no longer covers the merge')
+        expect(output(run.result)).toMatchObject({
+          status: 'ready',
+          reason: 'Ready to merge, but this merge brings work outside this Mission; left for a person to merge'
+        })
+        expect(run.merges).toHaveLength(1)
+        expect(run.visits.map(({ name }) => name)).toContain('looked/mergedOnTurn/targetWatched')
+      })
+
+      it('still merges the same head on a new turn when a person chooses Merge', async () => {
+        const run = await refusedThen('merge', { mergeResults: [crossMissionUngranted, merged] })
+
+        expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
+        expect(run.merges.map(({ head }) => head)).toEqual([before, before])
+      })
     })
 
     it('stops for a person when the merge they agreed to is refused again', async () => {

@@ -6,7 +6,7 @@ import { clipped } from './pm-reason'
 export type PmActionRequest = ActionRequest & { readonly fact: PmFact }
 
 /** Journals what a PM did. */
-export const action = (name: string, entry: PmActionRequest) => journalAction(name, entry)
+export const action: (name: string, entry: PmActionRequest) => ReturnType<typeof journalAction> = journalAction
 
 export const refusedCause = ({ reason }: { readonly reason: string }): PmCause => ({
   kind: 'refused',

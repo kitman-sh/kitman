@@ -1,0 +1,162 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7e8e36c3-34eb-4158-afd0-5731d5350c01",
+  "prevIds": [
+    "08cd290b-ab43-4850-87a7-7265c0313f8d"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "embedder_kind_enumerations"
+      ],
+      "writes": [
+        "s|tbl|public.embedder_kind_enumerations",
+        "n|tbl|public.embedder_kind_enumerations",
+        "e|tbl|public.embedder_kind_enumerations",
+        "n|rel|public.embedder_kind_enumerations",
+        "n|type|public.embedder_kind_enumerations",
+        "n|rel|public.embedder_kind_enumerations_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "embedder_kind_enumerations"
+      ],
+      "writes": [
+        "s|fk|public.embedder_kind_enumerations.embedder_kind_enumerations_embedder_id_embedders_id_fkey",
+        "n|fk|public.embedder_kind_enumerations.embedder_kind_enumerations_embedder_id_embedders_id_fkey",
+        "e|fk|public.embedder_kind_enumerations.embedder_kind_enumerations_embedder_id_embedders_id_fkey",
+        "n|con|public.embedder_kind_enumerations.embedder_kind_enumerations_embedder_id_embedders_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.embedder_kind_enumerations",
+        "n|sch|public",
+        "n|tbl|public.embedders",
+        "n|sch|public",
+        "n|col|public.embedder_kind_enumerations.embedder_id",
+        "n|col|public.embedders.id",
+        "e|uniqueness|public.embedders.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "embedder_kind_enumerations",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedder_kind_enumerations",
+        "name": "embedder_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedder_kind_enumerations",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedder_kind_enumerations",
+        "name": "cursor",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedder_kind_enumerations",
+        "name": "completed_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedder_kind_enumerations",
+        "name": "embedder_kind_enumerations_embedder_id_embedders_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "embedder_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "embedders",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedder_kind_enumerations",
+        "name": "embedder_kind_enumerations_pkey",
+        "columns": [
+          "embedder_id",
+          "kind"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

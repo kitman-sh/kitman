@@ -22,8 +22,11 @@ import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientRequest from 'effect/http/HttpClientRequest'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
+import { Notifications } from '@kitman/tasks/application'
 import { KitmanDb } from './db'
+import { openUndeliverableFeedbackQuestionsIn } from './undeliverable-feedback-questions'
 
 /** Kitman's cloud API, where a control plane without Kitman's Workspace forwards its Feedback unless told otherwise. */
 export const DefaultFeedbackIntakeUrl = 'https://api.kitman.sh'
@@ -82,7 +85,12 @@ export class FeedbackIntakeClient extends Context.Service<FeedbackIntakeClient, 
 
 const intakeRequestTimeout = Duration.seconds(30)
 
-const ErrorBody = Schema.Struct({ error: Schema.Struct({ message: Schema.String }) })
+const ErrorBody = Schema.Struct({
+  error: Schema.Struct({ code: Schema.optionalKey(Schema.String), message: Schema.String })
+})
+
+/** 503 codes that mean no intake accepts Feedback here, so sending it again will not help. */
+const noIntakeErrorCodes = new Set(['feedback_not_configured', 'feedback_forwarding_off'])
 
 const isRetryable = (status: number) => status === 408 || status === 429 || status >= 500
 
@@ -105,11 +113,15 @@ export const httpFeedbackIntakeClient = (baseUrl: string, http: HttpClient.HttpC
             receipt: { receiptId: json.receiptId, statusToken: json.statusToken }
           })
 
-        const reason = Schema.is(ErrorBody)(json) ? json.error.message : `The intake answered ${response.status}`
+        const error = Schema.is(ErrorBody)(json) ? json.error : undefined
+        const reason = error?.message ?? `The intake answered ${response.status}`
+        const noIntake = response.status === 503 && error?.code !== undefined && noIntakeErrorCodes.has(error.code)
 
-        return isRetryable(response.status) || response.status < 300
-          ? FeedbackIntakeAnswer.Unavailable({ reason })
-          : FeedbackIntakeAnswer.Rejected({ reason })
+        return noIntake
+          ? FeedbackIntakeAnswer.Rejected({ reason })
+          : isRetryable(response.status) || response.status < 300
+            ? FeedbackIntakeAnswer.Unavailable({ reason })
+            : FeedbackIntakeAnswer.Rejected({ reason })
       }).pipe(
         Effect.orElseSucceed(() => FeedbackIntakeAnswer.Unavailable({ reason: 'The intake could not be reached' }))
       ),
@@ -162,40 +174,58 @@ export const feedbackForwardBatch = 20
 
 const isPayload = Schema.is(Schema.Union([PersonFeedbackPayload, AgentBugPayload]))
 
+const feedbackForwardLeaseMs = 60_000
+
 /** Forwards each stored Feedback that is due, exactly as it was stored, until the intake accepts or rejects it. */
 export const forwardPendingFeedback = Effect.gen(function* () {
   const db = yield* KitmanDb
   const intake = yield* FeedbackIntakeClient
   const now = yield* currentDate
+  const leaseUntil = toDate(now.getTime() + feedbackForwardLeaseMs)
 
-  const due = yield* db
-    .select({
-      id: kitmanFeedback.id,
-      submissionId: kitmanFeedback.submissionId,
-      payload: kitmanFeedback.payload,
-      senderWorkspaceId: kitmanFeedback.senderWorkspaceId,
-      senderType: kitmanFeedback.senderType,
-      forwardAttempts: kitmanFeedback.forwardAttempts
+  const due = yield* db.transaction(tx =>
+    Effect.gen(function* () {
+      const claimed = yield* tx
+        .select({
+          id: kitmanFeedback.id,
+          submissionId: kitmanFeedback.submissionId,
+          payload: kitmanFeedback.payload,
+          senderWorkspaceId: kitmanFeedback.senderWorkspaceId,
+          senderType: kitmanFeedback.senderType,
+          forwardAttempts: kitmanFeedback.forwardAttempts
+        })
+        .from(kitmanFeedback)
+        .where(
+          and(
+            eq(kitmanFeedback.forwardState, 'pending'),
+            or(isNull(kitmanFeedback.forwardAfter), lte(kitmanFeedback.forwardAfter, now))
+          )
+        )
+        .orderBy(asc(kitmanFeedback.createdAt))
+        .limit(feedbackForwardBatch)
+        .for('update', { skipLocked: true })
+
+      if (claimed.length > 0)
+        yield* tx
+          .update(kitmanFeedback)
+          .set({ forwardAfter: leaseUntil })
+          .where(
+            inArray(
+              kitmanFeedback.id,
+              claimed.map(row => row.id)
+            )
+          )
+
+      return claimed
     })
-    .from(kitmanFeedback)
-    .where(
-      and(
-        eq(kitmanFeedback.forwardState, 'pending'),
-        or(isNull(kitmanFeedback.forwardAfter), lte(kitmanFeedback.forwardAfter, now))
-      )
-    )
-    .orderBy(asc(kitmanFeedback.createdAt))
-    .limit(feedbackForwardBatch)
+  )
 
   for (const row of due) {
-    const update = (set: Partial<typeof kitmanFeedback.$inferInsert>) =>
-      db
-        .update(kitmanFeedback)
-        .set(set)
-        .where(and(eq(kitmanFeedback.id, row.id), eq(kitmanFeedback.forwardState, 'pending')))
-
     if (!isPayload(row.payload) || row.senderWorkspaceId === null) {
-      yield* update({ forwardState: 'failed', forwardError: 'This Feedback could not be read to forward it' })
+      yield* db
+        .update(kitmanFeedback)
+        .set({ forwardState: 'failed', forwardError: 'This Feedback could not be read to forward it' })
+        .where(and(eq(kitmanFeedback.id, row.id), eq(kitmanFeedback.forwardState, 'pending')))
       continue
     }
 
@@ -211,22 +241,38 @@ export const forwardPendingFeedback = Effect.gen(function* () {
       )
     )
 
-    yield* update(
-      FeedbackIntakeAnswer.$match(answer, {
-        Accepted: ({ receipt }) => ({
-          forwardState: 'forwarded' as const,
-          forwardError: null,
-          intakeReceiptId: receipt.receiptId,
-          intakeStatusToken: receipt.statusToken
-        }),
-        Rejected: ({ reason }) => ({ forwardState: 'failed' as const, forwardError: reason }),
-        Unavailable: ({ reason }) => ({
-          forwardAttempts: row.forwardAttempts + 1,
-          forwardAfter: toDate(now.getTime() + forwardBackoffMs(row.forwardAttempts + 1)),
-          forwardError: reason
-        })
+    const set = FeedbackIntakeAnswer.$match(answer, {
+      Accepted: ({ receipt }) => ({
+        forwardState: 'forwarded' as const,
+        forwardError: null,
+        intakeReceiptId: receipt.receiptId,
+        intakeStatusToken: receipt.statusToken
+      }),
+      Rejected: ({ reason }) => ({ forwardState: 'failed' as const, forwardError: reason }),
+      Unavailable: ({ reason }) => ({
+        forwardAttempts: sql`${kitmanFeedback.forwardAttempts} + 1`,
+        forwardAfter: toDate(now.getTime() + forwardBackoffMs(row.forwardAttempts + 1)),
+        forwardError: reason
       })
-    )
+    })
+
+    if (Predicate.isTagged(answer, 'Rejected'))
+      yield* db.transaction(tx =>
+        Effect.gen(function* () {
+          const updated = yield* tx
+            .update(kitmanFeedback)
+            .set(set)
+            .where(and(eq(kitmanFeedback.id, row.id), eq(kitmanFeedback.forwardState, 'pending')))
+            .returning({ id: kitmanFeedback.id })
+
+          if (updated.length > 0) yield* openUndeliverableFeedbackQuestionsIn(tx, row.id, answer.reason)
+        })
+      )
+    else
+      yield* db
+        .update(kitmanFeedback)
+        .set(set)
+        .where(and(eq(kitmanFeedback.id, row.id), eq(kitmanFeedback.forwardState, 'pending')))
   }
 
   return due.length
@@ -278,7 +324,15 @@ export const refreshForwardedFeedback = (ids?: readonly string[]) =>
               resolution: answer.value.resolution ?? null,
               fixReleaseTag: answer.value.fixReleaseTag ?? null
             })
-            .where(eq(kitmanFeedback.id, row.id))
+            .where(
+              and(
+                eq(kitmanFeedback.id, row.id),
+                or(
+                  isNull(kitmanFeedback.intakeStatusVersion),
+                  lte(kitmanFeedback.intakeStatusVersion, answer.value.statusVersion)
+                )
+              )
+            )
         }),
       { concurrency: refreshConcurrency, discard: true }
     )
@@ -425,9 +479,14 @@ export const FeedbackForwarderLive = Layer.effect(
   FeedbackForwarder,
   Effect.gen(function* () {
     const services = yield* Effect.context<KitmanDb | FeedbackIntakeClient>()
+    const notifications = yield* Effect.serviceOption(Notifications)
+
+    const forwardServices = Option.isSome(notifications)
+      ? Context.add(services, Notifications, notifications.value)
+      : services
 
     return FeedbackForwarder.of({
-      forward: forwardPendingFeedback.pipe(Effect.mapError(toError), Effect.provideContext(services)),
+      forward: forwardPendingFeedback.pipe(Effect.mapError(toError), Effect.provideContext(forwardServices)),
       refresh: ids => refreshForwardedFeedback(ids).pipe(Effect.mapError(toError), Effect.provideContext(services)),
       watch: changed => watchFeedbackReceipts(changed).pipe(Effect.mapError(toError), Effect.provideContext(services))
     })

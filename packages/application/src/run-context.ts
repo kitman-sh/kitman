@@ -47,6 +47,7 @@ const recordedReleaseScope = (input: JsonValue | undefined, event: ReleaseDueEve
   recordedReleaseDue(event) && RuntimeType.isJsonObject(input) ? releaseScopeOf(input) : undefined
 
 export type RunContextRequest = {
+  readonly runId?: string | undefined
   readonly workspaceId: string
   readonly teamId?: string | undefined
   readonly taskId?: string | undefined
@@ -67,6 +68,24 @@ export type RunContextRequest = {
   readonly base: { readonly baseBranch: string | undefined; readonly layer: BaseBranchLayer }
   readonly continuing?: Continuing | undefined
 }
+
+const rootRunIdOf = (tx: Reader, request: RunContextRequest): Effect.Effect<string | undefined, Error> =>
+  Effect.gen(function* () {
+    if (request.parentRunId === undefined) return request.runId
+
+    let currentId = request.parentRunId
+
+    for (;;) {
+      const [parent] = yield* tx
+        .select({ id: runs.id, parentRunId: runs.parentRunId })
+        .from(runs)
+        .where(eq(runs.id, currentId))
+        .limit(1)
+
+      if (parent === undefined || parent.parentRunId === null) return parent?.id ?? currentId
+      currentId = parent.parentRunId
+    }
+  })
 
 const startedByOf = (tx: Reader, request: RunContextRequest): Effect.Effect<RunStarter, Error> =>
   Effect.gen(function* () {
@@ -233,7 +252,11 @@ export const runContextIn = (tx: Reader, request: RunContextRequest): Effect.Eff
 
     const binding = request.repoBinding
 
+    const rootRunId = yield* rootRunIdOf(tx, request)
+
     return {
+      ...(request.runId === undefined ? undefined : { runId: request.runId }),
+      ...(rootRunId === undefined ? undefined : { rootRunId }),
       ...(task === undefined
         ? undefined
         : {

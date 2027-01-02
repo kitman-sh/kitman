@@ -36,6 +36,7 @@ export const runCommand = (
   options: {
     readonly cwd?: string
     readonly timeout?: Duration.Input
+    readonly forceKillAfter?: Duration.Input
     readonly env?: Readonly<Record<string, string>>
     /** What its stdin gets, one character a byte; its stdout then comes back the same way, whatever it holds. */
     readonly bytes?: string
@@ -48,6 +49,7 @@ export const runCommand = (
       ChildProcess.make(command, args, {
         stdin: options.bytes === undefined ? 'ignore' : Stream.make(Buffer.from(options.bytes, 'latin1')),
         ...(options.cwd === undefined ? undefined : { cwd: options.cwd }),
+        ...(options.forceKillAfter === undefined ? undefined : { forceKillAfter: options.forceKillAfter }),
         ...(options.env === undefined ? undefined : { extendEnv: true, env: options.env })
       })
     )

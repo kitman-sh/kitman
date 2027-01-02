@@ -2,6 +2,8 @@ import { guidePath } from '@kitman/core/plain-guide'
 import type { DocSection } from './docs-index-build'
 import { docsIndex } from './docs-index.generated'
 
+export { docsIndex, type DocSection }
+
 export type DocsSearchHit = {
   readonly title: string
   readonly path: string

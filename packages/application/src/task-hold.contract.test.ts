@@ -2082,4 +2082,100 @@ contract('holding blocked Tasks on Postgres', () => {
         expect(yield* run(runsOf({ id: TaskId.make(held.taskId) }))).toEqual([])
       })
   )
+
+  it.effect(
+    'stores planned paths on filed Tasks, leaves them empty when absent, and refuses invalid paths even when the Loop schema was bypassed',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, team, ada } = yield* workspace('planned-paths')
+        const { lease } = yield* run(programLease(workspaceId, team.id, ada))
+
+        const invalidRefusal = yield* refusal(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.createPlanTasks(lease, [
+              {
+                key: 'good',
+                title: 'Valid ticket',
+                body: '',
+                acceptanceCriteria: [],
+                blockedBy: [],
+                paths: ['packages/core/src/task.ts']
+              },
+              {
+                key: 'bad',
+                title: 'Invalid ticket',
+                body: '',
+                acceptanceCriteria: [],
+                blockedBy: [],
+                paths: ['src/../escape.ts']
+              }
+            ])
+          )
+        )
+
+        expect(invalidRefusal).toBeInstanceOf(ApplicationError)
+        expect(invalidRefusal?.message).toContain('Ticket "bad" has invalid paths')
+
+        const afterRefusal = yield* run(
+          Effect.flatMap(KitmanDb, db => db.select({ id: tasks.id }).from(tasks).where(eq(tasks.teamId, team.id)))
+        )
+
+        expect(afterRefusal).toEqual([])
+
+        for (const badPaths of [['/abs.ts'], ['dir/'], ['src/*.ts'], ['src/a?.ts'], ['src/[a].ts'], ['src/{a,b}.ts']]) {
+          const refused = yield* refusal(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.createPlanTasks(lease, [
+                { key: 'bad', title: 'Bad', body: '', acceptanceCriteria: [], blockedBy: [], paths: badPaths }
+              ])
+            )
+          )
+
+          expect(refused).toBeInstanceOf(ApplicationError)
+          expect(refused?.message).toContain('invalid paths')
+        }
+
+        const filed = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.createPlanTasks(lease, [
+              {
+                key: 'with-paths',
+                title: 'With planned paths',
+                body: '',
+                acceptanceCriteria: [],
+                blockedBy: [],
+                paths: ['packages/core/src/task.ts', 'apps/api/src/services/task.service.ts']
+              },
+              {
+                key: 'without-paths',
+                title: 'Without planned paths',
+                body: '',
+                acceptanceCriteria: [],
+                blockedBy: []
+              }
+            ])
+          )
+        )
+
+        const withPathsId = filed.find(entry => entry.key === 'with-paths')?.taskId
+        const withoutPathsId = filed.find(entry => entry.key === 'without-paths')?.taskId
+
+        if (withPathsId === undefined || withoutPathsId === undefined)
+          return expect.fail('expected both tickets to be filed')
+
+        const withPathsView = yield* run(
+          Effect.flatMap(TaskQueries, queries => queries.get({ workspaceId, ref: withPathsId }))
+        )
+
+        const withoutPathsView = yield* run(
+          Effect.flatMap(TaskQueries, queries => queries.get({ workspaceId, ref: withoutPathsId }))
+        )
+
+        expect(withPathsView.plannedPaths).toEqual([
+          'packages/core/src/task.ts',
+          'apps/api/src/services/task.service.ts'
+        ])
+        expect(withoutPathsView.plannedPaths).toBeUndefined()
+      })
+  )
 })

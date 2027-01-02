@@ -10,6 +10,8 @@ import {
   AgentFinding,
   Finding,
   findingId,
+  FindingFate,
+  findingFates,
   isBlocking,
   isObserved,
   Basis,
@@ -23,9 +25,14 @@ import {
   ResolvedDeliveryTarget,
   ReviewRoleInput,
   ReviewRoleOutput,
+  runContext,
+  type RunContext,
   ScopeJudgement,
   settleRound,
   Severity,
+  similar,
+  type SimilarFilter,
+  type SimilarItem,
   step
 } from '@kitman-sh/sdk/loop'
 import type * as Arr from 'effect/Array'
@@ -146,6 +153,9 @@ const Input = Schema.Struct({
     description: "The implementer's rebuttals of the last round's findings, for the panel to judge."
   }),
   outcome: Schema.optional(LoopOutcome).annotate({ description: 'The Outcome the change must prove.' }),
+  round: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))).annotate({
+    description: 'The Loop round this review belongs to, passed to each seat agent Step.'
+  }),
   claims: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: 'What the implementer claims it built, for the scope seat to check.'
   }),
@@ -657,6 +667,172 @@ const ApprovedFinding = MergedFinding.mapMembers(
 
 type ApprovedFinding = typeof ApprovedFinding.Type
 
+/** How a current review finding relates to an earlier finding in the same repository. */
+export const EarlierVerdict = Schema.Literals(['duplicate_of', 'related', 'distinct'])
+
+export type EarlierVerdict = typeof EarlierVerdict.Type
+
+/** The earlier-finding attribution stored and posted for a marked finding (never read by blocking or approval). */
+export const EarlierFindingMark = Schema.Struct({
+  findingRef: Schema.String,
+  verdict: EarlierVerdict,
+  link: Schema.String,
+  fate: FindingFate
+})
+
+export type EarlierFindingMark = typeof EarlierFindingMark.Type
+
+export type FindingWithCandidates = {
+  readonly finding: MergedFinding
+  readonly candidates: readonly SimilarItem[]
+}
+
+/**
+ * Builds the `earlier-findings` output schema restricting each finding's `findingRef` strictly to the candidate
+ * references returned by `similar()` for that finding.
+ */
+type EarlierMatchFields = Record<
+  string,
+  Schema.optionalKey<
+    Schema.Struct<{
+      readonly findingRef: Schema.Literals<readonly string[]>
+      readonly verdict: typeof EarlierVerdict
+    }>
+  >
+>
+
+/**
+ * Builds the `earlier-findings` output schema restricting each finding's `findingRef` strictly to the candidate
+ * references returned by `similar()` for that finding.
+ */
+export const earlierFindingsOutputSchema = (withCandidates: readonly FindingWithCandidates[]) => {
+  const fields: EarlierMatchFields = {}
+
+  for (const { finding, candidates } of withCandidates) {
+    const refs = [...new Set(candidates.map(candidate => candidate.id))]
+
+    if (refs.length === 0) continue
+
+    fields[finding.id] = Schema.optionalKey(
+      Schema.Struct({
+        findingRef: Schema.Literals(refs),
+        verdict: EarlierVerdict
+      })
+    )
+  }
+
+  return Schema.Struct(fields)
+}
+
+const earlierFindingsPrompt = (withCandidates: readonly FindingWithCandidates[]) =>
+  [
+    "Compare each current review finding below against the earlier findings returned from this repository. For each finding id where a candidate matches, return `{ findingRef, verdict }` under that finding id key, where `findingRef` is one of that finding's listed candidate refs and `verdict` is `duplicate_of`, `related`, or `distinct`. Leave a finding out if none applies.",
+    ...withCandidates.map(({ finding, candidates }) =>
+      [
+        `Finding \`${finding.id}\` (${finding.severity}): ${finding.detail}`,
+        'Candidates:',
+        ...candidates.map(candidate => `- ref: \`${candidate.id}\` — ${candidate.title} (${candidate.link})`)
+      ].join('\n')
+    )
+  ].join('\n\n')
+
+const contextField = <K extends keyof RunContext>(context: RunContext, key: K): RunContext[K] | undefined =>
+  Object.prototype.propertyIsEnumerable.call(context, key) ? context[key] : undefined
+
+const earlierFindingMarks = (input: {
+  readonly findings: readonly MergedFinding[]
+  readonly repoBindingId: string | undefined
+  readonly excludeRootRunId: string | undefined
+}) =>
+  Effect.gen(function* () {
+    const marks = new Map<string, EarlierFindingMark>()
+
+    if (input.repoBindingId === undefined || input.findings.length === 0) return marks
+
+    const filter: SimilarFilter = {
+      repoBindingId: input.repoBindingId,
+      ...(input.excludeRootRunId === undefined ? undefined : { excludeRootRunId: input.excludeRootRunId })
+    }
+
+    const emptyCandidates: readonly SimilarItem[] = []
+
+    const candidateLists = yield* Effect.forEach(
+      input.findings,
+      (finding, index) =>
+        similar(`similar-finding-${index + 1}`, {
+          scope: 'workspace',
+          to: { text: finding.detail },
+          kinds: ['review_finding'],
+          filter
+        }).pipe(
+          Effect.map(result => ({
+            finding,
+            candidates: result.items.filter(item => item.kind === 'review_finding')
+          })),
+          Effect.catchTag('StepFailed', () => Effect.succeed({ finding, candidates: emptyCandidates }))
+        ),
+      { concurrency: 'unbounded' }
+    )
+
+    const withCandidates = candidateLists.filter(entry => entry.candidates.length > 0)
+
+    if (withCandidates.length === 0) return marks
+
+    const matched = yield* agent(scopeSeat)('earlier-findings', {
+      prompt: earlierFindingsPrompt(withCandidates),
+      output: earlierFindingsOutputSchema(withCandidates)
+    }).pipe(
+      Effect.catchTags({
+        StepFailed: () => Effect.undefined,
+        OutputInvalid: () => Effect.undefined
+      })
+    )
+
+    if (matched === undefined) return marks
+
+    const selections = new Map<string, { readonly findingRef: string; readonly verdict: EarlierVerdict }>()
+    const candidateByRef = new Map<string, SimilarItem>()
+
+    for (const { finding, candidates } of withCandidates) {
+      for (const candidate of candidates) candidateByRef.set(candidate.id, candidate)
+
+      const entry = matched[finding.id]
+
+      if (entry !== undefined) {
+        selections.set(finding.id, { findingRef: entry.findingRef, verdict: entry.verdict })
+      }
+    }
+
+    const namedRefs = [...new Set([...selections.values()].map(selection => selection.findingRef))]
+
+    if (namedRefs.length === 0) return marks
+
+    const fates = yield* findingFates('finding-fates', { refs: namedRefs }).pipe(
+      Effect.catchTag('StepFailed', () => Effect.undefined)
+    )
+
+    if (fates === undefined) return marks
+
+    const fateByRef = new Map(fates.fates.map(entry => [entry.ref, entry.fate]))
+
+    for (const [findingId, selection] of selections) {
+      if (selection.verdict === 'distinct') continue
+
+      const candidate = candidateByRef.get(selection.findingRef)
+
+      if (candidate === undefined) continue
+
+      marks.set(findingId, {
+        findingRef: selection.findingRef,
+        verdict: selection.verdict,
+        link: candidate.link,
+        fate: fateByRef.get(selection.findingRef) ?? 'unknown'
+      })
+    }
+
+    return marks
+  })
+
 /** What a review found and whether it was approved, which its Output gives with what happened next. */
 const reviewedFields = {
   ...ReviewRoleOutput.fields,
@@ -737,7 +913,10 @@ export class Checked extends Schema.TaggedClass<Checked>()('Checked', {
 /** The review of every seat's findings, stored. */
 export class Reviewed extends Schema.TaggedClass<Reviewed>()('Reviewed', {
   ...reviewedFields,
-  fresh: Schema.Array(Schema.String).annotate({ description: 'The ids of the findings no earlier review raised.' })
+  fresh: Schema.Array(Schema.String).annotate({ description: 'The ids of the findings no earlier review raised.' }),
+  earlierFindings: Schema.optionalKey(Schema.Record(Schema.String, EarlierFindingMark)).annotate({
+    description: 'Earlier-finding attributions by finding id; never read by blocking or approval.'
+  })
 }) {}
 
 const followUp = {
@@ -1724,23 +1903,41 @@ export const basisNote = (finding: MergedFinding) =>
       ? ` (Kitman observed: ${finding.basis.cause})`
       : ` (breaks ${finding.basis}: ${finding.cites ?? ''})`
 
+const earlierNote = (finding: MergedFinding, earlierFindings?: Readonly<Record<string, EarlierFindingMark>>) => {
+  const mark = earlierFindings?.[finding.id]
+
+  return mark === undefined ? '' : ` (raised before: [${mark.verdict}](${mark.link}), fate: ${mark.fate})`
+}
+
 /** Each finding as a line; `based` shows what a blocking one breaks, which a finding kept apart never is. */
-const findingLines = (findings: readonly MergedFinding[], based = false) =>
+const findingLines = (
+  findings: readonly MergedFinding[],
+  based = false,
+  earlierFindings?: Readonly<Record<string, EarlierFindingMark>>
+) =>
   findings
     .map(
       finding =>
-        `- **${finding.severity}** \`${finding.id}\` ${finding.detail}${based ? basisNote(finding) : ''} _(${finding.seats.join(', ')})_`
+        `- **${finding.severity}** \`${finding.id}\` ${finding.detail}${based ? basisNote(finding) : ''}${earlierNote(finding, earlierFindings)} _(${finding.seats.join(', ')})_`
     )
     .join('\n')
 
 type ReviewedParts = Pick<
   Reviewed,
-  'summary' | 'findings' | 'followUps' | 'approvedFindings' | 'outOfScopeFindings' | 'scope'
+  'summary' | 'findings' | 'followUps' | 'approvedFindings' | 'outOfScopeFindings' | 'scope' | 'earlierFindings'
 >
 
 /** The review as it is stored and posted. */
 const reviewText = (
-  { summary, findings, followUps, approvedFindings = [], outOfScopeFindings = [], scope }: ReviewedParts,
+  {
+    summary,
+    findings,
+    followUps,
+    approvedFindings = [],
+    outOfScopeFindings = [],
+    scope,
+    earlierFindings
+  }: ReviewedParts,
   notRun: readonly string[]
 ) => {
   const reported = scope?.reported ?? []
@@ -1759,7 +1956,7 @@ const reviewText = (
     ...(notRun.length === 0
       ? []
       : [`Verify never ran these tests, so they are unverified:\n${notRun.map(item => `- ${item}`).join('\n')}`]),
-    ...(findings.length === 0 ? [] : [findingLines(findings, true)]),
+    ...(findings.length === 0 ? [] : [findingLines(findings, true, earlierFindings)]),
     ...(approvedFindings.length === 0
       ? []
       : [
@@ -1853,7 +2050,8 @@ export const seated = step('seated', {
     Effect.gen(function* () {
       const review = yield* agent(seat.name)('review', {
         prompt: promptFor(seat, reviewers, range, input, checks),
-        output: SeatOutput
+        output: SeatOutput,
+        ...(input.round === undefined ? undefined : { round: input.round })
       })
 
       return review
@@ -1869,10 +2067,16 @@ export const judged = step('judged', {
     ...reviewing,
     outputs: Schema.Array(Schema.Struct({ seat: Schema.String, output: PanelOutput })).annotate({
       description: "Each seat's review, in the seats' order, and what the program found itself."
+    }),
+    repoBindingId: Schema.optionalKey(Schema.String).annotate({
+      description: 'This Run repository id, used to search earlier review findings in the same repository.'
+    }),
+    excludeRootRunId: Schema.optionalKey(Schema.String).annotate({
+      description: "This Run lineage's root Run id, excluded from earlier review finding search."
     })
   },
   success: Reviewed,
-  run: ({ input, range, checks: { failing, notRun }, outputs }) =>
+  run: ({ input, range, checks: { failing, notRun }, outputs, repoBindingId, excludeRootRunId }) =>
     Effect.gen(function* () {
       const earlier = earlierOf(input)
       const cases = casesOf(input)
@@ -2120,12 +2324,31 @@ export const judged = step('judged', {
         ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings })
       }
 
+      const withdrawnEntries = settled.withdrawn
+        .filter(entry => !freshIds.has(entry.finding.id))
+        .map(entry => ({ findingId: entry.finding.id, reason: entry.rebuttal.reason }))
+
+      const earlierMarks = yield* earlierFindingMarks({
+        findings,
+        repoBindingId,
+        excludeRootRunId
+      })
+
+      const earlierFindings = earlierMarks.size === 0 ? undefined : Object.fromEntries(earlierMarks)
+
+      const artifactFindings = findings.map(finding => {
+        const mark = earlierMarks.get(finding.id)
+
+        return mark === undefined ? finding : { ...finding, earlier: mark }
+      })
+
       const parts: ReviewedParts = {
         summary,
         findings,
         followUps,
         ...apart,
-        ...(scope === undefined ? undefined : { scope })
+        ...(scope === undefined ? undefined : { scope }),
+        ...(earlierFindings === undefined ? undefined : { earlierFindings })
       }
 
       const stored = yield* artifact('findings', {
@@ -2133,8 +2356,9 @@ export const judged = step('judged', {
         title: 'Review findings',
         text: reviewText(parts, notRun),
         data: {
-          findings,
+          findings: artifactFindings,
           followUps,
+          ...(withdrawnEntries.length === 0 ? undefined : { withdrawn: withdrawnEntries }),
           ...apart,
           ...(scope === undefined ? undefined : { scope: { outOfScope: scope.outOfScope ?? [] } })
         }
@@ -2350,7 +2574,7 @@ const outputOf = (
  */
 export default defineLoop({
   id: 'review',
-  version: '4.6.1',
+  version: '4.7.0',
   intent: {
     goal: 'Review the ChangeRequest or revision range it was given and return the findings.',
     doneWhen: [
@@ -2416,7 +2640,20 @@ export default defineLoop({
               return [verified, yield* runSeats(verified, input)] as const
             })
 
-      const reviewed = yield* judged({ input, range, checks, outputs })
+      const context = yield* runContext
+      const repoBindingId = contextField(context, 'repository')?.repoBinding.id
+
+      const excludeRootRunId = contextField(context, 'rootRunId') ?? contextField(context, 'runId')
+
+      const reviewed = yield* judged({
+        input,
+        range,
+        checks,
+        outputs,
+        ...(repoBindingId === undefined ? undefined : { repoBindingId }),
+        ...(excludeRootRunId === undefined ? undefined : { excludeRootRunId })
+      })
+
       const { changeRequestId } = input
 
       if (changeRequestId === undefined) return outputOf(input, reviewed)

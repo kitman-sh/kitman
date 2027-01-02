@@ -384,27 +384,33 @@ describe('measuredEngine', () => {
     }).pipe(withMemoryFiles)
   )
 
-  it.effect('gives the whole size of a command whose VM the machine ended for memory the memory it had', () =>
-    Effect.gen(function* () {
-      const machine = yield* testMachine
-      const { engine } = yield* machine.startRunner()
-      const command = yield* machine.makeEnvironment(work('unit-1', 'command'))
-      const agent = yield* machine.makeEnvironment(work('unit-2', 'agent'))
-      yield* pass(2)
+  it.effect(
+    'gives the whole size of work whose VM the machine ended for memory the memory it had, but for a program',
+    () =>
+      Effect.gen(function* () {
+        const machine = yield* testMachine
+        const { engine } = yield* machine.startRunner()
+        const command = yield* machine.makeEnvironment(work('unit-1', 'command'))
+        const agent = yield* machine.makeEnvironment(work('unit-2', 'agent'))
+        const afterMerge = yield* machine.makeEnvironment(work('unit-2', 'after_merge'))
+        const program = yield* machine.makeEnvironment(work('unit-3', 'program'))
+        yield* pass(2)
 
-      for (const id of [command, agent]) {
-        yield* machine.fake.kill(id, 'out_of_memory')
-        expect(yield* engine.lossOf(id)).toBe('out_of_memory')
-        yield* engine.remove(id)
-      }
+        for (const id of [command, agent, afterMerge, program]) {
+          yield* machine.fake.kill(id, 'out_of_memory')
+          expect(yield* engine.lossOf(id)).toBe('out_of_memory')
+          yield* engine.remove(id)
+        }
 
-      yield* pass(2)
+        yield* pass(2)
 
-      expect(machine.reported.map(size => [size.work.kind, size.outOfMemoryMib])).toEqual([
-        ['command', 4096],
-        ['agent', undefined]
-      ])
-    }).pipe(withMemoryFiles)
+        expect(machine.reported.map(size => [size.work.kind, size.outOfMemoryMib])).toEqual([
+          ['command', 4096],
+          ['agent', 4096],
+          ['after_merge', 4096],
+          ['program', undefined]
+        ])
+      }).pipe(withMemoryFiles)
   )
 
   it.effect('marks the size of a lost Environment partial, and gives the one after it a size of its own', () =>

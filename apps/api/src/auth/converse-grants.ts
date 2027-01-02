@@ -105,7 +105,7 @@ const leaseWrites = new Set(['/v1/runs/conversation/output', '/v1/runs/conversat
 const readMethods = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 /** Code Mode reads the API serves as a POST, because their input is a body. */
-const postReads = new Set(['runs.preview', 'kits.plan', 'feedback.preview'])
+const postReads = new Set(['runs.preview', 'kits.plan', 'feedback.preview', 'similar.find'])
 
 /** The Code Mode operation a request makes, from its Elysia route such as `/v1/runs/:runId/steer`. */
 const codeModeRouteOf = (method: string, route: string) =>

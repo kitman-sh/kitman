@@ -379,6 +379,7 @@ export const implemented = step('implemented', {
           reproducing
         ),
         output: Change,
+        round: 1,
         ...(domain === undefined ? undefined : { domain })
       }
 

@@ -4,6 +4,7 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 import { changeRequests, repoBindings, type runs } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { conductorLoop } from './conductor-loop'
 import { storeEventIn } from './event.service'
 import { ancestorRunsIn } from './mission-delivery-grant'
 import { missionLandMergedEvent, pmEventKeys } from './mission-event-names'
@@ -14,8 +15,6 @@ import { releasedRevisionsIn, resolveReleaseTriggerIn } from './release-trigger'
 import { runSubjectsIn } from './run-events'
 
 type RunRow = typeof runs.$inferSelect
-
-const conductorLoop = 'conductor'
 
 const textOf = (value: JsonValue | null | undefined, key: string) => {
   const field = RuntimeType.isJsonObject(value) ? value[key] : undefined

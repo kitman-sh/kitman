@@ -31,6 +31,7 @@ import {
   UnboundScheduleList,
   AutomaticStartList,
   ProgramAgentList,
+  ResolvedProgramAgent,
   RunCloseInput,
   RunDrift,
   RunDriftDismiss,
@@ -91,6 +92,7 @@ import {
   ProgramRunStore,
   currentScheduleVersion,
   isOfferedOptIn,
+  resolvedAgent,
   setOfferedSchedule,
   setScheduleEnabled,
   setTeamWhenClause,
@@ -924,15 +926,65 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           const scope = yield* requireLoopScope(actor, { workspaceId: params.workspaceId, teamId: query.teamId })
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
-          return { items: yield* KitmanDb.use(db => programAgents(db, scope)) } as never
+          return {
+            items: yield* KitmanDb.use(db =>
+              programAgents(db, {
+                ...scope,
+                ...(query.loop === undefined ? undefined : { loop: query.loop })
+              })
+            )
+          } as never
         })
       )
     },
     {
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       transform: rawQuery,
-      query: standard(Schema.Struct({ teamId: Schema.optionalKey(Schema.String) })),
+      query: standard(
+        Schema.Struct({
+          teamId: Schema.optionalKey(Schema.String),
+          loop: Schema.optionalKey(Schema.String)
+        })
+      ),
       response: { 200: standardResponse(ProgramAgentList) }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/agents/resolved',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const scope = yield* requireLoopScope(actor, { workspaceId: params.workspaceId, teamId: query.teamId })
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* KitmanDb.use(db =>
+            resolvedAgent(db, {
+              ...scope,
+              agent: query.agent,
+              ...(query.loop === undefined ? undefined : { loop: query.loop })
+            })
+          )) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String.check(Schema.isMinLength(1)) })),
+      transform: rawQuery,
+      query: standard(
+        Schema.Struct({
+          teamId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+          agent: Schema.String.check(Schema.isMinLength(1)),
+          loop: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
+        })
+      ),
+      response: { 200: standardResponse(ResolvedProgramAgent) },
+      detail: {
+        description:
+          'One Agent as it resolves for the Workspace or Team (optionally within a Loop), with per-field sources naming the layer, Agent Rule, or Model Profile that set each field.'
+      }
     }
   )
   .get(

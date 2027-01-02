@@ -51,6 +51,9 @@ function soleStarterMayDecide(input: ProposalActionAuthorityInput, userId: strin
 
 export const missionDecidedByPerson = 'Only a person decides or applies a mission Proposal.'
 
+export const modelChoiceDecidedByPerson =
+  'Only a person decides, applies, or reverts a model_profile, agent_rule, or classifier Proposal.'
+
 /**
  * Only a person decides a mission Proposal, whatever its approval policy: the Vision's owner or a Workspace admin. For
  * their own agent, pass that person as the actor.
@@ -98,6 +101,16 @@ export function proposalActionAuthority(input: ProposalActionAuthorityInput): Pr
 
   if (userId === undefined) {
     return { available: false, reason: 'Autonomous agents cannot decide or apply durable Proposals.' }
+  }
+
+  if (
+    (input.targetType === 'model_profile' || input.targetType === 'agent_rule' || input.targetType === 'classifier') &&
+    input.actor.actorType !== 'human'
+  ) {
+    return {
+      available: false,
+      reason: isPersonsOwnAgent(input.actor) ? personsWordsMissing : modelChoiceDecidedByPerson
+    }
   }
 
   const ownerOrAdmin = input.workspaceRole === 'owner' || input.workspaceRole === 'admin'

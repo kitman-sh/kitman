@@ -28,6 +28,7 @@ import {
   type ProfileRead,
   type ProfileSpec,
   type ResolveSpec,
+  type DeployOutcome,
   type DeploySpec,
   type HeldVerification,
   type RefusedPush,
@@ -35,12 +36,16 @@ import {
   type VersionsSpec,
   type CompareSpec,
   type ProfileChangeSpec,
+  type ReleaseBuildSpec,
   type TrainSpec,
   type CommandSpec,
   type CommandResult,
   commandTextLimit,
   checkOutputTailLimit,
   deployCommandName,
+  releaseCommandName,
+  releaseCommandRefusal,
+  type ReleaseShippedCommits,
   type Redact,
   type VerificationEvidence,
   type VerificationEnvironment,
@@ -63,7 +68,8 @@ import {
 import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import { namedRunnersOfflineWords, type ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
-import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
+import { emitVerificationSignalIn } from '../signal-producers'
+import { encodeUnknownJsonStringSync, storable, storableText } from '@kitman/core/json'
 import {
   changeRequests,
   events,
@@ -107,6 +113,9 @@ import { heldLeaseWhere } from '../lease'
 import { authorizeDeliveryActIn, settleGrantActIn } from '../mission-delivery-grant'
 import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } from '../program-journal'
 import { boundaryReachedIn } from '../oversight'
+import { enqueueRunDiffStatIn } from '../run-diff-stat-records'
+import { triggerRunClassificationsIn } from '../run-classifications'
+import { taskSimilarIn } from '../similar-task'
 import { deliveryOwnerOf, deployWaitCause, notify, resolveDeployWait } from '../notifications'
 import { platformAmong, verificationPlatform } from '../project-platform'
 import { claimableRun, existsPerRow, resolvesRevisions, takenBesideSlots, unpausedRun } from '../runner-eligibility'
@@ -123,6 +132,13 @@ import {
   namedDeployClaimLock,
   servesDeployRepository
 } from '../named-deploys'
+import {
+  keepBuildDigests,
+  releaseBuildOf,
+  releaseBuildRefusal,
+  releaseDigestsRefusal,
+  taggedBuildOf
+} from '../release-builds'
 import { deployedTag, releasedDeployOf } from '../released-deploys'
 import { workspaceAdminsOf } from '../runner-people'
 import { recordRunDisplays } from '../run-display-record'
@@ -170,6 +186,7 @@ import { manifestOf } from './admission'
 import {
   type EnvironmentClaim,
   holdUnlessItFits,
+  mostMemoryOf,
   offeredOutsideEnvironments,
   sizeInEnvironment,
   verificationSized
@@ -237,8 +254,8 @@ export interface VerificationsStore {
       /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
       readonly reuseProof?: boolean
       /**
-       * `compute` when left out. A profile read, resolve, versions, compare, profile change or train only does git work, so it is `io`
-       * whatever this says, and never waits behind checks.
+       * `compute` when left out. A profile read, resolve, versions, compare, profile change, release build read or train
+       * only does git work, so it is `io` whatever this says, and never waits behind checks.
        */
       readonly resourceClass?: ResourceClass
       /** Benchmarks the revision against `base`, the Run's base branch head when left out, in place of checks. */
@@ -255,6 +272,8 @@ export interface VerificationsStore {
       readonly compare?: CompareSpec
       /** Reads how the Repository Profile differs between two revisions, in place of checks. */
       readonly profileChange?: ProfileChangeSpec
+      /** Reads what this release tag builds, for Kitman to add its Release and the digests kept there, in place of checks. */
+      readonly releaseBuild?: ReleaseBuildSpec
       /** Merges these heads onto their target and pushes them as one train branch, in place of checks. */
       readonly train?: TrainSpec
       /** Reads the repository's Surfaces at its base branch head, or which of them a change touches, in place of checks. */
@@ -264,6 +283,8 @@ export interface VerificationsStore {
        * when its Repository Profile gives none.
        */
       readonly command?: CommandSpec
+      /** Precomputed shipped commits for authorizing a `release` command's `act: 'tag'` lease check without forge HTTP calls in Postgres. */
+      readonly releaseShips?: ReleaseShippedCommits
     }
   ) => Effect.Effect<{ readonly verificationId: string }, Error>
   /**
@@ -312,6 +333,8 @@ export interface VerificationsStore {
       readonly bringsUpSurfaces?: boolean
       /** The Runner reports it reads a profile change, and this claim may take one; otherwise it is offered none. */
       readonly readsProfileChanges?: boolean
+      /** The Runner reports it reads what a release tag builds, and this claim may take one; otherwise it is offered none. */
+      readonly readsReleaseBuilds?: boolean
       /** The Runner reports it runs Repository Commands; otherwise it is offered no command. */
       readonly runsCommands?: boolean
       /** The Runner reports it reads the Repository Profile; otherwise it is offered no command or Profile-selected verify. */
@@ -324,7 +347,7 @@ export interface VerificationsStore {
       readonly projectPlatforms?: readonly ProjectPlatform[]
       /** The architecture the Runner reports Docker builds on; it is offered no `build` for a platform when left out. */
       readonly buildArchitecture?: BuildArchitecture
-      /** Offered only a `resolveRevisions` or `profileChange` Step, however many leases its replica holds. */
+      /** Offered only a `resolveRevisions`, `profileChange` or `releaseBuild` Step, however many leases its replica holds. */
       readonly resolveOnly?: boolean
       /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
       readonly deployOnly?: boolean
@@ -601,6 +624,7 @@ const needsNoEnvironment = or(
   isNotNull(runVerifications.versionsJson),
   isNotNull(runVerifications.compareJson),
   isNotNull(runVerifications.profileChangeJson),
+  isNotNull(runVerifications.releaseBuildJson),
   isNotNull(runVerifications.trainJson)
 )
 
@@ -614,6 +638,7 @@ const runsInEnvironment = (verification: Verification) =>
   verification.versionsJson === null &&
   verification.compareJson === null &&
   verification.profileChangeJson === null &&
+  verification.releaseBuildJson === null &&
   verification.trainJson === null
 
 /** The sandbox a Run was started in, for a verification it covers: a Docker build runs where its Runner builds images. */
@@ -658,17 +683,21 @@ const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
   verification.commandJson?.run === deployCommandName
 
+const isReleaseCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
+  verification.commandJson?.run === releaseCommandName
+
 /**
  * The work that never ran out of memory, or did with less than the Runner gives an Environment for it: one for the
  * checks its settings run there, and for those `inVmRun` holds for.
  */
-const fitsAfterOutOfMemory = ({ inEnvironments, environmentMemoryMib = 0 }: EnvironmentClaim, inVmRun: SQL) => {
+const fitsAfterOutOfMemory = (claim: EnvironmentClaim, inVmRun: SQL) => {
   const ranOutWith = (mostMib: number) =>
     isVerification(sql`(${runVerifications.outOfMemoryJson}->>'memoryMib')::double precision >= ${mostMib}`)
 
-  return inEnvironments?.includes('checks') === true
-    ? not(ranOutWith(environmentMemoryMib))
-    : or(not(ranOutWith(0)), and(inVmRun, not(ranOutWith(environmentMemoryMib))))
+  return or(
+    not(ranOutWith(mostMemoryOf(claim, 'checks'))),
+    and(inVmRun, not(ranOutWith(claim.environmentMemoryMib ?? 0)))
+  )
 }
 
 const deploysTag = (verification: Pick<Verification, 'commandJson' | 'deployJson'>) =>
@@ -696,6 +725,7 @@ export const offeredVerification = (
       readonly compares?: boolean | undefined
       readonly bringsUpSurfaces?: boolean | undefined
       readonly readsProfileChanges?: boolean | undefined
+      readonly readsReleaseBuilds?: boolean | undefined
       readonly runsCommands?: boolean | undefined
       readonly readsProfiles?: boolean | undefined
       readonly isolates?: boolean | undefined
@@ -764,6 +794,8 @@ export const offeredVerification = (
     input.bringsUpSurfaces === true ? undefined : not(isVerification(isNotNull(runVerifications.surfacesJson))),
     // A Runner from before profile changes would run it as a verification with no checks, and report no change.
     input.readsProfileChanges === true ? undefined : not(isVerification(isNotNull(runVerifications.profileChangeJson))),
+    // A Runner from before release builds would run it as a verification with no checks, and report nothing of its tag.
+    input.readsReleaseBuilds === true ? undefined : not(isVerification(isNotNull(runVerifications.releaseBuildJson))),
     // A Runner from before commands would run it as a verification with no checks, and report no command.
     input.runsCommands === true ? undefined : not(isVerification(isNotNull(runVerifications.commandJson))),
     // Any Runner's claim ends a lost one, which would otherwise wait for another Runner of its architecture.
@@ -845,6 +877,7 @@ const workBesideProfile = [
   'versions',
   'compare',
   'profileChange',
+  'releaseBuild',
   'train',
   'command'
 ] as const satisfies readonly (keyof VerificationLaunch)[]
@@ -854,7 +887,9 @@ export const verificationsStore = ({
   noticed,
   storedFailureSummary,
   redactorFor,
-  deployFiles
+  redactorForIn,
+  deployFiles,
+  similarService
 }: StoreContext): VerificationsStore => ({
   readDeployFiles: input => readWaitingDeployFiles({ db, noticed, deployFiles }, input),
   noticeWaitingDeploys: candidateNow =>
@@ -964,6 +999,32 @@ export const verificationsStore = ({
 
             if (misplaced !== undefined) return yield* new ApplicationError('step_refused', misplaced)
 
+            const releaseRefusal = releaseCommandRefusal(command)
+
+            if (releaseRefusal !== undefined) return yield* new ApplicationError('step_refused', releaseRefusal)
+
+            if (command.release !== undefined && revision.toLowerCase() !== command.release.revision.toLowerCase())
+              return yield* new ApplicationError(
+                'step_refused',
+                `\`release\` metadata revision ${command.release.revision} does not match requested revision ${revision}`
+              )
+
+            const build = taggedBuildOf(command)
+
+            const unreleased =
+              build === undefined
+                ? undefined
+                : yield* releaseBuildRefusal(tx, { repoBindingId, tag: build.tag, revision })
+
+            if (unreleased !== undefined) return yield* new ApplicationError('step_refused', unreleased)
+
+            const wrongDigests =
+              command.digests === undefined
+                ? undefined
+                : yield* releaseDigestsRefusal(tx, { repoBindingId, tag: command.args?.[0], digests: command.digests })
+
+            if (wrongDigests !== undefined) return yield* new ApplicationError('step_refused', wrongDigests)
+
             const manifest = yield* runManifest(tx, run)
             const declared = declaredSecrets(manifest)
             const undeclared = (command.secrets ?? []).filter(name => !declared.includes(name))
@@ -987,6 +1048,7 @@ export const verificationsStore = ({
             const branch =
               launch.revision === undefined &&
               command.platform === undefined &&
+              command.release === undefined &&
               run.branch !== null &&
               manifestOf(manifest ?? {}).checkout === 'write'
                 ? run.branch
@@ -1015,10 +1077,13 @@ export const verificationsStore = ({
               revision,
               // Its Runner reads the command from the Repository Profile, a build for one platform at `revision`.
               checksJson: [],
-              commandJson:
-                branch === undefined
-                  ? command
-                  : { ...command, branch, ...(runBase === undefined ? undefined : { runBase }) }
+              commandJson: {
+                ...command,
+                ...(branch === undefined
+                  ? undefined
+                  : { branch, ...(runBase === undefined ? undefined : { runBase }) }),
+                ...(launch.releaseShips === undefined ? undefined : { releaseShips: launch.releaseShips })
+              }
             })
             yield* launchedDeploy(tx, verificationId, noticed)
 
@@ -1033,6 +1098,7 @@ export const verificationsStore = ({
             launch.compare !== undefined ||
             launch.surfaces !== undefined ||
             launch.profileChange !== undefined ||
+            launch.releaseBuild !== undefined ||
             launch.train !== undefined
           ) {
             const verificationId = createId()
@@ -1063,6 +1129,7 @@ export const verificationsStore = ({
               ...(launch.compare === undefined ? undefined : { compareJson: launch.compare }),
               ...(launch.surfaces === undefined ? undefined : { surfacesJson: launch.surfaces }),
               ...(launch.profileChange === undefined ? undefined : { profileChangeJson: launch.profileChange }),
+              ...(launch.releaseBuild === undefined ? undefined : { releaseBuildJson: launch.releaseBuild }),
               ...(launch.train === undefined ? undefined : { trainJson: launch.train })
             })
             yield* launchedDeploy(tx, verificationId, noticed)
@@ -1238,7 +1305,7 @@ export const verificationsStore = ({
               if (held === undefined && input.carriesOn?.includes(unit.id) !== true)
                 yield* holdUnlessItFits(
                   input,
-                  { workUnitId: unit.id, runId: unit.runId, step: candidate.verification.step },
+                  { workUnitId: unit.id, runId: candidate.verification.runId, step: candidate.verification.step },
                   expected
                 )
 
@@ -1258,6 +1325,8 @@ export const verificationsStore = ({
                 return undefined
 
               if (held === undefined && !(yield* deployAllowed(tx, verification, now))) return undefined
+
+              if (held === undefined && !(yield* releaseAllowed(tx, verification, now))) return undefined
 
               const claimed =
                 held ??
@@ -1720,6 +1789,8 @@ export const verificationsStore = ({
             })
             .where(eq(runVerifications.id, verification.id))
 
+          yield* emitVerificationSignalIn(tx, { ...verification, status: outcome.status, resultJson: null }, now)
+
           yield* settleDeferred(
             tx,
             verification.runId,
@@ -1748,13 +1819,16 @@ export const verificationsStore = ({
           if (deployed === undefined)
             return yield* new ApplicationError('evidence_missing', 'A deploy came back without what the script did')
 
+          const redact = yield* redactorFor(verification.runId)
+          const redacted = redactedDeployOutcome(redact, deployed)
+
           yield* tx
             .update(runVerifications)
-            .set({ status: 'completed', resultJson: deployed, completedAt: now, updatedAt: now })
+            .set({ status: 'completed', resultJson: redacted, completedAt: now, updatedAt: now })
             .where(eq(runVerifications.id, verification.id))
-          yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(deployed), now)
+          yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(redacted), now)
 
-          return yield* settleDeployAct(tx, verification, scriptedDeployEnd(verification, deployed))
+          return yield* settleDeployAct(tx, verification, scriptedDeployEnd(verification, redacted))
         }
 
         if (verification.commandJson !== null) {
@@ -1763,13 +1837,23 @@ export const verificationsStore = ({
           if (commanded === undefined)
             return yield* new ApplicationError('evidence_missing', 'A command came back without what it did')
 
-          const redact = yield* redactorFor(verification.runId)
+          const redact = yield* redactorForIn(tx, verification.runId)
           const { pushed, boundary } = outcome.evidence
 
           const result = redactedCommandResult(redact, commanded)
 
           if (pushed !== undefined && verification.commandJson.branch !== undefined) {
             yield* tx.update(runs).set({ headRevision: pushed, updatedAt: now }).where(eq(runs.id, verification.runId))
+            yield* enqueueRunDiffStatIn(tx, { runId: verification.runId, headSha: pushed })
+            const [updatedRun] = yield* tx.select().from(runs).where(eq(runs.id, verification.runId)).limit(1)
+
+            if (updatedRun !== undefined)
+              yield* triggerRunClassificationsIn(tx, updatedRun, {
+                now,
+                redact,
+                skipDiffInputs: true,
+                similar: similarService ?? taskSimilarIn(tx)
+              })
             // Its change reaches Oversight's rules as an agent Step's does.
             yield* noticed(
               boundaryReachedIn(
@@ -1778,6 +1862,17 @@ export const verificationsStore = ({
                 { output: result, ...(boundary === undefined ? undefined : { boundary }) }
               )
             )
+          }
+
+          const build = taggedBuildOf(verification.commandJson)
+
+          if (build !== undefined && result.status === 'exited' && result.exitCode === 0) {
+            const { buildDigests } = outcome.evidence
+
+            if (buildDigests === undefined)
+              return yield* new ApplicationError('evidence_missing', 'A build came back without the digests it pushed')
+
+            yield* keepBuildDigests(tx, verification, { ...build, digests: buildDigests }, now)
           }
 
           return yield* settleCommand(tx, verification, result, now, true)
@@ -1842,6 +1937,30 @@ export const verificationsStore = ({
             journalSuccess(profileChange),
             now
           )
+        }
+
+        if (verification.releaseBuildJson !== null) {
+          const { tagBuild } = outcome.evidence
+
+          if (tagBuild === undefined)
+            return yield* new ApplicationError(
+              'evidence_missing',
+              'A release build read came back without what the tag builds'
+            )
+
+          const read = yield* releaseBuildOf(
+            tx,
+            verification.repoBindingId,
+            verification.releaseBuildJson.tag,
+            tagBuild
+          )
+
+          yield* tx
+            .update(runVerifications)
+            .set({ status: 'completed', resultJson: read, completedAt: now, updatedAt: now })
+            .where(eq(runVerifications.id, verification.id))
+
+          return yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(read), now)
         }
 
         if (verification.trainJson !== null) {
@@ -1953,6 +2072,8 @@ export const verificationsStore = ({
             updatedAt: now
           })
           .where(eq(runVerifications.id, verification.id))
+
+        yield* emitVerificationSignalIn(tx, { ...verification, status: 'completed', resultJson: result }, now)
 
         yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(result), now)
       })
@@ -2066,22 +2187,41 @@ const countAttempt = (tx: Transaction, verification: Verification, now: Date) =>
     .returning()
 
 /** Locks the verifications whose leases lapsed, each followed by its Work Unit. */
-export const lockExpiredVerifications = (tx: Transaction, now: Date) =>
-  tx
-    .select({ verification: runVerifications, unit: workUnits })
-    .from(runVerifications)
-    .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
-    .where(
-      and(
-        sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`,
-        lapsedLease(now),
-        // `lapsedLease` also counts a lease that has not ended, when its Runner no longer serves it.
-        or(and(sql`(${isDeployCommand}) IS NOT TRUE`, not(isNamedDeploy(workUnits.id))), deployLost(now))
-      )
-    )
-    .orderBy(asc(runVerifications.id))
-    .for('update', { skipLocked: true })
-    .limit(100)
+export const lockExpiredVerifications = (tx: Transaction, now: Date, workspaceIds?: readonly string[]) =>
+  workspaceIds !== undefined && workspaceIds.length === 0
+    ? Effect.succeed([])
+    : tx
+        .select({ verification: runVerifications, unit: workUnits })
+        .from(runVerifications)
+        .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
+        .where(
+          and(
+            sql`${workUnits.kind} = 'verification' AND ${workUnits.status} = 'active'`,
+            lapsedLease(now),
+            // `lapsedLease` also counts a lease that has not ended, when its Runner no longer serves it.
+            or(and(sql`(${isDeployCommand}) IS NOT TRUE`, not(isNamedDeploy(workUnits.id))), deployLost(now)),
+            workspaceIds === undefined ? undefined : inArray(workUnits.workspaceId, [...workspaceIds])
+          )
+        )
+        .orderBy(asc(runVerifications.id))
+        .for('update', { skipLocked: true })
+        .limit(100)
+
+const deployDetailLimit = 1200
+
+/** A deploy's outcome redacted of the Run's Secrets, cut again to its limits: a marker can be longer than a value. */
+export const redactedDeployOutcome = (redact: Redact, outcome: DeployOutcome): DeployOutcome => {
+  // SAFETY: redacting replaces only Secret values inside strings, so the outcome keeps its shape.
+  const redacted = redact(outcome) as DeployOutcome
+
+  return {
+    ...redacted,
+    detail: storableText(redacted.detail.slice(-deployDetailLimit)),
+    ...(redacted.outputTail === undefined
+      ? undefined
+      : { outputTail: storableText(redacted.outputTail.slice(-commandTextLimit)) })
+  }
+}
 
 /** A command's result redacted of the Run's Secrets, cut again to its limits: a marker can be longer than a value. */
 const redactedCommandResult = (redact: Redact, result: CommandResult): CommandResult => {
@@ -2119,10 +2259,11 @@ const settleDeployAct = (
     ? settleGrantActIn(tx, { runId: verification.runId, stepKey: verification.step, act: 'deploy', ...end })
     : Effect.void
 
-/** The codes of a deploy that ended before anything ran. */
+/** The codes of a deploy or release command that ended before anything ran. */
 const refusedBeforeRunning = new Set<string | undefined>([
   'DeployRefused',
   'DeployNotApproved',
+  'ReleaseCommandRefused',
   'DeliveryGrantRequired'
 ] satisfies WorkUnitFailureClass[])
 
@@ -2377,6 +2518,54 @@ const deployAllowed = (tx: Transaction, verification: Verification, now: Date) =
       )
     : Effect.succeed(true)
 
+/**
+ * Whether a `release` command may be offered to a Runner: any verification but a `release` command may. In a Mission it
+ * needs full auto, a person's approval or a live delivery grant covering `act: 'tag'` and its precomputed `ships`,
+ * whose `started` act this records under the same `share` lock revocation takes. Without one it fails unrun.
+ * Never performs forge HTTP calls inside the Postgres transaction.
+ */
+const releaseAllowed = (tx: Transaction, verification: Verification, now: Date) =>
+  isReleaseCommandJson(verification)
+    ? Effect.gen(function* () {
+        const [run] = yield* tx.select().from(runs).where(eq(runs.id, verification.runId)).limit(1)
+
+        if (run === undefined) return false
+
+        const release = verification.commandJson?.release
+
+        if (release === undefined)
+          return yield* Effect.as(
+            failUnrun(
+              tx,
+              verification,
+              `\`${releaseCommandName}\` requires release metadata with \`tag\` and \`revision\``,
+              now,
+              'ReleaseCommandRefused'
+            ),
+            false
+          )
+
+        yield* authorizeDeliveryActIn(tx, {
+          run,
+          act: 'tag',
+          stepKey: verification.step,
+          repoBindingId: verification.repoBindingId,
+          tag: release.tag,
+          revision: release.revision,
+          ...(verification.commandJson?.releaseShips === undefined
+            ? undefined
+            : { ships: verification.commandJson.releaseShips })
+        })
+
+        return true
+      }).pipe(
+        Effect.catchIf(
+          error => error instanceof DeliveryGrantRequired,
+          refusal => Effect.as(failUnrun(tx, verification, refusal.message, now, 'DeliveryGrantRequired'), false)
+        )
+      )
+    : Effect.succeed(true)
+
 type DeployFilesContext = Pick<StoreContext, 'db' | 'noticed' | 'deployFiles'>
 
 /** How many deploys' files one claim reads from the forge at once. */
@@ -2518,6 +2707,7 @@ const failUnrun = (
       .update(runVerifications)
       .set({ status: 'failed', failureSummary: reason, completedAt: now, updatedAt: now })
       .where(eq(runVerifications.id, verification.id))
+    yield* emitVerificationSignalIn(tx, { ...verification, status: 'failed', resultJson: null }, now)
     yield* cancelHeldQuestion(tx, verification.id, now)
     yield* settleWorkUnit(tx, verification.id, 'failed', now)
     yield* settleDeferred(

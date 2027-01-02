@@ -3,6 +3,7 @@ import {
   CheckName,
   PolicyName,
   ProfileChecks,
+  releaseCommandName,
   RepositoryCheck,
   SurfaceDefinition,
   withPolicyBlock,
@@ -491,6 +492,10 @@ export const profileImage = (read: ReadProfile) =>
 /** Whether Kitman signs off the commits it makes in the repository; only a repository that asks gets the line. */
 export const profileSignsOff = (profile: RepositoryProfile) => profile.signOff === true
 
+/** Whether a Profile's `sandbox.services` declare a Postgres. */
+export const profileDeclaresPostgres = (profile: RepositoryProfile) =>
+  (profile.sandbox?.services ?? []).some(service => service.kind === 'postgres')
+
 /** The checks a Profile's `sandbox.services` give a Postgres. */
 export const postgresChecks = (profile: RepositoryProfile) => [
   ...new Set((profile.sandbox?.services ?? []).flatMap(service => service.checks ?? []))
@@ -693,3 +698,10 @@ export const setupCommand = (read: Option.Option<ReadRepository>) =>
   Effect.gen(function* () {
     return Option.isNone(read) ? undefined : yield* profileCommand(read.value, 'setup')
   })
+
+/** The repository's `release` command, read from `kitman.config.ts` only; never from conventional task runners. */
+export const releaseCommand = (read: Option.Option<ReadRepository>) => {
+  const config = configProfile(read)
+
+  return config === undefined ? Effect.undefined : profileCommand(config, releaseCommandName)
+}

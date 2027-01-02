@@ -14,6 +14,7 @@ import {
   chain,
   ChangeRequestResult,
   claim,
+  command,
   compare,
   ComparedChange,
   type ComparedSide,
@@ -25,8 +26,11 @@ import {
   failedInBoth,
   letGo,
   listedTests,
+  prepareCommandRelease,
   recordRelease,
   release,
+  releaseCommandName,
+  type ReleaseCommandSpec,
   type ReleaseChange,
   type ReleaseTask,
   ReleaseRoleInput,
@@ -48,6 +52,7 @@ import {
   type EvidenceCheck,
   type VerifyResult,
   verify,
+  verifyCommandRelease,
   type VersionRequest,
   VersionScheme,
   versionScheme,
@@ -1367,29 +1372,131 @@ export const publish = step('publish', {
   },
   success: Published,
   error: Schema.Union([TagTaken, Rejected]),
-  run: ({ tag, revision, title, notes: text, prerelease, previousTag, branch, squashed }) => {
-    const tagged = (name: string) =>
-      release(name, {
+  run: ({ tag, revision, title, notes: text, prerelease, previousTag, branch, squashed }) =>
+    Effect.gen(function* () {
+      const prepared = yield* prepareCommandRelease('prepare', {
         tag,
         revision,
-        title,
-        notes: text,
-        ...(prerelease === true ? { prerelease: true } : undefined),
-        ...(previousTag === undefined ? undefined : { previousTag }),
-        ...(branch === undefined ? undefined : { branch }),
-        ...(squashed === true ? { squashed: true } : undefined)
+        ...(branch === undefined ? undefined : { branch })
       })
 
-    return tagged('tag').pipe(
-      Effect.catchIf(isGrantRefusal, refused => Effect.andThen(tagAgreed(tag, revision, refused), tagged('tag:2'))),
-      Effect.map(released => new Published(released)),
-      Effect.catchTag('StepFailed', (failed): Effect.Effect<never, StepFailed | TagTaken> =>
-        isTagElsewhere(failed) || isReleasedByOther(failed)
-          ? Effect.fail(new TagTaken({ tag, reason: failed.reason, releasedByOther: isReleasedByOther(failed) }))
-          : Effect.fail(failed)
+      let agreed = false
+
+      if (prepared.status !== 'none') {
+        if (prepared.status === 'taken')
+          return yield* new TagTaken({ tag, reason: prepared.reason, releasedByOther: prepared.releasedByOther })
+
+        if (prepared.status === 'unverifiable')
+          return yield* new StepFailed({
+            step: 'publish/prepare',
+            code: 'unverifiable',
+            reason: `${prepared.reason}: ${prepared.detail}`
+          })
+
+        const releaseSpec: ReleaseCommandSpec = {
+          tag,
+          revision,
+          ...(previousTag !== undefined && previousTag !== null ? { previousTag } : undefined)
+        }
+
+        const runCommand = (name: string) =>
+          command(name, {
+            run: releaseCommandName,
+            revision,
+            release: releaseSpec
+          })
+
+        let snapshot = prepared
+        let commandStep = 'release'
+
+        const commanded = yield* runCommand('release').pipe(
+          Effect.catchIf(isGrantRefusal, refused =>
+            Effect.gen(function* () {
+              agreed = true
+              yield* tagAgreed(tag, revision, refused)
+
+              const refreshed = yield* prepareCommandRelease('prepare:2', {
+                tag,
+                revision,
+                ...(branch === undefined ? undefined : { branch })
+              })
+
+              if (refreshed.status === 'none') return { status: 'missing' as const }
+
+              if (refreshed.status === 'taken')
+                return yield* new TagTaken({
+                  tag,
+                  reason: refreshed.reason,
+                  releasedByOther: refreshed.releasedByOther
+                })
+
+              if (refreshed.status === 'unverifiable')
+                return yield* new StepFailed({
+                  step: 'publish/prepare:2',
+                  code: 'unverifiable',
+                  reason: `${refreshed.reason}: ${refreshed.detail}`
+                })
+
+              snapshot = refreshed
+              commandStep = 'release:2'
+
+              return yield* runCommand('release:2')
+            })
+          )
+        )
+
+        if (commanded.status !== 'missing') {
+          const commandStatus =
+            commanded.status === 'interrupted' ? 'interrupted' : commanded.exitCode === 0 ? 'succeeded' : 'failed'
+
+          const verified = yield* verifyCommandRelease('verify', {
+            tag,
+            revision,
+            branch: snapshot.branch,
+            preRunBranchHead: snapshot.preRunBranchHead,
+            preRunTags: snapshot.preRunTags,
+            commandStatus,
+            commandStep: `publish/${commandStep}`,
+            title,
+            notes: text,
+            ...(prerelease === true ? { prerelease: true } : undefined),
+            ...(previousTag === undefined ? undefined : { previousTag }),
+            ...(squashed === true ? { squashed: true } : undefined)
+          })
+
+          if (verified.status === 'published')
+            return new Published({ tag: verified.tag, revision: verified.revision, url: verified.url ?? '' })
+
+          const reason = verified.status === 'unverifiable' ? `${verified.reason}: ${verified.detail}` : verified.reason
+
+          return yield* new StepFailed({ step: 'publish/verify', code: verified.status, reason })
+        }
+      }
+
+      const tagged = (name: string) =>
+        release(name, {
+          tag,
+          revision,
+          title,
+          notes: text,
+          ...(prerelease === true ? { prerelease: true } : undefined),
+          ...(previousTag === undefined ? undefined : { previousTag }),
+          ...(branch === undefined ? undefined : { branch }),
+          ...(squashed === true ? { squashed: true } : undefined)
+        })
+
+      const maybeAskForGrant = (failed: unknown): failed is StepFailed => !agreed && isGrantRefusal(failed)
+
+      return yield* tagged('tag').pipe(
+        Effect.catchIf(maybeAskForGrant, refused => Effect.andThen(tagAgreed(tag, revision, refused), tagged('tag:2'))),
+        Effect.map(released => new Published(released)),
+        Effect.catchTag('StepFailed', (failed): Effect.Effect<never, StepFailed | TagTaken> =>
+          isTagElsewhere(failed) || isReleasedByOther(failed)
+            ? Effect.fail(new TagTaken({ tag, reason: failed.reason, releasedByOther: isReleasedByOther(failed) }))
+            : Effect.fail(failed)
+        )
       )
-    )
-  }
+    })
 })
 
 /**
@@ -1590,6 +1697,47 @@ const resolveDeployPlan = (input: Input) =>
         } satisfies DeployPlan)
   })
 
+/** What `deployReady` checks for a target and optional promote mode, leaving out `promote` when unset. */
+const deployReadyRequest = ({
+  target,
+  promote
+}: {
+  readonly target: string
+  readonly promote?: boolean | undefined
+}): typeof deployReady.payloadSchema.Type => ({
+  target,
+  ...(promote === undefined ? undefined : { promote })
+})
+
+/**
+ * What the pre-draft SSH-agent check inspects: the Input's deploy when set, else what the Mission's delivery grant
+ * alone settles without asking. `undefined` skips the check. Uses its own `grant-order:ready` read so `grant-order`
+ * stays free for `resolveDeployPlan` after approval (which can take the grant's place).
+ */
+const preDraftDeployReady = (input: Input) =>
+  Effect.gen(function* () {
+    if (input.deploy === false) return undefined
+
+    const fallback = deployReadyRequest(ungrantedDeploy(input))
+
+    if (!leavesDeployOpen(input)) return fallback
+
+    const { missionDeliveryGrant: grant, order = [] } = yield* deployTarget('grant-order:ready', {
+      target: defaultTarget
+    })
+
+    if (grant === undefined) return fallback
+
+    const plan = deriveGrantDeployPlan(grant, order)
+
+    if (plan.kind === 'ask' || !plan.deploy) return undefined
+
+    return deployReadyRequest({
+      target: plan.deployTarget,
+      promote: plan.deployPromote && input.deployPromote !== false
+    })
+  })
+
 /** `plan` after the Release was approved again: what the grant settled gives way once it no longer decides. */
 const planApprovedAgain = (name: string, plan: DeployPlan, input: Input) =>
   Effect.gen(function* () {
@@ -1683,7 +1831,16 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           'Lands and releases a ChangeRequest delivering a Task once it is approved and green and no Run works it, only when it releases on merge: under a merge release trigger, or for a Task in no Mission under a Milestone or Mission trigger; otherwise each such Run ends not_due.'
       }
     ],
-    capabilities: ['agent_work', 'ask', 'call', 'verify', 'claim', 'publish_release', 'read_change_request'],
+    capabilities: [
+      'agent_work',
+      'ask',
+      'call',
+      'verify',
+      'claim',
+      'publish_release',
+      'read_change_request',
+      'run_command'
+    ],
     calls: (): readonly CalledLoop[] => [deployLoop, landLoop],
     run: input => {
       // What the Release holds, once it has cut its version.
@@ -1741,13 +1898,13 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
       ) =>
         Effect.gen(function* () {
           const { tag, previousTag, squashed } = published
-          const at = published.url === undefined ? '' : `. ${published.url}`
+          const at = published.url === undefined || published.url === '' ? '' : `. ${published.url}`
 
           const settled = {
             tag,
             revision: published.revision,
             ...(published.notesArtifactId === undefined ? undefined : { notesArtifactId: published.notesArtifactId }),
-            ...(published.url === undefined ? undefined : { url: published.url }),
+            ...(published.url === undefined || published.url === '' ? undefined : { url: published.url }),
             ...landed
           }
 
@@ -1760,7 +1917,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
                 tag,
                 status,
                 revision: published.revision,
-                ...(published.url === undefined ? undefined : { url: published.url }),
+                ...(published.url === undefined || published.url === '' ? undefined : { url: published.url }),
                 detail,
                 ...(squashed === true ? { squashed } : undefined)
               }
@@ -2092,13 +2249,8 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           } satisfies Output
         }
 
-        const hindered =
-          input.deploy === false
-            ? undefined
-            : yield* deployHindrance({
-                target: input.deployTarget ?? defaultTarget,
-                ...(input.deployPromote === undefined ? undefined : { promote: input.deployPromote })
-              })
+        const readyCheck = yield* preDraftDeployReady(input)
+        const hindered = readyCheck === undefined ? undefined : yield* deployHindrance(readyCheck)
 
         if (hindered !== undefined)
           return { status: 'deploy_not_ready', reason: hindered.reason, revision: gated } satisfies Output
