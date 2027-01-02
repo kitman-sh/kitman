@@ -16,6 +16,7 @@ import {
   knownSetFact,
   knownStringFact,
   parseClassifierModelOutput,
+  resolveClassifierModelStageTransition,
   unknownFact,
   validateAgentOutput,
   validateClassifierCorrection,
@@ -685,5 +686,98 @@ describe('Classifier human corrections (KIT-830)', () => {
       },
       { stage: 'human', code: 'label_matched', labels: ['area:backend'] }
     ])
+  })
+})
+
+describe('Classifier model stage defaults, re-input reset, and agreementErrorRate (KIT-843)', () => {
+  it('defaults new model stages to shadow with 0.05 errorRate and marks explicit live as skipped', () => {
+    const omitted = resolveClassifierModelStageTransition({
+      nextStages: [{ kind: 'human' }, { kind: 'model', inputs: ['task.title'] }]
+    })
+
+    expect(omitted.stages).toEqual([{ kind: 'human' }, { kind: 'model', mode: 'shadow', inputs: ['task.title'] }])
+    expect(omitted.startAgreementExperiment).toBe(true)
+    expect(omitted.stopAgreementExperiment).toBe(false)
+    expect(omitted.agreementErrorRate).toBe(0.05)
+    expect(omitted.shadowSkipped).toBe(false)
+
+    const withRate = resolveClassifierModelStageTransition({
+      nextStages: [{ kind: 'human' }, { kind: 'model', inputs: ['task.title'], agreementErrorRate: 0.1 }]
+    })
+
+    expect(withRate.agreementErrorRate).toBe(0.1)
+    expect(withRate.startAgreementExperiment).toBe(true)
+
+    const explicitLive = resolveClassifierModelStageTransition({
+      nextStages: [{ kind: 'human' }, { kind: 'model', mode: 'live', inputs: ['task.title'] }]
+    })
+
+    expect(explicitLive.stages).toEqual([{ kind: 'human' }, { kind: 'model', mode: 'live', inputs: ['task.title'] }])
+    expect(explicitLive.startAgreementExperiment).toBe(false)
+    expect(explicitLive.shadowSkipped).toBe(true)
+  })
+
+  it('resets a live stage to shadow when its inputs change unless live is set in the same edit', () => {
+    const previous = [
+      { kind: 'human' as const },
+      { kind: 'model' as const, mode: 'live' as const, inputs: ['task.title' as const] }
+    ]
+
+    // Unchanged inputs (even reordered) with mode omitted keeps live.
+    const unchanged = resolveClassifierModelStageTransition({
+      previousStages: previous,
+      nextStages: [{ kind: 'human' }, { kind: 'model', inputs: ['task.title'] }]
+    })
+
+    expect(unchanged.stages[1]).toEqual({ kind: 'model', mode: 'live', inputs: ['task.title'] })
+    expect(unchanged.startAgreementExperiment).toBe(false)
+    expect(unchanged.shadowSkipped).toBe(false)
+
+    // Changed inputs without mode resets to shadow and starts a new agreement Experiment.
+    const reinput = resolveClassifierModelStageTransition({
+      previousStages: previous,
+      nextStages: [{ kind: 'human' }, { kind: 'model', inputs: ['task.title', 'work.paths'] }]
+    })
+
+    expect(reinput.stages[1]).toEqual({ kind: 'model', mode: 'shadow', inputs: ['task.title', 'work.paths'] })
+    expect(reinput.startAgreementExperiment).toBe(true)
+    expect(reinput.stopAgreementExperiment).toBe(true)
+    expect(reinput.shadowSkipped).toBe(false)
+    expect(reinput.agreementErrorRate).toBe(0.05)
+
+    // Changed inputs with explicit mode: 'live' stays live and marks skipped.
+    const reinputLive = resolveClassifierModelStageTransition({
+      previousStages: previous,
+      nextStages: [{ kind: 'human' }, { kind: 'model', mode: 'live', inputs: ['task.title', 'work.paths'] }]
+    })
+
+    expect(reinputLive.stages[1]).toEqual({ kind: 'model', mode: 'live', inputs: ['task.title', 'work.paths'] })
+    expect(reinputLive.startAgreementExperiment).toBe(false)
+    expect(reinputLive.stopAgreementExperiment).toBe(true)
+    expect(reinputLive.shadowSkipped).toBe(true)
+  })
+
+  it('rejects out-of-range agreementErrorRate values in ClassifierCreate', () => {
+    for (const bad of [0, -0.1, 1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const msg = decodeFailureMessage({
+        name: 'area',
+        description: 'Area',
+        cardinality: 'one',
+        tags: [{ name: 'frontend', description: 'UI' }],
+        stages: [{ kind: 'model', inputs: ['task.title'], agreementErrorRate: bad }]
+      })
+
+      expect(msg.length).toBeGreaterThan(0)
+    }
+
+    const ok = Schema.decodeSync(ClassifierCreate)({
+      name: 'area',
+      description: 'Area',
+      cardinality: 'one',
+      tags: [{ name: 'frontend', description: 'UI' }],
+      stages: [{ kind: 'model', inputs: ['task.title'], agreementErrorRate: 0.1 }]
+    })
+
+    expect(ok.stages[0]).toEqual({ kind: 'model', inputs: ['task.title'], agreementErrorRate: 0.1 })
   })
 })

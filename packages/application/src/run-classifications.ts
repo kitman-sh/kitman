@@ -12,6 +12,7 @@ import {
   knownStringFact,
   resolveAgentRules,
   unknownFact,
+  type ChoiceRecordArm,
   type Classifier,
   type ClassifierModelStage,
   type FactSnapshot,
@@ -30,6 +31,11 @@ import {
   type ClassificationInputResult
 } from './classification-input'
 import { listClassifiers } from './classifier'
+import {
+  resolveClassifierNeighbourExamplesArmIn,
+  toClassifierChoiceRecordArm,
+  type ClassifierExperimentArmResolution
+} from './experiment'
 import { readLatestTaskCorrections, toClassifyTaskInput } from './task-classifier-corrections'
 import type { KitmanDbValue } from './db'
 import { readTaskFactInputs, workFactProvider } from './facts'
@@ -236,11 +242,12 @@ const enqueueClassifierStep = (
     readonly inputHash: string
     readonly workspaceRules: Effect.Success<ReturnType<typeof listAgentRules>>['items']
     readonly teamRules: Effect.Success<ReturnType<typeof listAgentRules>>['items']
+    readonly arm?: ChoiceRecordArm | undefined
     readonly now: Date
   }
 ): Effect.Effect<{ readonly stepAttemptId: string } | { readonly error: string }, Error> =>
   Effect.gen(function* () {
-    const { run, classifier, classificationRow, promptText, inputHash, workspaceRules, teamRules, now } = input
+    const { run, classifier, classificationRow, promptText, inputHash, workspaceRules, teamRules, arm, now } = input
 
     const resolvedOwn = yield* resolveProgramAgentWithProvenance(tx, {
       workspaceId: run.workspaceId,
@@ -404,6 +411,7 @@ const enqueueClassifierStep = (
       ruleCandidates: resolvedRouting.ruleCandidates,
       rules: resolvedRouting.rules,
       profiles: resolvedRouting.profiles,
+      ...(arm === undefined ? undefined : { arm }),
       ruleEffortApplied
     })
 
@@ -444,6 +452,7 @@ const enqueueClassifierStep = (
           choices: resolvedRouting.choices,
           domain: resolvedRouting.domain,
           routing: resolvedRouting.routing,
+          ...(arm === undefined ? undefined : { arm }),
           instructions,
           prompt,
           outputSchema
@@ -475,11 +484,12 @@ const enqueueAndLinkRow = (
     readonly snapshot: ClassificationInputResult
     readonly workspaceRules: Effect.Success<ReturnType<typeof listAgentRules>>['items']
     readonly teamRules: Effect.Success<ReturnType<typeof listAgentRules>>['items']
+    readonly arm?: ChoiceRecordArm | undefined
     readonly now: Date
   }
 ): Effect.Effect<RunClassificationTriggerResult, Error> =>
   Effect.gen(function* () {
-    const { run, classifier, row, snapshot, workspaceRules, teamRules, now } = input
+    const { run, classifier, row, snapshot, workspaceRules, teamRules, arm, now } = input
 
     const pendingGuard = and(
       eq(runClassifications.id, row.id),
@@ -495,6 +505,7 @@ const enqueueAndLinkRow = (
       inputHash: snapshot.inputHash,
       workspaceRules,
       teamRules,
+      arm,
       now
     })
 
@@ -549,12 +560,23 @@ const reclassifyExistingRow = (
     readonly visibilityPartition: string
     readonly workspaceRules: Effect.Success<ReturnType<typeof listAgentRules>>['items']
     readonly teamRules: Effect.Success<ReturnType<typeof listAgentRules>>['items']
+    readonly arm?: ChoiceRecordArm | undefined
     readonly now: Date
   }
 ): Effect.Effect<RunClassificationTriggerResult, Error> =>
   Effect.gen(function* () {
-    const { run, classifier, modelStage, existingRow, snapshot, visibilityPartition, workspaceRules, teamRules, now } =
-      input
+    const {
+      run,
+      classifier,
+      modelStage,
+      existingRow,
+      snapshot,
+      visibilityPartition,
+      workspaceRules,
+      teamRules,
+      arm,
+      now
+    } = input
 
     // Same or newer revision already stored: reuse it rather than downgrading or duplicating work.
     if (existingRow.classifierRevision >= classifier.revision) {
@@ -708,6 +730,44 @@ const reclassifyExistingRow = (
       snapshot,
       workspaceRules,
       teamRules,
+      arm,
+      now
+    })
+  })
+
+const resolveClassifierArmForRun = (
+  tx: Transaction,
+  run: ClassificationTriggerRun,
+  facts: FactSnapshot,
+  now: Date
+): Effect.Effect<ClassifierExperimentArmResolution | undefined, Error> =>
+  Effect.gen(function* () {
+    const resolvedOwn = yield* resolveProgramAgentWithProvenance(tx, {
+      workspaceId: run.workspaceId,
+      teamId: run.teamId ?? undefined,
+      pinnedVersionId: run.kitVersionId,
+      agent: 'classifier'
+    })
+
+    const baseAgent: ResolvedAgent = {
+      ...(resolvedOwn?.agent ?? platformClassifierAgent),
+      toolless: true
+    }
+
+    return yield* resolveClassifierNeighbourExamplesArmIn(tx, {
+      workspaceId: run.workspaceId,
+      teamId: run.teamId,
+      runId: run.id,
+      taskId: run.taskId,
+      target: {
+        agent: {
+          id: 'classifier',
+          extendsChain: resolvedOwn?.extendsChain ?? ['classifier']
+        },
+        role: baseAgent.role ?? 'judge',
+        loop: run.loopId
+      },
+      facts,
       now
     })
   })
@@ -716,7 +776,8 @@ const triggerRunClassificationsInWithSnapshots = (
   tx: Transaction,
   run: ClassificationTriggerRun,
   options: TriggerRunClassificationsOptions,
-  precomputedSnapshots: ReadonlyMap<string, ClassificationInputResult> | undefined
+  precomputedSnapshots: ReadonlyMap<string, ClassificationInputResult> | undefined,
+  preResolvedArm?: { readonly loaded: true; readonly arm: ClassifierExperimentArmResolution | undefined }
 ): Effect.Effect<readonly RunClassificationTriggerResult[], Error> =>
   Effect.gen(function* () {
     const { classifiers: targets, workspaceRules, teamRules } = yield* resolveAdmissionClassifiers(tx, run)
@@ -737,6 +798,22 @@ const triggerRunClassificationsInWithSnapshots = (
     const { facts, labels } = yield* admissionFactsForRun(tx, run)
     const taskCorrections = run.taskId === null ? undefined : yield* readLatestTaskCorrections(tx, run.taskId)
     const visibilityPartition = yield* resolveVisibilityPartition(tx, run)
+
+    let armLoaded = preResolvedArm !== undefined
+    let classifierArm = preResolvedArm?.arm
+    let choiceArm = classifierArm === undefined ? undefined : toClassifierChoiceRecordArm(classifierArm)
+
+    const getClassifierArm = () =>
+      Effect.gen(function* () {
+        if (!armLoaded) {
+          classifierArm = yield* resolveClassifierArmForRun(tx, run, facts, now)
+          choiceArm = classifierArm === undefined ? undefined : toClassifierChoiceRecordArm(classifierArm)
+          armLoaded = true
+        }
+
+        return classifierArm
+      })
+
     const results: RunClassificationTriggerResult[] = []
     let resolvedRedact = options.redact
     let redactLoaded = options.redact !== undefined || options.resolveRedact === undefined
@@ -763,6 +840,8 @@ const triggerRunClassificationsInWithSnapshots = (
         continue
       }
 
+      const activeClassifierArm = yield* getClassifierArm()
+
       let snapshot = precomputedSnapshots?.get(classifier.id)
 
       if (snapshot === undefined) {
@@ -773,6 +852,9 @@ const triggerRunClassificationsInWithSnapshots = (
 
         snapshot = yield* classificationInput(tx, run, classifier, {
           ...options,
+          ...(activeClassifierArm === undefined
+            ? undefined
+            : { neighbourExamples: activeClassifierArm.neighbourExamples !== 'off' }),
           ...(resolvedRedact === undefined ? undefined : { redact: resolvedRedact })
         })
       }
@@ -800,6 +882,7 @@ const triggerRunClassificationsInWithSnapshots = (
             visibilityPartition,
             workspaceRules,
             teamRules,
+            arm: choiceArm,
             now
           })
         )
@@ -884,6 +967,7 @@ const triggerRunClassificationsInWithSnapshots = (
               visibilityPartition,
               workspaceRules,
               teamRules,
+              arm: choiceArm,
               now
             })
           )
@@ -946,6 +1030,7 @@ const triggerRunClassificationsInWithSnapshots = (
               visibilityPartition,
               workspaceRules,
               teamRules,
+              arm: choiceArm,
               now
             })
           )
@@ -962,6 +1047,7 @@ const triggerRunClassificationsInWithSnapshots = (
           snapshot,
           workspaceRules,
           teamRules,
+          arm: choiceArm,
           now
         })
       )
@@ -1020,6 +1106,10 @@ export const triggerRunClassificationsForRun = (
 
     const { facts, labels } = yield* admissionFactsForRun(db, run)
     const taskCorrections = run.taskId === null ? undefined : yield* readLatestTaskCorrections(db, run.taskId)
+
+    let armLoaded = false
+    let classifierArm: ClassifierExperimentArmResolution | undefined
+
     const precomputedSnapshots = new Map<string, ClassificationInputResult>()
     let resolvedRedact = options.redact
     let redactLoaded = options.redact !== undefined || options.resolveRedact === undefined
@@ -1035,6 +1125,11 @@ export const triggerRunClassificationsForRun = (
 
       if (precheck.value.status === 'known') continue
 
+      if (!armLoaded) {
+        classifierArm = yield* db.transaction(tx => resolveClassifierArmForRun(tx, run, facts, now))
+        armLoaded = true
+      }
+
       if (!redactLoaded && options.resolveRedact !== undefined) {
         resolvedRedact = yield* options.resolveRedact()
         redactLoaded = true
@@ -1045,6 +1140,9 @@ export const triggerRunClassificationsForRun = (
         yield* classificationInput(db, run, classifier, {
           ...options,
           now,
+          ...(classifierArm === undefined
+            ? undefined
+            : { neighbourExamples: classifierArm.neighbourExamples !== 'off' }),
           ...(resolvedRedact === undefined ? undefined : { redact: resolvedRedact })
         })
       )
@@ -1060,7 +1158,8 @@ export const triggerRunClassificationsForRun = (
           forges: undefined,
           ...(resolvedRedact === undefined ? undefined : { redact: resolvedRedact })
         },
-        precomputedSnapshots
+        precomputedSnapshots,
+        armLoaded ? { loaded: true, arm: classifierArm } : undefined
       )
     )
   })

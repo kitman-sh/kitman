@@ -1,8 +1,11 @@
 import type {
   ExperimentArm,
+  ExperimentConcludedReason,
   ExperimentDesign,
   ExperimentMatch,
   ExperimentMeasure,
+  ExperimentPairElementStatus,
+  ExperimentPairSkipReason,
   ExperimentPinnedProfile,
   ExperimentRevisionAction,
   ExperimentSideAttemptCheckout,
@@ -10,6 +13,8 @@ import type {
   ExperimentStatus,
   ExperimentStop,
   ExperimentUnit,
+  ReplaySample,
+  ReplaySkipReason,
   ReviewPairedReferenceEntry,
   ReviewUnmatchedSideFinding
 } from '@kitman/core'
@@ -52,6 +57,7 @@ export const experiments = pgTable(
     armsJson: jsonb('arms_json').$type<readonly ExperimentArm[]>().notNull(),
     baseline: text('baseline').notNull(),
     design: text('design').$type<ExperimentDesign>().notNull(),
+    sampleJson: jsonb('sample_json').$type<ReplaySample>(),
     unit: text('unit').$type<ExperimentUnit>().notNull(),
     measureJson: jsonb('measure_json').$type<ExperimentMeasure>().notNull(),
     errorRate: doublePrecision('error_rate').notNull(),
@@ -60,6 +66,11 @@ export const experiments = pgTable(
     revision: integer('revision').notNull(),
     startedAt: timestamp('started_at', { withTimezone: true }),
     stoppedAt: timestamp('stopped_at', { withTimezone: true }),
+    aaFloor: doublePrecision('aa_floor'),
+    aaExperimentId: text('aa_experiment_id'),
+    aaErrorRate: doublePrecision('aa_error_rate'),
+    concludedReason: text('concluded_reason').$type<ExperimentConcludedReason>(),
+    sampleDrawnAt: timestamp('sample_drawn_at', { withTimezone: true }),
     createdBy: text('created_by').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -71,10 +82,22 @@ export const experiments = pgTable(
     check('experiments_revision_check', sql`${table.revision} >= 1`),
     check('experiments_error_rate_check', sql`${table.errorRate} > 0 AND ${table.errorRate} < 1`),
     check(
+      'experiments_aa_floor_check',
+      sql`${table.aaFloor} IS NULL OR (${table.aaFloor} >= 0 AND ${table.aaFloor} <= 1)`
+    ),
+    check(
+      'experiments_aa_error_rate_check',
+      sql`${table.aaErrorRate} IS NULL OR (${table.aaErrorRate} > 0 AND ${table.aaErrorRate} < 1)`
+    ),
+    check(
+      'experiments_concluded_reason_check',
+      sql`${table.concludedReason} IS NULL OR ${table.concludedReason} IN ('all_decided', 'sample_exhausted')`
+    ),
+    check(
       'experiments_design_check',
       sql`${table.design} IN ('replay', 'paired', 'shadow', 'split', 'canary', 'bandit')`
     ),
-    check('experiments_unit_check', sql`${table.unit} IN ('step', 'run', 'task')`),
+    check('experiments_unit_check', sql`${table.unit} IN ('step', 'run', 'task', 'person')`),
     check('experiments_status_check', sql`${table.status} IN ('draft', 'running', 'stopped', 'concluded')`),
     check('experiments_stop_check', sql`${table.stop} = 'auto'`),
     check(
@@ -111,6 +134,7 @@ export const experimentRevisions = pgTable(
     armsJson: jsonb('arms_json').$type<readonly ExperimentArm[]>().notNull(),
     baseline: text('baseline').notNull(),
     design: text('design').$type<ExperimentDesign>().notNull(),
+    sampleJson: jsonb('sample_json').$type<ReplaySample>(),
     unit: text('unit').$type<ExperimentUnit>().notNull(),
     measureJson: jsonb('measure_json').$type<ExperimentMeasure>().notNull(),
     errorRate: doublePrecision('error_rate').notNull(),
@@ -137,7 +161,7 @@ export const experimentRevisions = pgTable(
       'experiment_revisions_design_check',
       sql`${table.design} IN ('replay', 'paired', 'shadow', 'split', 'canary', 'bandit')`
     ),
-    check('experiment_revisions_unit_check', sql`${table.unit} IN ('step', 'run', 'task')`),
+    check('experiment_revisions_unit_check', sql`${table.unit} IN ('step', 'run', 'task', 'person')`),
     check('experiment_revisions_status_check', sql`${table.status} IN ('draft', 'running', 'stopped', 'concluded')`),
     check('experiment_revisions_stop_check', sql`${table.stop} = 'auto'`),
     check(
@@ -183,7 +207,7 @@ export const experimentAssignments = pgTable(
       columns: [table.teamId, table.workspaceId],
       foreignColumns: [teams.id, teams.organizationId]
     }).onDelete('cascade'),
-    check('experiment_assignments_unit_check', sql`${table.unit} IN ('step', 'run', 'task')`),
+    check('experiment_assignments_unit_check', sql`${table.unit} IN ('step', 'run', 'task', 'person')`),
     check(
       'experiment_assignments_pinned_profiles_array_check',
       sql`jsonb_typeof(${table.pinnedProfilesJson}) = 'array'`
@@ -328,5 +352,116 @@ export const experimentFindingPairings = pgTable(
     check('experiment_finding_pairings_round_check', sql`${table.round} IS NULL OR ${table.round} >= 1`),
     check('experiment_finding_pairings_references_array_check', sql`jsonb_typeof(${table.referencesJson}) = 'array'`),
     check('experiment_finding_pairings_unmatched_array_check', sql`jsonb_typeof(${table.unmatchedJson}) = 'array'`)
+  ]
+)
+
+/**
+ * Per-attempt skip records written when a Replay Experiment draws its sample or attempts to create
+ * a side attempt for an arm (KIT-839).
+ */
+export const experimentReplaySkips = pgTable(
+  'experiment_replay_skips',
+  {
+    id: text('id').primaryKey(),
+    experimentId: text('experiment_id').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    sourceStepAttemptId: text('source_step_attempt_id')
+      .notNull()
+      .references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    arm: text('arm'),
+    stage: text('stage').$type<'sample' | 'enqueue'>().notNull(),
+    reason: text('reason').$type<ReplaySkipReason>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    index('experiment_replay_skips_experiment_reason_idx').on(table.experimentId, table.reason),
+    index('experiment_replay_skips_workspace_run_idx').on(table.workspaceId, table.runId),
+    uniqueIndex('experiment_replay_skips_sample_uidx')
+      .on(table.experimentId, table.sourceStepAttemptId)
+      .where(sql`${table.arm} IS NULL`),
+    uniqueIndex('experiment_replay_skips_arm_uidx')
+      .on(table.experimentId, table.sourceStepAttemptId, table.arm)
+      .where(sql`${table.arm} IS NOT NULL`),
+    foreignKey({
+      name: 'experiment_replay_skips_experiment_workspace_fkey',
+      columns: [table.experimentId, table.workspaceId],
+      foreignColumns: [experiments.id, experiments.workspaceId]
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'experiment_replay_skips_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('cascade'),
+    check('experiment_replay_skips_stage_check', sql`${table.stage} IN ('sample', 'enqueue')`),
+    check(
+      'experiment_replay_skips_reason_check',
+      sql`${table.reason} IN ('no_record', 'no_output', 'no_launch', 'no_pinned_head', 'kit_version_gone', 'not_readable', 'repo_gone', 'commit_gone')`
+    )
+  ]
+)
+
+/**
+ * Per-live-StepAttempt pair element tracked for `paired` and `shadow` Experiments (KIT-840).
+ * Enforces idempotent queueing via `(experiment_id, pair_element_id)`, records `arm_unavailable`
+ * when a live attempt fell back, and marks open elements `incomplete` when the Experiment stops.
+ */
+export const experimentPairElements = pgTable(
+  'experiment_pair_elements',
+  {
+    id: text('id').primaryKey(),
+    experimentId: text('experiment_id').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    liveStepAttemptId: text('live_step_attempt_id')
+      .notNull()
+      .references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    pairElementId: text('pair_element_id').notNull(),
+    design: text('design').$type<'paired' | 'shadow'>().notNull(),
+    pinnedCommitSha: text('pinned_commit_sha'),
+    status: text('status').$type<ExperimentPairElementStatus>().default('open').notNull(),
+    skipReason: text('skip_reason').$type<ExperimentPairSkipReason>(),
+    liveArmUnavailable: boolean('live_arm_unavailable').default(false).notNull(),
+    liveHasOutput: boolean('live_has_output').default(false).notNull(),
+    expectedArmsJson: jsonb('expected_arms_json').$type<readonly string[]>().default([]).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true })
+  },
+  table => [
+    unique('experiment_pair_elements_experiment_pair_unique').on(table.experimentId, table.pairElementId),
+    index('experiment_pair_elements_experiment_status_idx').on(table.experimentId, table.status),
+    index('experiment_pair_elements_workspace_run_idx').on(table.workspaceId, table.runId),
+    index('experiment_pair_elements_live_attempt_idx').on(table.liveStepAttemptId),
+    foreignKey({
+      name: 'experiment_pair_elements_experiment_workspace_fkey',
+      columns: [table.experimentId, table.workspaceId],
+      foreignColumns: [experiments.id, experiments.workspaceId]
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'experiment_pair_elements_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('cascade'),
+    check('experiment_pair_elements_design_check', sql`${table.design} IN ('paired', 'shadow')`),
+    check(
+      'experiment_pair_elements_status_check',
+      sql`${table.status} IN ('open', 'complete', 'incomplete', 'arm_unavailable', 'skipped')`
+    ),
+    check(
+      'experiment_pair_elements_skip_reason_check',
+      sql`${table.skipReason} IS NULL OR ${table.skipReason} IN ('arm_unavailable', 'no_launch', 'no_pinned_head', 'kit_version_gone', 'not_readable', 'repo_gone', 'commit_gone')`
+    ),
+    check('experiment_pair_elements_expected_arms_array_check', sql`jsonb_typeof(${table.expectedArmsJson}) = 'array'`)
   ]
 )

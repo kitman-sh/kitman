@@ -86,6 +86,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/agent-runtime/src/verification-executor.shared-runner.test.ts': 18.3,
   'packages/agent-runtime/src/agent-step-executor.runtime.test.ts': 18,
   'packages/agent-runtime/src/surface.test.ts': 18,
+  'packages/core/src/experiment-verdict.test.ts': 18,
   'apps/mcp/src/http.test.ts': 17.9,
   'packages/application/src/task-events.contract.test.ts': 17.3,
   'packages/agent-runtime/src/agent-step-executor.profile.test.ts': 16.9,

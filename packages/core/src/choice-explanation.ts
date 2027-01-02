@@ -336,6 +336,7 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
           ...(classifier.model === undefined ? [] : [`model: ${classifier.model}`]),
           ...(classifier.headSha === undefined ? [] : [`head: ${classifier.headSha}`]),
           ...(classifier.inputHash === undefined ? [] : [`input: ${classifier.inputHash}`]),
+          ...(classifier.arm === undefined || classifier.arm.arm === null ? [] : [`arm: ${classifier.arm.arm}`]),
           ...(classifier.tentativeTags === undefined || classifier.tentativeTags.length === 0
             ? []
             : [`tentative: ${classifier.tentativeTags.join(', ')}`])
@@ -362,6 +363,9 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
         { label: 'Arm', detail: record.arm.arm ?? 'none (live attempt)' },
         { label: 'Design', detail: record.arm.design },
         { label: 'Role', detail: record.arm.role },
+        ...(record.arm.unavailableReason === undefined
+          ? []
+          : [{ label: 'Unavailable', detail: record.arm.unavailableReason }]),
         ...(record.arm.pinnedProfiles === undefined || record.arm.pinnedProfiles.length === 0
           ? []
           : record.arm.pinnedProfiles.map(profile => ({

@@ -253,6 +253,15 @@ export const buildChoiceRecord = (input: BuildChoiceRecordInput): ChoiceRecord =
 export const freshChoiceRecord = (record: ChoiceRecord | null): ChoiceRecord | null => {
   if (record === null) return null
 
+  const arm =
+    record.arm === undefined
+      ? undefined
+      : (() => {
+          const { unavailableReason: _unavailable, ...rest } = record.arm
+
+          return rest
+        })()
+
   return {
     version: record.version,
     agent: record.agent,
@@ -261,7 +270,7 @@ export const freshChoiceRecord = (record: ChoiceRecord | null): ChoiceRecord | n
     ...(record.profiles === undefined ? undefined : { profiles: record.profiles }),
     ...(record.facts === undefined ? undefined : { facts: record.facts }),
     ...(record.classifiers === undefined ? undefined : { classifiers: record.classifiers }),
-    ...(record.arm === undefined ? undefined : { arm: record.arm })
+    ...(arm === undefined ? undefined : { arm })
   }
 }
 
@@ -331,6 +340,8 @@ export const recordChoiceClaim = (
     readonly stepAttemptId: string
     readonly claim: ChoiceRecordClaim
     readonly expectedCandidates?: readonly ChoiceRecordCandidate[]
+    /** Marks `record.arm.unavailableReason = 'arm_unavailable'` when a matched paired/shadow live attempt fell back. */
+    readonly markArmUnavailable?: boolean
   }
 ): Effect.Effect<ChoiceRecord | null, Error> =>
   Effect.gen(function* () {
@@ -356,8 +367,16 @@ export const recordChoiceClaim = (
         'Choice Record claim has already been written for this StepAttempt'
       )
 
+    const nextArm =
+      input.markArmUnavailable === true &&
+      record.arm !== undefined &&
+      (record.arm.design === 'paired' || record.arm.design === 'shadow')
+        ? { ...record.arm, unavailableReason: 'arm_unavailable' as const }
+        : record.arm
+
     const next: ChoiceRecord = {
       ...record,
+      ...(nextArm === undefined ? undefined : { arm: nextArm }),
       claim: input.claim
     }
 

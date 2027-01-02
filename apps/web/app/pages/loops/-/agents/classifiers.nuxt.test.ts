@@ -209,7 +209,9 @@ describe('Classifiers tab, conditional rules, and Try it resolve panel (KIT-824)
           description: payload.description,
           cardinality: payload.cardinality,
           tags: [...payload.tags],
-          stages: [...payload.stages],
+          stages: payload.stages.map(stage =>
+            stage.kind === 'model' ? { ...stage, mode: stage.mode ?? 'shadow' } : stage
+          ),
           revision: 1,
           createdBy: 'user-1',
           createdAt: '2026-12-31T10:00:00.000Z'
@@ -1045,7 +1047,9 @@ describe('Classifiers tab, conditional rules, and Try it resolve panel (KIT-824)
           description: payload.description,
           cardinality: payload.cardinality,
           tags: [...payload.tags],
-          stages: [...payload.stages],
+          stages: payload.stages.map(stage =>
+            stage.kind === 'model' ? { ...stage, mode: stage.mode ?? 'shadow' } : stage
+          ),
           revision: 1,
           createdBy: 'user-1',
           createdAt: '2026-12-31T10:00:00.000Z'
@@ -1129,7 +1133,8 @@ describe('Classifiers tab, conditional rules, and Try it resolve panel (KIT-824)
         {
           kind: 'model',
           mode: 'shadow',
-          inputs: ['task.title', 'work.diff.excerpt']
+          inputs: ['task.title', 'work.diff.excerpt'],
+          agreementErrorRate: 0.05
         }
       ]
     })

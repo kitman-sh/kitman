@@ -11,31 +11,27 @@ import {
   type ExperimentSideAttempt,
   type ExperimentSideAttemptCheckout,
   type ExperimentSideAttemptGrant,
-  type ResolveWithArmStep
+  type ResolveWithArmResult,
+  type ResolveWithArmStep,
+  type StepBrief
 } from '@kitman/core'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
-import {
-  experiments,
-  experimentSideAttempts,
-  questions,
-  runs,
-  stepAttempts,
-  workUnits,
-  type ProgramStepLaunch
-} from '@kitman/db'
+import { experiments, experimentSideAttempts, runs, stepAttempts, type ProgramStepLaunch } from '@kitman/db'
 import { experimentStepPrefix } from '@kitman/db/runs-below'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, eq, inArray, isNull, like, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, like, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { pairSideAttemptWithReferenceIn } from './experiment-finding-pairings'
+import { cancelExperimentSideAttemptsIn, refreshPairElementOnSideOutputIn } from './experiment-pair-elements'
 import { insertAgentStepUnit, type Transaction } from './program-run/agent-step-unit'
 import { buildChoiceRecord, createAgentStepAttempt, freshChoiceRecord } from './program-run/choice-record'
-import { failPendingSteers } from './steering'
+
+export { cancelExperimentSideAttemptsIn }
 
 type Reader = KitmanDbValue | Transaction
 
@@ -119,8 +115,15 @@ export interface EnqueueExperimentSideAttemptInput {
   readonly seat?: string | undefined
   readonly round?: number | undefined
   readonly prompt: string
+  readonly contextPackId?: string | undefined
+  readonly skill?: string | undefined
+  readonly brief?: StepBrief | undefined
   readonly outputSchema: JsonValue
   readonly step: ResolveWithArmStep
+  readonly resolvedArm?: {
+    readonly resolved: ResolveWithArmResult
+    readonly choices: readonly AgentChoice[]
+  }
   readonly fallbackChoices?: readonly AgentChoice[] | undefined
   readonly repoBindingId?: string | null | undefined
   readonly tools?: readonly AgentCapability[] | undefined
@@ -140,6 +143,8 @@ const buildSideLaunch = (input: {
   readonly role: string
   readonly agentId: string
   readonly prompt: string
+  readonly contextPackId?: string | undefined
+  readonly skill?: string | undefined
   readonly outputSchema: JsonValue
   readonly choices: readonly AgentChoice[]
   readonly effort?: AgentEffort | undefined
@@ -164,6 +169,8 @@ const buildSideLaunch = (input: {
   ...(input.toolless === true ? { toolless: true as const } : undefined),
   ...(input.timeoutMillis === undefined ? undefined : { timeoutMillis: input.timeoutMillis }),
   prompt: input.prompt,
+  ...(input.contextPackId === undefined ? undefined : { contextPackId: input.contextPackId }),
+  ...(input.skill === undefined ? undefined : { skill: input.skill }),
   outputSchema: input.outputSchema,
   experimentSide: {
     experimentId: input.experimentId,
@@ -263,12 +270,13 @@ export const enqueueExperimentSideAttemptIn = (
     if (input.owner.teamId !== undefined && run.teamId !== input.owner.teamId)
       return yield* new ApplicationNotFoundError(`Run "${input.runId}" not found`)
 
-    const resolved = resolveWithArm(input.step, { id: experiment.id }, arm)
+    const resolved = input.resolvedArm?.resolved ?? resolveWithArm(input.step, { id: experiment.id }, arm)
 
     const choices: readonly AgentChoice[] =
-      resolved.candidates !== undefined && resolved.candidates.length > 0
+      input.resolvedArm?.choices ??
+      (resolved.candidates !== undefined && resolved.candidates.length > 0
         ? resolved.candidates.map(candidate => candidate.choice)
-        : (input.fallbackChoices ?? [])
+        : (input.fallbackChoices ?? []))
 
     if (choices.length === 0)
       return yield* new ApplicationError(
@@ -294,6 +302,8 @@ export const enqueueExperimentSideAttemptIn = (
     const sideAttemptId = createId()
     const stepAttemptId = createId()
     const attemptNumber = 1
+    const effectiveEffort = resolved.effort ?? firstChoice(choices).effort
+    const briefJson = input.brief === undefined ? undefined : { ...input.brief, stepAttemptId }
 
     const launchJson = buildSideLaunch({
       experimentId: experiment.id,
@@ -305,9 +315,11 @@ export const enqueueExperimentSideAttemptIn = (
       role: input.role,
       agentId: input.step.agent.id,
       prompt: input.prompt,
+      ...(input.contextPackId === undefined ? undefined : { contextPackId: input.contextPackId }),
+      ...(input.skill === undefined ? undefined : { skill: input.skill }),
       outputSchema: input.outputSchema,
       choices,
-      effort: resolved.effort,
+      effort: effectiveEffort,
       skills: resolved.skills,
       instructions: resolved.instructions,
       tools: input.tools,
@@ -352,6 +364,7 @@ export const enqueueExperimentSideAttemptIn = (
           }
         },
         launchJson,
+        ...(briefJson === undefined ? undefined : { briefJson }),
         createdAt: now,
         updatedAt: now
       },
@@ -568,6 +581,7 @@ export const settleExperimentSideAttemptIn = (
         .returning()
 
       yield* pairSideAttemptWithReferenceIn(tx, completedRow ?? row, attempt, settled.output, now)
+      yield* refreshPairElementOnSideOutputIn(tx, row.experimentId, row.pairElementId, now)
 
       return { yielded: false }
     }
@@ -626,6 +640,9 @@ export const settleExperimentSideAttemptIn = (
           inputManifestJson: attempt.inputManifestJson,
           executionJson: attempt.executionJson,
           launchJson: nextLaunch,
+          ...(attempt.briefJson === null
+            ? undefined
+            : { briefJson: { ...attempt.briefJson, stepAttemptId: nextStepAttemptId } }),
           createdAt: now,
           updatedAt: now
         },
@@ -682,117 +699,6 @@ export const settleExperimentSideAttemptIn = (
       .where(eq(experimentSideAttempts.id, row.id))
 
     return { yielded: false }
-  })
-
-/**
- * Cancels every queued and running side attempt belonging to an Experiment within its Owner.
- * Never touches cross-workspace rows, Run state, or Run Outputs.
- */
-export const cancelExperimentSideAttemptsIn = (
-  tx: Transaction,
-  owner: { readonly workspaceId: string; readonly teamId?: string | undefined },
-  experimentId: string,
-  reason: string,
-  now: Date
-): Effect.Effect<{ readonly canceledCount: number }, Error> =>
-  Effect.gen(function* () {
-    const safeReason = safeFailureSummary(reason)
-
-    // Read candidates unlocked, then lock in canonical order: step_attempts -> work_units -> experiment_side_attempts
-    // (the caller already holds experiments FOR UPDATE), matching submitStepOutput / completeAgentStep / yieldExperimentSideAttempt.
-    const candidates = yield* tx
-      .select({
-        id: experimentSideAttempts.id,
-        stepAttemptId: experimentSideAttempts.stepAttemptId
-      })
-      .from(experimentSideAttempts)
-      .where(
-        and(
-          ownerWhere(experimentSideAttempts, owner),
-          eq(experimentSideAttempts.experimentId, experimentId),
-          inArray(experimentSideAttempts.status, ['queued', 'running'])
-        )
-      )
-      .orderBy(asc(experimentSideAttempts.stepAttemptId), asc(experimentSideAttempts.id))
-
-    if (candidates.length === 0) return { canceledCount: 0 }
-
-    const candidateSideIds = candidates.map(row => row.id)
-    const candidateStepAttemptIds = candidates.map(row => row.stepAttemptId)
-
-    yield* tx
-      .select({ id: stepAttempts.id })
-      .from(stepAttempts)
-      .where(inArray(stepAttempts.id, candidateStepAttemptIds))
-      .orderBy(asc(stepAttempts.id))
-      .for('update')
-
-    yield* tx
-      .select({ id: workUnits.id })
-      .from(workUnits)
-      .where(inArray(workUnits.id, candidateStepAttemptIds))
-      .orderBy(asc(workUnits.id))
-      .for('update')
-
-    const active = yield* tx
-      .select({
-        id: experimentSideAttempts.id,
-        stepAttemptId: experimentSideAttempts.stepAttemptId
-      })
-      .from(experimentSideAttempts)
-      .where(
-        and(
-          ownerWhere(experimentSideAttempts, owner),
-          eq(experimentSideAttempts.experimentId, experimentId),
-          inArray(experimentSideAttempts.id, candidateSideIds),
-          inArray(experimentSideAttempts.status, ['queued', 'running'])
-        )
-      )
-      .orderBy(asc(experimentSideAttempts.id))
-      .for('update')
-
-    if (active.length === 0) return { canceledCount: 0 }
-
-    const sideIds = active.map(row => row.id)
-    const stepAttemptIds = active.map(row => row.stepAttemptId)
-
-    yield* tx
-      .update(experimentSideAttempts)
-      .set({
-        status: 'canceled',
-        failureSummary: safeReason,
-        completedAt: now,
-        updatedAt: now
-      })
-      .where(inArray(experimentSideAttempts.id, sideIds))
-
-    yield* tx
-      .update(stepAttempts)
-      .set({
-        status: 'canceled',
-        failureSummary: safeReason,
-        completedAt: now,
-        updatedAt: now
-      })
-      .where(and(inArray(stepAttempts.id, stepAttemptIds), eq(stepAttempts.status, 'waiting')))
-
-    yield* tx
-      .update(workUnits)
-      .set({
-        status: 'canceled',
-        settledAt: now,
-        updatedAt: now
-      })
-      .where(and(inArray(workUnits.id, stepAttemptIds), eq(workUnits.status, 'active')))
-
-    yield* tx
-      .update(questions)
-      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
-      .where(and(inArray(questions.stepAttemptId, stepAttemptIds), eq(questions.status, 'open')))
-
-    for (const stepAttemptId of stepAttemptIds) yield* failPendingSteers(tx, stepAttemptId)
-
-    return { canceledCount: active.length }
   })
 
 /**

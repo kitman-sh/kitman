@@ -1,7 +1,8 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
+import { SimilarCallSite, SimilarLexicalReason, SimilarMode } from './similar'
 
-export const SignalSubjectKinds = ['attempt', 'step', 'run', 'task'] as const
+export const SignalSubjectKinds = ['attempt', 'step', 'run', 'task', 'impression'] as const
 
 export const SignalSubjectKind = Schema.Literals(SignalSubjectKinds)
 
@@ -29,9 +30,17 @@ export const StepSignalNames = ['attempts.to_serve', 'served'] as const
 
 export const RunSignalNames = ['rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted'] as const
 
-export const TaskSignalNames = ['cr.merged', 'cr.reverted', 'rework', 'classifier.agreement'] as const
+export const TaskSignalNames = [
+  'cr.merged',
+  'cr.reverted',
+  'rework',
+  'classifier.agreement',
+  'similar.suggestion_decision'
+] as const
 
-/** Closed set of platform Signal names emitted by Kitman (ADR-0145 / KIT-833 / KIT-835). */
+export const ImpressionSignalNames = ['similar.click'] as const
+
+/** Closed set of platform Signal names emitted by Kitman (ADR-0145 / KIT-833 / KIT-835 / KIT-895). */
 export const SignalNames = [
   'tokens.input',
   'tokens.output',
@@ -49,7 +58,9 @@ export const SignalNames = [
   'cr.merged',
   'cr.reverted',
   'rework',
-  'classifier.agreement'
+  'classifier.agreement',
+  'similar.click',
+  'similar.suggestion_decision'
 ] as const
 
 export const SignalName = Schema.Literals(SignalNames)
@@ -64,7 +75,8 @@ export const RunOrTaskSignalNames = [
   'cr.merged',
   'cr.reverted',
   'rework',
-  'classifier.agreement'
+  'classifier.agreement',
+  'similar.suggestion_decision'
 ] as const
 
 export const AttemptOnlyGroupDimensions = ['harness', 'model', 'effort', 'profile'] as const
@@ -147,10 +159,31 @@ export const ClassifierAgreementAttribution = Schema.Struct({
   mode: Schema.optionalKey(Schema.Literals(['live', 'shadow'])),
   model: Schema.optionalKey(Schema.String),
   inputHash: Schema.optionalKey(Schema.String),
-  correctionId: Id
+  correctionId: Id,
+  experimentId: Schema.optionalKey(Id),
+  arm: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
 })
 
 export type ClassifierAgreementAttribution = (typeof ClassifierAgreementAttribution)['Type']
+
+export const SimilarSignalAttribution = Schema.Struct({
+  kind: Schema.Literal('similar'),
+  callSite: SimilarCallSite,
+  impressionId: Schema.optionalKey(Id),
+  unitKind: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  unitId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  experimentId: Schema.optionalKey(Id),
+  arm: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  assignedMode: Schema.optionalKey(SimilarMode),
+  servedMode: Schema.optionalKey(SimilarMode),
+  lexicalReason: Schema.optionalKey(SimilarLexicalReason)
+})
+
+export type SimilarSignalAttribution = (typeof SimilarSignalAttribution)['Type']
+
+export const SignalAttribution = Schema.Union([ClassifierAgreementAttribution, SimilarSignalAttribution])
+
+export type SignalAttribution = (typeof SignalAttribution)['Type']
 
 /** Collision-free linear-chain key for a `finding.fate` Signal on a raising StepAttempt. */
 export const findingFateSignalKey = (reviewLineage: string, findingId: string, raisingAttemptId: string): string =>
@@ -178,7 +211,7 @@ export const SignalRecord = Schema.Struct({
   source: Schema.String.check(Schema.isMinLength(1)),
   key: Schema.String.check(Schema.isMinLength(1)),
   supersedes: Schema.optionalKey(Id),
-  attribution: Schema.optionalKey(ClassifierAgreementAttribution)
+  attribution: Schema.optionalKey(SignalAttribution)
 })
 
 export type SignalRecord = (typeof SignalRecord)['Type']
@@ -228,6 +261,8 @@ export const SignalQueryResult = Schema.Struct({
 export type SignalQueryResult = (typeof SignalQueryResult)['Type']
 
 export const runOrTaskSignalNameSet: ReadonlySet<SignalName> = new Set<SignalName>(RunOrTaskSignalNames)
+
+export const impressionSignalNameSet: ReadonlySet<SignalName> = new Set<SignalName>(ImpressionSignalNames)
 
 export const attemptOnlyGroupDimensionSet: ReadonlySet<SignalGroupDimension> = new Set<SignalGroupDimension>(
   AttemptOnlyGroupDimensions

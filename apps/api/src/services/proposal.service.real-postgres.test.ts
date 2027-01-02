@@ -2,6 +2,7 @@ import { toDate } from '@kitman/core/time'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { createId } from '@kitman/core'
 import {
+  agentRules,
   auditEvents,
   members,
   notifications,
@@ -26,6 +27,7 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import type { ActorContext } from '../auth/actor-context'
+import { ForbiddenError } from '../http-error'
 import { Db, DbLive } from '../infra/db'
 import { programProposals } from './program-proposals'
 import { ProposalService, ProposalServiceLive } from './proposal.service'
@@ -616,5 +618,518 @@ contract('ProposalService on PostgreSQL in a Team of one', () => {
       expect(approved.status).toBe('approved')
       expect(filedInto).toEqual([undefined])
     })
+  )
+})
+
+contract('ProposalService model_profile / agent_rule isolation and personDeciding (KIT-842)', () => {
+  const scopeId = `model-choice-${process.pid}-${createId().slice(0, 8)}`
+  const wsA = `${scopeId}-ws-a`
+  const wsB = `${scopeId}-ws-b`
+  const teamA = `${scopeId}-team-a`
+  const teamB = `${scopeId}-team-b`
+  const ownerId = `${scopeId}-owner`
+  const profileIdA = `${scopeId}-prof-a`
+  const profileIdB = `${scopeId}-prof-b`
+  const ruleIdA = `${scopeId}-rule-a`
+  const ruleIdB = `${scopeId}-rule-b`
+
+  const humanOwner: ActorContext = { actorType: 'human', actorId: ownerId, userId: ownerId }
+
+  const stepAgent: ActorContext = {
+    actorType: 'delegated_agent',
+    actorId: `${scopeId}-step`,
+    delegatedByUserId: ownerId,
+    toolName: 'loop',
+    credentialType: 'agent_auth',
+    inStep: true
+  }
+
+  const mcAccess = Layer.succeed(
+    WorkspaceAccessService,
+    WorkspaceAccessService.of({
+      requireWorkspaceMember: (reqActor, targetWs) => {
+        if (targetWs !== wsA && targetWs !== wsB) return Effect.fail(new ForbiddenError('forbidden'))
+
+        if (reqActor.actorType === 'human' && reqActor.userId === ownerId) {
+          return Effect.succeed({ workspaceRole: 'owner' as const })
+        }
+
+        if (reqActor.actorType === 'delegated_agent' && reqActor.delegatedByUserId === ownerId) {
+          return Effect.succeed({ workspaceRole: 'owner' as const })
+        }
+
+        return Effect.succeed({ workspaceRole: 'member' as const })
+      }
+    })
+  )
+
+  const mcRuntime = ManagedRuntime.make(
+    Layer.merge(
+      database,
+      ProposalServiceLive.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            database,
+            mcAccess,
+            NotificationsPgLive.pipe(Layer.provide(client)),
+            // SAFETY: test double; these Proposals target model_profile / agent_rule, not Tasks.
+            Layer.succeed(TaskCommands, TaskCommands.of({} as never))
+          )
+        )
+      )
+    )
+  )
+
+  const renderedDiff = {
+    format: 'field_diff' as const,
+    title: 'Update model choice',
+    summary: 'Update model choice for test.',
+    sections: [],
+    refs: []
+  }
+
+  const riskSummary = { level: 'medium' as const, summary: 'Medium risk.', reasons: ['test'] }
+
+  const policy = {
+    mode: 'require_workspace_owner_or_admin' as const,
+    autonomousAgentApprovalAllowed: false as const,
+    deniedViolationCodes: ['autonomous_self_approval' as const]
+  }
+
+  const insertSeededProposal = (opts: {
+    readonly proposalId: string
+    readonly revisionId: string
+    readonly status: 'proposed' | 'approved' | 'applied'
+    readonly workspaceId: string
+    readonly teamId: string | null
+    readonly targetType: 'model_profile' | 'agent_rule'
+    readonly targetId: string | null
+    readonly payload: typeof proposalRevisions.$inferInsert.payloadJson
+    readonly applicationId?: string
+    readonly appliedTargetId?: string | null
+  }) =>
+    mcRuntime.runPromise(
+      Effect.gen(function* () {
+        const db = yield* Db
+        const now = toDate('2026-10-15T12:00:00.000Z')
+
+        yield* db.insert(proposals).values({
+          id: opts.proposalId,
+          workspaceId: opts.workspaceId,
+          teamId: opts.teamId,
+          taskId: null,
+          targetType: opts.targetType,
+          targetId: opts.targetId,
+          title: 'Seeded model choice proposal',
+          summary: 'Seeded model choice proposal.',
+          status: opts.status,
+          riskLevel: 'medium',
+          approvalPolicyJson: policy,
+          proposedByActorType: 'human',
+          proposedByActorId: ownerId,
+          delegatedByUserId: null,
+          createdAt: now,
+          updatedAt: now
+        })
+        yield* db.insert(proposalRevisions).values({
+          id: opts.revisionId,
+          proposalId: opts.proposalId,
+          revisionNumber: 1,
+          payloadJson: opts.payload,
+          renderedDiffJson: renderedDiff,
+          riskSummaryJson: riskSummary,
+          createdByActorType: 'human',
+          createdByActorId: ownerId,
+          createdAt: now
+        })
+
+        if (opts.applicationId !== undefined) {
+          yield* db.insert(proposalApplications).values({
+            id: opts.applicationId,
+            proposalId: opts.proposalId,
+            revisionId: opts.revisionId,
+            action: 'applied',
+            targetType: opts.targetType,
+            targetId: opts.appliedTargetId === undefined ? opts.targetId : opts.appliedTargetId,
+            targetVersionBefore: '1',
+            targetVersionAfter: '2',
+            revertOfApplicationId: null,
+            actorType: 'human',
+            actorId: ownerId,
+            createdAt: now
+          })
+        }
+      })
+    )
+
+  beforeAll(() =>
+    mcRuntime.runPromise(
+      Effect.gen(function* () {
+        const db = yield* Db
+        const now = toDate('2026-10-15T12:00:00.000Z')
+
+        yield* db.insert(users).values({ id: ownerId, name: 'Owner', email: `${ownerId}@example.com` })
+
+        for (const ws of [wsA, wsB]) {
+          yield* db.insert(organizations).values({ id: ws, name: ws, slug: ws, createdAt: now })
+          yield* db
+            .insert(members)
+            .values({ id: `${ws}-owner`, organizationId: ws, userId: ownerId, role: 'owner', createdAt: now })
+        }
+
+        for (const [teamId, ws] of [
+          [teamA, wsA],
+          [teamB, wsA]
+        ] as const) {
+          yield* db.insert(teams).values({
+            id: teamId,
+            name: teamId,
+            organizationId: ws,
+            visibility: 'workspace',
+            memberCount: 1,
+            createdAt: now
+          })
+          yield* db.insert(teamMembers).values({
+            id: `${teamId}-owner`,
+            teamId,
+            userId: ownerId,
+            createdAt: now
+          })
+        }
+      })
+    )
+  )
+
+  afterAll(() =>
+    mcRuntime
+      .runPromise(
+        Effect.gen(function* () {
+          const db = yield* Db
+
+          yield* db.delete(agentRules).where(eq(agentRules.workspaceId, wsA))
+          yield* db.delete(organizations).where(eq(organizations.id, wsA))
+          yield* db.delete(organizations).where(eq(organizations.id, wsB))
+          yield* db.delete(users).where(eq(users.id, ownerId))
+        })
+      )
+      .finally(() => mcRuntime.dispose())
+  )
+
+  it.effect(
+    'refuses cross-workspace, cross-team, and mismatched targetId model_profile and agent_rule diffs on propose, amend, apply, and revert',
+    () =>
+      Effect.gen(function* () {
+        const svc = <A, E>(fn: (s: typeof ProposalService.Service) => Effect.Effect<A, E>) =>
+          Effect.promise(() => mcRuntime.runPromise(Effect.flip(Effect.flatMap(ProposalService, fn))))
+
+        const validProfileDiff = {
+          owner: { workspaceId: wsA, teamId: teamA },
+          profileId: profileIdA,
+          name: 'sol',
+          baseRevision: 1,
+          fields: { model: 'astra' }
+        }
+
+        const validRuleDiff = {
+          owner: { workspaceId: wsA, teamId: teamA },
+          ruleId: ruleIdA,
+          match: { role: 'review' },
+          baseRevision: 1,
+          set: { effort: 'medium' as const }
+        }
+
+        // 1. propose rejections (model_profile)
+        const proposeErrWs = yield* svc(s =>
+          s.propose(humanOwner, {
+            workspaceId: wsA,
+            teamId: teamA,
+            target: { type: 'model_profile', id: profileIdA },
+            title: 'Bad ws',
+            summary: 'Bad ws.',
+            riskLevel: 'medium',
+            approvalPolicy: policy,
+            payload: { model_profile: { ...validProfileDiff, owner: { workspaceId: wsB, teamId: teamA } } },
+            renderedDiff,
+            riskSummary
+          })
+        )
+
+        expect(proposeErrWs.message).toContain('owner Workspace')
+
+        const proposeErrTeam = yield* svc(s =>
+          s.propose(humanOwner, {
+            workspaceId: wsA,
+            teamId: teamA,
+            target: { type: 'model_profile', id: profileIdA },
+            title: 'Bad team',
+            summary: 'Bad team.',
+            riskLevel: 'medium',
+            approvalPolicy: policy,
+            payload: { model_profile: { ...validProfileDiff, owner: { workspaceId: wsA, teamId: teamB } } },
+            renderedDiff,
+            riskSummary
+          })
+        )
+
+        expect(proposeErrTeam.message).toContain('owner Team')
+
+        const proposeErrTarget = yield* svc(s =>
+          s.propose(humanOwner, {
+            workspaceId: wsA,
+            teamId: teamA,
+            target: { type: 'model_profile', id: profileIdA },
+            title: 'Bad target',
+            summary: 'Bad target.',
+            riskLevel: 'medium',
+            approvalPolicy: policy,
+            payload: { model_profile: { ...validProfileDiff, profileId: profileIdB } },
+            renderedDiff,
+            riskSummary
+          })
+        )
+
+        expect(proposeErrTarget.message).toContain('profileId')
+
+        // 2. propose rejections (agent_rule)
+        const proposeRuleErrTarget = yield* svc(s =>
+          s.propose(humanOwner, {
+            workspaceId: wsA,
+            teamId: teamA,
+            target: { type: 'agent_rule', id: ruleIdA },
+            title: 'Bad rule target',
+            summary: 'Bad rule target.',
+            riskLevel: 'medium',
+            approvalPolicy: policy,
+            payload: { agent_rule: { ...validRuleDiff, ruleId: ruleIdB } },
+            renderedDiff,
+            riskSummary
+          })
+        )
+
+        expect(proposeRuleErrTarget.message).toContain('ruleId')
+
+        const proposeNewRuleExplicitId = yield* svc(s =>
+          s.propose(humanOwner, {
+            workspaceId: wsA,
+            teamId: teamA,
+            target: { type: 'agent_rule', id: ruleIdA },
+            title: 'New rule with explicit id',
+            summary: 'New rule with explicit id.',
+            riskLevel: 'medium',
+            approvalPolicy: policy,
+            payload: {
+              agent_rule: {
+                owner: { workspaceId: wsA, teamId: teamA },
+                match: { role: 'review' },
+                baseRevision: 0,
+                set: { effort: 'medium' }
+              }
+            },
+            renderedDiff,
+            riskSummary
+          })
+        )
+
+        expect(proposeNewRuleExplicitId.message).toContain('must not specify target.id')
+
+        // 3. valid propose then amend rejections
+        const validProposal = yield* Effect.promise(() =>
+          mcRuntime.runPromise(
+            Effect.flatMap(ProposalService, s =>
+              s.propose(humanOwner, {
+                workspaceId: wsA,
+                teamId: teamA,
+                target: { type: 'model_profile', id: profileIdA },
+                title: 'Valid profile proposal',
+                summary: 'Valid profile proposal.',
+                riskLevel: 'medium',
+                approvalPolicy: policy,
+                payload: { model_profile: validProfileDiff },
+                renderedDiff,
+                riskSummary
+              })
+            )
+          )
+        )
+
+        const amendErrWs = yield* svc(s =>
+          s.amend(humanOwner, validProposal.id, {
+            payload: { model_profile: { ...validProfileDiff, owner: { workspaceId: wsB, teamId: teamA } } },
+            renderedDiff,
+            riskSummary
+          })
+        )
+
+        expect(amendErrWs.message).toContain('owner Workspace')
+
+        const amendErrTeam = yield* svc(s =>
+          s.amend(humanOwner, validProposal.id, {
+            payload: { model_profile: { ...validProfileDiff, owner: { workspaceId: wsA, teamId: teamB } } },
+            renderedDiff,
+            riskSummary
+          })
+        )
+
+        expect(amendErrTeam.message).toContain('owner Team')
+
+        const amendErrTarget = yield* svc(s =>
+          s.amend(humanOwner, validProposal.id, {
+            payload: { model_profile: { ...validProfileDiff, profileId: profileIdB } },
+            renderedDiff,
+            riskSummary
+          })
+        )
+
+        expect(amendErrTarget.message).toContain('profileId')
+
+        // 4. apply & revert rejections for pre-existing tampered rows
+        const badApplyId = `${scopeId}-bad-apply`
+        const badApplyRev = `${scopeId}-bad-apply-rev`
+        const badRevertId = `${scopeId}-bad-revert`
+        const badRevertRev = `${scopeId}-bad-revert-rev`
+        const badRevertApp = `${scopeId}-bad-revert-app`
+
+        yield* Effect.promise(() =>
+          insertSeededProposal({
+            proposalId: badApplyId,
+            revisionId: badApplyRev,
+            status: 'approved',
+            workspaceId: wsA,
+            teamId: teamA,
+            targetType: 'model_profile',
+            targetId: profileIdA,
+            payload: { model_profile: { ...validProfileDiff, owner: { workspaceId: wsB, teamId: teamA } } }
+          })
+        )
+
+        const applyErr = yield* svc(s => s.apply(humanOwner, badApplyId, { revisionId: badApplyRev }))
+
+        expect(applyErr.message).toContain('owner Workspace')
+
+        yield* Effect.promise(() =>
+          insertSeededProposal({
+            proposalId: badRevertId,
+            revisionId: badRevertRev,
+            status: 'applied',
+            workspaceId: wsA,
+            teamId: teamA,
+            targetType: 'agent_rule',
+            targetId: ruleIdA,
+            payload: { agent_rule: { ...validRuleDiff, owner: { workspaceId: wsA, teamId: teamB } } },
+            applicationId: badRevertApp
+          })
+        )
+
+        const revertErr = yield* svc(s =>
+          s.revert(humanOwner, badRevertId, { revisionId: badRevertRev, revertOfApplicationId: badRevertApp })
+        )
+
+        expect(revertErr.message).toContain('owner Team')
+      })
+  )
+
+  it.effect(
+    'blocks delegated_agent from approving, rejecting, applying, or reverting model_profile and agent_rule Proposals, and allows human create/apply/revert of a new agent_rule',
+    () =>
+      Effect.gen(function* () {
+        const failWith = <A, E>(fn: (s: typeof ProposalService.Service) => Effect.Effect<A, E>) =>
+          Effect.promise(() => mcRuntime.runPromise(Effect.flip(Effect.flatMap(ProposalService, fn))))
+
+        const createdProposal = yield* Effect.promise(() =>
+          mcRuntime.runPromise(
+            Effect.flatMap(ProposalService, s =>
+              s.propose(humanOwner, {
+                workspaceId: wsA,
+                teamId: teamA,
+                target: { type: 'agent_rule', scopeType: 'team', scopeId: teamA },
+                title: 'New agent rule',
+                summary: 'Creates a new team agent rule.',
+                riskLevel: 'medium',
+                approvalPolicy: policy,
+                payload: {
+                  agent_rule: {
+                    owner: { workspaceId: wsA, teamId: teamA },
+                    match: { role: 'review' },
+                    baseRevision: 0,
+                    set: { effort: 'medium' }
+                  }
+                },
+                renderedDiff,
+                riskSummary
+              })
+            )
+          )
+        )
+
+        const detail = yield* Effect.promise(() =>
+          mcRuntime.runPromise(Effect.flatMap(ProposalService, s => s.get(createdProposal.id)))
+        )
+
+        const revId = detail.revisions[0]?.id
+
+        expect(revId).toBeDefined()
+
+        if (revId === undefined) return
+
+        // Delegated step agent cannot approve or reject
+        const stepApproveErr = yield* failWith(s => s.approve(stepAgent, createdProposal.id))
+
+        expect(stepApproveErr.message).toContain('Only a person decides, applies, or reverts')
+
+        const stepRejectErr = yield* failWith(s => s.reject(stepAgent, createdProposal.id, { revisionId: revId }))
+
+        expect(stepRejectErr.message).toContain('Only a person decides, applies, or reverts')
+
+        // Human approves, step agent cannot apply
+        yield* Effect.promise(() =>
+          mcRuntime.runPromise(Effect.flatMap(ProposalService, s => s.approve(humanOwner, createdProposal.id)))
+        )
+
+        const stepApplyErr = yield* failWith(s => s.apply(stepAgent, createdProposal.id, { revisionId: revId }))
+
+        expect(stepApplyErr.message).toContain('Only a person decides, applies, or reverts')
+
+        // Human applies new agent rule
+        const applied = yield* Effect.promise(() =>
+          mcRuntime.runPromise(
+            Effect.flatMap(ProposalService, s => s.apply(humanOwner, createdProposal.id, { revisionId: revId }))
+          )
+        )
+
+        expect(applied.targetVersionBefore).toBe('0')
+        expect(applied.targetVersionAfter).toBe('1')
+
+        // Step agent cannot revert
+        const stepRevertErr = yield* failWith(s =>
+          s.revert(stepAgent, createdProposal.id, { revisionId: revId, revertOfApplicationId: applied.id })
+        )
+
+        expect(stepRevertErr.message).toContain('Only a person decides, applies, or reverts')
+
+        // Human reverts the newly created rule cleanly even though proposal.targetId was updated on apply
+        const reverted = yield* Effect.promise(() =>
+          mcRuntime.runPromise(
+            Effect.flatMap(ProposalService, s =>
+              s.revert(humanOwner, createdProposal.id, { revisionId: revId, revertOfApplicationId: applied.id })
+            )
+          )
+        )
+
+        expect(reverted.targetVersionBefore).toBe('1')
+        expect(reverted.targetVersionAfter).toBe('2')
+
+        const [deletedRule] = yield* Effect.promise(() =>
+          mcRuntime.runPromise(
+            Effect.flatMap(Db, db =>
+              db
+                .select({ deletedAt: agentRules.deletedAt })
+                .from(agentRules)
+                .where(eq(agentRules.id, applied.target.id ?? ''))
+            )
+          )
+        )
+
+        expect(deletedRule?.deletedAt).not.toBeNull()
+      })
   )
 })

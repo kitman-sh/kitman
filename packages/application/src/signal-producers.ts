@@ -4,6 +4,7 @@ import {
   classifyAttemptFailureReason,
   classifierAgreementSignalKey,
   createId,
+  experimentMatches,
   FactSnapshot,
   findingFateSignalKey,
   sortUniqueStrings,
@@ -11,7 +12,16 @@ import {
   type ReviewFindingFate
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { changeRequestTasks, classifierRevisions, runClassifications, runs, signals, stepAttempts } from '@kitman/db'
+import {
+  changeRequestTasks,
+  classifierRevisions,
+  experimentAssignments,
+  experiments,
+  runClassifications,
+  runs,
+  signals,
+  stepAttempts
+} from '@kitman/db'
 import {
   emitSignalIn,
   recordOrSupersedeSignalIn,
@@ -19,10 +29,12 @@ import {
   type SignalDb,
   type SignalValueInput
 } from '@kitman/db/signals'
-import { and, count, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { experimentHasNeighbourExamplesArm } from './experiment-assignment'
+import { resolveProgramAgentWithProvenance } from './loop-catalog'
 import { rootContinuationRunId } from './review-findings'
 
 const decodeChoiceRecord = Schema.decodeUnknownOption(ChoiceRecord)
@@ -776,7 +788,9 @@ const clearActiveAgreementSignalIfPresentIn = (
     if (active === undefined || active.source === clearedAgreementSource) return
 
     const attribution: ClassifierAgreementAttribution | null =
-      active.attributionJson === null ? null : { ...active.attributionJson, correctionId: input.correctionId }
+      active.attributionJson?.kind === 'classifier.agreement'
+        ? { ...active.attributionJson, correctionId: input.correctionId }
+        : null
 
     yield* tx
       .insert(signals)
@@ -799,6 +813,99 @@ const clearActiveAgreementSignalIfPresentIn = (
         attributionJson: attribution
       })
       .onConflictDoNothing()
+  })
+
+const resolveModelAgreementExperimentArmIn = (
+  tx: SignalDb,
+  input: {
+    readonly workspaceId: string
+    readonly teamId: string
+    readonly taskId: string
+    readonly stepAttemptId: string | null
+    readonly loopId: string
+    readonly kitVersionId: string | null
+    readonly at: Date
+  }
+): Effect.Effect<{ readonly experimentId: string; readonly arm: string } | undefined, Error> =>
+  Effect.gen(function* () {
+    // 1. Exact ground truth from the Classifier StepAttempt's Choice Record (when not a cache hit).
+    if (input.stepAttemptId !== null) {
+      const [attemptRow] = yield* tx
+        .select({ choiceRecordJson: stepAttempts.choiceRecordJson })
+        .from(stepAttempts)
+        .where(and(eq(stepAttempts.workspaceId, input.workspaceId), eq(stepAttempts.id, input.stepAttemptId)))
+        .limit(1)
+
+      const decoded = decodeChoiceRecord(attemptRow?.choiceRecordJson)
+
+      if (Option.isSome(decoded) && decoded.value.arm?.arm !== null && decoded.value.arm?.arm !== undefined) {
+        return {
+          experimentId: decoded.value.arm.experimentId,
+          arm: decoded.value.arm.arm
+        }
+      }
+
+      return undefined
+    }
+
+    // 2. Fallback for cache hits (stepAttemptId is null): look up the Task's sticky assignment
+    //    to a live-arm neighbourExamples Experiment that was active at `input.at` and matches
+    //    the Classifier target (Team takes precedence over Workspace, most recent first).
+    const assignmentRows = yield* tx
+      .select({
+        experimentId: experimentAssignments.experimentId,
+        arm: experimentAssignments.arm,
+        teamId: experiments.teamId,
+        armsJson: experiments.armsJson,
+        matchJson: experiments.matchJson
+      })
+      .from(experimentAssignments)
+      .innerJoin(
+        experiments,
+        and(
+          eq(experiments.id, experimentAssignments.experimentId),
+          eq(experiments.workspaceId, experimentAssignments.workspaceId)
+        )
+      )
+      .where(
+        and(
+          eq(experimentAssignments.workspaceId, input.workspaceId),
+          eq(experimentAssignments.unit, 'task'),
+          eq(experimentAssignments.unitKey, `task:${input.taskId}`),
+          isNull(experiments.deletedAt),
+          inArray(experiments.design, ['split', 'canary', 'bandit']),
+          isNotNull(experiments.startedAt),
+          lte(experiments.startedAt, input.at),
+          or(isNull(experiments.stoppedAt), gte(experiments.stoppedAt, input.at)),
+          or(isNull(experiments.teamId), eq(experiments.teamId, input.teamId))
+        )
+      )
+      .orderBy(desc(experimentAssignments.assignedAt), desc(experimentAssignments.id))
+
+    const neighbourRows = assignmentRows.filter(row => experimentHasNeighbourExamplesArm(row.armsJson))
+
+    if (neighbourRows.length === 0) return undefined
+
+    const resolvedOwn = yield* resolveProgramAgentWithProvenance(tx, {
+      workspaceId: input.workspaceId,
+      teamId: input.teamId,
+      pinnedVersionId: input.kitVersionId,
+      agent: 'classifier'
+    })
+
+    const target = {
+      agent: {
+        id: 'classifier',
+        extendsChain: resolvedOwn?.extendsChain ?? ['classifier']
+      },
+      role: resolvedOwn?.agent.role ?? 'judge',
+      loop: input.loopId
+    }
+
+    const matching = neighbourRows.filter(row => experimentMatches(row.matchJson, target))
+    const picked = matching.find(row => row.teamId !== null) ?? matching[0]
+
+    return picked === undefined ? undefined : { experimentId: picked.experimentId, arm: picked.arm }
   })
 
 /**
@@ -913,7 +1020,9 @@ export const emitClassifierAgreementSignalsIn = (
                     correctionId: input.correctionId
                   }
                 },
-                active => active.attributionJson?.correctionId !== input.correctionId
+                active =>
+                  active.attributionJson?.kind !== 'classifier.agreement' ||
+                  active.attributionJson.correctionId !== input.correctionId
               )
 
               emittedStages.add('static')
@@ -931,7 +1040,11 @@ export const emitClassifierAgreementSignalsIn = (
           mode: runClassifications.mode,
           status: runClassifications.status,
           tagsJson: runClassifications.tagsJson,
-          model: runClassifications.model
+          model: runClassifications.model,
+          stepAttemptId: runClassifications.stepAttemptId,
+          at: runClassifications.at,
+          loopId: runs.loopId,
+          kitVersionId: runs.kitVersionId
         })
         .from(runClassifications)
         .innerJoin(runs, eq(runs.id, runClassifications.runId))
@@ -956,6 +1069,16 @@ export const emitClassifierAgreementSignalsIn = (
         const predicted = sortUniqueStrings(latestModel.tagsJson)
         const agrees = sameSortedStrings(predicted, correctionTags)
 
+        const experimentArm = yield* resolveModelAgreementExperimentArmIn(tx, {
+          workspaceId: input.workspaceId,
+          teamId: input.teamId,
+          taskId: input.taskId,
+          stepAttemptId: latestModel.stepAttemptId,
+          loopId: latestModel.loopId,
+          kitVersionId: latestModel.kitVersionId,
+          at: latestModel.at
+        })
+
         yield* replaceSignalHeadIn(
           tx,
           {
@@ -977,10 +1100,15 @@ export const emitClassifierAgreementSignalsIn = (
               mode: latestModel.mode,
               ...(latestModel.model === null ? undefined : { model: latestModel.model }),
               inputHash: latestModel.inputHash,
-              correctionId: input.correctionId
+              correctionId: input.correctionId,
+              ...(experimentArm === undefined
+                ? undefined
+                : { experimentId: experimentArm.experimentId, arm: experimentArm.arm })
             }
           },
-          active => active.attributionJson?.correctionId !== input.correctionId
+          active =>
+            active.attributionJson?.kind !== 'classifier.agreement' ||
+            active.attributionJson.correctionId !== input.correctionId
         )
 
         emittedStages.add('model')

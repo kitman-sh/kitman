@@ -959,7 +959,7 @@ contract('KIT-835: finding fate/raised and classifier agreement signals', () => 
 
         expect(rows).toHaveLength(1)
         expect(rows[0]?.valueBoolean).toBe(true)
-        expect(rows[0]?.attributionJson?.stage).toBe('static')
+        expect(rows[0]?.attributionJson).toMatchObject({ kind: 'classifier.agreement', stage: 'static' })
 
         const q = yield* querySignals(db, {
           workspaceId: wsId,

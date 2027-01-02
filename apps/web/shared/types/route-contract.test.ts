@@ -4,6 +4,7 @@ import { settingsSection } from '../../app/utils/settings-sections'
 import {
   agentDetailTabs,
   agentListTabs,
+  experimentPath,
   appDefaultPath,
   movedDestination,
   navigationFor,
@@ -247,6 +248,7 @@ describe('section tabs', () => {
     ])
     expect(page('loops/-/agents/index.vue')).toBe(true)
     expect(page('loops/-/agents/[agentId].vue')).toBe(true)
+    expect(page('loops/-/agents/experiments/[id].vue')).toBe(true)
   })
 
   test('keeps Agents off the paths of Loops, where any slug can be a Loop', () => {
@@ -258,12 +260,14 @@ describe('section tabs', () => {
       { value: 'agents', label: 'Agents' },
       { value: 'profiles', label: 'Profiles' },
       { value: 'classifiers', label: 'Classifiers' },
-      { value: 'rules', label: 'Rules' }
+      { value: 'rules', label: 'Rules' },
+      { value: 'experiments', label: 'Experiments' }
     ])
     expect(agentDetailTabs).toEqual([
       { value: 'overview', label: 'Overview' },
       { value: 'report', label: 'Report' }
     ])
+    expect(experimentPath('exp-1')).toBe('/loops/-/agents/experiments/exp-1')
   })
 
   test('opens Knowledge on Memory, with Decisions, Proposals and Transcripts beside it', () => {
@@ -299,6 +303,7 @@ describe('section tabs', () => {
     ['/loops/build', {}, ['Loops']],
     ['/loops/agents', {}, ['Loops']],
     ['/loops/-/agents/reviewer', {}, ['Agents']],
+    ['/loops/-/agents/experiments/exp-1', {}, ['Agents']],
     ['/schedules', {}, ['Schedules']],
     ['/knowledge', {}, ['Memory']],
     ['/knowledge', { tab: 'memory' }, ['Memory']],

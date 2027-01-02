@@ -70,12 +70,14 @@ import { KitmanDb } from './db'
 import { lockEventWaits } from './event-waits'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { isJudgement } from './oversight'
+import { enqueueLiveExperimentSideAttempts } from './experiment-paired'
 import {
   hasExperimentSideAttemptOutputIn,
   isExperimentSideAttempt,
   lockExperimentOfSideAttemptIn,
   recordExperimentSideAttemptOutputIn
 } from './experiment-side-attempts'
+import { evaluateAutoStopForExperimentIds } from './experiment-verdicts'
 import { isClassifierStep } from './program-run/classifier-step'
 import { requestNetworkHostIn } from './network-host-requests'
 import type { RunFileScope } from './run-file.store'
@@ -689,172 +691,209 @@ export const RunServiceLive = Layer.effect(
       output: JsonObject,
       validation: ReturnType<typeof validateAgentOutput>
     ) =>
-      db.transaction(tx =>
-        Effect.gen(function* () {
-          if (!validation.ok) {
-            const [owning] = yield* tx
-              .select({ run: runs })
+      Effect.gen(function* () {
+        const outcome = yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            if (!validation.ok) {
+              const [owning] = yield* tx
+                .select({ run: runs })
+                .from(stepAttempts)
+                .innerJoin(runs, eq(runs.id, stepAttempts.runId))
+                .where(eq(stepAttempts.id, submitted.id))
+                .limit(1)
+
+              if (owning !== undefined) {
+                const subjects = yield* runSubjectsIn(tx, owning.run)
+
+                if (subjects.missionId !== undefined || subjects.visionId !== undefined)
+                  yield* lockEventWaits(tx, owning.run.workspaceId)
+              }
+            }
+
+            // Lock a side attempt's Experiment before step_attempts/work_units to match stopExperiment's lock order.
+            yield* lockExperimentOfSideAttemptIn(tx, submitted.id)
+
+            const [locked] = yield* tx
+              .select({ row: stepAttempts, fencingToken: workUnits.fencingToken })
               .from(stepAttempts)
-              .innerJoin(runs, eq(runs.id, stepAttempts.runId))
+              .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
               .where(eq(stepAttempts.id, submitted.id))
+              .for('update')
               .limit(1)
 
-            if (owning !== undefined) {
-              const subjects = yield* runSubjectsIn(tx, owning.run)
+            const row = locked?.row
+            const sideAttempt = row !== undefined && isExperimentSideAttempt(row)
 
-              if (subjects.missionId !== undefined || subjects.visionId !== undefined)
-                yield* lockEventWaits(tx, owning.run.workspaceId)
-            }
-          }
+            const alreadySubmitted =
+              row !== undefined &&
+              (sideAttempt ? yield* hasExperimentSideAttemptOutputIn(tx, row.id) : row.submittedOutputJson !== null)
 
-          // Lock a side attempt's Experiment before step_attempts/work_units to match stopExperiment's lock order.
-          yield* lockExperimentOfSideAttemptIn(tx, submitted.id)
+            if (
+              row === undefined ||
+              row.status !== 'waiting' ||
+              locked?.fencingToken !== submitted.fencingToken ||
+              alreadySubmitted
+            )
+              return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
+            const now = yield* currentDate
 
-          const [locked] = yield* tx
-            .select({ row: stepAttempts, fencingToken: workUnits.fencingToken })
-            .from(stepAttempts)
-            .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
-            .where(eq(stepAttempts.id, submitted.id))
-            .for('update')
-            .limit(1)
-
-          const row = locked?.row
-          const sideAttempt = row !== undefined && isExperimentSideAttempt(row)
-
-          const alreadySubmitted =
-            row !== undefined &&
-            (sideAttempt ? yield* hasExperimentSideAttemptOutputIn(tx, row.id) : row.submittedOutputJson !== null)
-
-          if (
-            row === undefined ||
-            row.status !== 'waiting' ||
-            locked?.fencingToken !== submitted.fencingToken ||
-            alreadySubmitted
-          )
-            return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
-          const now = yield* currentDate
-
-          // An agent that submits an Output ran, whatever its Runner later reports.
-          if (row.launchJson !== null)
-            yield* tx
-              .update(stepAttempts)
-              .set({ launchJson: sql`${stepAttempts.launchJson} || '{"harnessRan": true}'::jsonb` })
-              .where(eq(stepAttempts.id, row.id))
-
-          if (validation.ok) {
-            if (sideAttempt) {
-              // Store Output on the Experiment only; never on stepAttempts.submittedOutputJson or runs.outputJson.
-              yield* recordExperimentSideAttemptOutputIn(tx, row.id, output, now)
-
-              if (row.checkout !== 'write') yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
-
-              return { status: 'accepted' } as const
-            }
-
-            if (row.checkout === 'write') {
+            // An agent that submits an Output ran, whatever its Runner later reports.
+            if (row.launchJson !== null)
               yield* tx
                 .update(stepAttempts)
-                .set({ submittedOutputJson: output, updatedAt: now })
+                .set({ launchJson: sql`${stepAttempts.launchJson} || '{"harnessRan": true}'::jsonb` })
                 .where(eq(stepAttempts.id, row.id))
-              yield* lockRuns(tx, [row.runId])
-              // The Output answers a refusal's Question the agent did not wait on.
-              yield* tx
-                .update(questions)
-                .set({
-                  status: 'cancelled',
-                  ...endedPmTurnIfOpen(now),
-                  resolvedAt: now,
-                  updatedAt: now
-                })
-                .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
-              yield* recordRunDisplays(tx, [row.runId], now)
-              yield* startBudgetClock(tx, row.id, now, { answered: false })
-            } else yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
 
-            return { status: 'accepted' } as const
-          }
+            const sideExperimentId = row.launchJson?.experimentSide?.experimentId
 
-          if (isExperimentSideAttempt(row)) {
+            if (validation.ok) {
+              if (sideAttempt) {
+                // Store Output on the Experiment only; never on stepAttempts.submittedOutputJson or runs.outputJson.
+                yield* recordExperimentSideAttemptOutputIn(tx, row.id, output, now)
+
+                let autoStop: { readonly workspaceId: string; readonly experimentId: string } | undefined
+
+                if (row.checkout !== 'write') {
+                  yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
+
+                  if (sideExperimentId !== undefined)
+                    autoStop = { workspaceId: row.workspaceId, experimentId: sideExperimentId }
+                }
+
+                return { response: { status: 'accepted' } as const, autoStop }
+              }
+
+              if (row.checkout === 'write') {
+                yield* tx
+                  .update(stepAttempts)
+                  .set({ submittedOutputJson: output, updatedAt: now })
+                  .where(eq(stepAttempts.id, row.id))
+                yield* lockRuns(tx, [row.runId])
+                // The Output answers a refusal's Question the agent did not wait on.
+                yield* tx
+                  .update(questions)
+                  .set({
+                    status: 'cancelled',
+                    ...endedPmTurnIfOpen(now),
+                    resolvedAt: now,
+                    updatedAt: now
+                  })
+                  .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
+                yield* recordRunDisplays(tx, [row.runId], now)
+                yield* startBudgetClock(tx, row.id, now, { answered: false })
+              } else yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
+
+              return { response: { status: 'accepted' } as const, autoStop: undefined }
+            }
+
+            if (isExperimentSideAttempt(row)) {
+              if (row.outputRejections < 1) {
+                yield* tx
+                  .update(stepAttempts)
+                  .set({ outputRejections: row.outputRejections + 1, updatedAt: now })
+                  .where(eq(stepAttempts.id, row.id))
+
+                return {
+                  response: { status: 'rejected', message: validation.message, submissionsLeft: 1 } as const,
+                  autoStop: undefined
+                }
+              }
+
+              yield* settleAgentStep(
+                tx,
+                row,
+                { status: 'failed', reason: `Invalid Output: ${validation.message}` },
+                now
+              )
+
+              return {
+                response: { status: 'failed', message: validation.message } as const,
+                autoStop:
+                  sideExperimentId === undefined
+                    ? undefined
+                    : { workspaceId: row.workspaceId, experimentId: sideExperimentId }
+              }
+            }
+
+            if (isClassifierStep(row)) {
+              yield* settleAgentStep(
+                tx,
+                row,
+                {
+                  status: 'failed',
+                  reason: `Invalid Output: ${validation.message}`,
+                  rawOutput: output
+                },
+                now
+              )
+
+              return { response: { status: 'failed', message: validation.message } as const, autoStop: undefined }
+            }
+
             if (row.outputRejections < 1) {
               yield* tx
                 .update(stepAttempts)
                 .set({ outputRejections: row.outputRejections + 1, updatedAt: now })
                 .where(eq(stepAttempts.id, row.id))
 
-              return { status: 'rejected', message: validation.message, submissionsLeft: 1 } as const
+              return {
+                response: { status: 'rejected', message: validation.message, submissionsLeft: 1 } as const,
+                autoStop: undefined
+              }
             }
 
-            yield* settleAgentStep(tx, row, { status: 'failed', reason: `Invalid Output: ${validation.message}` }, now)
+            // A refusal after the repair waits on a person once, in any Run, so a false positive does not fail the Run.
+            const waitId = `${row.id}:output-refused`
+            const asksNobody = row.launchJson?.questions === 'refuse'
 
-            return { status: 'failed', message: validation.message } as const
-          }
+            const [parkedBefore] = asksNobody
+              ? []
+              : yield* tx.select({ id: questions.id }).from(questions).where(eq(questions.waitId, waitId))
 
-          if (isClassifierStep(row)) {
+            const [run] =
+              asksNobody || parkedBefore !== undefined
+                ? []
+                : yield* tx.select().from(runs).where(eq(runs.id, row.runId)).for('no key update')
+
+            if (run !== undefined) {
+              yield* tx
+                .update(stepAttempts)
+                .set({ outputRejections: 0, updatedAt: now })
+                .where(eq(stepAttempts.id, row.id))
+
+              const question = yield* putStepQuestion(
+                tx,
+                run,
+                row,
+                refusedOutputQuestion(validation.message),
+                { id: createId(), waitId },
+                now,
+                true
+              )
+
+              return {
+                response: { status: 'parked', message: validation.message, question } as const,
+                autoStop: undefined
+              }
+            }
+
             yield* settleAgentStep(
               tx,
               row,
-              {
-                status: 'failed',
-                reason: `Invalid Output: ${validation.message}`,
-                rawOutput: output
-              },
+              { status: 'failed', reason: `Invalid Output after one repair: ${validation.message}` },
               now
             )
 
-            return { status: 'failed', message: validation.message } as const
-          }
+            return { response: { status: 'failed', message: validation.message } as const, autoStop: undefined }
+          })
+        )
 
-          if (row.outputRejections < 1) {
-            yield* tx
-              .update(stepAttempts)
-              .set({ outputRejections: row.outputRejections + 1, updatedAt: now })
-              .where(eq(stepAttempts.id, row.id))
+        if (outcome.autoStop !== undefined) {
+          yield* evaluateAutoStopForExperimentIds(db, outcome.autoStop.workspaceId, [outcome.autoStop.experimentId])
+        }
 
-            return { status: 'rejected', message: validation.message, submissionsLeft: 1 } as const
-          }
-
-          // A refusal after the repair waits on a person once, in any Run, so a false positive does not fail the Run.
-          const waitId = `${row.id}:output-refused`
-          const asksNobody = row.launchJson?.questions === 'refuse'
-
-          const [parkedBefore] = asksNobody
-            ? []
-            : yield* tx.select({ id: questions.id }).from(questions).where(eq(questions.waitId, waitId))
-
-          const [run] =
-            asksNobody || parkedBefore !== undefined
-              ? []
-              : yield* tx.select().from(runs).where(eq(runs.id, row.runId)).for('no key update')
-
-          if (run !== undefined) {
-            yield* tx
-              .update(stepAttempts)
-              .set({ outputRejections: 0, updatedAt: now })
-              .where(eq(stepAttempts.id, row.id))
-
-            const question = yield* putStepQuestion(
-              tx,
-              run,
-              row,
-              refusedOutputQuestion(validation.message),
-              { id: createId(), waitId },
-              now,
-              true
-            )
-
-            return { status: 'parked', message: validation.message, question } as const
-          }
-
-          yield* settleAgentStep(
-            tx,
-            row,
-            { status: 'failed', reason: `Invalid Output after one repair: ${validation.message}` },
-            now
-          )
-
-          return { status: 'failed', message: validation.message } as const
-        })
-      )
+        return outcome.response
+      })
 
     /** Tells the Run's live subscribers which StepAttempt has new progress; the update's content stays in its read. */
     const announceSessionUpdate = (row: typeof stepAttempts.$inferSelect, createdAt: Date) =>
@@ -1009,6 +1048,26 @@ export const RunServiceLive = Layer.effect(
 
           if (row?.briefJson === undefined || row.briefJson === null)
             return yield* new ApplicationNotFoundError('StepAttempt not found')
+
+          const liveArm = row.launchJson?.arm
+
+          if (
+            !isExperimentSideAttempt(row) &&
+            liveArm !== undefined &&
+            (liveArm.design === 'paired' || liveArm.design === 'shadow')
+          ) {
+            yield* enqueueLiveExperimentSideAttempts(db, {
+              stepAttemptId: row.id
+            }).pipe(
+              Effect.catch(error =>
+                Effect.logWarning('experiment_paired.enqueue_after_brief_failed', {
+                  stepAttemptId: row.id,
+                  experimentId: liveArm.experimentId,
+                  error: error instanceof Error ? error.message : String(error)
+                })
+              )
+            )
+          }
 
           return row.briefJson
         }),

@@ -178,7 +178,7 @@ export const ClassifierRoutes = new Elysia({ tags: ['Classifiers'] })
       response: { 200: standardResponse(Classifier) },
       detail: {
         description:
-          'Creates a named Classifier for the Workspace or Team and writes an immutable revision. Refuses static entries naming tags outside the closed set, one-cardinality entries with != 1 tag, or predicates reading tag.* Facts.'
+          'Creates a named Classifier for the Workspace or Team and writes an immutable revision. Refuses static entries naming tags outside the closed set, one-cardinality entries with != 1 tag, predicates reading tag.* Facts, or out-of-range agreementErrorRate. A new model stage defaults to shadow and starts a shadow agreement Experiment (default errorRate 0.05); setting mode to live notes that it skips the shadow period.'
       }
     }
   )
@@ -245,7 +245,7 @@ export const ClassifierRoutes = new Elysia({ tags: ['Classifiers'] })
       response: { 200: standardResponse(Classifier) },
       detail: {
         description:
-          'Updates a Classifier and writes a new immutable revision. Validates the full merged definition against the closed tag set, cardinality, and no-tag.* Fact rules.'
+          'Updates a Classifier and writes a new immutable revision. Validates the full merged definition against the closed tag set, cardinality, no-tag.* Fact rules, and agreementErrorRate range. Adding a model stage or changing its inputs sets it to shadow and starts an agreement Experiment (default errorRate 0.05) unless mode is explicitly set to live in the same edit, which notes that it skips the shadow period.'
       }
     }
   )

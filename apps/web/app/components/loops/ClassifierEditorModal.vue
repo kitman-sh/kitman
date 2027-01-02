@@ -9,11 +9,13 @@ import {
   classifierErrorMessage,
   classifierModelInputOptions,
   classifierModelModeOptions,
+  ClassifierShadowSkippedNotice,
   draftFromClassifier,
   emptyClassifierDraft,
   emptyClassifierModelStageDraft,
   emptyClassifierStaticEntryDraft,
   emptyClassifierTagDraft,
+  ExperimentErrorRateHelp,
   normalizeClassifierModelInputs,
   toClassifierCreatePayload,
   toClassifierUpdatePayload,
@@ -54,6 +56,15 @@ const fieldErrors = ref<ClassifierFieldErrors>({})
 const submitError = ref('')
 
 const saving = ref(false)
+
+const originalModelInputsKey = ref<string | undefined>(undefined)
+
+const originalModelMode = ref<ClassifierModelMode | undefined>(undefined)
+
+const resetToShadowOnInputChange = ref(false)
+
+const modelInputsKey = (inputs: readonly ClassifierModelInput[]): string =>
+  normalizeClassifierModelInputs(inputs).join(',')
 
 const ownerLabel = computed(() =>
   props.teamId ? (props.teamName ? `Team ${props.teamName}` : 'this Team') : 'the Workspace'
@@ -98,6 +109,10 @@ const resetFromProps = () => {
   draft.tags = next.tags
   draft.staticEntries = next.staticEntries
   draft.modelStage = next.modelStage
+  originalModelInputsKey.value =
+    next.modelStage === undefined ? undefined : modelInputsKey(next.modelStage.inputs)
+  originalModelMode.value = next.modelStage?.mode
+  resetToShadowOnInputChange.value = false
   fieldErrors.value = {}
   submitError.value = ''
   saving.value = false
@@ -188,13 +203,15 @@ const addModelStage = () => {
   if (draft.modelStage !== undefined) return
   draft.modelStage = emptyClassifierModelStageDraft()
 
-  if (fieldErrors.value.modelStage) fieldErrors.value = { ...fieldErrors.value, modelStage: undefined }
+  if (fieldErrors.value.modelStage || fieldErrors.value.agreementErrorRate)
+    fieldErrors.value = { ...fieldErrors.value, modelStage: undefined, agreementErrorRate: undefined }
 }
 
 const removeModelStage = () => {
   draft.modelStage = undefined
 
-  if (fieldErrors.value.modelStage) fieldErrors.value = { ...fieldErrors.value, modelStage: undefined }
+  if (fieldErrors.value.modelStage || fieldErrors.value.agreementErrorRate)
+    fieldErrors.value = { ...fieldErrors.value, modelStage: undefined, agreementErrorRate: undefined }
 }
 
 const onModelModeChange = (event: Event) => {
@@ -208,9 +225,21 @@ const toggleModelInput = (input: ClassifierModelInput, event: Event) => {
   if (draft.modelStage === undefined) return
   const checked = event.target instanceof HTMLInputElement ? event.target.checked : false
 
-  draft.modelStage.inputs = checked
+  const nextInputs = checked
     ? normalizeClassifierModelInputs([...draft.modelStage.inputs, input])
     : draft.modelStage.inputs.filter(item => item !== input)
+
+  draft.modelStage.inputs = nextInputs
+
+  if (
+    originalModelMode.value === 'live' &&
+    originalModelInputsKey.value !== undefined &&
+    modelInputsKey(nextInputs) !== originalModelInputsKey.value &&
+    draft.modelStage.mode === 'live'
+  ) {
+    draft.modelStage.mode = 'shadow'
+    resetToShadowOnInputChange.value = true
+  }
 
   if (draft.modelStage.inputs.length > 0 && fieldErrors.value.modelStage) {
     fieldErrors.value = { ...fieldErrors.value, modelStage: undefined }
@@ -558,6 +587,44 @@ const onSubmit = async () => {
                   {{ option.label }} ({{ option.value }})
                 </option>
               </select>
+            </UFormField>
+
+            <UAlert
+              v-if="resetToShadowOnInputChange && draft.modelStage.mode === 'shadow'"
+              color="info"
+              variant="soft"
+              icon="i-lucide-info"
+              title="Mode reset to shadow"
+              description="Changing the model stage inputs returns it to shadow mode and starts a new agreement Experiment unless you choose live in this edit."
+              role="status"
+            />
+
+            <UAlert
+              v-if="draft.modelStage.mode === 'live' && (originalModelMode !== 'live' || resetToShadowOnInputChange)"
+              color="warning"
+              variant="soft"
+              icon="i-lucide-triangle-alert"
+              title="Shadow period skipped"
+              :description="ClassifierShadowSkippedNotice"
+              role="alert"
+            />
+
+            <UFormField
+              v-if="draft.modelStage.mode === 'shadow'"
+              label="Agreement error rate"
+              :description="ExperimentErrorRateHelp"
+              :error="fieldErrors.agreementErrorRate"
+            >
+              <UInput
+                v-model="draft.modelStage.agreementErrorRate"
+                aria-label="Agreement error rate"
+                type="number"
+                step="0.01"
+                min="0"
+                max="1"
+                placeholder="0.05"
+                class="w-full max-w-xs"
+              />
             </UFormField>
 
             <div class="space-y-2">

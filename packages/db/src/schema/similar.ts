@@ -9,6 +9,7 @@ import type {
 import { sql } from 'drizzle-orm'
 import { check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
 import { organizations } from './better-auth'
+import { experiments } from './experiment'
 
 /**
  * Recorded impression for a person-facing `similar()` call (KIT-894).
@@ -26,7 +27,9 @@ export const similarImpressions = pgTable(
     callSite: text('call_site').$type<SimilarCallSite>().notNull(),
     unitKind: text('unit_kind'),
     unitId: text('unit_id'),
+    experimentId: text('experiment_id'),
     arm: text('arm'),
+    assignedMode: text('assigned_mode').$type<SimilarMode>(),
     mode: text('mode').$type<SimilarMode>().notNull(),
     lexicalReason: text('lexical_reason').$type<SimilarLexicalReason>(),
     returnedRefsJson: jsonb('returned_refs_json').$type<readonly SimilarImpressionRef[]>().notNull(),
@@ -37,10 +40,22 @@ export const similarImpressions = pgTable(
     index('similar_impressions_workspace_site_created_idx').on(table.workspaceId, table.callSite, table.createdAt),
     index('similar_impressions_workspace_actor_idx').on(table.workspaceId, table.actorType, table.actorId),
     index('similar_impressions_workspace_unit_idx').on(table.workspaceId, table.unitKind, table.unitId),
+    index('similar_impressions_experiment_id_idx')
+      .on(table.experimentId)
+      .where(sql`${table.experimentId} IS NOT NULL`),
+    foreignKey({
+      name: 'similar_impressions_experiment_workspace_fkey',
+      columns: [table.experimentId, table.workspaceId],
+      foreignColumns: [experiments.id, experiments.workspaceId]
+    }).onDelete('set null'),
     check('similar_impressions_actor_type_check', sql`${table.actorType} IN ('human', 'delegated_agent', 'agent')`),
     check(
       'similar_impressions_call_site_check',
       sql`${table.callSite} IN ('search', 'related', 'create_dialog', 'task_suggestions', 'classifier', 'dedupe')`
+    ),
+    check(
+      'similar_impressions_assigned_mode_check',
+      sql`${table.assignedMode} IS NULL OR ${table.assignedMode} IN ('hybrid', 'lexical_only')`
     ),
     check('similar_impressions_mode_check', sql`${table.mode} IN ('hybrid', 'lexical_only')`),
     check(

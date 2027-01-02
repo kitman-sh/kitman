@@ -62,10 +62,27 @@ export {
   ClassifierFactCatalogue,
   ClassifierModelInputs,
   ClassifierModelModes,
+  ClassifierShadowSkippedNotice,
   classifierFactDefinition,
   defaultClassifierStages,
   validateClassifierPredicate
 } from './classifier'
+
+export { DefaultExperimentErrorRate, ExperimentErrorRateHelp, isValidExperimentErrorRate } from './error-rate'
+
+export {
+  ExperimentDesigns,
+  ExperimentQualityMeasures,
+  ExperimentStatuses,
+  ExperimentUnits,
+  experimentPerIntervalErrorRate,
+  isAAExperiment,
+  isClassifierArmSet,
+  isSimilarArmSet,
+  validateReplayExperimentSample
+} from './experiment'
+
+export { SignalNames } from './signal'
 
 export { choiceSourceWords } from './choice-explanation'
 

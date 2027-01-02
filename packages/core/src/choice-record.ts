@@ -2,7 +2,7 @@ import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
 import { ClassifierModelMode, ClassifierModelUnknownReason, ClassifierStageKind } from './classifier'
 import { Timestamp } from './common'
-import { ExperimentArmRole, ExperimentDesign } from './experiment'
+import { ExperimentArmRole, ExperimentArmUnavailableReason, ExperimentDesign } from './experiment'
 import { FactSnapshot } from './facts'
 import { SkippedChoice } from './loop'
 import { AgentEfforts } from './loop-layers'
@@ -228,24 +228,6 @@ export const ClassifierWaitOutcome = Schema.Literals(ClassifierWaitOutcomes)
 
 export type ClassifierWaitOutcome = (typeof ClassifierWaitOutcome)['Type']
 
-/** Provenance for a Classifier evaluated at Step start because a considered rule referenced its `tag.*` Fact. */
-export const ChoiceRecordClassifier = Schema.Struct({
-  classifierId: Schema.String,
-  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  stage: Schema.optionalKey(ClassifierStageKind),
-  tags: Schema.Union([Schema.Literal('unknown'), Schema.Array(Schema.String)]),
-  reasons: Schema.Array(ChoiceRecordClassifierReason),
-  inputHash: Schema.optionalKey(Schema.String),
-  model: Schema.optionalKey(Schema.String),
-  tentativeTags: Schema.optionalKey(Schema.Array(Schema.String)),
-  headSha: Schema.optionalKey(Schema.String),
-  waitOutcome: Schema.optionalKey(ClassifierWaitOutcome),
-  /** Ranked neighbour Task ids included as few-shot examples when shaping the model stage input (KIT-890). */
-  exampleIds: Schema.optionalKey(Schema.Array(Schema.String))
-})
-
-export type ChoiceRecordClassifier = (typeof ChoiceRecordClassifier)['Type']
-
 /** A Model Profile revision expanded into concrete candidates at Step start. */
 export const ChoiceRecordProfile = Schema.Struct({
   name: ModelProfileName,
@@ -262,10 +244,32 @@ export const ChoiceRecordArm = Schema.Struct({
   arm: Schema.NullOr(Schema.String),
   design: ExperimentDesign,
   role: ExperimentArmRole,
-  pinnedProfiles: Schema.optionalKey(Schema.Array(ChoiceRecordProfile))
+  pinnedProfiles: Schema.optionalKey(Schema.Array(ChoiceRecordProfile)),
+  /** Set to `arm_unavailable` when a matched live attempt fell back to another choice at claim time. */
+  unavailableReason: Schema.optionalKey(ExperimentArmUnavailableReason)
 })
 
 export type ChoiceRecordArm = (typeof ChoiceRecordArm)['Type']
+
+/** Provenance for a Classifier evaluated at Step start because a considered rule referenced its `tag.*` Fact. */
+export const ChoiceRecordClassifier = Schema.Struct({
+  classifierId: Schema.String,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  stage: Schema.optionalKey(ClassifierStageKind),
+  tags: Schema.Union([Schema.Literal('unknown'), Schema.Array(Schema.String)]),
+  reasons: Schema.Array(ChoiceRecordClassifierReason),
+  inputHash: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(Schema.String),
+  tentativeTags: Schema.optionalKey(Schema.Array(Schema.String)),
+  headSha: Schema.optionalKey(Schema.String),
+  waitOutcome: Schema.optionalKey(ClassifierWaitOutcome),
+  /** Ranked neighbour Task ids included as few-shot examples when shaping the model stage input (KIT-890). */
+  exampleIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Experiment arm assigned to the Classifier model stage (e.g. `neighbourExamples` on/off, KIT-891). */
+  arm: Schema.optionalKey(ChoiceRecordArm)
+})
+
+export type ChoiceRecordClassifier = (typeof ChoiceRecordClassifier)['Type']
 
 /**
  * Immutable receipt stored on an agent StepAttempt recording the resolved Agent,
