@@ -137,6 +137,7 @@ export interface LiveTrafficAttemptData {
   readonly stepKey: string
   readonly status: string
   readonly runStatus: string
+  readonly runCompletedAtMs?: number | undefined
   readonly fellBack: boolean
   readonly armUnavailable: boolean
   readonly chosenIndex: number | undefined
@@ -441,6 +442,7 @@ export const loadLiveTrafficDataIn = (
         stepKey: row.stepKey,
         status: row.status,
         runStatus: row.runStatus,
+        ...(row.runCompletedAt === null ? undefined : { runCompletedAtMs: row.runCompletedAt.getTime() }),
         fellBack,
         armUnavailable,
         chosenIndex: row.choiceRecordJson?.claim?.chosenIndex,
@@ -477,6 +479,77 @@ export const loadLiveTrafficDataIn = (
 
       if (unitAttempts === undefined || unitAttempts.length === 0) {
         if (isStopped) incompleteUnitCount++
+        continue
+      }
+
+      if (experiment.unit === 'task') {
+        const attemptsByRun = new Map<string, LiveTrafficAttemptData[]>()
+
+        for (const attempt of unitAttempts) {
+          let runBucket = attemptsByRun.get(attempt.runId)
+
+          if (runBucket === undefined) {
+            runBucket = []
+            attemptsByRun.set(attempt.runId, runBucket)
+          }
+
+          runBucket.push(attempt)
+        }
+
+        const terminalRuns: {
+          readonly runId: string
+          readonly completedAtMs: number
+          readonly attempts: LiveTrafficAttemptData[]
+        }[] = []
+
+        for (const [runId, runAttempts] of attemptsByRun) {
+          const isTerminalRun =
+            runAttempts.every(attempt => terminalRunStatuses.has(attempt.runStatus)) ||
+            (isStopped &&
+              runAttempts.every(
+                attempt => terminalRunStatuses.has(attempt.runStatus) || terminalAttemptStatuses.has(attempt.status)
+              ))
+
+          if (!isTerminalRun) continue
+
+          let runCompletedAtMs = 0
+
+          for (const attempt of runAttempts) {
+            const candidateMs = attempt.runCompletedAtMs ?? attempt.completedAtMs
+
+            if (candidateMs > runCompletedAtMs) runCompletedAtMs = candidateMs
+          }
+
+          terminalRuns.push({ runId, completedAtMs: runCompletedAtMs, attempts: runAttempts })
+        }
+
+        if (terminalRuns.length === 0) {
+          incompleteUnitCount++
+          continue
+        }
+
+        // Anchor task completion to the first terminal Run so a later Run for the same Task
+        // cannot shift its completedAtMs or within-step pairing index.
+        terminalRuns.sort((left, right) => {
+          if (left.completedAtMs !== right.completedAtMs) return left.completedAtMs - right.completedAtMs
+
+          return left.runId.localeCompare(right.runId)
+        })
+
+        const firstTerminal = terminalRuns[0]
+
+        if (firstTerminal === undefined) {
+          incompleteUnitCount++
+          continue
+        }
+
+        completedUnits.push({
+          unitKey,
+          arm: meta.arm,
+          stepIndex: meta.stepIndex,
+          completedAtMs: firstTerminal.completedAtMs,
+          attempts: firstTerminal.attempts
+        })
         continue
       }
 
@@ -900,6 +973,28 @@ export const evaluateExperimentGuardrails = (
       })
     )
   })
+
+export interface LiveTrafficGuardrailTarget {
+  readonly workspaceId: string
+  readonly runId: string
+}
+
+/**
+ * Extracts the Run target for post-commit guardrail evaluation when a settled `StepAttempt`
+ * carries a live-traffic `split` or `canary` arm.
+ */
+export const liveTrafficGuardrailTargetOf = (attempt: {
+  readonly workspaceId: string
+  readonly runId: string
+  readonly choiceRecordJson?: { readonly arm?: { readonly design?: string } } | null
+  readonly launchJson: { readonly arm?: { readonly design?: string } } | null
+}): LiveTrafficGuardrailTarget | undefined => {
+  const design = attempt.choiceRecordJson?.arm?.design ?? attempt.launchJson?.arm?.design
+
+  return design === 'split' || design === 'canary'
+    ? { workspaceId: attempt.workspaceId, runId: attempt.runId }
+    : undefined
+}
 
 /**
  * Finds running split/canary Experiments referenced by `stepAttempts` in `runId` and evaluates

@@ -589,6 +589,7 @@ export const applyLiveTrafficArmIn = (
     readonly effort?: ResolvedAgent['effort'] | undefined
     readonly skills?: readonly string[] | undefined
     readonly instructions?: string | undefined
+    readonly armUnavailable?: true | undefined
   },
   Error
 > =>
@@ -639,6 +640,7 @@ export const applyLiveTrafficArmIn = (
         choices: input.choices,
         routing: input.routing,
         ruleCandidates: input.ruleCandidates,
+        armUnavailable: true,
         ...(resolved.effort === undefined ? undefined : { effort: resolved.effort }),
         ...(resolved.skills === undefined ? undefined : { skills: resolved.skills }),
         ...(resolved.instructions === undefined ? undefined : { instructions: resolved.instructions })
@@ -659,7 +661,24 @@ export const applyLiveTrafficArmIn = (
         leftOut
       },
       input.needs ?? {}
+    ).pipe(
+      Effect.catchIf(
+        error => error instanceof NoHarnessForStepError,
+        () => Effect.undefined
+      )
     )
+
+    if (armResult === undefined || armResult.choices.length === 0) {
+      return {
+        choices: input.choices,
+        routing: input.routing,
+        ruleCandidates: input.ruleCandidates,
+        armUnavailable: true,
+        ...(resolved.effort === undefined ? undefined : { effort: resolved.effort }),
+        ...(resolved.skills === undefined ? undefined : { skills: resolved.skills }),
+        ...(resolved.instructions === undefined ? undefined : { instructions: resolved.instructions })
+      }
+    }
 
     const remaining = [...accepted]
 

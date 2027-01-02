@@ -18,6 +18,7 @@ import {
   PinnedHarnessIds,
   validateAgentRuleFactsAgainstClassifiers,
   validateExperimentArms,
+  validateExperimentMeasureForDesign,
   validateExperimentTrafficConfig,
   validateReplayExperimentSample,
   validateSimilarExperimentUnit,
@@ -545,6 +546,10 @@ export const createExperiment = (
 
         if (trafficError !== undefined) return yield* new ApplicationError('experiment_invalid', trafficError)
 
+        const measureError = validateExperimentMeasureForDesign(input.design, input.measure)
+
+        if (measureError !== undefined) return yield* new ApplicationError('experiment_invalid', measureError)
+
         const id = createId()
 
         const [row] = yield* tx
@@ -666,6 +671,11 @@ export const updateExperiment = (
         })
 
         if (trafficError !== undefined) return yield* new ApplicationError('experiment_invalid', trafficError)
+
+        const measure = input.measure ?? current.measureJson
+        const measureError = validateExperimentMeasureForDesign(design, measure)
+
+        if (measureError !== undefined) return yield* new ApplicationError('experiment_invalid', measureError)
 
         const revision = current.revision + 1
 
@@ -854,6 +864,10 @@ export const startExperiment = (
         })
 
         if (trafficError !== undefined) return yield* new ApplicationError('experiment_invalid', trafficError)
+
+        const measureError = validateExperimentMeasureForDesign(current.design, current.measureJson)
+
+        if (measureError !== undefined) return yield* new ApplicationError('experiment_invalid', measureError)
 
         let matchedAA: { readonly id: string; readonly aaFloor: number; readonly aaErrorRate: number } | undefined
 

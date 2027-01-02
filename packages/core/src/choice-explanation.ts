@@ -371,7 +371,7 @@ export const explainChoiceRecord = (input: ExplainChoiceRecordInput): ChoiceExpl
                 label: 'Vetoed',
                 detail:
                   record.arm.assignedArm === undefined
-                    ? 'redirected to baseline'
+                    ? 'post-veto baseline run (excluded from analysis)'
                     : `redirected from ${record.arm.assignedArm} to baseline`
               }
             ]),

@@ -77,6 +77,7 @@ import {
   lockExperimentOfSideAttemptIn,
   recordExperimentSideAttemptOutputIn
 } from './experiment-side-attempts'
+import { evaluateGuardrailsForRun, liveTrafficGuardrailTargetOf } from './experiment-traffic'
 import { evaluateAutoStopForExperimentIds } from './experiment-verdicts'
 import { isClassifierStep } from './program-run/classifier-step'
 import { requestNetworkHostIn } from './network-host-requests'
@@ -754,7 +755,7 @@ export const RunServiceLive = Layer.effect(
                     autoStop = { workspaceId: row.workspaceId, experimentId: sideExperimentId }
                 }
 
-                return { response: { status: 'accepted' } as const, autoStop }
+                return { response: { status: 'accepted' } as const, autoStop, guardrailRun: undefined }
               }
 
               if (row.checkout === 'write') {
@@ -773,9 +774,17 @@ export const RunServiceLive = Layer.effect(
                   })
                   .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
                 yield* startBudgetClock(tx, row.id, now, { answered: false })
-              } else yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
 
-              return { response: { status: 'accepted' } as const, autoStop: undefined }
+                return { response: { status: 'accepted' } as const, autoStop: undefined, guardrailRun: undefined }
+              }
+
+              yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
+
+              return {
+                response: { status: 'accepted' } as const,
+                autoStop: undefined,
+                guardrailRun: liveTrafficGuardrailTargetOf(row)
+              }
             }
 
             if (isExperimentSideAttempt(row)) {
@@ -787,7 +796,8 @@ export const RunServiceLive = Layer.effect(
 
                 return {
                   response: { status: 'rejected', message: validation.message, submissionsLeft: 1 } as const,
-                  autoStop: undefined
+                  autoStop: undefined,
+                  guardrailRun: undefined
                 }
               }
 
@@ -803,7 +813,8 @@ export const RunServiceLive = Layer.effect(
                 autoStop:
                   sideExperimentId === undefined
                     ? undefined
-                    : { workspaceId: row.workspaceId, experimentId: sideExperimentId }
+                    : { workspaceId: row.workspaceId, experimentId: sideExperimentId },
+                guardrailRun: undefined
               }
             }
 
@@ -819,7 +830,11 @@ export const RunServiceLive = Layer.effect(
                 now
               )
 
-              return { response: { status: 'failed', message: validation.message } as const, autoStop: undefined }
+              return {
+                response: { status: 'failed', message: validation.message } as const,
+                autoStop: undefined,
+                guardrailRun: liveTrafficGuardrailTargetOf(row)
+              }
             }
 
             if (row.outputRejections < 1) {
@@ -830,7 +845,8 @@ export const RunServiceLive = Layer.effect(
 
               return {
                 response: { status: 'rejected', message: validation.message, submissionsLeft: 1 } as const,
-                autoStop: undefined
+                autoStop: undefined,
+                guardrailRun: undefined
               }
             }
 
@@ -865,7 +881,8 @@ export const RunServiceLive = Layer.effect(
 
               return {
                 response: { status: 'parked', message: validation.message, question } as const,
-                autoStop: undefined
+                autoStop: undefined,
+                guardrailRun: undefined
               }
             }
 
@@ -876,12 +893,20 @@ export const RunServiceLive = Layer.effect(
               now
             )
 
-            return { response: { status: 'failed', message: validation.message } as const, autoStop: undefined }
+            return {
+              response: { status: 'failed', message: validation.message } as const,
+              autoStop: undefined,
+              guardrailRun: liveTrafficGuardrailTargetOf(row)
+            }
           })
         )
 
         if (outcome.autoStop !== undefined) {
           yield* evaluateAutoStopForExperimentIds(db, outcome.autoStop.workspaceId, [outcome.autoStop.experimentId])
+        }
+
+        if (outcome.guardrailRun !== undefined) {
+          yield* evaluateGuardrailsForRun(db, outcome.guardrailRun.workspaceId, outcome.guardrailRun.runId)
         }
 
         return outcome.response
@@ -1119,6 +1144,12 @@ export const RunServiceLive = Layer.effect(
               })
             )
 
+            const guardrailTarget = liveTrafficGuardrailTargetOf(row)
+
+            if (guardrailTarget !== undefined) {
+              yield* evaluateGuardrailsForRun(db, guardrailTarget.workspaceId, guardrailTarget.runId)
+            }
+
             return yield* new ApplicationError(needsDecisionCode, reason)
           }
 
@@ -1144,7 +1175,7 @@ export const RunServiceLive = Layer.effect(
           const id = createId()
           const now = yield* currentDate
 
-          return yield* db.transaction(tx =>
+          const asked = yield* db.transaction(tx =>
             Effect.gen(function* () {
               const subjects = yield* runSubjectsIn(tx, run)
 
@@ -1154,6 +1185,16 @@ export const RunServiceLive = Layer.effect(
               return yield* putStepQuestion(tx, run, row, input, { id, waitId: `${row.id}:${id}` }, now)
             })
           )
+
+          if (asked.status === 'cancelled') {
+            const guardrailTarget = liveTrafficGuardrailTargetOf(row)
+
+            if (guardrailTarget !== undefined) {
+              yield* evaluateGuardrailsForRun(db, guardrailTarget.workspaceId, guardrailTarget.runId)
+            }
+          }
+
+          return asked
         }).pipe(noticed),
       requestNetworkHost: ({ host, reason, ...credentialed }) =>
         Effect.gen(function* () {

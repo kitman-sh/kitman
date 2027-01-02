@@ -630,6 +630,18 @@ export const validateExperimentGuardrails = (
   return undefined
 }
 
+/** Validates that `measure.quality` is not used on live-traffic `split` or `canary` Experiments. */
+export const validateExperimentMeasureForDesign = (
+  design: ExperimentDesign,
+  measure: ExperimentMeasure
+): string | undefined => {
+  if ((design === 'split' || design === 'canary') && measure.quality !== undefined) {
+    return `measure.quality ("${measure.quality}") is not yet supported for "${design}" Experiments because live-traffic finding_fates requires paired finding evaluations.`
+  }
+
+  return undefined
+}
+
 /** Validates shares, canary steps, and guardrails together. */
 export const validateExperimentTrafficConfig = (input: {
   readonly design: ExperimentDesign
@@ -1256,7 +1268,10 @@ export const ExperimentCreate = Schema.Struct({
     {
       expected: 'valid shares/steps and guardrails for split and canary Experiments'
     }
-  )
+  ),
+  Schema.makeFilter(exp => validateExperimentMeasureForDesign(exp.design, exp.measure) === undefined, {
+    expected: 'no measure.quality on split or canary Experiments (finding_fates requires paired finding evaluations)'
+  })
 )
 
 export type ExperimentCreate = (typeof ExperimentCreate)['Type']
@@ -1301,6 +1316,15 @@ export const ExperimentUpdate = Schema.Struct({
     },
     {
       expected: 'valid guardrails with numeric or boolean attempt/Step Signals and valid margins'
+    }
+  ),
+  Schema.makeFilter(
+    exp =>
+      exp.design === undefined ||
+      exp.measure === undefined ||
+      validateExperimentMeasureForDesign(exp.design, exp.measure) === undefined,
+    {
+      expected: 'no measure.quality on split or canary Experiments (finding_fates requires paired finding evaluations)'
     }
   )
 )

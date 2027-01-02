@@ -849,14 +849,17 @@ export const resolveWaitingStepIn = (
     const finalInstructions = liveApplied?.instructions ?? ruleResolution.instructions
 
     const experimentArm =
-      liveTraffic?.choiceRecordArm ??
-      launch.arm ??
-      (yield* matchLiveExperiment(tx, {
-        workspaceId: run.workspaceId,
-        teamId: run.teamId,
-        target,
-        facts: evalFacts
-      }))
+      liveTraffic !== undefined
+        ? liveApplied?.armUnavailable === true
+          ? { ...liveTraffic.choiceRecordArm, unavailableReason: 'arm_unavailable' as const }
+          : liveTraffic.choiceRecordArm
+        : (launch.arm ??
+          (yield* matchLiveExperiment(tx, {
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            target,
+            facts: evalFacts
+          })))
 
     const choiceRecord = buildChoiceRecord({
       agentId: launch.agentId,

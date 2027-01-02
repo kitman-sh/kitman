@@ -166,6 +166,11 @@ import {
   readExperimentSideAttemptOutputIn,
   recordExperimentSideAttemptTokensIn
 } from '../experiment-side-attempts'
+import {
+  evaluateGuardrailsForRun,
+  liveTrafficGuardrailTargetOf,
+  type LiveTrafficGuardrailTarget
+} from '../experiment-traffic'
 import { evaluateAutoStopForExperimentIds } from '../experiment-verdicts'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
@@ -1678,7 +1683,10 @@ export const agentStepsStore = ({
             })
 
             return {
-              choiceRecordArm: vetoRedirect.choiceRecordArm,
+              choiceRecordArm:
+                applied.armUnavailable === true
+                  ? { ...vetoRedirect.choiceRecordArm, unavailableReason: 'arm_unavailable' as const }
+                  : vetoRedirect.choiceRecordArm,
               applied
             }
           }
@@ -1719,7 +1727,10 @@ export const agentStepsStore = ({
           })
 
           return {
-            choiceRecordArm: liveTraffic.choiceRecordArm,
+            choiceRecordArm:
+              applied.armUnavailable === true
+                ? { ...liveTraffic.choiceRecordArm, unavailableReason: 'arm_unavailable' as const }
+                : liveTraffic.choiceRecordArm,
             applied
           }
         })
@@ -2381,7 +2392,7 @@ export const agentStepsStore = ({
                 if (failure !== undefined) {
                   yield* settleAgentStep(tx, attempt, { status: 'failed', reason: failure, code: 'out_of_memory' }, now)
 
-                  return sideAutoStopTargetOf(attempt)
+                  return stepSettlementFollowUpOf(attempt)
                 }
               } else if (crashed?.environmentLost === true) {
                 const unit = yield* requireLease(tx, lease, 'agent_step')
@@ -2395,7 +2406,7 @@ export const agentStepsStore = ({
 
                   yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
 
-                  return sideAutoStopTargetOf(attempt)
+                  return stepSettlementFollowUpOf(attempt)
                 }
               }
 
@@ -2408,11 +2419,7 @@ export const agentStepsStore = ({
           })
         )
         .pipe(
-          Effect.tap(target =>
-            target === undefined
-              ? Effect.void
-              : evaluateAutoStopForExperimentIds(db, target.workspaceId, [target.experimentId])
-          ),
+          Effect.tap(followUp => runStepSettlementFollowUp(db, followUp)),
           Effect.asVoid,
           noticed
         )
@@ -2656,7 +2663,7 @@ export const agentStepsStore = ({
                     },
                     now
                   )
-                ).pipe(Effect.as(sideAutoStopTargetOf(attempt)))
+                ).pipe(Effect.as(stepSettlementFollowUpOf(attempt)))
               }
 
               const summary = !passed.untried
@@ -2687,7 +2694,7 @@ export const agentStepsStore = ({
             ) {
               yield* settleOverrun(tx, attempt, now)
 
-              return sideAutoStopTargetOf(attempt)
+              return stepSettlementFollowUpOf(attempt)
             }
 
             yield* settleAgentStep(
@@ -2701,7 +2708,7 @@ export const agentStepsStore = ({
               now
             )
 
-            return sideAutoStopTargetOf(attempt)
+            return stepSettlementFollowUpOf(attempt)
           }
 
           const baseSync = isBaseSync(attempt)
@@ -2725,7 +2732,7 @@ export const agentStepsStore = ({
               now
             )
 
-            return sideAutoStopTargetOf(attempt)
+            return stepSettlementFollowUpOf(attempt)
           }
 
           if (
@@ -2775,13 +2782,13 @@ export const agentStepsStore = ({
               })
           }
 
-          return sideAutoStopTargetOf(attempt)
+          return stepSettlementFollowUpOf(attempt)
         })
       )
       .pipe(
-        Effect.tap(target =>
-          target !== undefined && 'experimentId' in target
-            ? evaluateAutoStopForExperimentIds(db, target.workspaceId, [target.experimentId])
+        Effect.tap(followUp =>
+          followUp !== undefined && ('side' in followUp || 'guardrailRun' in followUp)
+            ? runStepSettlementFollowUp(db, followUp)
             : Effect.void
         ),
         Effect.asVoid,
@@ -3255,6 +3262,42 @@ export const sideAutoStopTargetOf = (attempt: {
   return experimentId === undefined ? undefined : { workspaceId: attempt.workspaceId, experimentId }
 }
 
+export interface StepSettlementFollowUp {
+  readonly side?: SideAutoStopTarget | undefined
+  readonly guardrailRun?: LiveTrafficGuardrailTarget | undefined
+}
+
+const stepSettlementFollowUpOf = (attempt: {
+  readonly workspaceId: string
+  readonly runId: string
+  readonly choiceRecordJson?: { readonly arm?: { readonly design?: string } } | null
+  readonly launchJson: {
+    readonly experimentSide?: { readonly experimentId: string }
+    readonly arm?: { readonly design?: string }
+  } | null
+}): StepSettlementFollowUp | undefined => {
+  const side = sideAutoStopTargetOf(attempt)
+  const guardrailRun = liveTrafficGuardrailTargetOf(attempt)
+
+  return side === undefined && guardrailRun === undefined ? undefined : { side, guardrailRun }
+}
+
+const runStepSettlementFollowUp = (
+  db: Parameters<typeof evaluateGuardrailsForRun>[0],
+  followUp: StepSettlementFollowUp | undefined
+) =>
+  followUp === undefined
+    ? Effect.void
+    : Effect.gen(function* () {
+        if (followUp.side !== undefined) {
+          yield* evaluateAutoStopForExperimentIds(db, followUp.side.workspaceId, [followUp.side.experimentId])
+        }
+
+        if (followUp.guardrailRun !== undefined) {
+          yield* evaluateGuardrailsForRun(db, followUp.guardrailRun.workspaceId, followUp.guardrailRun.runId)
+        }
+      })
+
 /** Fails each agent Step that ran past its time budget, ending its attempt so its Runner stops the agent. */
 export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
   Effect.gen(function* () {
@@ -3267,15 +3310,20 @@ export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
       .limit(100)
 
     const sideTargets: SideAutoStopTarget[] = []
+    const guardrailRuns: LiveTrafficGuardrailTarget[] = []
 
     for (const attempt of overdue) {
       yield* settleOverrun(tx, attempt, now)
       const target = sideAutoStopTargetOf(attempt)
 
       if (target !== undefined) sideTargets.push(target)
+
+      const guardrailTarget = liveTrafficGuardrailTargetOf(attempt)
+
+      if (guardrailTarget !== undefined) guardrailRuns.push(guardrailTarget)
     }
 
-    return { count: overdue.length, sideTargets }
+    return { count: overdue.length, sideTargets, guardrailRuns }
   })
 
 /** Locks the agent Steps whose leases lapsed, each followed by its Work Unit. */

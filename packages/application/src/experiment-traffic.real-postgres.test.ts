@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
-import { createId, type ChoiceRecord } from '@kitman/core'
+import { ClassifierNeeds, createId, type ChoiceRecord } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate } from '@kitman/core/time'
 import {
@@ -11,9 +11,13 @@ import {
   organizations,
   runs,
   stepAttempts,
+  tasks,
+  taskTeams,
+  taskTypes,
   teamMembers,
   teams,
-  users
+  users,
+  workflowStates
 } from '@kitman/db'
 import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { and, asc, eq } from 'drizzle-orm'
@@ -38,9 +42,11 @@ import {
   computeLiveTrafficSeries,
   evaluateExperimentGuardrails,
   evaluateGuardrailsForRun,
+  liveTrafficGuardrailTargetOf,
   loadLiveTrafficDataIn
 } from './experiment-traffic'
 import { evaluateExperimentAutoStop } from './experiment-verdicts'
+import { applyLiveTrafficArmIn } from './program-run/model-routing'
 
 const client = scratchDatabase('exp-traffic')
 
@@ -536,6 +542,7 @@ describe('KIT-847 split and canary Experiments (real Postgres)', () => {
           const autoStop = yield* evaluateExperimentAutoStop(db, owner, started.id, { now: atOffset(62) })
 
           expect(autoStop.concluded).toBe(false)
+          expect(autoStop.verdicts.measures).toEqual([])
 
           // Private Team isolation: ONLY ownerId (in the private Team) receives ONE notification.
           const sent = yield* db
@@ -856,5 +863,492 @@ describe('KIT-847 split and canary Experiments (real Postgres)', () => {
           expect(sent.length).toBe(0)
         })
       )
+  )
+
+  it.live(
+    'Blocking #1: applyLiveTrafficArmIn marks armUnavailable when arm candidates are policy-rejected or unrunnable',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const fx = yield* seedWorkspace(db)
+          const owner = { workspaceId: fx.workspaceId }
+
+          const fallbackChoices = [{ harness: 'claude', model: 'claude-sonnet-4-5' }] as const
+
+          // 1) Policy-rejected arm candidate (requires workspace provider acceptance)
+          const policyRejectedArm = {
+            name: 'challenger',
+            set: { candidates: [{ harness: 'opencode' as const, model: 'google-ai-plan/gemini-4-neon' }] }
+          }
+
+          const policyResult = yield* db.transaction(tx =>
+            applyLiveTrafficArmIn(tx, {
+              workspaceId: fx.workspaceId,
+              experimentId: 'exp-policy',
+              arm: policyRejectedArm,
+              agent: { id: 'builder', extendsChain: ['builder'] },
+              agentId: 'builder',
+              choices: fallbackChoices
+            })
+          )
+
+          expect(policyResult.armUnavailable).toBe(true)
+          expect(policyResult.choices).toEqual(fallbackChoices)
+
+          // 2) Unrunnable arm candidate for toolless step (codex cannot run toolless)
+          const unrunnableArm = {
+            name: 'challenger',
+            set: { candidates: [{ harness: 'codex' as const, model: 'gpt-5' }] }
+          }
+
+          const unrunnableResult = yield* db.transaction(tx =>
+            applyLiveTrafficArmIn(tx, {
+              workspaceId: fx.workspaceId,
+              experimentId: 'exp-unrunnable',
+              arm: unrunnableArm,
+              agent: { id: 'classifier', extendsChain: ['classifier'] },
+              agentId: 'classifier',
+              choices: fallbackChoices,
+              needs: ClassifierNeeds
+            })
+          )
+
+          expect(unrunnableResult.armUnavailable).toBe(true)
+          expect(unrunnableResult.choices).toEqual(fallbackChoices)
+
+          // When propagated onto choiceRecordJson.arm.unavailableReason, loadLiveTrafficDataIn counts served=0 under challenger.
+          const draft = yield* createExperiment(db, owner, {
+            name: 'Arm unavailable ITT',
+            match: { agent: 'builder' },
+            arms: twoArms,
+            baseline: 'baseline',
+            design: 'split',
+            shares: { baseline: 50, challenger: 50 },
+            guardrails: [{ signal: 'served', margin: 0.1 }],
+            unit: 'run',
+            measure: { signals: ['served'] },
+            errorRate: 0.05,
+            userId: fx.ownerId,
+            now: baseTime
+          })
+
+          const started = yield* startExperiment(db, owner, draft.id, { userId: fx.ownerId, now: atOffset(1) })
+          const baseRunId = `run-itt-b-${createId()}`
+          const chalRunId = `run-itt-c-${createId()}`
+          const baseKey = experimentUnitKey('run', { runId: baseRunId })
+          const chalKey = experimentUnitKey('run', { runId: chalRunId })
+
+          yield* assignExperimentArm(db, {
+            experimentId: started.id,
+            unitKey: baseKey,
+            preferredArm: 'baseline',
+            now: atOffset(2)
+          })
+          yield* assignExperimentArm(db, {
+            experimentId: started.id,
+            unitKey: chalKey,
+            preferredArm: 'challenger',
+            now: atOffset(2)
+          })
+
+          yield* seedLiveUnitAttempt(db, {
+            workspaceId: fx.workspaceId,
+            teamId: null,
+            experimentId: started.id,
+            design: 'split',
+            unitKey: baseKey,
+            runId: baseRunId,
+            arm: 'baseline',
+            stepIndex: 0,
+            status: 'completed',
+            completedAt: atOffset(10)
+          })
+
+          yield* seedLiveUnitAttempt(db, {
+            workspaceId: fx.workspaceId,
+            teamId: null,
+            experimentId: started.id,
+            design: 'split',
+            unitKey: chalKey,
+            runId: chalRunId,
+            arm: 'challenger',
+            stepIndex: 0,
+            status: 'completed',
+            chosenIndex: 0,
+            ...(unrunnableResult.armUnavailable === true
+              ? { unavailableReason: 'arm_unavailable' as const }
+              : undefined),
+            completedAt: atOffset(10)
+          })
+
+          const [expRow] = yield* db.select().from(experiments).where(eq(experiments.id, started.id)).limit(1)
+
+          if (expRow === undefined) return yield* Effect.die('expected experiment row')
+          const loaded = yield* loadLiveTrafficDataIn(db, owner, expRow)
+          const series = computeLiveTrafficSeries(loaded, 'baseline', 'challenger', 'served')
+
+          expect(series.stats).toEqual([-1])
+          expect(series.excluded.armUnavailable).toBe(0)
+        })
+      )
+  )
+
+  it.live('Major #2: refuses measure.quality finding_fates on split and canary at create, update, and start', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const fx = yield* seedWorkspace(db)
+        const owner = { workspaceId: fx.workspaceId }
+
+        const createSplitErr = yield* Effect.flip(
+          createExperiment(db, owner, {
+            name: 'Bad split quality',
+            match: { agent: 'builder' },
+            arms: twoArms,
+            baseline: 'baseline',
+            design: 'split',
+            shares: { baseline: 50, challenger: 50 },
+            guardrails: [{ signal: 'served', margin: 0.1 }],
+            unit: 'run',
+            measure: { signals: [], quality: 'finding_fates' },
+            userId: fx.ownerId,
+            now: baseTime
+          })
+        )
+
+        expect(createSplitErr.message).toMatch(/finding_fates/)
+
+        const createCanaryErr = yield* Effect.flip(
+          createExperiment(db, owner, {
+            name: 'Bad canary quality',
+            match: { agent: 'builder' },
+            arms: twoArms,
+            baseline: 'baseline',
+            design: 'canary',
+            steps: [10, 50],
+            guardrails: [{ signal: 'served', margin: 0.1 }],
+            unit: 'run',
+            measure: { signals: [], quality: 'finding_fates' },
+            userId: fx.ownerId,
+            now: baseTime
+          })
+        )
+
+        expect(createCanaryErr.message).toMatch(/finding_fates/)
+
+        // Partial update adding measure.quality to a split draft is refused.
+        const validSplit = yield* createExperiment(db, owner, {
+          name: 'Valid split draft',
+          match: { agent: 'builder' },
+          arms: twoArms,
+          baseline: 'baseline',
+          design: 'split',
+          shares: { baseline: 50, challenger: 50 },
+          guardrails: [{ signal: 'served', margin: 0.1 }],
+          unit: 'run',
+          measure: { signals: ['latency.ms'] },
+          userId: fx.ownerId,
+          now: baseTime
+        })
+
+        const updateErr = yield* Effect.flip(
+          updateExperiment(db, owner, validSplit.id, {
+            measure: { signals: [], quality: 'finding_fates' },
+            userId: fx.ownerId,
+            now: atOffset(1)
+          })
+        )
+
+        expect(updateErr.message).toMatch(/finding_fates/)
+
+        // Partial update changing design to split on a paired draft with measure.quality is refused.
+        const validPaired = yield* createExperiment(db, owner, {
+          name: 'Paired quality draft',
+          match: { agent: 'builder' },
+          arms: twoArms,
+          baseline: 'baseline',
+          design: 'paired',
+          unit: 'run',
+          measure: { signals: [], quality: 'finding_fates' },
+          userId: fx.ownerId,
+          now: baseTime
+        })
+
+        const switchDesignErr = yield* Effect.flip(
+          updateExperiment(db, owner, validPaired.id, {
+            design: 'split',
+            shares: { baseline: 50, challenger: 50 },
+            guardrails: [{ signal: 'served', margin: 0.1 }],
+            userId: fx.ownerId,
+            now: atOffset(2)
+          })
+        )
+
+        expect(switchDesignErr.message).toMatch(/finding_fates/)
+
+        // Pre-existing split draft row with measure.quality is refused on startExperiment.
+        yield* db
+          .update(experiments)
+          .set({ measureJson: { signals: [], quality: 'finding_fates' } })
+          .where(eq(experiments.id, validSplit.id))
+
+        const startErr = yield* Effect.flip(
+          startExperiment(db, owner, validSplit.id, { userId: fx.ownerId, now: atOffset(3) })
+        )
+
+        expect(startErr.message).toMatch(/finding_fates/)
+      })
+    )
+  )
+
+  it.live('Major #3 & Minor #5: liveTrafficGuardrailTargetOf and unit:task pairing stability across runs', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const fx = yield* seedWorkspace(db)
+        const owner = { workspaceId: fx.workspaceId }
+
+        expect(
+          liveTrafficGuardrailTargetOf({
+            workspaceId: fx.workspaceId,
+            runId: 'r-1',
+            choiceRecordJson: { arm: { design: 'canary' } },
+            launchJson: null
+          })
+        ).toEqual({ workspaceId: fx.workspaceId, runId: 'r-1' })
+
+        expect(
+          liveTrafficGuardrailTargetOf({
+            workspaceId: fx.workspaceId,
+            runId: 'r-2',
+            choiceRecordJson: null,
+            launchJson: { arm: { design: 'split' } }
+          })
+        ).toEqual({ workspaceId: fx.workspaceId, runId: 'r-2' })
+
+        expect(
+          liveTrafficGuardrailTargetOf({
+            workspaceId: fx.workspaceId,
+            runId: 'r-3',
+            choiceRecordJson: { arm: { design: 'paired' } },
+            launchJson: null
+          })
+        ).toBeUndefined()
+
+        const draft = yield* createExperiment(db, owner, {
+          name: 'Task unit stability',
+          match: { agent: 'builder' },
+          arms: twoArms,
+          baseline: 'baseline',
+          design: 'split',
+          shares: { baseline: 50, challenger: 50 },
+          guardrails: [{ signal: 'served', margin: 0.1 }],
+          unit: 'task',
+          measure: { signals: ['served'] },
+          errorRate: 0.05,
+          userId: fx.ownerId,
+          now: baseTime
+        })
+
+        const started = yield* startExperiment(db, owner, draft.id, { userId: fx.ownerId, now: atOffset(1) })
+        const taskA = `task-a-${createId()}`
+        const taskB = `task-b-${createId()}`
+        const chalTask = `task-c-${createId()}`
+        const keyA = experimentUnitKey('task', { taskId: taskA })
+        const keyB = experimentUnitKey('task', { taskId: taskB })
+        const keyChal = experimentUnitKey('task', { taskId: chalTask })
+
+        const stateId = `state-${createId()}`
+        const typeId = `type-${createId()}`
+
+        yield* db.insert(taskTeams).values({
+          teamId: fx.teamId,
+          workspaceId: fx.workspaceId,
+          key: 'EXP',
+          defaultStateId: stateId
+        })
+        yield* db.insert(workflowStates).values({
+          id: stateId,
+          teamId: fx.teamId,
+          name: 'Todo',
+          category: 'unstarted',
+          position: 0,
+          color: '#000'
+        })
+        yield* db.insert(taskTypes).values({
+          id: typeId,
+          workspaceId: fx.workspaceId,
+          name: 'Task',
+          color: '#000',
+          position: 0
+        })
+        yield* db.insert(tasks).values(
+          [
+            { id: taskA, number: 1 },
+            { id: taskB, number: 2 },
+            { id: chalTask, number: 3 }
+          ].map(({ id, number }) => ({
+            id,
+            workspaceId: fx.workspaceId,
+            teamId: fx.teamId,
+            number,
+            taskKey: `EXP-${number}`,
+            title: `Task ${number}`,
+            typeId,
+            stateId,
+            stateCategory: 'unstarted' as const,
+            priority: 0,
+            creatorActorType: 'human' as const,
+            creatorActorId: fx.ownerId,
+            originJson: { kind: 'manual' },
+            sortKey: `${number}`
+          }))
+        )
+
+        yield* assignExperimentArm(db, {
+          experimentId: started.id,
+          unitKey: keyA,
+          preferredArm: 'baseline',
+          now: atOffset(2)
+        })
+        yield* assignExperimentArm(db, {
+          experimentId: started.id,
+          unitKey: keyB,
+          preferredArm: 'baseline',
+          now: atOffset(2)
+        })
+        yield* assignExperimentArm(db, {
+          experimentId: started.id,
+          unitKey: keyChal,
+          preferredArm: 'challenger',
+          now: atOffset(2)
+        })
+
+        const seedTaskRun = (input: {
+          readonly taskId: string
+          readonly arm: string
+          readonly status: 'completed' | 'running'
+          readonly attemptStatus: 'completed' | 'waiting'
+          readonly at: Date
+        }) =>
+          Effect.gen(function* () {
+            const runId = `run-${createId()}`
+
+            yield* db.insert(runs).values({
+              id: runId,
+              workspaceId: fx.workspaceId,
+              teamId: null,
+              taskId: input.taskId,
+              loopId: 'build',
+              role: null,
+              resourceVersion: 1,
+              claimable: false,
+              status: input.status,
+              // SAFETY: minimal trigger json for test fixture.
+              triggerJson: {
+                event: 'manual.requested',
+                source: 'manual',
+                receivedAt: input.at.toISOString(),
+                metadata: {}
+              } as never,
+              // SAFETY: minimal state json for test fixture.
+              stateJson: {} as never,
+              createdAt: atOffset(5),
+              updatedAt: input.at,
+              completedAt: input.status === 'completed' ? input.at : null
+            })
+
+            yield* db.insert(stepAttempts).values({
+              id: `att-${createId()}`,
+              workspaceId: fx.workspaceId,
+              teamId: null,
+              taskId: input.taskId,
+              runId,
+              stepKey: 'build',
+              sequence: 1,
+              required: true,
+              attempt: 1,
+              status: input.attemptStatus,
+              choiceRecordJson: {
+                version: 1,
+                agent: { id: 'builder', kit: 'se', kitVersion: '1.0.0', extendsChain: ['builder'] },
+                candidates: [
+                  {
+                    harness: 'claude',
+                    model: 'claude-sonnet-4-5',
+                    source: { kind: 'experiment_arm', experimentId: started.id, arm: input.arm }
+                  }
+                ],
+                arm: {
+                  experimentId: started.id,
+                  arm: input.arm,
+                  design: 'split',
+                  role: 'live_arm',
+                  stepIndex: 0
+                }
+              },
+              inputManifestJson: { manifestVersion: 1, assembledAt: input.at.toISOString(), entries: [] },
+              executionJson: { metadata: {} },
+              reviewEvidenceJson: [],
+              startedAt: atOffset(5),
+              completedAt: input.attemptStatus === 'completed' ? input.at : null,
+              createdAt: atOffset(5),
+              updatedAt: input.at
+            })
+          })
+
+        // Task A finishes first at +10, Task B finishes second at +20, Challenger finishes at +15.
+        yield* seedTaskRun({
+          taskId: taskA,
+          arm: 'baseline',
+          status: 'completed',
+          attemptStatus: 'completed',
+          at: atOffset(10)
+        })
+        yield* seedTaskRun({
+          taskId: taskB,
+          arm: 'baseline',
+          status: 'completed',
+          attemptStatus: 'completed',
+          at: atOffset(20)
+        })
+        yield* seedTaskRun({
+          taskId: chalTask,
+          arm: 'challenger',
+          status: 'completed',
+          attemptStatus: 'completed',
+          at: atOffset(15)
+        })
+
+        // A later second Run starts for Task A and completes later at +30.
+        yield* seedTaskRun({
+          taskId: taskA,
+          arm: 'baseline',
+          status: 'running',
+          attemptStatus: 'waiting',
+          at: atOffset(25)
+        })
+        yield* seedTaskRun({
+          taskId: taskA,
+          arm: 'baseline',
+          status: 'completed',
+          attemptStatus: 'completed',
+          at: atOffset(30)
+        })
+
+        const [expRow] = yield* db.select().from(experiments).where(eq(experiments.id, started.id)).limit(1)
+
+        if (expRow === undefined) return yield* Effect.die('expected experiment row')
+        const loaded = yield* loadLiveTrafficDataIn(db, owner, expRow)
+        const pairs = buildWithinStepPairs(loaded.completedUnits, 'baseline', 'challenger')
+
+        // Task A must remain anchored to its first terminal Run (+10), ahead of Task B (+20).
+        expect(pairs.length).toBe(1)
+        expect(pairs[0]?.baseline.unitKey).toBe(keyA)
+        expect(pairs[0]?.baseline.completedAtMs).toBe(atOffset(10).getTime())
+        expect(pairs[0]?.baseline.attempts.length).toBe(1)
+      })
+    )
   )
 })

@@ -1269,9 +1269,9 @@ export const evaluateExperimentAutoStop = (
           return yield* new ApplicationNotFoundError(`Experiment "${experimentId}" not found`)
         }
 
-        const computed = yield* computeExperimentVerdictsIn(tx, owner, current)
-
         if (current.status !== 'running') {
+          const computed = yield* computeExperimentVerdictsIn(tx, owner, current)
+
           return {
             experiment: toExperimentRow(current),
             concluded: false,
@@ -1280,7 +1280,8 @@ export const evaluateExperimentAutoStop = (
           }
         }
 
-        // For split/canary Experiments, evaluate person-written guardrails BEFORE auto-stop.
+        // For split/canary Experiments, evaluate person-written guardrails BEFORE computing verdicts
+        // so vetoed Experiments skip the redundant live-traffic data load.
         // A vetoed Experiment stays `running` with `veto_json` set so live work redirects to baseline.
         if (isLiveTrafficExperimentRow(current)) {
           const vetoResult = yield* evaluateExperimentGuardrailsIn(tx, owner, current, now)
@@ -1289,10 +1290,17 @@ export const evaluateExperimentAutoStop = (
             return {
               experiment: toExperimentRow({ ...current, vetoJson: vetoResult.veto ?? current.vetoJson }),
               concluded: false,
-              verdicts: computed.verdicts
+              verdicts: {
+                errorRate: current.errorRate,
+                perInterval: null,
+                isAA: isAAExperiment(current.armsJson),
+                measures: []
+              }
             }
           }
         }
+
+        const computed = yield* computeExperimentVerdictsIn(tx, owner, current)
 
         let concludedReason: ExperimentConcludedReason | undefined
 

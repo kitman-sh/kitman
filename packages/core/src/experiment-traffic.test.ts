@@ -10,6 +10,7 @@ import {
   validateExperimentCanarySteps,
   validateExperimentGuardrail,
   validateExperimentGuardrails,
+  validateExperimentMeasureForDesign,
   validateExperimentShares,
   validateExperimentTrafficConfig
 } from './experiment'
@@ -227,6 +228,29 @@ describe('experimentCurrentShares and guardrail veto thresholds', () => {
     expect(items).toContainEqual({ label: 'Step index', detail: '1' })
     expect(items).toContainEqual({ label: 'Vetoed', detail: 'redirected from challenger to baseline' })
 
+    const postVetoBaseline = explainChoiceRecord({
+      record: {
+        version: 1,
+        agent: { id: 'builder', kit: 'se', kitVersion: '1.0.0', extendsChain: ['builder'] },
+        candidates: [{ harness: 'claude', model: 'claude-sonnet-4-5', source: { kind: 'run_override' } }],
+        arm: {
+          experimentId: 'exp-1',
+          arm: 'baseline',
+          design: 'canary',
+          role: 'live_arm',
+          stepIndex: 1,
+          vetoed: true
+        }
+      }
+    })
+
+    const baselineItems = postVetoBaseline.sections.find(section => section.kind === 'experiment')?.items ?? []
+
+    expect(baselineItems).toContainEqual({
+      label: 'Vetoed',
+      detail: 'post-veto baseline run (excluded from analysis)'
+    })
+
     const notice = renderNotification({
       kind: 'experiment_vetoed',
       subject: { kind: 'experiment', id: 'exp-1' },
@@ -236,5 +260,41 @@ describe('experimentCurrentShares and guardrail veto thresholds', () => {
     expect(notice.title).toBe('Experiment vetoed: Canary rollout')
     expect(notice.body).toBe('Guardrail served vetoed challenger')
     expect(notice.link).toBe('/loops/-/agents/experiments/exp-1')
+  })
+
+  it('refuses measure.quality on split and canary Experiments', () => {
+    expect(validateExperimentMeasureForDesign('split', { signals: [], quality: 'finding_fates' })).toMatch(
+      /finding_fates/
+    )
+    expect(validateExperimentMeasureForDesign('canary', { signals: [], quality: 'finding_fates' })).toMatch(
+      /finding_fates/
+    )
+    expect(validateExperimentMeasureForDesign('paired', { signals: [], quality: 'finding_fates' })).toBeUndefined()
+    expect(validateExperimentMeasureForDesign('shadow', { signals: [], quality: 'finding_fates' })).toBeUndefined()
+    expect(validateExperimentMeasureForDesign('split', { signals: ['latency.ms'] })).toBeUndefined()
+
+    const decodeCreate = Schema.decodeUnknownSync(ExperimentCreate)
+    const decodeUpdate = Schema.decodeUnknownSync(ExperimentUpdate)
+
+    expect(() =>
+      decodeCreate({
+        name: 'Split with quality',
+        match: { agent: 'builder' },
+        arms: twoArms,
+        baseline: 'baseline',
+        design: 'split',
+        shares: { baseline: 50, challenger: 50 },
+        guardrails: [{ signal: 'served', margin: 0.1 }],
+        unit: 'run',
+        measure: { signals: [], quality: 'finding_fates' }
+      })
+    ).toThrow(/no measure\.quality/)
+
+    expect(() =>
+      decodeUpdate({
+        design: 'canary',
+        measure: { signals: [], quality: 'finding_fates' }
+      })
+    ).toThrow(/no measure\.quality/)
   })
 })
