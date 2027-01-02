@@ -40,6 +40,7 @@ description: Short guides first, then every detail.
 - [Route](/docs/choose-and-measure-models/route): Route Agents by typed Facts, planned file paths, diff stats, static Classifiers, and conditional Agent Rules.
 - [Dynamic tags](/docs/choose-and-measure-models/dynamic-tags): Add model stages to Classifiers with budgeted inputs, visibility caching, privacy fences, `wait auto`, and human corrections.
 - [See](/docs/choose-and-measure-models/see): Inspect Choice Records, Review finding fates, Agent performance reports, and the Agents pages.
+- [Compare](/docs/choose-and-measure-models/compare): Measure models with Signals, run A/A and replay, paired, or shadow Experiments, read anytime-valid verdicts, and review Proposals.
 
 ## Run it
 
