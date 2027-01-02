@@ -302,6 +302,16 @@ const buildLeafPredicate = (
       break
 
     case 'is': {
+      if (definition.type === 'boolean') {
+        const trimmed = leaf.valueText.trim().toLowerCase()
+
+        if (trimmed !== 'true' && trimmed !== 'false')
+          return { ok: false, error: `Fact "${fact}" expects true or false.` }
+
+        raw = { fact, is: trimmed === 'true' }
+        break
+      }
+
       if (isNumericFactType(definition.type)) {
         const parsed = parseStrictNumber(leaf.valueText, definition.type === 'int')
 
@@ -595,6 +605,16 @@ export const parseFactRowValue = (
       if (parsed === undefined) return { ok: false, error: `Fact "${factName}" expects a finite number.` }
 
       return { ok: true, value: parsed }
+    }
+
+    case 'boolean': {
+      const trimmed = String(rawText).trim().toLowerCase()
+
+      if (trimmed === 'true') return { ok: true, value: true }
+
+      if (trimmed === 'false') return { ok: true, value: false }
+
+      return { ok: false, error: `Fact "${factName}" expects true or false.` }
     }
 
     case 'string_set':

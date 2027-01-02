@@ -55,6 +55,10 @@ import type {
   ModelPriceHistory,
   ModelPriceList,
   ModelPriceShow,
+  Budget,
+  BudgetHistory,
+  BudgetList,
+  BudgetPeriod,
   QuotaBucketView,
   QuotaView,
   Classifier,
@@ -612,6 +616,9 @@ export type CommandFlags = {
   contextWindow?: number
   priceOutput?: number
   priceCache?: number
+  budgetAmount?: number
+  budgetPeriod?: BudgetPeriod
+  budgetAgent?: string
   revision?: number
   file?: string
   errorRate?: number
@@ -779,6 +786,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'profile') return yield* profileCommand(args)
 
     if (command === 'price') return yield* priceCommand(args)
+
+    if (command === 'budget') return yield* budgetCommand(args)
 
     if (command === 'quota') return yield* quotaCommand(rest)
 
@@ -954,7 +963,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value || value.startsWith('-')) throw new Error('--since requires a YYYY-MM-DD date')
       flags.since = value
-    } else if (arg === '--exact' && group === 'agent' && action === 'report') flags.exact = true
+    } else if (
+      arg === '--exact' &&
+      ((group === 'agent' && action === 'report') || (group === 'budget' && action === 'set'))
+    )
+      flags.exact = true
     else if (arg === '--by' && group === 'agent' && action === 'report') {
       const value = args[++index]
 
@@ -1282,6 +1295,26 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--cache requires a value')
       flags.priceCache = parseNonNegativeNumberFlag('--cache', value)
+    } else if (arg === '--amount' && group === 'budget') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--amount requires a positive USD number')
+      const parsed = Number(value)
+
+      if (!Number.isFinite(parsed) || parsed <= 0)
+        throw new Error(`Invalid --amount "${value}": must be a finite number greater than 0.`)
+      flags.budgetAmount = parsed
+    } else if (arg === '--period' && group === 'budget') {
+      const value = args[++index]
+
+      if (value !== 'day' && value !== 'week' && value !== 'month')
+        throw new Error(`Invalid --period "${value ?? ''}": must be day, week, or month.`)
+      flags.budgetPeriod = value
+    } else if (arg === '--agent' && group === 'budget') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--agent requires an Agent id')
+      flags.budgetAgent = value
     } else if (group === 'classifier' && action === 'correct' && arg === '--clear') {
       flags.clear = true
     } else if (arg === '--revision' && (group === 'profile' || group === 'classifier')) {
@@ -2711,6 +2744,165 @@ function priceHistoryRows(history: ModelPriceHistory) {
     createdBy: item.createdBy,
     createdAt: item.createdAt
   }))
+}
+
+function formatBudgetLine(budget: Budget) {
+  const scope = budget.owner.teamId === undefined ? 'workspace' : `team:${budget.owner.teamId}`
+  const status = budget.status
+
+  const matchParts = [
+    ...(budget.match?.agent === undefined
+      ? []
+      : [`agent=${budget.match.agent}${budget.match.exact === true ? ' (exact)' : ''}`]),
+    ...(budget.match?.loop === undefined ? [] : [`loop=${budget.match.loop}`])
+  ]
+
+  const matchText = matchParts.length === 0 ? 'all attempts' : matchParts.join(' ')
+
+  if (status === undefined) {
+    return `${budget.name} (${scope}, ${budget.period}, $${budget.amountUsd.toFixed(2)}, ${matchText}, r${budget.revision})`
+  }
+
+  const completeness = status.complete ? 'complete' : `incomplete (${status.unpriced} unpriced)`
+
+  return [
+    `${budget.name} (${scope}, ${budget.period}, r${budget.revision})`,
+    `  amount:    $${budget.amountUsd.toFixed(2)}`,
+    `  spent:     $${status.spentUsd.toFixed(4)} (${(status.spentShare * 100).toFixed(1)}%)`,
+    `  remaining: $${status.remainingUsd.toFixed(4)}${status.complete ? '' : ' (upper bound)'}`,
+    `  status:    ${completeness}`,
+    `  period:    ${status.periodStart} .. ${status.periodEnd}`,
+    `  match:     ${matchText}`
+  ].join('\n')
+}
+
+function budgetListRows(list: BudgetList) {
+  return list.items.map(budget => {
+    const status = budget.status
+
+    return {
+      name: budget.name,
+      scope: budget.owner.teamId === undefined ? 'workspace' : `team:${budget.owner.teamId}`,
+      period: budget.period,
+      amount: `$${budget.amountUsd.toFixed(2)}`,
+      spent: status === undefined ? '—' : `$${status.spentUsd.toFixed(4)}`,
+      remaining: status === undefined ? '—' : `$${status.remainingUsd.toFixed(4)}`,
+      spentShare: status === undefined ? '—' : `${(status.spentShare * 100).toFixed(1)}%`,
+      complete: status === undefined ? '—' : status.complete ? 'yes' : `no (${status.unpriced} unpriced)`,
+      revision: String(budget.revision)
+    }
+  })
+}
+
+function budgetHistoryRows(history: BudgetHistory) {
+  return history.items.map(item => {
+    const matchParts = [
+      ...(item.match?.agent === undefined
+        ? []
+        : [`agent=${item.match.agent}${item.match.exact === true ? ' (exact)' : ''}`]),
+      ...(item.match?.loop === undefined ? [] : [`loop=${item.match.loop}`])
+    ]
+
+    return {
+      revision: String(item.revision),
+      action: item.action,
+      period: item.period,
+      amount: `$${item.amountUsd.toFixed(2)}`,
+      match: matchParts.length === 0 ? 'all attempts' : matchParts.join(' '),
+      createdBy: item.createdBy,
+      createdAt: item.createdAt
+    }
+  })
+}
+
+function budgetCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const { apiUrl: apiUrlFlag, team, json, budgetAmount, budgetPeriod, budgetAgent, exact, loop } = command.flags
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
+    const query = teamId === undefined ? {} : { teamId }
+
+    const usage =
+      'Usage: kitman budget <list|show <name>|set <name> --amount <usd> --period <day|week|month> [--agent <a>] [--exact] [--loop <l>]|delete <name>|history <name>> [--team <team>] [--json]'
+
+    if (command.action === 'list') {
+      const list = yield* client.listBudgets(workspaceId, query)
+
+      if (json) return yield* printJson(list)
+
+      const rows = budgetListRows(list)
+
+      if (rows.length === 0) return yield* Console.log('No budgets configured.')
+
+      return yield* printRows(rows, false)
+    }
+
+    const name = command.args[0]
+
+    if (name === undefined) return yield* new CliError({ message: usage })
+
+    if (command.action === 'show') {
+      const budget = yield* client.showBudget(workspaceId, name, query)
+
+      if (json) return yield* printJson(budget)
+
+      return yield* Console.log(formatBudgetLine(budget))
+    }
+
+    if (command.action === 'set') {
+      if (budgetAmount === undefined || budgetPeriod === undefined) return yield* new CliError({ message: usage })
+
+      const match =
+        budgetAgent !== undefined || loop !== undefined
+          ? {
+              ...(budgetAgent === undefined ? undefined : { agent: budgetAgent }),
+              ...(budgetAgent !== undefined && exact === true ? { exact: true } : undefined),
+              ...(loop === undefined ? undefined : { loop })
+            }
+          : undefined
+
+      const saved = yield* client.setBudget(workspaceId, name, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        amountUsd: budgetAmount,
+        period: budgetPeriod,
+        ...(match === undefined ? undefined : { match })
+      })
+
+      if (json) return yield* printJson(saved)
+
+      return yield* Console.log(formatBudgetLine(saved))
+    }
+
+    if (command.action === 'delete') {
+      const deleted = yield* client.deleteBudget(workspaceId, name, query)
+
+      if (json) return yield* printJson(deleted)
+
+      return yield* Console.log(`Deleted budget "${deleted.name}" (revision ${deleted.revision}).`)
+    }
+
+    if (command.action === 'history') {
+      const history = yield* client.budgetHistory(workspaceId, name, query)
+
+      if (json) return yield* printJson(history)
+
+      const rows = budgetHistoryRows(history)
+
+      if (rows.length === 0) return yield* Console.log(`No revisions for budget "${name}".`)
+
+      return yield* printRows(rows, false)
+    }
+
+    return yield* new CliError({ message: usage })
+  })
 }
 
 function priceCommand(args: readonly string[]) {
@@ -10003,6 +10195,17 @@ const parseAgentResolveFacts = (
               })
 
             parsed[name] = num
+            break
+          }
+
+          case 'boolean': {
+            if (rawValue === 'true') parsed[name] = true
+            else if (rawValue === 'false') parsed[name] = false
+            else
+              return yield* new CliError({
+                message: `Invalid value for Fact "${name}": expected true or false, got "${rawValue}".`
+              })
+
             break
           }
 

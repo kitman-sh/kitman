@@ -204,6 +204,12 @@ import type {
   ModelProfileUpdate,
   ModelPriceHistory,
   ModelPriceHistoryQuery,
+  Budget,
+  BudgetDeleted,
+  BudgetHistory,
+  BudgetList,
+  BudgetQuery,
+  BudgetSetInput,
   ModelPriceList,
   ModelPriceListQuery,
   ModelPriceOverrideInput,
@@ -2107,6 +2113,26 @@ export class KitmanClient {
     options: ModelPriceHistoryQuery = {}
   ): Promise<ModelPriceHistory> {
     return this.run(this.effectClient.modelPriceHistory(workspaceId, model, options))
+  }
+
+  listBudgets(workspaceId: string, options: BudgetQuery = {}): Promise<BudgetList> {
+    return this.run(this.effectClient.listBudgets(workspaceId, options))
+  }
+
+  showBudget(workspaceId: string, name: string, options: BudgetQuery = {}): Promise<Budget> {
+    return this.run(this.effectClient.showBudget(workspaceId, name, options))
+  }
+
+  setBudget(workspaceId: string, name: string, input: BudgetSetInput): Promise<Budget> {
+    return this.run(this.effectClient.setBudget(workspaceId, name, input))
+  }
+
+  deleteBudget(workspaceId: string, name: string, options: BudgetQuery = {}): Promise<BudgetDeleted> {
+    return this.run(this.effectClient.deleteBudget(workspaceId, name, options))
+  }
+
+  budgetHistory(workspaceId: string, name: string, options: BudgetQuery = {}): Promise<BudgetHistory> {
+    return this.run(this.effectClient.budgetHistory(workspaceId, name, options))
   }
 
   listAgentRules(workspaceId: string, options: AgentRuleQuery = {}): Promise<AgentRuleList> {
