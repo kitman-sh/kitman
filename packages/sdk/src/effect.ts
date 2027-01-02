@@ -4906,7 +4906,7 @@ export class KitmanEffectClient {
   createExperiment(workspaceId: string, input: ExperimentCreate): Effect.Effect<Experiment, KitmanClientError> {
     return this.request('createExperiment', `/workspaces/${segment(workspaceId)}/experiments`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4918,7 +4918,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<Experiment, KitmanClientError> {
     return this.request('updateExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}`, {
       method: 'PATCH',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4957,7 +4957,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<Experiment, KitmanClientError> {
     return this.request('startExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/start`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4969,7 +4969,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<Experiment, KitmanClientError> {
     return this.request('advanceExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/advance`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4981,7 +4981,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<Experiment, KitmanClientError> {
     return this.request('stopExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/stop`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }

@@ -9,10 +9,11 @@ import type {
   ProgramLoopList,
   Proposal
 } from '@kitman/core'
-import { ExperimentErrorRateHelp } from '@kitman/core/browser'
+import { experimentCurrentShares, ExperimentErrorRateHelp } from '@kitman/core/browser'
 import ExperimentEditorModal from '~/components/loops/ExperimentEditorModal.vue'
 import { browserFetchJson, BrowserRequestError, kitmanRequest } from '~/utils/browser-request'
 import {
+  canaryCurrentStepIndex,
   experimentErrorMessage,
   experimentRevisionActionColor,
   experimentStatusColor,
@@ -20,10 +21,14 @@ import {
   formatExcludedCounts,
   formatExperimentArmSetFacts,
   formatExperimentMatchSummary,
+  formatExperimentTrafficSummary,
+  formatExperimentVetoSummary,
   formatMeasureFloor,
   formatMeasureLabel,
   formatPerIntervalDisplay,
   formatVerdictInterval,
+  guardrailMarginRangeLabel,
+  isCanaryAtLastStep,
   isExperimentAARequiredError,
   sortExperimentRevisionsNewestFirst,
   verdictBadgeMeta
@@ -207,9 +212,41 @@ const actionNotice = ref('')
 
 const openedProposal = shallowRef<Proposal | undefined>(undefined)
 
-const actingKind = ref<'start' | 'stop' | 'delete' | ''>('')
+const currentShares = computed(() => (experiment.value ? experimentCurrentShares(experiment.value) : undefined))
+
+const trafficSummary = computed(() => (experiment.value ? formatExperimentTrafficSummary(experiment.value) : undefined))
+
+const canarySteps = computed(() => (experiment.value?.design === 'canary' ? (experiment.value.steps ?? []) : []))
+
+const activeCanaryStepIndex = computed(() => (experiment.value ? canaryCurrentStepIndex(experiment.value) : 0))
+
+const atLastCanaryStep = computed(() => (experiment.value ? isCanaryAtLastStep(experiment.value) : true))
+
+const actingKind = ref<'start' | 'advance' | 'stop' | 'delete' | ''>('')
 
 const proposingArm = ref('')
+
+const advanceDisabled = computed(
+  () =>
+    actingKind.value !== '' ||
+    !experiment.value ||
+    experiment.value.veto !== undefined ||
+    atLastCanaryStep.value
+)
+
+const advanceDisabledReason = computed(() => {
+  if (experiment.value?.veto !== undefined) return 'Cannot advance a vetoed canary Experiment'
+
+  if (canarySteps.value.length === 0) return 'No canary steps configured'
+
+  if (atLastCanaryStep.value) return 'Already at the last canary step'
+
+  if (actingKind.value !== '' && actingKind.value !== 'advance') {
+    return 'Wait until the other Experiment action finishes'
+  }
+
+  return undefined
+})
 
 let targetEpoch = 0
 
@@ -242,7 +279,7 @@ const onSaved = async (saved: Experiment) => {
   await invalidateAll(saved.owner.workspaceId)
 }
 
-const runLifecycle = async (kind: 'start' | 'stop' | 'delete') => {
+const runLifecycle = async (kind: 'start' | 'advance' | 'stop' | 'delete') => {
   const current = experiment.value
 
   if (!current) return
@@ -274,6 +311,23 @@ const runLifecycle = async (kind: 'start' | 'stop' | 'delete') => {
       )
 
       if (isSameTarget()) actionNotice.value = `Started "${started.name}".`
+      await invalidateAll(targetWorkspaceId)
+    } else if (kind === 'advance') {
+      const advanced = await kitmanRequest(
+        'advanceExperiment',
+        client.advanceExperiment(targetWorkspaceId, targetExperimentId, teamQuery)
+      )
+
+      if (isSameTarget()) {
+        const nextIndex = canaryCurrentStepIndex(advanced)
+        const nextPercent = advanced.steps?.[nextIndex]
+
+        actionNotice.value =
+          nextPercent === undefined
+            ? `Advanced "${advanced.name}".`
+            : `Advanced "${advanced.name}" to step ${nextIndex + 1} (${nextPercent}%).`
+      }
+
       await invalidateAll(targetWorkspaceId)
     } else if (kind === 'stop') {
       const stopped = await kitmanRequest(
@@ -379,6 +433,9 @@ definePageMeta({ layout: 'dashboard' })
                 <UBadge v-if="experiment" color="neutral" variant="subtle" size="sm">
                   {{ experiment.design }}
                 </UBadge>
+                <UBadge v-if="experiment?.veto" color="error" variant="subtle" size="sm">
+                  vetoed
+                </UBadge>
               </div>
               <p v-if="experiment" class="text-sm text-muted">
                 {{ experiment.id }} · r{{ experiment.revision }} · unit {{ experiment.unit }} ·
@@ -405,6 +462,17 @@ definePageMeta({ layout: 'dashboard' })
                 :disabled="actingKind !== ''"
                 :title="actingKind !== '' && actingKind !== 'start' ? 'Wait until the other Experiment action finishes' : undefined"
                 @click="runLifecycle('start')"
+              />
+              <UButton
+                v-if="experiment.design === 'canary' && experiment.status === 'running'"
+                icon="i-lucide-chevrons-right"
+                label="Advance"
+                color="primary"
+                variant="soft"
+                :loading="actingKind === 'advance'"
+                :disabled="advanceDisabled"
+                :title="advanceDisabledReason"
+                @click="runLifecycle('advance')"
               />
               <UButton
                 v-if="experiment.status === 'running'"
@@ -483,6 +551,30 @@ definePageMeta({ layout: 'dashboard' })
         </p>
 
         <div v-else class="space-y-8">
+          <UAlert
+            v-if="experiment.veto"
+            color="error"
+            variant="soft"
+            icon="i-lucide-shield-ban"
+            :title="`Challenger &quot;${experiment.veto.challenger}&quot; vetoed by guardrail ${experiment.veto.signal}`"
+            role="alert"
+            data-experiment-veto
+          >
+            <template #description>
+              <div class="space-y-1 text-xs">
+                <p>
+                  Guardrail <code>{{ experiment.veto.signal }}</code> (margin {{ experiment.veto.margin }}) vetoed
+                  <strong>{{ experiment.veto.challenger }}</strong> vs <strong>{{ experiment.veto.baseline }}</strong>
+                  with interval <code class="font-mono">{{ formatVerdictInterval(experiment.veto.interval) }}</code>
+                  (n={{ experiment.veto.nPairs }}, errorRate {{ experiment.veto.errorRate }}<template v-if="experiment.veto.stepIndex !== undefined">, step {{ experiment.veto.stepIndex + 1 }}<template v-if="canarySteps[experiment.veto.stepIndex] !== undefined"> ({{ canarySteps[experiment.veto.stepIndex] }}%)</template></template>).
+                </p>
+                <p>
+                  Vetoed at <CommonTimestamp :at="experiment.veto.vetoedAt" />
+                </p>
+              </div>
+            </template>
+          </UAlert>
+
           <section class="kitman-record-section space-y-3" aria-label="Configuration and error rate" data-experiment-config>
             <h2 class="text-base font-semibold text-highlighted">Configuration &amp; error rate</h2>
             <dl class="kitman-loop-facts">
@@ -506,6 +598,35 @@ definePageMeta({ layout: 'dashboard' })
                   ].join(', ') || 'None'
                 }}
               </dd>
+              <template v-if="trafficSummary">
+                <dt>{{ experiment.design === 'canary' ? 'Canary step' : 'Traffic shares' }}</dt>
+                <dd data-experiment-traffic class="space-y-1.5">
+                  <div><strong>{{ trafficSummary }}</strong></div>
+                  <ol v-if="experiment.design === 'canary' && canarySteps.length > 0" class="flex flex-wrap gap-1.5 text-xs">
+                    <li v-for="(percent, index) in canarySteps" :key="`${index}-${percent}`">
+                      <UBadge
+                        :color="index === activeCanaryStepIndex ? 'primary' : 'neutral'"
+                        :variant="index === activeCanaryStepIndex ? 'solid' : 'subtle'"
+                        size="xs"
+                      >
+                        Step {{ index + 1 }}: {{ percent }}%
+                      </UBadge>
+                    </li>
+                  </ol>
+                </dd>
+              </template>
+              <template v-if="experiment.guardrails && experiment.guardrails.length > 0">
+                <dt>Guardrails</dt>
+                <dd data-experiment-guardrails>
+                  <ul class="space-y-1 text-xs">
+                    <li v-for="guardrail in experiment.guardrails" :key="guardrail.signal">
+                      <code>{{ guardrail.signal }}</code>
+                      — margin <strong>{{ guardrail.margin }}</strong>
+                      <span class="text-muted">(allowed range {{ guardrailMarginRangeLabel(guardrail.signal) }})</span>
+                    </li>
+                  </ul>
+                </dd>
+              </template>
               <template v-if="experiment.sample">
                 <dt>Replay sample</dt>
                 <dd>
@@ -552,6 +673,9 @@ definePageMeta({ layout: 'dashboard' })
                       Baseline
                     </UBadge>
                     <UBadge v-else color="neutral" variant="subtle" size="xs">Challenger</UBadge>
+                    <UBadge v-if="currentShares && currentShares[arm.name] !== undefined" color="primary" variant="subtle" size="xs">
+                      {{ currentShares[arm.name] }}% share
+                    </UBadge>
                   </div>
 
                   <div class="kitman-resource-facts">
@@ -791,8 +915,14 @@ definePageMeta({ layout: 'dashboard' })
                     {{ item.action }}
                   </UBadge>
                   <span class="text-xs text-muted">status {{ item.status }}</span>
+                  <span v-if="item.action === 'advanced' && item.currentStepIndex !== undefined" class="text-xs text-muted">
+                    step {{ item.currentStepIndex + 1 }}<template v-if="item.steps?.[item.currentStepIndex] !== undefined"> ({{ item.steps[item.currentStepIndex] }}%)</template>
+                  </span>
                   <span class="text-xs text-muted">errorRate {{ formatErrorRateDisplay(item.errorRate) }}</span>
                   <span class="text-xs text-muted">by {{ item.createdBy }}</span>
+                  <span v-if="item.action === 'vetoed' && item.veto" class="w-full text-xs text-error" data-revision-veto>
+                    {{ formatExperimentVetoSummary(item.veto) }}
+                  </span>
                 </div>
                 <span class="text-xs text-muted"><CommonTimestamp :at="item.createdAt" /></span>
               </li>

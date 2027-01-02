@@ -7,17 +7,20 @@ import type {
   ExperimentArmSet,
   ExperimentCreate,
   ExperimentDesign,
+  ExperimentGuardrail,
   ExperimentMatch,
   ExperimentMeasure,
   ExperimentMeasureVerdict,
   ExperimentQualityMeasure,
   ExperimentRevision,
+  ExperimentShares,
   ExperimentStatus,
   ExperimentUnit,
   ExperimentUpdate,
   ExperimentVerdictDecision,
   ExperimentVerdictExcludedCounts,
   ExperimentVerdictInterval,
+  ExperimentVeto,
   FactCatalogue,
   ReplaySample,
   SignalName
@@ -25,6 +28,8 @@ import type {
 import {
   antigravityRejectsEffort,
   DefaultExperimentErrorRate,
+  experimentCurrentShares,
+  experimentGuardrailSignalKind,
   experimentPerIntervalErrorRate,
   ExperimentQualityMeasures,
   ExperimentUnits,
@@ -33,6 +38,11 @@ import {
   isValidExperimentErrorRate,
   PlatformFactCatalogue,
   SignalNames,
+  validateExperimentCanarySteps,
+  validateExperimentGuardrail,
+  validateExperimentGuardrails,
+  validateExperimentMeasureForDesign,
+  validateExperimentShares,
   validateReplayExperimentSample
 } from '@kitman/core/browser'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -57,7 +67,13 @@ import {
   type PredicateDraft
 } from './fact-predicates'
 
-export const experimentFormDesigns = ['replay', 'paired', 'shadow'] as const satisfies readonly ExperimentDesign[]
+export const experimentFormDesigns = [
+  'replay',
+  'paired',
+  'shadow',
+  'split',
+  'canary'
+] as const satisfies readonly ExperimentDesign[]
 
 export const experimentDesignOptions: readonly {
   readonly value: (typeof experimentFormDesigns)[number]
@@ -78,8 +94,53 @@ export const experimentDesignOptions: readonly {
     value: 'shadow',
     label: 'Shadow',
     description: 'Records side-attempt outcomes without changing the live Step.'
+  },
+  {
+    value: 'split',
+    label: 'Split',
+    description: 'Divides live Steps between arms by fixed integer percentage shares summing to 100.'
+  },
+  {
+    value: 'canary',
+    label: 'Canary',
+    description: 'Shifts live Steps to one challenger arm in strictly increasing percentage steps.'
   }
 ]
+
+export const isTrafficSplitDesign = (design: ExperimentDesign): design is 'split' | 'canary' =>
+  design === 'split' || design === 'canary'
+
+export const experimentGuardrailSignalOptions: readonly {
+  readonly value: SignalName
+  readonly label: string
+  readonly kind: 'boolean' | 'numeric'
+  readonly marginRangeLabel: string
+}[] = SignalNames.flatMap(value => {
+  const kind = experimentGuardrailSignalKind(value)
+
+  if (kind === undefined) return []
+
+  return [
+    {
+      value,
+      label: signalLabel(value),
+      kind,
+      marginRangeLabel: kind === 'boolean' ? '[0, 1)' : '[0, 0.5)'
+    }
+  ]
+})
+
+export const guardrailMarginRangeLabel = (signal: string): string => {
+  const kind = experimentGuardrailSignalKind(signal)
+
+  return kind === 'boolean' ? '[0, 1)' : '[0, 0.5)'
+}
+
+export const guardrailMarginPlaceholder = (signal: string): string => {
+  const kind = experimentGuardrailSignalKind(signal)
+
+  return kind === 'boolean' ? '0.05' : '0.1'
+}
 
 const unitLabels: Readonly<Record<ExperimentUnit, string>> = {
   step: 'Step',
@@ -111,11 +172,18 @@ export const experimentQualityMeasureOptions: readonly {
 export type ExperimentArmDraft = {
   readonly key: string
   name: string
+  share: string | number
   candidates: RuleCandidateDraft[]
   effort: RuleEffortChoice
   skillsAddText: string
   skillsRemoveText: string
   instructions: RuleInstructionDraft[]
+}
+
+export type ExperimentGuardrailDraft = {
+  readonly key: string
+  signal: string
+  margin: string | number
 }
 
 export type ExperimentSampleDraft = {
@@ -140,6 +208,8 @@ export type ExperimentDraft = {
   signals: SignalName[]
   quality: '' | ExperimentQualityMeasure
   sample: ExperimentSampleDraft
+  stepsText: string
+  guardrails: ExperimentGuardrailDraft[]
   errorRate: string | number
   baseline: string
   arms: ExperimentArmDraft[]
@@ -151,6 +221,10 @@ export type ExperimentFieldErrors = {
   facts?: string
   measure?: string
   sample?: string
+  shares?: string
+  steps?: string
+  guardrails?: string
+  guardrailErrors?: Record<string, string>
   errorRate?: string
   baseline?: string
   arms?: string
@@ -159,14 +233,24 @@ export type ExperimentFieldErrors = {
 
 const instructionSectionPattern = /^## \S[^\r\n]*$/u
 
-export const emptyExperimentArmDraft = (name = ''): ExperimentArmDraft => ({
+export const emptyExperimentArmDraft = (name = '', share: string | number = ''): ExperimentArmDraft => ({
   key: createRuleDraftKey('arm'),
   name,
+  share,
   candidates: [],
   effort: NoRuleEffortOption,
   skillsAddText: '',
   skillsRemoveText: '',
   instructions: []
+})
+
+export const emptyExperimentGuardrailDraft = (
+  signal: string = experimentGuardrailSignalOptions[0]?.value ?? 'served',
+  margin: string | number = ''
+): ExperimentGuardrailDraft => ({
+  key: createRuleDraftKey('gr'),
+  signal,
+  margin
 })
 
 export const emptyExperimentDraft = (): ExperimentDraft => ({
@@ -187,14 +271,16 @@ export const emptyExperimentDraft = (): ExperimentDraft => ({
     until: '',
     limit: '20'
   },
+  stepsText: '',
+  guardrails: [],
   errorRate: String(DefaultExperimentErrorRate),
   baseline: 'control',
   arms: [emptyExperimentArmDraft('control'), emptyExperimentArmDraft('challenger')]
 })
 
-const armDraftFromExperimentArm = (arm: ExperimentArm): ExperimentArmDraft => {
+const armDraftFromExperimentArm = (arm: ExperimentArm, share?: number): ExperimentArmDraft => {
   if (isClassifierArmSet(arm.set) || isSimilarArmSet(arm.set)) {
-    return emptyExperimentArmDraft(arm.name)
+    return emptyExperimentArmDraft(arm.name, share === undefined ? '' : String(share))
   }
 
   const ruleSet: AgentRuleSet = arm.set
@@ -221,6 +307,7 @@ const armDraftFromExperimentArm = (arm: ExperimentArm): ExperimentArmDraft => {
   return {
     key: createRuleDraftKey('arm'),
     name: arm.name,
+    share: share === undefined ? '' : String(share),
     candidates,
     effort: ruleSet.effort ?? NoRuleEffortOption,
     skillsAddText: (ruleSet.skills?.add ?? []).join(', '),
@@ -261,9 +348,13 @@ export const draftFromExperiment = (experiment: Experiment): ExperimentDraft => 
       until: experiment.sample?.until ?? '',
       limit: experiment.sample ? String(experiment.sample.limit) : ''
     },
+    stepsText: experiment.steps ? experiment.steps.join(', ') : '',
+    guardrails: (experiment.guardrails ?? []).map(entry =>
+      emptyExperimentGuardrailDraft(entry.signal, String(entry.margin))
+    ),
     errorRate: String(experiment.errorRate),
     baseline: experiment.baseline,
-    arms: experiment.arms.map(armDraftFromExperimentArm)
+    arms: experiment.arms.map(arm => armDraftFromExperimentArm(arm, experiment.shares?.[arm.name]))
   }
 }
 
@@ -338,6 +429,119 @@ const parseSampleLimit = (raw: string | number): number => {
   return trimmed.length > 0 && /^\d+$/u.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN
 }
 
+const parsePositiveInteger = (raw: string | number | undefined): number | undefined => {
+  if (raw === undefined) return undefined
+
+  if (RuntimeType.isNumber(raw)) return Number.isInteger(raw) && raw >= 1 ? raw : undefined
+
+  const trimmed = raw.trim()
+
+  if (trimmed.length === 0 || !/^\d+$/u.test(trimmed)) return undefined
+
+  const parsed = Number.parseInt(trimmed, 10)
+
+  return parsed >= 1 ? parsed : undefined
+}
+
+const parseGuardrailMargin = (raw: string | number | undefined): number | undefined => {
+  if (raw === undefined) return undefined
+
+  if (RuntimeType.isNumber(raw)) return Number.isFinite(raw) ? raw : undefined
+
+  const trimmed = raw.trim()
+
+  if (trimmed.length === 0) return undefined
+
+  const parsed = Number(trimmed)
+
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+export type CanaryStepsParseResult =
+  | { readonly steps: readonly number[]; readonly error?: undefined }
+  | { readonly steps?: undefined; readonly error: string }
+
+export const parseCanaryStepsInput = (raw: string): CanaryStepsParseResult => {
+  const parts = raw
+    .split(',')
+    .map(part => part.trim())
+    .filter(part => part.length > 0)
+
+  if (parts.length === 0) {
+    return { error: 'Enter one or more comma-separated integer percent steps in [1, 100].' }
+  }
+
+  const steps: number[] = []
+
+  for (const part of parts) {
+    if (!/^\d+$/u.test(part)) {
+      return { error: `Canary step "${part}" must be an integer percent in [1, 100].` }
+    }
+
+    steps.push(Number.parseInt(part, 10))
+  }
+
+  return { steps }
+}
+
+const buildShares = (draft: ExperimentDraft): ExperimentShares | undefined => {
+  if (draft.design !== 'split') return undefined
+
+  const shares: Record<string, number> = {}
+
+  for (const arm of draft.arms) {
+    const name = arm.name.trim()
+    const value = parsePositiveInteger(arm.share)
+
+    if (name.length === 0 || value === undefined) return undefined
+
+    shares[name] = value
+  }
+
+  return shares
+}
+
+const buildCanarySteps = (draft: ExperimentDraft): number[] | undefined => {
+  if (draft.design !== 'canary') return undefined
+
+  const parsed = parseCanaryStepsInput(draft.stepsText)
+
+  if (!parsed.steps) return undefined
+
+  return [...parsed.steps]
+}
+
+const buildGuardrails = (draft: ExperimentDraft): ExperimentGuardrail[] | undefined => {
+  if (!isTrafficSplitDesign(draft.design) || draft.guardrails.length === 0) return undefined
+
+  const entries: ExperimentGuardrail[] = []
+
+  for (const row of draft.guardrails) {
+    const signal = row.signal.trim()
+    const margin = parseGuardrailMargin(row.margin)
+
+    if (signal.length === 0 || margin === undefined) return undefined
+
+    entries.push({ signal, margin })
+  }
+
+  return entries
+}
+
+export const experimentDraftShareTotal = (draft: Pick<ExperimentDraft, 'arms'>): number | null => {
+  let total = 0
+
+  for (const arm of draft.arms) {
+    const value = parsePositiveInteger(arm.share)
+
+    if (value === undefined) return null
+
+    total += value
+  }
+
+  return total
+}
+
 const buildSample = (sample: ExperimentSampleDraft): ReplaySample | undefined => {
   const since = normalizeTimestampInput(sample.since)
   const until = normalizeTimestampInput(sample.until)
@@ -384,6 +588,10 @@ export const validateExperimentDraft = (
 
   if (experimentDraftMeasureCount(draft) === 0) {
     errors.measure = 'Choose at least one signal or quality measure.'
+  } else {
+    const measureDesignError = validateExperimentMeasureForDesign(draft.design, buildMeasure(draft))
+
+    if (measureDesignError !== undefined) errors.measure = measureDesignError
   }
 
   const parsedErrorRate = parseExperimentErrorRate(draft.errorRate)
@@ -495,6 +703,95 @@ export const validateExperimentDraft = (
     errors.baseline = 'Choose a baseline matching one of the arms.'
   }
 
+  if (draft.design === 'split') {
+    const shares: Record<string, number> = {}
+    let missingShare = false
+
+    for (const arm of draft.arms) {
+      const armName = arm.name.trim()
+      const value = parsePositiveInteger(arm.share)
+
+      if (value === undefined) {
+        errors.shares = `Enter an integer percent >= 1 for arm "${armName || '(unnamed arm)'}".`
+        missingShare = true
+        break
+      }
+
+      if (armName.length > 0) shares[armName] = value
+    }
+
+    if (!missingShare && !errors.arms) {
+      const shareError = validateExperimentShares('split', buildArms(draft), shares, true)
+
+      if (shareError !== undefined) errors.shares = shareError
+    }
+  }
+
+  if (draft.design === 'canary') {
+    if (draft.arms.length !== 2) {
+      errors.steps = `Canary Experiments require exactly 2 arms (got ${draft.arms.length}).`
+    } else {
+      const parsedSteps = parseCanaryStepsInput(draft.stepsText)
+
+      if (parsedSteps.error !== undefined) {
+        errors.steps = parsedSteps.error
+      } else {
+        const stepError = validateExperimentCanarySteps('canary', buildArms(draft), parsedSteps.steps, true)
+
+        if (stepError !== undefined) errors.steps = stepError
+      }
+    }
+  }
+
+  if (isTrafficSplitDesign(draft.design)) {
+    const guardrailErrors: Record<string, string> = {}
+
+    if (draft.guardrails.length === 0) {
+      errors.guardrails = 'Add at least one guardrail with a signal and margin.'
+    } else {
+      const seenSignals = new Set<string>()
+      const parsedGuardrails: { readonly signal: string; readonly margin?: number | undefined }[] = []
+
+      for (const row of draft.guardrails) {
+        const signal = row.signal.trim()
+        const margin = parseGuardrailMargin(row.margin)
+
+        if (signal.length === 0) {
+          guardrailErrors[row.key] = 'Choose a guardrail Signal.'
+          continue
+        }
+
+        if (seenSignals.has(signal)) {
+          guardrailErrors[row.key] = `Duplicate guardrail signal "${signal}".`
+          continue
+        }
+
+        seenSignals.add(signal)
+
+        const entryError =
+          margin === undefined
+            ? `Guardrail "${signal}" requires a margin in ${guardrailMarginRangeLabel(signal)}.`
+            : validateExperimentGuardrail({ signal, margin })
+
+        if (entryError !== undefined) {
+          guardrailErrors[row.key] = entryError
+          continue
+        }
+
+        parsedGuardrails.push({ signal, margin })
+      }
+
+      if (Object.keys(guardrailErrors).length > 0) {
+        errors.guardrailErrors = guardrailErrors
+        errors.guardrails = 'Fix the highlighted guardrails before saving.'
+      } else {
+        const guardrailsError = validateExperimentGuardrails(draft.design, buildArms(draft), parsedGuardrails, true)
+
+        if (guardrailsError !== undefined) errors.guardrails = guardrailsError
+      }
+    }
+  }
+
   return errors
 }
 
@@ -579,6 +876,9 @@ export const toExperimentCreatePayload = (
   options: { readonly catalogue?: FactCatalogue; readonly tagOptions?: ReadonlyMap<string, readonly string[]> } = {}
 ): ExperimentCreate => {
   const sample = draft.design === 'replay' ? buildSample(draft.sample) : undefined
+  const shares = draft.design === 'split' ? buildShares(draft) : undefined
+  const steps = draft.design === 'canary' ? buildCanarySteps(draft) : undefined
+  const guardrails = isTrafficSplitDesign(draft.design) ? buildGuardrails(draft) : undefined
   const errorRate = parseExperimentErrorRate(draft.errorRate) ?? DefaultExperimentErrorRate
 
   return {
@@ -588,6 +888,9 @@ export const toExperimentCreatePayload = (
     arms: buildArms(draft),
     baseline: draft.baseline.trim(),
     design: draft.design,
+    ...(shares === undefined ? undefined : { shares }),
+    ...(steps === undefined ? undefined : { steps }),
+    ...(guardrails === undefined ? undefined : { guardrails }),
     ...(sample === undefined ? undefined : { sample }),
     unit: draft.unit,
     measure: buildMeasure(draft),
@@ -602,6 +905,9 @@ export const toExperimentUpdatePayload = (
   options: { readonly catalogue?: FactCatalogue; readonly tagOptions?: ReadonlyMap<string, readonly string[]> } = {}
 ): ExperimentUpdate => {
   const sample = draft.design === 'replay' ? (buildSample(draft.sample) ?? null) : null
+  const shares = draft.design === 'split' ? (buildShares(draft) ?? null) : null
+  const steps = draft.design === 'canary' ? (buildCanarySteps(draft) ?? null) : null
+  const guardrails = isTrafficSplitDesign(draft.design) ? (buildGuardrails(draft) ?? null) : null
   const errorRate = parseExperimentErrorRate(draft.errorRate)
 
   return {
@@ -611,6 +917,9 @@ export const toExperimentUpdatePayload = (
     arms: buildArms(draft),
     baseline: draft.baseline.trim(),
     design: draft.design,
+    shares,
+    steps,
+    guardrails,
     sample,
     unit: draft.unit,
     measure: buildMeasure(draft),
@@ -636,6 +945,10 @@ export const experimentRevisionActionColor = (
 
   if (action === 'started') return 'info'
 
+  if (action === 'advanced') return 'info'
+
+  if (action === 'vetoed') return 'error'
+
   if (action === 'concluded') return 'success'
 
   if (action === 'stopped') return 'warning'
@@ -644,6 +957,53 @@ export const experimentRevisionActionColor = (
 
   return 'neutral'
 }
+
+export const canaryCurrentStepIndex = (
+  experiment: Pick<Experiment, 'design' | 'steps' | 'currentStepIndex'>
+): number => {
+  if (experiment.design !== 'canary' || !experiment.steps || experiment.steps.length === 0) return 0
+
+  return Math.min(Math.max(0, experiment.currentStepIndex ?? 0), experiment.steps.length - 1)
+}
+
+export const isCanaryAtLastStep = (experiment: Pick<Experiment, 'design' | 'steps' | 'currentStepIndex'>): boolean => {
+  if (experiment.design !== 'canary' || !experiment.steps || experiment.steps.length === 0) return true
+
+  return canaryCurrentStepIndex(experiment) >= experiment.steps.length - 1
+}
+
+export const formatExperimentSharesSummary = (
+  experiment: Pick<Experiment, 'design' | 'arms' | 'baseline' | 'shares' | 'steps' | 'currentStepIndex'>
+): string | undefined => {
+  const shares = experimentCurrentShares(experiment)
+
+  if (!shares) return undefined
+
+  return experiment.arms
+    .filter(arm => shares[arm.name] !== undefined)
+    .map(arm => `${arm.name} ${shares[arm.name]}%`)
+    .join(' / ')
+}
+
+export const formatExperimentTrafficSummary = (
+  experiment: Pick<Experiment, 'design' | 'arms' | 'baseline' | 'shares' | 'steps' | 'currentStepIndex'>
+): string | undefined => {
+  const sharesText = formatExperimentSharesSummary(experiment)
+
+  if (!sharesText) return undefined
+
+  if (experiment.design === 'canary' && experiment.steps && experiment.steps.length > 0) {
+    const index = canaryCurrentStepIndex(experiment)
+    const percent = experiment.steps[index]
+
+    return `Step ${index + 1}/${experiment.steps.length} (${percent}%) · ${sharesText}`
+  }
+
+  return sharesText
+}
+
+export const formatExperimentVetoSummary = (veto: ExperimentVeto): string =>
+  `${veto.signal} (margin ${veto.margin}) · ${veto.challenger} vs ${veto.baseline} · interval ${formatVerdictInterval(veto.interval)} · n=${veto.nPairs}`
 
 export const formatExperimentMatchSummary = (match: ExperimentMatch): string => {
   const base = formatRuleMatchSummary(match)

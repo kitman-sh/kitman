@@ -14,6 +14,7 @@ import {
   experimentStatusColor,
   formatErrorRateDisplay,
   formatExperimentMatchSummary,
+  formatExperimentTrafficSummary,
   isExperimentAARequiredError
 } from '~/utils/experiments'
 import { programCatalogPath } from '~/utils/program-catalog'
@@ -323,6 +324,7 @@ const runLifecycle = async (experiment: Experiment, kind: 'start' | 'stop' | 'de
               {{ experiment.status }}
             </UBadge>
             <UBadge color="neutral" variant="subtle" size="xs">{{ experiment.design }}</UBadge>
+            <UBadge v-if="experiment.veto" color="error" variant="subtle" size="xs">vetoed</UBadge>
             <span class="text-xs text-muted">{{ experiment.id }} · r{{ experiment.revision }}</span>
           </div>
 
@@ -331,6 +333,12 @@ const runLifecycle = async (experiment: Experiment, kind: 'start' | 'stop' | 'de
             <span class="kitman-resource-fact">Unit <strong>{{ experiment.unit }}</strong></span>
             <span class="kitman-resource-fact">
               Arms <strong>{{ experiment.arms.map(arm => (arm.name === experiment.baseline ? `${arm.name} (baseline)` : arm.name)).join(', ') }}</strong>
+            </span>
+            <span v-if="formatExperimentTrafficSummary(experiment)" class="kitman-resource-fact">
+              Traffic <strong>{{ formatExperimentTrafficSummary(experiment) }}</strong>
+            </span>
+            <span v-if="experiment.veto" class="kitman-resource-fact">
+              Veto <strong>{{ experiment.veto.signal }}</strong>
             </span>
             <span class="kitman-resource-fact">
               Error rate <strong>{{ formatErrorRateDisplay(experiment.errorRate) }}</strong>
