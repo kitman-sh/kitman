@@ -3,7 +3,8 @@ import * as Cause from 'effect/Cause'
 import { repoBindings, type integrations } from '@kitman/db'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import { isString, type JsonValue } from '@kitman/core/runtime-type'
-import { sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -532,5 +533,43 @@ describe('RepoBindingServiceLive on a forge that makes no webhooks', () => {
       expect(bound.webhook?.message).toContain('Task automation from its events is unavailable')
       expect(bindings[0]?.encryptedWebhookSecretJson).toBeNull()
     })
+  )
+})
+
+describe('RepoBindingServiceLive Surface offer', () => {
+  it.effect.each(['declineSurfaceOffer', 'reofferSurface'] as const)(
+    '%s writes only to the binding in its own Workspace',
+    change =>
+      Effect.gen(function* () {
+        const conditions: SQL[] = []
+
+        const tables = {
+          select: () => ({ from: (table: Table) => ({ where: () => listed(table === repoBindings ? [row()] : []) }) }),
+          update: () => ({
+            set: () => ({
+              where: (condition: SQL) => {
+                conditions.push(condition)
+
+                return { returning: () => Effect.succeed([]) }
+              }
+            })
+          })
+        }
+
+        const db = {
+          ...tables,
+          transaction: <A, E>(body: (tx: typeof tables) => Effect.Effect<A, E>) => body(tables)
+        }
+
+        const service = yield* Effect.promise(() => createService(db))
+
+        yield* service[change]('ws_1', 'repo-1', { personId: 'user-1' })
+
+        const [written, ...others] = conditions.map(condition => new PgDialect().sqlToQuery(condition))
+
+        expect(others).toEqual([])
+        expect(written?.sql).toContain('("repo_bindings"."id" = $1) and ("repo_bindings"."workspace_id" = $2) and ')
+        expect(written?.params).toEqual(['repo-1', 'ws_1'])
+      })
   )
 })

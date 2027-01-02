@@ -119,7 +119,7 @@ const changeSurfaceOffer = (
       const [updated] = yield* tx
         .update(repoBindings)
         .set({ surfaceOfferJson: change.surfaceOffer, updatedAt: change.at })
-        .where(and(eq(repoBindings.id, binding.id), change.when))
+        .where(and(eq(repoBindings.id, binding.id), eq(repoBindings.workspaceId, binding.workspaceId), change.when))
         .returning()
 
       if (updated === undefined) return binding
