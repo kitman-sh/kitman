@@ -107,6 +107,7 @@ type RecordedRequest = {
   readonly method: string
   readonly url: URL
   readonly body: unknown
+  readonly headers?: Headers
 }
 
 const mountedWrappers: Array<{ unmount: () => void }> = []
@@ -1200,12 +1201,14 @@ describe('Split and canary Experiments (KIT-851)', () => {
     })
   })
 
-  test('AC2: detail page shows current canary step and shares, Advance calls experiments.advance, and Advance is disabled at the last step', async () => {
+  test('AC2: detail page shows current canary step and shares, Advance calls experiments.advance with JSON content-type and teamId, disables while acting, and disables at last step or when vetoed', async () => {
     const requests: RecordedRequest[] = []
+    const advanceDeferred = Promise.withResolvers<Response>()
 
     let current: ExperimentShow = {
       ...makeExperiment({
         id: 'exp-canary-adv',
+        owner: { workspaceId: 'ws-1', teamId: 'team-1' },
         name: 'Canary rollout',
         design: 'canary',
         sample: undefined,
@@ -1223,8 +1226,9 @@ describe('Split and canary Experiments (KIT-851)', () => {
       const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
       const method = (init?.method ?? 'GET').toUpperCase()
       const body = parseBody(init)
+      const headers = new Headers(init?.headers)
 
-      requests.push({ method, url, body })
+      requests.push({ method, url, body, headers })
 
       if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-adv' && method === 'GET') {
         return Response.json(current)
@@ -1233,16 +1237,14 @@ describe('Split and canary Experiments (KIT-851)', () => {
       if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-adv/history') {
         return Response.json({
           experimentId: 'exp-canary-adv',
-          owner: { workspaceId: 'ws-1' },
+          owner: { workspaceId: 'ws-1', teamId: 'team-1' },
           deleted: false,
           items: []
         })
       }
 
       if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-adv/advance' && method === 'POST') {
-        current = { ...current, currentStepIndex: 2, revision: 3 }
-
-        return Response.json(current)
+        return advanceDeferred.promise
       }
 
       if (url.pathname === '/v1/workspaces/ws-1/runners/models') {
@@ -1253,7 +1255,7 @@ describe('Split and canary Experiments (KIT-851)', () => {
     })
 
     const wrapper = await mountSuspended(ExperimentDetailPage, {
-      route: '/loops/-/agents/experiments/exp-canary-adv',
+      route: '/loops/-/agents/experiments/exp-canary-adv?team=KIT',
       // SAFETY: an InjectionKey is the symbol Vue provides the value under.
       global: { provide: { [registryKey as symbol]: makeRegistry() } }
     })
@@ -1264,26 +1266,150 @@ describe('Split and canary Experiments (KIT-851)', () => {
     expect(wrapper.get('[data-experiment-traffic]').text()).toContain('Step 2/3 (25%)')
     expect(wrapper.get('[data-experiment-traffic]').text()).toContain('control 75% / challenger 25%')
 
+    const headerButton = (label: string) =>
+      wrapper
+        .get('header')
+        .findAll('button')
+        .find(button => button.text().trim() === label)
+
+    expect(headerButton('Advance')?.attributes('disabled')).toBeUndefined()
+
+    await headerButton('Advance')?.trigger('click')
+    await nextTick()
+
+    // While actingKind === 'advance', both Advance and Stop must be disabled
+    expect(headerButton('Advance')?.attributes('disabled')).toBeDefined()
+    expect(headerButton('Stop')?.attributes('disabled')).toBeDefined()
+
+    current = { ...current, currentStepIndex: 2, revision: 3 }
+    advanceDeferred.resolve(Response.json(current))
+    await settle()
+
+    const advanceRequest = requests.find(
+      req => req.method === 'POST' && req.url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-adv/advance'
+    )
+
+    expect(advanceRequest).toBeDefined()
+    expect(advanceRequest?.headers?.get('content-type')).toBe('application/json')
+    expect(advanceRequest?.body).toEqual({ teamId: 'team-1' })
+
+    expect(wrapper.get('[data-experiment-traffic]').text()).toContain('Step 3/3 (100%)')
+    expect(headerButton('Advance')?.attributes('disabled')).toBeDefined()
+    expect(headerButton('Advance')?.attributes('title')).toContain('last canary step')
+  })
+
+  test('AC2: Advance is disabled when a running canary is vetoed and shows 403/409 error alerts on advance failure', async () => {
+    let advanceErrorStatus: 403 | 409 = 403
+
+    let current: ExperimentShow = {
+      ...makeExperiment({
+        id: 'exp-canary-err',
+        name: 'Canary error test',
+        design: 'canary',
+        sample: undefined,
+        measure: { signals: ['latency.ms'] },
+        steps: [5, 25, 100],
+        currentStepIndex: 1,
+        guardrails: [{ signal: 'served', margin: 0.05 }],
+        status: 'running',
+        revision: 2
+      }),
+      perInterval: 0.05
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
+      const method = (init?.method ?? 'GET').toUpperCase()
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-err' && method === 'GET') {
+        return Response.json(current)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-err/history') {
+        return Response.json({
+          experimentId: 'exp-canary-err',
+          owner: { workspaceId: 'ws-1' },
+          deleted: false,
+          items: []
+        })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-err/advance' && method === 'POST') {
+        return Response.json(
+          {
+            code: advanceErrorStatus === 403 ? 'forbidden' : 'experiment_conflict',
+            message: advanceErrorStatus === 403 ? 'Admin permission required.' : 'Experiment revision conflict.'
+          },
+          { status: advanceErrorStatus }
+        )
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/runners/models') {
+        return Response.json({ workspaceId: 'ws-1', harnesses: [] })
+      }
+
+      return Response.json({ items: [] })
+    })
+
+    const wrapper = await mountSuspended(ExperimentDetailPage, {
+      route: '/loops/-/agents/experiments/exp-canary-err',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(wrapper)
+    await settle()
+
     const advanceButton = () =>
       wrapper
         .get('header')
         .findAll('button')
         .find(button => button.text().trim() === 'Advance')
 
-    expect(advanceButton()?.attributes('disabled')).toBeUndefined()
-
     await advanceButton()?.trigger('click')
     await settle()
+    expect(wrapper.get('[role="alert"]').text()).toContain('Admin permission required.')
 
-    expect(
-      requests.some(
-        req => req.method === 'POST' && req.url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-adv/advance'
-      )
-    ).toBe(true)
+    advanceErrorStatus = 409
+    await advanceButton()?.trigger('click')
+    await settle()
+    expect(wrapper.get('[role="alert"]').text()).toContain('Experiment revision conflict.')
 
-    expect(wrapper.get('[data-experiment-traffic]').text()).toContain('Step 3/3 (100%)')
-    expect(advanceButton()?.attributes('disabled')).toBeDefined()
-    expect(advanceButton()?.attributes('title')).toContain('last canary step')
+    // Running canary with veto disables Advance with a clear title
+    wrapper.unmount()
+    useNuxtApp().vueApp.runWithContext(() => useQueryClient().clear())
+    current = {
+      ...current,
+      status: 'running',
+      veto: {
+        signal: 'served',
+        margin: 0.05,
+        challenger: 'challenger',
+        baseline: 'control',
+        interval: { low: -0.2, high: -0.05 },
+        nPairs: 12,
+        errorRate: 0.05,
+        stepIndex: 1,
+        vetoedAt: '2026-12-22T14:30:00.000Z'
+      }
+    }
+
+    const vetoedWrapper = await mountSuspended(ExperimentDetailPage, {
+      route: '/loops/-/agents/experiments/exp-canary-err',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(vetoedWrapper)
+    await settle()
+
+    const vetoedAdvance = vetoedWrapper
+      .get('header')
+      .findAll('button')
+      .find(button => button.text().trim() === 'Advance')
+
+    expect(vetoedAdvance?.attributes('disabled')).toBeDefined()
+    expect(vetoedAdvance?.attributes('title')).toContain('vetoed canary')
   })
 
   test('AC3: detail page shows a vetoed challenger with its guardrail, margin, interval, and timestamp', async () => {

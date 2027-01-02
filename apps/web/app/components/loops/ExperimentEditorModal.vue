@@ -30,6 +30,7 @@ import {
   experimentUnitOptions,
   formatErrorRateDisplay,
   formatPerIntervalDisplay,
+  guardrailMarginPlaceholder,
   guardrailMarginRangeLabel,
   isExperimentAARequiredError,
   isTrafficSplitDesign,
@@ -173,13 +174,13 @@ watch(
       }
     }
 
-    fieldErrors.value = {
-      ...fieldErrors.value,
-      shares: undefined,
-      steps: undefined,
-      guardrails: undefined,
-      guardrailErrors: undefined
-    }
+    const nextFieldErrors: ExperimentFieldErrors = { ...fieldErrors.value }
+
+    delete nextFieldErrors.shares
+    delete nextFieldErrors.steps
+    delete nextFieldErrors.guardrails
+    delete nextFieldErrors.guardrailErrors
+    fieldErrors.value = nextFieldErrors
   }
 )
 
@@ -192,7 +193,25 @@ const addGuardrail = () => {
 
 const removeGuardrail = (index: number) => {
   if (draft.guardrails.length <= 1) return
-  draft.guardrails.splice(index, 1)
+
+  const [removed] = draft.guardrails.splice(index, 1)
+
+  if (removed && fieldErrors.value.guardrailErrors?.[removed.key]) {
+    const nextRowErrors = { ...fieldErrors.value.guardrailErrors }
+
+    delete nextRowErrors[removed.key]
+
+    const nextFieldErrors: ExperimentFieldErrors = { ...fieldErrors.value }
+
+    if (Object.keys(nextRowErrors).length > 0) {
+      nextFieldErrors.guardrailErrors = nextRowErrors
+    } else {
+      delete nextFieldErrors.guardrailErrors
+      delete nextFieldErrors.guardrails
+    }
+
+    fieldErrors.value = nextFieldErrors
+  }
 }
 
 const guardrailMarginInput = (row: ExperimentGuardrailDraft, value: string | number | undefined) => {
@@ -602,7 +621,7 @@ const onSubmit = async () => {
                   type="number"
                   step="any"
                   min="0"
-                  :placeholder="`e.g. ${guardrailMarginRangeLabel(row.signal)}`"
+                  :placeholder="`e.g. ${guardrailMarginPlaceholder(row.signal)}`"
                   class="w-full"
                   @update:model-value="guardrailMarginInput(row, $event)"
                 />

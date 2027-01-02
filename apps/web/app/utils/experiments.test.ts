@@ -224,6 +224,16 @@ describe('experiment web helpers (KIT-844)', () => {
     expect(experimentDraftShareTotal(split)).toBe(100)
     expect(validateExperimentDraft(split)).toEqual({})
 
+    // Zero or negative shares must not compute a share total (so badge stays non-success)
+    for (const invalidShare of ['0', 0, '-5', -5]) {
+      splitArm0.share = invalidShare
+      splitArm1.share = invalidShare === '-5' || invalidShare === -5 ? 105 : 100
+      expect(experimentDraftShareTotal(split)).toBeNull()
+    }
+
+    splitArm0.share = '70'
+    splitArm1.share = '30'
+
     const splitPayload = toExperimentCreatePayload(split)
 
     expect(() => decodeExperimentCreate(splitPayload)).not.toThrow()

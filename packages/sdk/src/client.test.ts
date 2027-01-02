@@ -1543,6 +1543,43 @@ describe('KitmanClient', () => {
       )
     })
   )
+
+  it.effect('sends application/json content-type on startExperiment, advanceExperiment, and stopExperiment', () =>
+    Effect.gen(function* () {
+      const requests: RecordedRequest[] = []
+
+      const fetchImpl = testFetch(request =>
+        Effect.map(recordRequest(request), recorded => {
+          requests.push(recorded)
+
+          return Response.json({ id: 'exp-1' })
+        })
+      )
+
+      const client = new KitmanClient({
+        baseUrl: 'https://api.kitman.test',
+        fetch: fetchImpl,
+        headers: { authorization: 'Bearer token' }
+      })
+
+      yield* Effect.promise(() => client.startExperiment('workspace-1', 'exp-1', { teamId: 'team-1' }))
+      yield* Effect.promise(() => client.advanceExperiment('workspace-1', 'exp-1', { teamId: 'team-1' }))
+      yield* Effect.promise(() => client.stopExperiment('workspace-1', 'exp-1', { teamId: 'team-1' }))
+
+      expect(requests).toHaveLength(3)
+
+      for (const [index, suffix] of ['start', 'advance', 'stop'].entries()) {
+        const request = requests[index]
+
+        if (request === undefined) throw new Error(`${suffix} did not make a request`)
+        expect(request.method).toBe('POST')
+        expect(request.url).toBe(`https://api.kitman.test/v1/workspaces/workspace-1/experiments/exp-1/${suffix}`)
+        expect(request.headers.get('authorization')).toBe('Bearer token')
+        expect(request.headers.get('content-type')).toBe('application/json')
+        expect(yield* jsonBody(request.body)).toEqual({ teamId: 'team-1' })
+      }
+    })
+  )
 })
 
 function repoBindingResponse(overrides: Partial<RepoBinding> = {}): RepoBinding {

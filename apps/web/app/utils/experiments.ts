@@ -136,6 +136,12 @@ export const guardrailMarginRangeLabel = (signal: string): string => {
   return kind === 'boolean' ? '[0, 1)' : '[0, 0.5)'
 }
 
+export const guardrailMarginPlaceholder = (signal: string): string => {
+  const kind = experimentGuardrailSignalKind(signal)
+
+  return kind === 'boolean' ? '0.05' : '0.1'
+}
+
 const unitLabels: Readonly<Record<ExperimentUnit, string>> = {
   step: 'Step',
   run: 'Run',
@@ -426,11 +432,15 @@ const parseSampleLimit = (raw: string | number): number => {
 const parsePositiveInteger = (raw: string | number | undefined): number | undefined => {
   if (raw === undefined) return undefined
 
-  if (RuntimeType.isNumber(raw)) return Number.isInteger(raw) ? raw : undefined
+  if (RuntimeType.isNumber(raw)) return Number.isInteger(raw) && raw >= 1 ? raw : undefined
 
   const trimmed = raw.trim()
 
-  return trimmed.length > 0 && /^\d+$/u.test(trimmed) ? Number.parseInt(trimmed, 10) : undefined
+  if (trimmed.length === 0 || !/^\d+$/u.test(trimmed)) return undefined
+
+  const parsed = Number.parseInt(trimmed, 10)
+
+  return parsed >= 1 ? parsed : undefined
 }
 
 const parseGuardrailMargin = (raw: string | number | undefined): number | undefined => {
