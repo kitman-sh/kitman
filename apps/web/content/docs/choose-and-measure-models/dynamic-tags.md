@@ -329,4 +329,5 @@ In the web app, open any Task page and use the **Tags** panel. Click **Correct**
 - [Override](/docs/choose-and-measure-models/override): define Model Profiles, validate them against Runner model lists, and write unconditional Agent Rules.
 - [Route](/docs/choose-and-measure-models/route): route Agents by typed Facts, planned file paths, diff stats, static Classifiers, and conditional Agent Rules.
 - [See](/docs/choose-and-measure-models/see): inspect Choice Records, **Why this model**, Review finding fates, and Agent performance reports.
+- [Compare](/docs/choose-and-measure-models/compare): measure models with Signals, Experiments, anytime-valid verdicts, and shadow-first Classifier agreement Proposals.
 - [Finding related work](/docs/finding-related-work): configure Runner-local embedders and `similar()` for few-shot tagged neighbour examples.

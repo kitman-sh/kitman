@@ -441,5 +441,6 @@ Team-scoped calls pass `teamId` in the query string (for `GET`/`DELETE`) or JSON
 - [Override](/docs/choose-and-measure-models/override): define Model Profiles, validate them against Runner model lists, and write unconditional Agent Rules.
 - [Dynamic tags](/docs/choose-and-measure-models/dynamic-tags): add Classifier model stages, excerpt budgets, visibility caching, privacy fences, `wait auto`, and corrections.
 - [See](/docs/choose-and-measure-models/see): inspect Choice Records, **Why this model**, Review finding fates, and Agent performance reports.
+- [Compare](/docs/choose-and-measure-models/compare): measure models with Signals, Experiments, anytime-valid verdicts, and Proposals.
 - [Scope a Task](/docs/scope-tasks): write plan tickets with `domain`, `paths`, `promise`, and `outOfScope`.
 - [Agents](/docs/teach/agents): extend Agents, set house rules, and declare `fallbacks` in a Kit.

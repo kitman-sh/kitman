@@ -167,5 +167,6 @@ Unverified `gemini-4-neon` choices can still fail when a Runner claims a Step (a
 - [Override](/docs/choose-and-measure-models/override): define Model Profiles and unconditional Agent Rules without changing a Kit.
 - [Route](/docs/choose-and-measure-models/route): route Agents by typed Facts, static Classifiers, conditional Agent Rules, and `kitman agent resolve`.
 - [Dynamic tags](/docs/choose-and-measure-models/dynamic-tags): add Classifier model stages, visibility caching, privacy fences, `wait auto`, and human tag corrections.
+- [Compare](/docs/choose-and-measure-models/compare): measure models with Signals, Experiments, anytime-valid verdicts, and Proposals.
 - [Agents](/docs/teach/agents): extend Agents, set house rules, and declare fallbacks in a Kit.
 - [Agents and effort](/docs/loop-operations#agents-and-effort): layer merging rules, fallback inheritance, and `kitman agent list`.
