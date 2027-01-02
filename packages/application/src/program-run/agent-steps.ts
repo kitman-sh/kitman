@@ -3687,6 +3687,8 @@ export const holdHarness = (
 
     // Record only resets reported by the Harness itself; never the 30-minute stand-in or other hold reasons.
     if (held !== undefined && hold.reason === 'out_of_quota' && reported !== undefined && at.attemptId !== undefined) {
+      const trimmedModel = model.trim()
+
       yield* tx
         .insert(harnessResetEvents)
         .values({
@@ -3694,7 +3696,7 @@ export const holdHarness = (
           runnerId: at.runnerId,
           workspaceId: held.workspaceId,
           harness,
-          model: model.length === 0 ? null : model,
+          model: trimmedModel.length === 0 ? null : trimmedModel,
           reason: hold.reason,
           reportedResetAt: reported,
           reportedAt: now,

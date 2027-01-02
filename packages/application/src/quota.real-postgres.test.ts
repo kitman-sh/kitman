@@ -315,6 +315,75 @@ contract('quota reset events and quota.view real-postgres contract', () => {
   )
 
   it.live(
+    'whitespace-only model in holdHarness collapses to NULL without failing CHECK and deduplicates with NULL model',
+    () =>
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const workspaceId = `ws-${createId()}`
+        const userId = `u-${createId()}`
+        const runnerId = `r-${createId()}`
+        const now = toDate('2027-01-02T12:00:00.000Z')
+        const resetAt = toDate(now.getTime() + 2 * DAY_MS)
+
+        yield* seedWorkspaceAndRunner({ workspaceId, userId, runnerId, runnerName: 'trim-box', now })
+
+        // Whitespace-only model must not violate harness_reset_events_model_nonempty_check
+        yield* db.transaction(tx =>
+          holdHarness(
+            tx,
+            { runnerId, launch: makeLaunch('antigravity', '   '), attemptId: 'att-ws-model' },
+            { reason: 'out_of_quota', until: resetAt.toISOString() },
+            now
+          )
+        )
+
+        // Same reset with absent model (NULL) collapses into the single NULL-model row
+        yield* db.transaction(tx =>
+          holdHarness(
+            tx,
+            { runnerId, launch: makeLaunch('antigravity'), attemptId: 'att-null-model' },
+            { reason: 'out_of_quota', until: resetAt.toISOString() },
+            toDate(now.getTime() + 60_000)
+          )
+        )
+
+        // Leading/trailing whitespace around a model name trims to match normalizeModel
+        yield* db.transaction(tx =>
+          holdHarness(
+            tx,
+            { runnerId, launch: makeLaunch('codex', '  gpt-5-codex  '), attemptId: 'att-padded' },
+            { reason: 'out_of_quota', until: resetAt.toISOString() },
+            now
+          )
+        )
+        yield* db.transaction(tx =>
+          holdHarness(
+            tx,
+            { runnerId, launch: makeLaunch('codex', 'gpt-5-codex'), attemptId: 'att-clean' },
+            { reason: 'out_of_quota', until: resetAt.toISOString() },
+            toDate(now.getTime() + 60_000)
+          )
+        )
+
+        const antigravityEvents = yield* db
+          .select()
+          .from(harnessResetEvents)
+          .where(and(eq(harnessResetEvents.runnerId, runnerId), eq(harnessResetEvents.harness, 'antigravity')))
+
+        expect(antigravityEvents).toHaveLength(1)
+        expect(antigravityEvents[0]?.model).toBeNull()
+
+        const codexEvents = yield* db
+          .select()
+          .from(harnessResetEvents)
+          .where(and(eq(harnessResetEvents.runnerId, runnerId), eq(harnessResetEvents.harness, 'codex')))
+
+        expect(codexEvents).toHaveLength(1)
+        expect(codexEvents[0]?.model).toBe('gpt-5-codex')
+      }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live(
     'AC3: tokens and price.usd since last reset sum only readable attempts after the last reset, tracking unknown prices honestly',
     () =>
       Effect.gen(function* () {
@@ -493,14 +562,36 @@ contract('quota reset events and quota.view real-postgres contract', () => {
         })
 
         // Public Team, priced -> included for both member and outsider
+        const pubPricedAttemptId = `a-pub-priced-${createId()}`
+
         yield* seedAttempt({
-          id: `a-pub-priced-${createId()}`,
+          id: pubPricedAttemptId,
           teamId: teamPublic,
           completedAt: afterReset1,
           inputTokens: 100,
           outputTokens: 50,
           cachedTokens: 10,
           price: { kind: 'number', value: 0.25 }
+        })
+
+        // Defense-in-depth: a price.usd Signal with key !== subjectId must be ignored
+        yield* db.insert(signals).values({
+          id: `sig-wrong-key-${pubPricedAttemptId}`,
+          workspaceId,
+          teamId: teamPublic,
+          subjectKind: 'attempt',
+          subjectId: pubPricedAttemptId,
+          name: 'price.usd',
+          valueKind: 'number',
+          valueNumber: 99.99,
+          valueBoolean: null,
+          valueEnum: null,
+          unit: 'usd',
+          at: toDate(afterReset1.getTime() + 1_000),
+          source: 'attempt.ended',
+          key: 'other-key',
+          supersedes: null,
+          attributionJson: null
         })
 
         // Public Team, unknown price -> tokens included, unpricedAttempts incremented

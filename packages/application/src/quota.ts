@@ -10,7 +10,7 @@ import {
 } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
 import { harnessResetEvents, runnerHarnessHolds, runs, signals, stepAttempts, workUnits } from '@kitman/db'
-import { readableRun, type TeamReaderValue } from '@kitman/db/team-reader'
+import { readableRun, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, desc, eq, gt, gte, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
@@ -263,6 +263,8 @@ export const readQuotaView = (
               eq(signals.subjectKind, 'attempt'),
               eq(signals.name, 'price.usd'),
               inArray(signals.subjectId, attemptIds),
+              eq(signals.key, signals.subjectId),
+              readableTeam(signals.teamId, reader),
               sql`NOT EXISTS (SELECT 1 FROM ${signals} AS newer WHERE newer.supersedes = ${signals.id})`
             )
           )

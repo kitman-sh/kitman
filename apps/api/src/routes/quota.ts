@@ -6,11 +6,12 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
-import { ForbiddenError, NotFoundError } from '../http-error'
+import { ForbiddenError, NotFoundError, toApiError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
 import { TeamService } from '../services/team-context.service'
 import {
+  humanUserIdForSelfJoin,
   requireTeamContentAccessForActor,
   teamContent,
   WorkspaceAccessService
@@ -43,10 +44,14 @@ export const QuotaRoutes = new Elysia({ tags: ['Quota'] }).get(
 
     return run(
       Effect.gen(function* () {
+        const userId = yield* Effect.try({
+          try: () => humanUserIdForSelfJoin(actor),
+          catch: toApiError
+        })
+
         const access = yield* WorkspaceAccessService
 
         yield* access.requireWorkspaceMember(actor, params.workspaceId)
-        const userId = actor.actorType === 'human' ? actor.userId : ''
 
         if (query.teamId !== undefined) {
           const team = yield* (yield* TeamService).get(query.teamId, params.workspaceId)
