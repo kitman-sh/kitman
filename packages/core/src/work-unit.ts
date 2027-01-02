@@ -22,6 +22,14 @@ import { PushedImage, pushedImagesMax } from './registry-connection'
 import { RunContext } from './run-context'
 import { RunnerHostCause } from './runner-host-cause'
 import { RanOutOfMemory, WorkSize } from './runner-size'
+import {
+  CaptureReport,
+  CaptureRequest,
+  SurfaceFailureClasses,
+  SurfaceRefs,
+  SurfacesReading,
+  SurfacesSpec
+} from './surface'
 
 /** The authoritative lease fields shared by every externally executed WorkUnit kind. */
 const WorkUnitLease = Schema.Struct({
@@ -251,6 +259,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   leavesConflicts: Schema.optionalKey(Schema.Literal(true)),
   /** A merged ChangeRequest's change the Runner applies to a write checkout, or reverts, before any agent starts. */
   applyChange: Schema.optionalKey(ResolvedChange),
+  /** The Surfaces the Runner brings up for the Step before the agent starts, each with the definition Kitman approves. */
+  surfaces: Schema.optionalKey(SurfaceRefs),
   /** Its work is finished and held at its checkpoint, as the forge refused the push: the Runner pushes it and runs no agent. */
   finishedWork: Schema.optionalKey(Schema.Literal(true)),
   /** What this attempt ran in before it was given back, such as to wait for an answer. */
@@ -278,6 +288,24 @@ export const AgentStepWorkUnit = Schema.Struct({
       discardWriteCheckout: Schema.Boolean
     })
   ),
+  storageOrigin: StorageOrigin
+})
+
+/**
+ * A program's `capture` Step: one StepAttempt, which launches no agent. Its Runner brings the Surface up, captures it and
+ * keeps the files as Run Files under this lease.
+ */
+export const CaptureWorkUnit = Schema.Struct({
+  kind: Schema.Literal('capture'),
+  id: Id,
+  workspaceId: Id,
+  teamId: Schema.optionalKey(Id),
+  runId: Id,
+  stepKey: AgentStepWorkUnit.fields.stepKey,
+  attempt: AgentStepWorkUnit.fields.attempt,
+  lease: WorkUnitLease,
+  repoBinding: WorkUnitRepoBinding,
+  capture: CaptureRequest,
   storageOrigin: StorageOrigin
 })
 
@@ -354,6 +382,8 @@ export const RepositoryCheck = Schema.Struct({
   secrets: Schema.optionalKey(Schema.Array(SecretName).check(Schema.isMaxLength(50)))
 })
 
+const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
+
 /** The tier a check runs in. A pipeline check is always a `gate`, so no round of a Loop's work runs the pipeline. */
 export const tierOf = (check: Pick<RepositoryCheck, 'tier' | 'pipeline' | 'readsTarget'>): CheckTier =>
   check.pipeline === true ? 'gate' : (check.tier ?? (check.readsTarget === true ? 'gate' : 'inner'))
@@ -415,11 +445,27 @@ export const VerifyRequest = Schema.Struct({
   extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   /** A pipeline that passed on the tree within `gateProofHours` proves its checks, save those that read the target. */
   reuseProof: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Runs only the checks whose `paths` match a file changed between this full commit SHA and the revision, those with
+   * none and those it names.
+   */
+  changedSince: Schema.optionalKey(FullCommitSha),
   /** Runs no check: its Runner only reads the Repository Profile at the head of this branch, for Kitman to record. */
   profileOf: Schema.optionalKey(BranchName)
 })
 
-const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
+/** The most changed files a Runner reports for Kitman to select checks by; a larger change runs every check. */
+export const changedFilesLimit = 10_000
+
+/** The files a change touched, which Kitman selects a verification's checks by. */
+export const ChangedFiles = Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096))).check(
+  Schema.isMaxLength(changedFilesLimit)
+)
+
+/** A check a verification did not run: `paths`, its globs matched no file the change touched. */
+export const SkippedCheck = Schema.Struct({ name: CheckName, reason: Schema.Literal('paths') })
+
+export type SkippedCheck = (typeof SkippedCheck)['Type']
 
 /** How long a pass at a tree proves it to a gate: dependencies, services and images a check uses drift past that. */
 export const gateProofHours = 24
@@ -477,7 +523,8 @@ export const ResolvedChecks = Schema.Union([
     /** Files the checks may keep beyond their logs, counted from the checks selected here. */
     checkFiles: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-    secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination))
+    secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination)),
+    skipped: Schema.optionalKey(Schema.Array(SkippedCheck).check(Schema.isMaxLength(200)))
   }),
   Schema.Struct({
     refused: Schema.String,
@@ -1030,10 +1077,10 @@ export const CommandResult = Schema.Union([
  * Runs the repository's checks at a revision with no agent, and where it left `baseline`, the default branch when left
  * out; or, with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
- * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `profileChange`, reads how
+ * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `surfaces`, reads the
+ * Surfaces its Repository Profile declares, or which a change touches; or, with `profileChange`, reads how
  * the Repository Profile differs between two revisions; or, with `releaseBuild`, reads a release tag's commit and the
- * platforms it builds; or, with `command`, runs one of the repository's commands at the
- * revision.
+ * platforms it builds; or, with `command`, runs one of the repository's commands at the revision.
  */
 export const VerificationWorkUnit = Schema.Struct({
   kind: Schema.Literal('verification'),
@@ -1061,6 +1108,7 @@ export const VerificationWorkUnit = Schema.Struct({
   deploy: Schema.optionalKey(DeployWork),
   versions: Schema.optionalKey(VersionsSpec),
   compare: Schema.optionalKey(CompareSpec),
+  surfaces: Schema.optionalKey(SurfacesSpec),
   profileChange: Schema.optionalKey(ProfileChangeSpec),
   releaseBuild: Schema.optionalKey(ReleaseBuildSpec),
   train: Schema.optionalKey(TrainSpec),
@@ -1075,11 +1123,13 @@ export const VerificationWorkUnit = Schema.Struct({
   checkFiles: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /** Hosts the Run's Workspace, Team and RepoBinding allow, which the check's sandbox adds. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  /** The commit whose change to `revision` selects the checks: the Runner reports the files changed since it. */
+  changedSince: VerifyRequest.fields.changedSince,
   blockedHosts: BlockedHosts,
   storageOrigin: StorageOrigin
 })
 
-export const WorkUnit = Schema.Union([OrchestrationWorkUnit, AgentStepWorkUnit, VerificationWorkUnit])
+export const WorkUnit = Schema.Union([OrchestrationWorkUnit, AgentStepWorkUnit, CaptureWorkUnit, VerificationWorkUnit])
 
 const MemoryMib = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 
@@ -1213,9 +1263,10 @@ export const programCrashOutputChars = 4000
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
  * the Step's pane, a check that stalled with no progress, services a check needs that a Runner could not start — these
- * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
- * allow it, or a person refused its deploy files, a merge, tag or deploy its Mission's delivery grant does not cover, or
- * work that ran out of the most memory it can have.
+ * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, a Surface
+ * the Step was given that could not be brought up or was lost, a deploy that started nothing, as its released tags do
+ * not allow it, or a person refused its deploy files, a merge, tag or deploy its Mission's delivery grant does not
+ * cover, or work that ran out of the most memory it can have.
  */
 export const WorkUnitFailureClass = Schema.Literals([
   'BranchConflict',
@@ -1223,6 +1274,7 @@ export const WorkUnitFailureClass = Schema.Literals([
   'CheckStalled',
   'ServicesUnavailable',
   'NoChecks',
+  ...SurfaceFailureClasses,
   'DeployRefused',
   'DeployNotApproved',
   'ReleaseCommandRefused',
@@ -1390,7 +1442,10 @@ export const VerificationEvidence = Schema.Struct({
   boundary: Schema.optionalKey(BoundaryChange),
   history: Schema.optionalKey(CommitHistory),
   profileChange: Schema.optionalKey(ProfileChange),
-  train: Schema.optionalKey(Train)
+  train: Schema.optionalKey(Train),
+  surfaces: Schema.optionalKey(SurfacesReading),
+  /** The checks the Runner did not run, as Kitman told it; Kitman records its own selection. */
+  skipped: Schema.optionalKey(Schema.Array(SkippedCheck).check(Schema.isMaxLength(200)))
 })
 
 /** A finished command's change, or a train, whose push the forge refused: a bundle on a hidden ref, and what it reports. */
@@ -1477,6 +1532,8 @@ export const WorkUnitOutcome = Schema.Struct({
   revision: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
   /** What a verification ran. */
   evidence: Schema.optionalKey(VerificationEvidence),
+  /** What a completed `capture` Step captured. */
+  capture: Schema.optionalKey(CaptureReport),
   boundary: Schema.optionalKey(BoundaryChange),
   /** What a base sync that merged did to the branch's own change. */
   catchUp: Schema.optionalKey(CatchUp),
@@ -1529,6 +1586,8 @@ export type WorkUnit = (typeof WorkUnit)['Type']
 export type OrchestrationWorkUnit = (typeof OrchestrationWorkUnit)['Type']
 
 export type AgentStepWorkUnit = (typeof AgentStepWorkUnit)['Type']
+
+export type CaptureWorkUnit = (typeof CaptureWorkUnit)['Type']
 
 export type ApprovedCheck = (typeof ApprovedCheck)['Type']
 

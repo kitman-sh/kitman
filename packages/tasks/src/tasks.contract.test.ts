@@ -392,6 +392,13 @@ contract('Tasks through the application services on Postgres', () => {
           { event: 'TaskRepositorySet', previousRepoBindingId: repoBindingId },
           { event: 'TaskReordered', sortKey: reordered.sortKey }
         ])
+        expect(history.items[2]?.refs).toEqual(
+          expect.arrayContaining([
+            { id: ada, kind: 'person', name: expect.any(String) },
+            { id: stateIn(first, 'backlog'), kind: 'workflow_state', name: 'Backlog' },
+            { id: stateIn(first, 'started'), kind: 'workflow_state', name: 'In Progress' }
+          ])
+        )
         expect(history.items.map(entry => entry.sequence)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
         expect(new Set(history.items.map(entry => entry.actor.id))).toEqual(new Set([ada]))
         expect(history.items[1]?.cause).toEqual({
@@ -611,6 +618,44 @@ contract('Tasks through the application services on Postgres', () => {
           started.startedAt,
           undefined,
           undefined
+        ])
+      })
+    )
+
+    it.effect('keeps since across a move between two started states, and takes the time of a move to Done', () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, first } = yield* workspace('Since')
+        const commands = yield* TaskCommands
+        const queries = yield* TaskQueries
+
+        const { id: taskId } = yield* commands.create({
+          workspaceId,
+          teamId: first.id,
+          title: 'Go',
+          origin: { kind: 'manual' },
+          actor
+        })
+
+        const [progress, review] = first.states.filter(state => state.category === 'started')
+        const states = [progress?.id, review?.id, stateIn(first, 'completed')]
+        const shown = []
+
+        for (const stateId of states) {
+          yield* TestClock.adjust('1 hour')
+          yield* commands.changeState({ workspaceId, taskId, actor, stateId: stateId ?? WorkflowStateId.make('none') })
+          shown.push((yield* queries.get({ workspaceId, ref: taskId })).projectedStatus)
+        }
+
+        const moves = (yield* queries.history({ workspaceId, taskId })).items
+          .filter(entry => entry.change.event === 'TaskStateChanged')
+          .map(entry => entry.occurredAt)
+          .toSorted()
+
+        expect(new Set(moves).size).toBe(3)
+        expect(shown.map(({ kind, word, since }) => ({ kind, word, since }))).toEqual([
+          { kind: 'started', word: progress?.name, since: moves[0] },
+          { kind: 'started', word: review?.name, since: moves[0] },
+          { kind: 'completed', word: 'Done', since: moves[2] }
         ])
       })
     )

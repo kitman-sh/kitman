@@ -40,7 +40,7 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TaskCommands, TaskRepository, TeamCommands } from '@kitman/tasks/application'
 import { TeamId, TeamKey, UserId, type Actor } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
-import { asc, eq, sql } from 'drizzle-orm'
+import { asc, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
@@ -1393,29 +1393,16 @@ contract('similar_knowledge_search migration backfill (KIT-880)', () => {
       const rfArtifactId = `${prefix}-mig-rf`
       const summaryArtifactId = `${prefix}-mig-sum`
 
-      yield* db.execute(
-        sql`INSERT INTO organizations (id, name, slug, created_at) VALUES (${workspaceId}, 'Mig WS', ${workspaceId}, ${now})`
-      )
-      yield* db.insert(runs).values({
-        id: runId,
-        workspaceId,
-        loopId: 'review',
-        loopVersion: '1.0.0',
-        resourceVersion: 1,
-        status: 'completed',
-        claimable: false,
-        triggerJson: {
-          event: 'manual.requested',
-          eventId: `${runId}-event`,
-          occurredAt: now.toISOString(),
-          metadata: {}
-        },
-        stateJson: { stepStates: [], resultMetadata: {} },
-        createdAt: now,
-        updatedAt: now
-      })
-
       yield* migrations.script(`
+        INSERT INTO organizations (id, name, slug, created_at)
+        VALUES ('${workspaceId}', 'Mig WS', '${workspaceId}', '${now.toISOString()}');
+        INSERT INTO runs (id, workspace_id, loop_id, loop_version, resource_version, status, claimable, trigger_json, state_json, created_at, updated_at)
+        VALUES (
+          '${runId}', '${workspaceId}', 'review', '1.0.0', 1, 'completed', false,
+          '{"event":"manual.requested","eventId":"${runId}-event","occurredAt":"${now.toISOString()}","metadata":{}}'::jsonb,
+          '{"stepStates":[],"resultMetadata":{}}'::jsonb,
+          '${now.toISOString()}', '${now.toISOString()}'
+        );
         INSERT INTO run_artifacts (id, workspace_id, run_id, root_run_id, step, kind, title, text, data_json)
         VALUES
           ('${rfArtifactId}', '${workspaceId}', '${runId}', '${runId}', 'rf', 'review-findings', 'Findings', 'Text',

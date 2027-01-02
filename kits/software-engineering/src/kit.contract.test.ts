@@ -239,7 +239,8 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     expect((await detail('hindsight'))?.schedule).toEqual({
       rule: { frequency: 'weekly', daysOfWeek: [1], hour: 9, minute: 0 },
       timezone: 'UTC',
-      on: false
+      on: false,
+      optIns: []
     })
     expect(await detail('mission-update')).toMatchObject({
       id: 'mission-update',

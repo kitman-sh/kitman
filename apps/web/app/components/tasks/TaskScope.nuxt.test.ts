@@ -1,3 +1,4 @@
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { describe, expect, test, vi } from 'vitest'
@@ -15,6 +16,7 @@ const task: TeamTask = {
   acceptanceCriteria: [],
   type: { id: 'type-1', name: 'Feature', color: 'green' },
   state: { id: 'state-1', name: 'Todo', category: 'unstarted', position: 1, color: 'gray', agentPickup: false },
+  projectedStatus: shownTaskStatus({ name: 'Todo', category: 'unstarted' }),
   priority: 'none',
   creator: { type: 'human', id: 'user-1' },
   origin: { kind: 'manual' },

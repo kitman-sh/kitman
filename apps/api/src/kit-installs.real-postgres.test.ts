@@ -3,14 +3,13 @@ import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { fakeNpmRegistry, forgetHeld, type FakeNpmRegistry } from '@kitman/application/fake-npm-registry'
 import { createId } from '@kitman/core'
-import { decodeJsonString, encodeJsonStringSync } from '@kitman/core/json'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import { NpmRegistry } from '@kitman/core/npm-registry'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { kits, members, organizations, teamMembers, teams, users } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
-import { createKitmanMcpHttpHandler, createSdkOperationDispatcher, McpPlatformLive } from '@kitman/mcp'
+import { McpPlatformLive } from '@kitman/mcp'
 import { KitmanClient } from '@kitman-sh/sdk'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -22,6 +21,7 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Scope from 'effect/Scope'
 import { tmpdir } from 'node:os'
 import { createApp } from './app'
+import { codeMode } from './code-mode.test-support'
 import { AppConfig, AppConfigLive } from './infra/config'
 import { AppLayer } from './layer'
 
@@ -271,51 +271,7 @@ contract('Adding an npm Kit through the API and Code Mode', () => {
     'adds, pins, unpins and removes through the generated Code Mode contract, refusing as the API does',
     () =>
       Effect.gen(function* () {
-        const handler = createKitmanMcpHttpHandler({
-          authorizeRequest: () => Effect.succeed(true),
-          dispatchOperation: createSdkOperationDispatcher(new KitmanClient(client))
-        })
-
-        yield* Effect.addFinalizer(() => handler.close)
-
-        const execute = (code: string) =>
-          Effect.gen(function* () {
-            const response = yield* Effect.promise(() =>
-              handler(
-                new Request('http://localhost/mcp', {
-                  method: 'POST',
-                  headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
-                  body: encodeJsonStringSync({
-                    jsonrpc: '2.0',
-                    id: 1,
-                    method: 'tools/call',
-                    params: { name: 'execute', arguments: { code } }
-                  })
-                })
-              )
-            )
-
-            const body = yield* Effect.promise(() => response.text())
-
-            // The MCP response is the SSE stream's last `data:` event; its result is one JSON text.
-            const message = yield* decodeJsonString(
-              body
-                .split('\n')
-                .findLast(line => line.startsWith('data: {'))
-                ?.slice(6) ?? body
-            )
-
-            const [content] =
-              RuntimeType.isJsonObject(message) &&
-              RuntimeType.isJsonObject(message.result) &&
-              Array.isArray(message.result.content)
-                ? message.result.content
-                : []
-
-            return RuntimeType.isJsonObject(content) && RuntimeType.isString(content.text)
-              ? yield* decodeJsonString(content.text)
-              : message
-          })
+        const execute = yield* codeMode(new KitmanClient(client))
 
         const owner = `{ workspaceId: '${workspaceId}', options: { teamId: '${teamId}' } }`
 

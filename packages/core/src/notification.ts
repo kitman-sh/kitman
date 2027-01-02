@@ -3,6 +3,7 @@ import { Id, Timestamp } from './common'
 import { NotificationProjectSubject, NotificationProjectUpdateSubject } from './mission-persisted-values'
 import { repoTokenSetCommand } from './repo-binding'
 import type { WorkspaceNotificationPreferences } from './workspace'
+import { RowSubject } from './row-subject'
 import { cannotStartWords } from './start-needs'
 import { TaskStateCategories } from './task'
 
@@ -199,7 +200,8 @@ export type InboxFilter = (typeof InboxFilters)[number]
 
 /** One subject's Notifications for its recipient, newest first; the item a person works in their Inbox. */
 export const InboxItem = Schema.Struct({
-  subject: NotificationSubject,
+  /** The subject with its status now; one that is no Run, Task or Runner, or that its reader may not see, has none. */
+  subject: Schema.Struct({ ...NotificationSubject.fields, ...RowSubject.fields }),
   /** What the item asks of its recipient, until it is done. */
   action: Schema.optionalKey(Schema.Literals(InboxActions)),
   unread: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

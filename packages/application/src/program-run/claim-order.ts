@@ -29,6 +29,7 @@ import {
   agentStepCapabilities,
   agentStepNeedColumns,
   agentStepRunSandbox,
+  captureNeed,
   onlineRunnersIn,
   unrunnable,
   verificationNeed,
@@ -42,6 +43,7 @@ import {
   requireStepLease,
   takesAgain
 } from './agent-steps'
+import { offeredCapture } from './captures'
 import { type EnvironmentClaim, WorkHeldBack } from './environment-room'
 import { offeredOrchestration } from './lifecycle'
 import { launchable } from './queue'
@@ -70,8 +72,15 @@ import { offeredVerification, readsBaseProfile } from './verifications'
 /** At most this many Work Units are recorded overdue at once, the earliest overdue first. */
 const overdueRecordBatch = 200
 
-/** A kind of Work Unit, with a completed Run's Judgement and Experiment side attempts apart from live work. */
-export type ClaimKind = Exclude<WorkUnitKind, 'embedding'> | 'finished_judgement' | 'experiment_side_attempt'
+/**
+ * A kind of Work Unit, with a completed Run's Judgement and Experiment side attempts apart from live work, and a
+ * `capture`, which launches no agent, apart from all three.
+ */
+export type ClaimKind =
+  | Exclude<WorkUnitKind, 'embedding'>
+  | 'finished_judgement'
+  | 'capture'
+  | 'experiment_side_attempt'
 
 type Claimant = TeamReach &
   Omit<EnvironmentClaim, 'freeMemoryMib'> & {
@@ -96,6 +105,10 @@ type Claimant = TeamReach &
     readonly readsVersions?: boolean
     /** The Runner compares revisions' histories. */
     readonly compares?: boolean
+    /** The Runner reads and brings up Surfaces. */
+    readonly bringsUpSurfaces?: boolean
+    /** The Runner takes `capture` Steps. */
+    readonly takesCaptures?: boolean
     /** The Runner reads what a change does to the Repository Profile. */
     readonly readsProfileChanges?: boolean
     /** The Runner reads what a release tag builds. */
@@ -135,6 +148,7 @@ type VerificationCapability = Exclude<
 
 const VerificationCapabilities: readonly VerificationCapability[] = [
   'compare',
+  'surfaces',
   'deploy',
   'measure',
   'releaseBuild',
@@ -149,6 +163,7 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
 
 const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolean> => ({
   compare: claimant.compares === true,
+  surfaces: claimant.bringsUpSurfaces === true,
   deploy: claimant.deploys === true,
   measure: claimant.measures,
   releaseBuild: claimant.readsReleaseBuilds === true,
@@ -163,6 +178,7 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
 
 const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   compare: isNotNull(runVerifications.compareJson),
+  surfaces: isNotNull(runVerifications.surfacesJson),
   deploy: isNotNull(runVerifications.deployJson),
   measure: isNotNull(runVerifications.measureJson),
   releaseBuild: isNotNull(runVerifications.releaseBuildJson),
@@ -342,6 +358,11 @@ const liveHeads = (
       ? oldest(q, input, now, turn, offeredOrchestration(q, input, now))
       : Effect.succeed([]),
     oldestStep(q, input, now, turn, offeredStep(q, input, now)),
+    input.takesCaptures === true && input.pool === 'io'
+      ? Effect.map(oldestStep(q, input, now, turn, offeredCapture(q, input, now)), heads =>
+          heads.map(head => ({ ...head, kind: 'capture' as const }))
+        )
+      : Effect.succeed([]),
     oldest(q, input, now, turn, offeredVerification(q, input, now))
   ])
 
@@ -351,12 +372,16 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
       const now = input.now ?? (yield* currentDate)
 
       const [held] = yield* db
-        .select({ kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind') })
+        .select({
+          kind: sql<Exclude<WorkUnitKind, 'embedding'>>`${workUnits.kind}`.as('kind'),
+          captures: sql<boolean>`${stepAttempts.captureJson} IS NOT NULL`
+        })
         .from(workUnits)
+        .leftJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
         .where(and(heldByClaim(input, now), sql`${workUnits.kind} <> 'embedding'`))
         .limit(1)
 
-      if (held !== undefined) return { kinds: [held.kind] }
+      if (held !== undefined) return { kinds: [held.captures ? 'capture' : held.kind] }
 
       if (input.heldOnly === true) return { kinds: [] }
 
@@ -367,7 +392,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
           kinds: (yield* oldest(db, input, now, turn, offeredVerification(db, input, now))).map(head => head.kind)
         }
 
-      const [[orchestration, step, verification], judgement, sideAttempt] = yield* Effect.all([
+      const [[orchestration, step, capture, verification], judgement, sideAttempt] = yield* Effect.all([
         liveHeads(db, input, now, turn),
         input.pool === 'io'
           ? oldestStep(db, input, now, turn, offeredFinishedJudgement(db, input, now))
@@ -382,7 +407,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
           .limit(1)
       ])
 
-      const heads = [...orchestration, ...step, ...verification]
+      const heads = [...orchestration, ...step, ...capture, ...verification]
         .map(head => ({ ...head, rank: claimRankOf(head.claimRank, head.ships) }))
         .toSorted((a, b) => compareClaimOrder(a, b, turn))
 
@@ -442,6 +467,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       deploys: true,
                       readsVersions: true,
                       compares: true,
+                      bringsUpSurfaces: true,
                       readsProfileChanges: true,
                       readsReleaseBuilds: true,
                       runsCommands: true,
@@ -458,7 +484,10 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const steps =
-        claimant.appliesChanges === true && claimant.pushesFinishedWork === true && claimant.readsProfiles === true
+        claimant.appliesChanges === true &&
+        claimant.bringsUpSurfaces === true &&
+        claimant.pushesFinishedWork === true &&
+        claimant.readsProfiles === true
           ? []
           : yield* db
               .select({
@@ -477,11 +506,18 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                 and(
                   offeredStep(
                     db,
-                    { ...claimant, appliesChanges: true, pushesFinishedWork: true, readsProfiles: true },
+                    {
+                      ...claimant,
+                      appliesChanges: true,
+                      bringsUpSurfaces: true,
+                      pushesFinishedWork: true,
+                      readsProfiles: true
+                    },
                     now
                   ),
                   or(
                     claimant.appliesChanges === true ? undefined : agentStepNeedColumns.appliesChange,
+                    claimant.bringsUpSurfaces === true ? undefined : agentStepNeedColumns.usesSurfaces,
                     claimant.pushesFinishedWork === true ? undefined : agentStepNeedColumns.finishedWork,
                     claimant.readsProfiles === true ? undefined : agentStepNeedColumns.inRepository
                   )
@@ -490,12 +526,27 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .orderBy(...claimOrderBy(now, 'overdue', claimOverdueSince(now, claimant)))
               .limit(20)
 
+      const captures =
+        claimant.bringsUpSurfaces === true
+          ? []
+          : yield* db
+              .select({ ...unitColumns, step: stepAttempts.stepKey, requestedByUserId: runRequester })
+              .from(workUnits)
+              .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
+              .innerJoin(runs, eq(runs.id, workUnits.runId))
+              .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
+              .where(offeredCapture(db, { ...claimant, takesCaptures: true }, now))
+              .orderBy(...claimOrderBy(now, 'overdue', claimOverdueSince(now, claimant)))
+              .limit(20)
+
       const waiting = [
+        ...captures.map(capture => ({ ...capture, need: captureNeed })),
         ...steps.map(
           ({
             choices,
             sandbox,
             appliesChange,
+            usesSurfaces,
             finishedWork,
             onSubscription,
             inRepository,
@@ -510,7 +561,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               kind: 'agent_step',
               choices,
               sandbox,
-              capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository }),
+              capabilities: agentStepCapabilities({ appliesChange, usesSurfaces, finishedWork, inRepository }),
               projectPlatform: stepPlatform,
               ...agentStepRunSandbox({ finishedWork, onSubscription, sandbox, stepPlatform, runSandbox }),
               ...loginNeeds({

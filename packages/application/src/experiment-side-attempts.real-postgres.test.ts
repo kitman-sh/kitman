@@ -507,6 +507,7 @@ describe('experiment side attempts (KIT-837)', () => {
           | 'finished_judgement'
           | 'experiment_side_attempt'
           | 'orchestration'
+          | 'capture'
           | 'verification'
         readonly claimed: StepClaim
       }
@@ -545,6 +546,11 @@ describe('experiment side attempts (KIT-837)', () => {
           if (kind === 'orchestration')
             return store
               .claimOrchestration({ ...claimant, ...pass, idempotencyKey })
+              .pipe(Effect.map(claimed => (claimed === undefined ? undefined : { kind, claimed: asEmptyStep })))
+
+          if (kind === 'capture')
+            return store
+              .claimCapture({ ...claimant, idempotencyKey, turn: pass.turn })
               .pipe(Effect.map(claimed => (claimed === undefined ? undefined : { kind, claimed: asEmptyStep })))
 
           return store
@@ -1205,7 +1211,7 @@ describe('experiment side attempts (KIT-837)', () => {
           updatedAt: displayNow.toISOString()
         }
 
-        const display = yield* run(
+        const { display } = yield* run(
           Effect.gen(function* () {
             const db = yield* KitmanDb
             const store = yield* ProgramRunStore

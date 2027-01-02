@@ -68,6 +68,7 @@ export const durableRun = <In, Out, E>(
         return launched(question, { questionId: question.step })
       },
       startAgentStep: step => launched(step, { stepAttemptId: step.step }),
+      startCapture: () => unused('captures'),
       startVerification: verification => {
         verifications.push({ step: verification.step, revision: verification.revision })
 

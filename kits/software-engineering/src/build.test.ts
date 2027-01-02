@@ -286,6 +286,39 @@ describe('build', () => {
       })
     ))
 
+  it('settles and approves a change that skips every check for its paths, and names them in the evidence', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, approvals, activities } = host()
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: words,
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: {
+            'rallied/reviewed/verify': {
+              ...verified('r1', []),
+              skipped: [
+                { name: 'web', reason: 'paths' },
+                { name: 'api', reason: 'paths' }
+              ]
+            }
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+          settled: true,
+          unsettled: [],
+          approval: { approved: true }
+        })
+        expect(approvals).toEqual([{ changeRequestId: 'cr-1', head: 'r1', review: 'rallied/reviewed/review' }])
+        expect(opened[0]?.body).toContain('Not run, as the change touches none of their paths: `web`, `api`.')
+        expect(opened[0]?.body).not.toContain('| Check | Command | Result |')
+      })
+    ))
+
   describe('a Task whose blocker another plan delivered', () => {
     const read = (state: 'landed' | 'missing') => ({
       status: 'read',
@@ -887,6 +920,7 @@ describe('build', () => {
         expect(run.steps.map(step => step.name)).toEqual([
           'write-back:started',
           'criteria:start',
+          'surfaces',
           'implemented/implement',
           'implemented/declared',
           'rallied/reviewed/sync',
@@ -899,6 +933,11 @@ describe('build', () => {
           'opened/change-request',
           'opened/write-back',
           'opened/approve'
+        ])
+        expect(run.verifyLaunches.map(launch => [launch.step, launch.changedSince])).toEqual([
+          ['implemented/declared', undefined],
+          ['rallied/reviewed/verify', upToDate.base],
+          ['rallied/reviewed#2/verify', upToDate.base]
         ])
         // Its last Review passed on the head that ships, so that Review approves it, not the Build that wrote it.
         expect(approvals).toEqual([{ changeRequestId: 'cr-1', head: 'r2', review: 'rallied/reviewed#2/review' }])
@@ -1563,9 +1602,10 @@ describe('build', () => {
         const reproduced = yield* testLoop(build, script(verified('r0', [check('regression', 'failed')])))
         const unreproduced = yield* testLoop(build, script(verified('r0', [check('regression', 'passed')])))
 
-        expect(reproduced.steps.map(step => step.name).slice(0, 5)).toEqual([
+        expect(reproduced.steps.map(step => step.name).slice(0, 6)).toEqual([
           'write-back:started',
           'criteria:start',
+          'surfaces',
           'reproduced/reproduce',
           'reproduced/verify',
           'implemented/implement'
@@ -2867,10 +2907,11 @@ describe('build', () => {
           activities
         })
 
-        expect(run.steps.map(step => step.name).slice(0, 6)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 7)).toEqual([
           'blockersAwaited/baseLooked/read',
           'write-back:started',
           'criteria:start',
+          'surfaces',
           'implemented/implement',
           'implemented/criteria',
           'implemented/declared'
@@ -3448,7 +3489,7 @@ describe('build', () => {
           expect(asked).toHaveLength(1)
           expect(run.verifyLaunches).toEqual([
             { step: 'implemented/declared', tier: 'inner', checks: [], resourceClass: 'io' },
-            { step: 'rallied/reviewed/verify', tier: 'inner', suggested: added }
+            { step: 'rallied/reviewed/verify', tier: 'inner', changedSince: upToDate.base, suggested: added }
           ])
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
           expect(opened[0]?.body).toContain('| test (suggested by the agent) | `mise run test` | passed |')
@@ -3478,7 +3519,11 @@ describe('build', () => {
             const { run, asked } = yield* buildOn(declared, {}, { 'rallied/reviewed/verify': passing('r1') })
 
             expect(asked).toEqual([])
-            expect(run.verifyLaunches.at(-1)).toEqual({ step: 'rallied/reviewed/verify', tier: 'inner' })
+            expect(run.verifyLaunches.at(-1)).toEqual({
+              step: 'rallied/reviewed/verify',
+              tier: 'inner',
+              changedSince: upToDate.base
+            })
             expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true })
           }
         })
@@ -3492,7 +3537,9 @@ describe('build', () => {
           })
 
           expect(asked).toEqual([])
-          expect(run.verifyLaunches).toEqual([{ step: 'rallied/reviewed/verify', tier: 'inner', suggested: added }])
+          expect(run.verifyLaunches).toEqual([
+            { step: 'rallied/reviewed/verify', tier: 'inner', changedSince: upToDate.base, suggested: added }
+          ])
         })
       ))
 
@@ -5050,15 +5097,53 @@ describe('build', () => {
           activities: host().activities
         })
 
-        expect(run.steps.map(step => step.name).slice(0, 4)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
           'write-back:started',
           'criteria:start',
+          'surfaces',
           'reproduced/verify',
           'implemented/implement'
         ])
         expect(run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'BaseVerified' })
         expect(JSON.stringify(run.visits[0])).not.toContain('412 pass')
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+      })
+    ))
+
+  it("runs a fork's Layer in place of `reproduced` for every Outcome, and steers the implementer by what it proves", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const asked: unknown[] = []
+
+        const fork = defineLoop({
+          ...kit.loops.build,
+          provide: kit.steps.reproduced.layer(({ outcome }) => {
+            asked.push(outcome)
+
+            return Effect.succeed(new kit.BaseVerified({ base: passing('r0') }))
+          })
+        })
+
+        const { land: _, ...unsaid } = words
+
+        for (const outcome of ['feature', 'bug', 'refactor'] as const) {
+          const run = yield* testLoop(fork, {
+            context: buildContext,
+            input: { ...unsaid, outcome },
+            outputs: { ...synced, 'implemented/implement': implemented },
+            verifications: { 'rallied/reviewed/verify': passing('r1') },
+            children: {
+              'rallied/reviewed/review': review([]),
+              'landed/land': { status: 'merged', reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+            },
+            fullAuto: true,
+            activities: host().activities
+          })
+
+          expect(run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'BaseVerified' })
+        }
+
+        expect(asked).toEqual(['feature', 'bug', 'refactor'])
       })
     ))
 
@@ -5102,6 +5187,7 @@ describe('build', () => {
           expect(run.steps.map(step => step.name)).toEqual([
             'write-back:started',
             'criteria:start',
+            'surfaces',
             'implemented/careful',
             'rallied/reviewed/sync',
             'rallied/reviewed/verify',

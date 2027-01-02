@@ -113,7 +113,7 @@ const launchLoginNeeds = (
 /** What a Step that may launch on `choices` needs of its Runner. */
 export const launchNeed = (
   step: StepRun & {
-    readonly launch: Pick<ProgramStepLaunch, 'sandbox' | 'applyChange' | 'finishedWork' | 'secrets'>
+    readonly launch: Pick<ProgramStepLaunch, 'sandbox' | 'applyChange' | 'surfaces' | 'finishedWork' | 'secrets'>
     readonly choices: readonly AgentChoice[]
     readonly repoBindingId: string | null
     readonly projectPlatform: ProjectPlatform | null
@@ -123,6 +123,7 @@ export const launchNeed = (
   const { launch, choices, projectPlatform, runSandbox } = step
   const sandbox = launch.sandbox ?? null
   const appliesChange = launch.applyChange !== undefined
+  const usesSurfaces = launch.surfaces !== undefined
   const finishedWork = launch.finishedWork === true
 
   return {
@@ -130,7 +131,12 @@ export const launchNeed = (
     choices,
     sandbox,
     projectPlatform,
-    capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository: step.repoBindingId !== null }),
+    capabilities: agentStepCapabilities({
+      appliesChange,
+      usesSurfaces,
+      finishedWork,
+      inRepository: step.repoBindingId !== null
+    }),
     ...agentStepRunSandbox({
       finishedWork,
       onSubscription:
@@ -389,7 +395,14 @@ export const launchableAt = (
     readonly launch: StepChoices &
       Pick<
         ProgramStepLaunch,
-        'agentId' | 'sandbox' | 'untrustedEvidence' | 'toolless' | 'applyChange' | 'finishedWork' | 'secrets'
+        | 'agentId'
+        | 'sandbox'
+        | 'untrustedEvidence'
+        | 'toolless'
+        | 'applyChange'
+        | 'surfaces'
+        | 'finishedWork'
+        | 'secrets'
       >
   },
   reportedBy: string,

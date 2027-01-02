@@ -11,11 +11,16 @@ import {
   type RunDiffPatchListing,
   type RunDiffStatListing,
   runActorId,
+  surfaceDefinitionDigest,
+  type SurfaceDefinition,
+  type SurfaceRef,
   tagVersion
 } from '@kitman/core'
+import { withRunFileAddresses } from '@kitman/core/run-file-link'
 import { effectUnconfirmed } from '@kitman/core/run-journal'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
+import { webAddress } from '@kitman/core/web-address'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -54,6 +59,7 @@ import {
   type OwnChangeRequest,
   type VerifyCommandReleaseResult
 } from './program-run/forge-effects'
+import { surfaceRefused, type SurfaceStanding } from './program-run/surfaces'
 import type { DeliveryAuthorization } from './mission-delivery-grant'
 import { readPendingRelease, readUntaggedRelease, ReleaseHistories } from './release-records'
 import type { BlockersInBase, PlannedTicket } from './program-run/blocker-deliveries'
@@ -64,6 +70,7 @@ import {
   type ProgramLease,
   type RunChangeRequestTarget
 } from './program-run.store'
+import { runFileLink } from './run-file-search'
 
 /** A comment on one line of a file in the ChangeRequest's head. */
 export type ReviewAnchor = { readonly file: string; readonly line: number; readonly body: string }
@@ -792,6 +799,23 @@ export class HostEffects extends Context.Service<
       { readonly approved: true; readonly reviewId: string } | { readonly approved: false; readonly reason: string },
       Error
     >
+    /**
+     * The approved definition of a Surface an agent Step was given, under that Step's lease. Refused, with a
+     * `SurfaceRefusal` as its code, unless the reference is of the Run's repository, its `baseCommit` is on the Run's
+     * target branch, and its digest is the approved definition's. A Run without the `surfaces` capability is refused with
+     * `capability_denied`.
+     */
+    readonly approvedSurface: (lease: ProgramLease, ref: SurfaceRef) => Effect.Effect<SurfaceDefinition, Error>
+    /**
+     * Judges the commit a `captureBaseline` Step captures as `approvedSurface` judges a `baseCommit`, under that
+     * Step's lease: its Runner checks nothing of that commit out before this stands.
+     */
+    readonly checkBaseline: (lease: ProgramLease) => Effect.Effect<void, Error>
+    /**
+     * Judges the commit as `checkBaseline` does, and keeps `definition`, what the Step's Runner read there, as the one
+     * approved for the Step.
+     */
+    readonly approveBaseline: (lease: ProgramLease, definition: SurfaceDefinition | null) => Effect.Effect<void, Error>
     /** Notes once on an open ChangeRequest on the Run's repository (or `repoBindingId`) why it is closed, then closes it. */
     readonly closeChangeRequest: (
       lease: ProgramLease,
@@ -1317,6 +1341,11 @@ const historyOf = (writer: RunChangeRequests): RevisionHistory => ({
   parents: revision => writer.parents({ revision })
 })
 
+/** Where people open Kitman, for what it links to from a forge. */
+export const WebAppUrl = Context.Reference<string>('@kitman/application/WebAppUrl', {
+  defaultValue: () => 'http://localhost:3010'
+})
+
 export const HostEffectsLive = Layer.effect(
   HostEffects,
   Effect.gen(function* () {
@@ -1324,6 +1353,11 @@ export const HostEffectsLive = Layer.effect(
     const events = yield* EventService
     const ledger = yield* ExternalEffectLedger
     const forges = yield* ForgeWrites
+    const webAppUrl = yield* WebAppUrl
+
+    const linkingRunFiles = (body: string, runId: string) =>
+      withRunFileAddresses(body, fileId => webAddress(webAppUrl, runFileLink(runId, fileId)))
+
     const db = yield* KitmanDb
     const histories = yield* ReleaseHistories
     const notifications = yield* Notifications
@@ -1334,6 +1368,38 @@ export const HostEffectsLive = Layer.effect(
         Effect.provideService(ReleaseHistories, histories),
         Effect.provideService(Notifications, notifications)
       )
+
+    /** Refuses a Surface whose `baseCommit` is not on the first of its `branches` that exists. */
+    const requireOnTarget = (ref: SurfaceRef, { repository, branches }: Omit<SurfaceStanding, 'definition'>) =>
+      Effect.gen(function* () {
+        const forge = yield* forges.changeRequests(repository)
+
+        let target: { readonly branch: string; readonly head: string } | undefined
+
+        for (const branch of branches) {
+          const head = yield* forge.branchHead({ branch })
+
+          if (head === null) continue
+          target = { branch, head }
+          break
+        }
+
+        if (target === undefined || !(yield* forge.contains({ revision: target.head, ancestor: ref.baseCommit })))
+          return yield* surfaceRefused(
+            'SurfaceCommitRefused',
+            `Surface ${ref.name} was read at ${ref.baseCommit}, which is not on the target branch ${target?.branch ?? branches.join(' or ')}`
+          )
+      })
+
+    /** The Surface the `captureBaseline` Step under `lease` captures, refused as `requireOnTarget` refuses it. */
+    const standingBaseline = (lease: ProgramLease) =>
+      Effect.gen(function* () {
+        const { surface, ...standing } = yield* programs.baselineStanding(lease)
+
+        yield* requireOnTarget(surface, standing)
+
+        return surface
+      })
 
     const postComment = (
       lease: ProgramLease,
@@ -1370,6 +1436,7 @@ export const HostEffectsLive = Layer.effect(
 
         const number = target.changeRequestNumber
         const { threadId, summary, anchors } = effect
+        const body = linkingRunFiles(effect.body, target.runId)
 
         const performed = yield* throughLedger(ledger, {
           prepared,
@@ -1379,15 +1446,15 @@ export const HostEffectsLive = Layer.effect(
             anchors !== undefined
               ? comments.anchor({ number, anchors, marker })
               : summary !== undefined
-                ? comments.upsert({ number, key: summary, body: effect.body })
+                ? comments.upsert({ number, key: summary, body })
                 : threadId === undefined
-                  ? comments.post({ number, body: effect.body, marker })
-                  : comments.reply({ number, threadId, body: effect.body, marker }),
+                  ? comments.post({ number, body, marker })
+                  : comments.reply({ number, threadId, body, marker }),
           lookup:
             anchors !== undefined
               ? comments.findAnchored({ number, count: anchors.length, marker })
               : summary !== undefined
-                ? comments.findUpserted({ number, key: summary, body: effect.body })
+                ? comments.findUpserted({ number, key: summary, body })
                 : threadId === undefined
                   ? comments.find({ number, marker })
                   : comments.findReply({ number, threadId, marker })
@@ -1450,9 +1517,9 @@ export const HostEffectsLive = Layer.effect(
         )
 
         const lookup = writer.find({ sourceBranch: target.sourceBranch, effectMarker: marker })
+        const body = linkingRunFiles(effect.body, target.runId)
 
-        const rewrite = (number: string) =>
-          writer.rewrite({ number, title: effect.title, body: effect.body, effectMarker: marker })
+        const rewrite = (number: string) => writer.rewrite({ number, title: effect.title, body, effectMarker: marker })
 
         const prepared = yield* prepareIn(ledger, {
           workUnitId: lease.workUnitId,
@@ -1478,7 +1545,7 @@ export const HostEffectsLive = Layer.effect(
                   sourceBranch: target.sourceBranch,
                   targetBranch: target.targetBranch,
                   title: effect.title,
-                  body: effect.body,
+                  body,
                   effectMarker: marker
                 })
               : yield* rewrite(existing.number)
@@ -1539,8 +1606,9 @@ export const HostEffectsLive = Layer.effect(
         const lookup = writer.find({ sourceBranch: target.sourceBranch, effectMarker: marker })
         const openNow = writer.openBetween({ sourceBranch: target.sourceBranch, targetBranch: target.targetBranch })
 
-        const rewrite = (number: string) =>
-          writer.rewrite({ number, title: request.title, body: request.body, effectMarker: marker })
+        const body = linkingRunFiles(request.body, target.runId)
+
+        const rewrite = (number: string) => writer.rewrite({ number, title: request.title, body, effectMarker: marker })
 
         const record = (opened: RunChangeRequest & { readonly title: string }, by: 'run' | 'person') =>
           Effect.gen(function* () {
@@ -1596,7 +1664,7 @@ export const HostEffectsLive = Layer.effect(
             sourceBranch: target.sourceBranch,
             targetBranch: target.targetBranch,
             title: request.title,
-            body: request.body,
+            body,
             effectMarker: marker
           })
           .pipe(
@@ -2717,6 +2785,41 @@ export const HostEffectsLive = Layer.effect(
 
           return { approved: true, reviewId: recorded.reviewId } as const
         }).pipe(waitingOnForge('approval')),
+      approvedSurface: (lease, ref) =>
+        Effect.gen(function* () {
+          const { definition, ...standing } = yield* programs.surfaceStanding(lease, ref)
+
+          yield* requireOnTarget(ref, standing)
+
+          if (definition === undefined)
+            return yield* surfaceRefused(
+              'SurfaceNotDescribed',
+              `No \`surfaces\` Step of this Run read a Surface ${ref.name} at ${ref.baseCommit}`
+            )
+
+          const approved = surfaceDefinitionDigest(definition)
+
+          if (approved !== ref.definitionDigest)
+            return yield* surfaceRefused(
+              'SurfaceDefinitionMismatch',
+              `Surface ${ref.name} is referred to with the definition ${ref.definitionDigest}, and the one approved at ${ref.baseCommit} is ${approved}`
+            )
+
+          return definition
+        }),
+      checkBaseline: lease => Effect.asVoid(standingBaseline(lease)),
+      approveBaseline: (lease, definition) =>
+        Effect.gen(function* () {
+          const surface = yield* standingBaseline(lease)
+
+          if (definition !== null && definition.name !== surface.name)
+            return yield* surfaceRefused(
+              'SurfaceDefinitionMismatch',
+              `The Runner read the Surface ${definition.name} for a baseline of ${surface.name}`
+            )
+
+          yield* programs.recordBaseDefinition(lease, definition)
+        }),
       closeChangeRequest: (lease, { step, number, head, note, repoBindingId }) =>
         Effect.gen(function* () {
           const target = yield* programs.repositoryTarget(lease, 'merge_change_request', repoBindingId)

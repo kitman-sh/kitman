@@ -5,12 +5,15 @@ import {
   ProfileChecks,
   releaseCommandName,
   RepositoryCheck,
+  SurfaceDefinition,
   withPolicyBlock,
   type AgentStepWorkUnit,
   type BlockedPolicies,
+  type DescribedSurfacesReading,
   type ProfileConstraints
 } from '@kitman/core'
-import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
+import { storableText } from '@kitman/core/json'
+import type { RepositoryProfile, RepositorySurface } from '@kitman-sh/sdk/repository'
 import {
   evaluateRepositoryConfig,
   findRepositoryConfig,
@@ -27,7 +30,7 @@ import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import type { RunCheckouts } from './agent-step-executor'
 import { gitAt, gitIn } from './checkout-git'
-import { readConventions, type Conventions } from './repository-conventions'
+import { checkoutText, readConventions, type Conventions } from './repository-conventions'
 
 /** The Repository Profile a checkout's `kitman.config.ts` gives, and the directory, from the checkout's root, it runs in. */
 export type ReadProfile = {
@@ -173,12 +176,13 @@ export const headRef = (branch: string) => `refs/remotes/origin/${branch}`
 export const remoteBranch = (revision: string) =>
   revision.startsWith('origin/') ? revision.slice('origin/'.length) : revision
 
-/** The Repository Profile at `baseRevision`, the head of `branch`, read in a clean checkout of its own. */
-export const profileAtHeadOf = (
+/** What `read` gives of `baseRevision`, the head of `branch`, in a clean checkout of its own. */
+const readAtHeadOf = <A, E, R>(
   source: ProfileSource,
   checkouts: RunCheckouts,
   branch: string,
-  baseRevision: string | undefined
+  baseRevision: string | undefined,
+  read: (checkout: string, branch: string) => Effect.Effect<A, E, R>
 ) =>
   Effect.scoped(
     Effect.flatMap(
@@ -192,26 +196,41 @@ export const profileAtHeadOf = (
         undefined,
         { seed: false, removeOnClose: true }
       ),
-      worktree =>
-        Effect.all({
-          read: readRepositoryProfile(worktree, source.repoBinding.pathPrefix),
-          at: gitAt(worktree)('rev-parse', 'HEAD').pipe(
-            Effect.map((revision): ReadAt => ({ branch, revision: revision.trim() })),
-            Effect.orElseSucceed((): ReadAt => ({ branch }))
-          )
-        })
+      worktree => read(worktree, branch)
     )
   )
 
+const profileWhere = (source: ProfileSource) => (checkout: string, branch: string) =>
+  Effect.all({
+    read: readRepositoryProfile(checkout, source.repoBinding.pathPrefix),
+    at: gitAt(checkout)('rev-parse', 'HEAD').pipe(
+      Effect.map((revision): ReadAt => ({ branch, revision: revision.trim() })),
+      Effect.orElseSucceed((): ReadAt => ({ branch }))
+    )
+  })
+
+/** The Repository Profile at `baseRevision`, the head of `branch`, read in a clean checkout of its own. */
+export const profileAtHeadOf = (
+  source: ProfileSource,
+  checkouts: RunCheckouts,
+  branch: string,
+  baseRevision: string | undefined
+) => readAtHeadOf(source, checkouts, branch, baseRevision, profileWhere(source))
+
 /**
- * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone, with where it was
- * read; without a `kitman.config.ts` its conventional tasks, or none. A file that does not evaluate fails with its error.
+ * Reads a checkout of the Run's base branch head with `read`, or of the default branch's when its branch is gone, and
+ * passes `read` the branch it is of. A failure of `read` is the reader's to handle.
  */
-export const profileAtBaseWhere = (source: ProfileSource, checkouts: RunCheckouts) =>
+const readAtBase = <A, E, R>(
+  source: ProfileSource,
+  checkouts: RunCheckouts,
+  read: (checkout: string, branch: string) => Effect.Effect<A, E, R>
+) =>
   Effect.gen(function* () {
     const defaultBranch = source.repoBinding.defaultTargetBranch
 
-    const readAt = (branch: string, baseRevision?: string) => profileAtHeadOf(source, checkouts, branch, baseRevision)
+    const readAt = (branch: string, baseRevision?: string) =>
+      readAtHeadOf(source, checkouts, branch, baseRevision, read)
 
     const atBase = yield* Effect.exit(
       readAt(source.baseline === undefined ? defaultBranch : remoteBranch(source.baseline), source.baseline)
@@ -242,11 +261,27 @@ export const profileAtBaseWhere = (source: ProfileSource, checkouts: RunCheckout
   })
 
 /**
+ * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone, with where it was
+ * read; without a `kitman.config.ts` its conventional tasks, or none. A file that does not evaluate fails with its error.
+ */
+export const profileAtBaseWhere = (source: ProfileSource, checkouts: RunCheckouts) =>
+  readAtBase(source, checkouts, profileWhere(source))
+
+/**
  * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone; without a
  * `kitman.config.ts` its conventional tasks, or none. A file that does not evaluate fails with its error.
  */
 export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
   Effect.map(profileAtBaseWhere(source, checkouts), ({ read }) => read)
+
+/** The Surfaces the Repository Profile at the Run's base branch head declares, and the commit they were read at. */
+export const surfacesAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
+  readAtBase(source, checkouts, checkout =>
+    Effect.all({
+      surfaces: readSurfaces(checkout, source.repoBinding.pathPrefix),
+      tree: Effect.map(gitAt(checkout)('rev-parse', 'HEAD^{tree}'), tree => tree.trim())
+    })
+  )
 
 /** A check with the file it comes from. */
 export type LocalCheck = RepositoryCheck & { readonly source: string }
@@ -463,8 +498,155 @@ export const profileDeclaresPostgres = (profile: RepositoryProfile) =>
 
 /** The checks a Profile's `sandbox.services` give a Postgres. */
 export const postgresChecks = (profile: RepositoryProfile) => [
-  ...new Set((profile.sandbox?.services ?? []).flatMap(service => (service.kind === 'postgres' ? service.checks : [])))
+  ...new Set((profile.sandbox?.services ?? []).flatMap(service => service.checks ?? []))
 ]
+
+/** A Surface's hook with the directory, from the checkout's root, it runs in; none for the root. */
+export type ProfileSurfaceHook = ({ readonly module: string } | { readonly command: string }) & {
+  readonly workingDirectory?: string
+}
+
+/** A Surface as Kitman brings it up: its hooks, each in its place, and the services it is given. */
+export type ProfileSurface = Pick<RepositorySurface, 'address'> & {
+  readonly name: string
+  readonly up: ProfileSurfaceHook
+  readonly ready?: ProfileSurfaceHook
+  readonly prepare?: ProfileSurfaceHook
+  readonly capture?: ProfileSurfaceHook
+  readonly ports: readonly string[]
+  readonly secrets: readonly string[]
+  readonly variants: NonNullable<RepositorySurface['variants']>
+  readonly postgres: boolean
+}
+
+/** The Profile's Surface of this name, or none. */
+export const profileSurface = (read: ReadProfile, name: string) =>
+  Effect.gen(function* () {
+    const surfaces = read.profile.surfaces ?? {}
+    const declared = Object.hasOwn(surfaces, name) ? surfaces[name] : undefined
+
+    if (declared === undefined) return Option.none<ProfileSurface>()
+
+    const placed = (hook: RepositorySurface['up'], part: string) =>
+      Effect.map(
+        fromRoot(read, 'command' in hook ? hook.directory : undefined, `surfaces["${name}"].${part}`),
+        (workingDirectory): ProfileSurfaceHook => ({
+          ...('command' in hook ? { command: hook.command } : { module: hook.module }),
+          ...(workingDirectory === undefined ? undefined : { workingDirectory })
+        })
+      )
+
+    const { up, ready, prepare, capture } = declared
+
+    return Option.some<ProfileSurface>({
+      name,
+      address: declared.address,
+      up: yield* placed(up, 'up'),
+      ...(ready === undefined ? undefined : { ready: yield* placed(ready, 'ready') }),
+      ...(prepare === undefined ? undefined : { prepare: yield* placed(prepare, 'prepare') }),
+      ...(capture === undefined ? undefined : { capture: yield* placed(capture, 'capture') }),
+      ports: declared.ports ?? [],
+      secrets: [...new Set(prepare?.secrets ?? [])],
+      variants: declared.variants ?? {},
+      postgres: (read.profile.sandbox?.services ?? []).some(service => service.surfaces?.includes(name) === true)
+    })
+  })
+
+/**
+ * The Surface of this name the working tree at `checkout` declares at `pathPrefix`, or none, with the names it does
+ * declare and the `setup` command that prepares the checkout for its hooks.
+ */
+export const readLocalSurface = (checkout: string, pathPrefix: string, name: string) =>
+  Effect.gen(function* () {
+    const read = Option.getOrUndefined(yield* readRepositoryProfile(checkout, pathPrefix))
+
+    if (read === undefined || isConventions(read))
+      return { surface: Option.none<ProfileSurface>(), declared: [], setup: undefined }
+
+    return {
+      surface: yield* profileSurface(read, name),
+      declared: Object.keys(read.profile.surfaces ?? {}),
+      setup: yield* profileCommand(read, 'setup')
+    }
+  })
+
+const decodeDefinition = Schema.decodeUnknownEffect(SurfaceDefinition)
+
+/** The text of a read's guides that still fits one Step's result in the Journal. */
+const guideTextLimit = 128 * 1024
+
+/**
+ * The Surfaces `checkout`, one the Runner made, declares at `pathPrefix`, each with its guide's text, and why a guide
+ * could not be read.
+ */
+export const readSurfaces = (checkout: string, pathPrefix?: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const baseCommit = (yield* gitAt(checkout)('rev-parse', 'HEAD')).trim()
+    const read = Option.getOrUndefined(yield* readRepositoryProfile(checkout, pathPrefix))
+    const surfaces: { definition: SurfaceDefinition; guide: { path: string; text: string } | null }[] = []
+    const problems: { surface: string; path: string; message: string }[] = []
+
+    if (read === undefined || isConventions(read))
+      return { kind: 'described', baseCommit, surfaces, problems } satisfies DescribedSurfacesReading
+
+    const setup = yield* profileCommand(read, 'setup')
+    let guideText = 0
+
+    /** A guide's text, or none with a problem that names its path. */
+    const guideAt = (surface: string, guide: string) =>
+      Effect.gen(function* () {
+        const text = Option.getOrUndefined(
+          Option.map(yield* checkoutText(checkout, path.join(checkout, guide)), storableText)
+        )
+
+        if (text === undefined) {
+          problems.push({ surface, path: guide, message: `Its guide ${guide} could not be read at ${baseCommit}` })
+
+          return null
+        }
+
+        const size = new TextEncoder().encode(text).length
+
+        if (guideText + size > guideTextLimit) {
+          problems.push({
+            surface,
+            path: guide,
+            message: `Its guide ${guide} is left out: the guides of one repository may hold ${guideTextLimit} bytes`
+          })
+
+          return null
+        }
+
+        guideText += size
+
+        return { path: guide, text }
+      })
+
+    for (const [name, declared] of Object.entries(read.profile.surfaces ?? {})) {
+      const surface = Option.getOrUndefined(yield* profileSurface(read, name))
+
+      if (surface === undefined) continue
+      const at = `surfaces["${name}"]`
+      const guide = declared.guide === undefined ? undefined : yield* fromRoot(read, declared.guide, `${at}.guide`)
+
+      const definition = yield* carried(
+        read,
+        at,
+        decodeDefinition({
+          ...surface,
+          paths: declared.paths,
+          skills: declared.skills ?? [],
+          ...(guide === undefined ? undefined : { guide }),
+          ...(setup === undefined ? undefined : { setup })
+        })
+      )
+
+      surfaces.push({ definition, guide: guide === undefined ? null : yield* guideAt(name, guide) })
+    }
+
+    return { kind: 'described', baseCommit, surfaces, problems } satisfies DescribedSurfacesReading
+  })
 
 /** The names of those `checks` that get a Postgres: `approved` holds them, or the approved check they are part of. */
 export const namesGivenPostgres = (

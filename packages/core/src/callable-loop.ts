@@ -50,6 +50,7 @@ const endsIn = (nodes: readonly OutlineNode[], inStep: boolean): readonly LoopEn
         return node.paths.flatMap(path => endsIn(path.nodes, inStep))
       case 'repeat':
       case 'many':
+      case 'phase':
         return endsIn(node.nodes, inStep)
       case 'step':
         return endsIn(node.outline ?? [], true)

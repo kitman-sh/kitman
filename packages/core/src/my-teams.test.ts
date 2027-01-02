@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { buildMyTeams, type MyTeamsSnapshot } from './my-teams'
 import type { Question, Run } from './loop'
+import { shownRunStatus } from './run-status.test-support'
 
 type MyTeamsRun = MyTeamsSnapshot['runs'][number]
 
@@ -24,6 +25,7 @@ const run = (
   createdAt: '2026-10-09T10:00:00.000Z',
   updatedAt: '2026-10-09T11:00:00.000Z',
   display: { state: 'running', retried: false },
+  projectedStatus: shownRunStatus(),
   ...fields
 })
 

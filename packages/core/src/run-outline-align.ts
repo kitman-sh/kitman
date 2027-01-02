@@ -83,6 +83,7 @@ export const sequencesOf = (node: OutlineNode): readonly (readonly OutlineNode[]
       break
     case 'repeat':
     case 'many':
+    case 'phase':
       result = [node.nodes]
       break
     default:
@@ -245,8 +246,26 @@ type Trail<H extends Happening> =
   | { readonly withRounds: Rounds; readonly inner: Trail<H> }
   | undefined
 
-const joined = <H extends Happening>(...trails: readonly Trail<H>[]): Trail<H> => {
-  const both = trails.filter(trail => trail !== undefined)
+const joined = <H extends Happening>(first?: Trail<H>, second?: Trail<H>, ...rest: readonly Trail<H>[]): Trail<H> => {
+  if (rest.length === 0) {
+    if (first === undefined) return second
+
+    if (second === undefined) return first
+
+    return { both: [first, second] }
+  }
+
+  const both: Trail<H>[] = []
+
+  if (first !== undefined) both.push(first)
+
+  if (second !== undefined) both.push(second)
+
+  for (let i = 0; i < rest.length; i += 1) {
+    const trail = rest[i]
+
+    if (trail !== undefined) both.push(trail)
+  }
 
   return both.length > 1 ? { both } : both[0]
 }
@@ -955,6 +974,9 @@ export const alignOutline = function* <H extends Happening>(
         return either([{ through: straight }, { ...ahead(node.nodes, 0, inside, search), through: undefined }], search)
       }
 
+      case 'phase':
+        return ahead(node.nodes, 0, around, search)
+
       case 'runtime':
         return { through: search.passing === true ? straight : skipping }
     }
@@ -995,12 +1017,24 @@ export const alignOutline = function* <H extends Happening>(
     known: passedNodes
   }
 
-  const passingAt = (time: number): Search<H> => ({
-    time,
-    weigh: likelier,
-    passing: true,
-    known: passedNodes
-  })
+  const passingByTime = new Map<number, Search<H>>()
+
+  const passingAt = (time: number): Search<H> => {
+    const known = passingByTime.get(time)
+
+    if (known !== undefined) return known
+
+    const search: Search<H> = {
+      time,
+      weigh: likelier,
+      passing: true,
+      known: passedNodes
+    }
+
+    passingByTime.set(time, search)
+
+    return search
+  }
 
   /** The likeliest way past, whether or not that is as a failure. */
   const past = ({ through, fails }: Onward<H>): Route<H> =>
@@ -1145,14 +1179,16 @@ export const alignOutline = function* <H extends Happening>(
     return way === undefined ? undefined : joined(way.trail, trailOf(sequence, way.reached, isOver))
   }
 
-  const askedAgain = (asked: readonly Asked<H>[], start: number, placed: number): Trail<H> =>
-    asked.reduce<Trail<H>>(
-      (before, { happening, node, at }) => ({
-        before,
-        placement: { happening, node, start, rounds: at, order: placed }
-      }),
-      undefined
-    )
+  const askedAgain = (asked: readonly Asked<H>[], start: number, placed: number): Trail<H> => {
+    if (asked.length === 0) return undefined
+
+    let before: Trail<H> = undefined
+
+    for (const { happening, node, at } of asked)
+      before = { before, placement: { happening, node, start, rounds: at, order: placed } }
+
+    return before
+  }
 
   /** What going on past where the Run is in a sequence costs: the Steps after it there, and what it leaves inside. */
   const leave = (
@@ -1318,7 +1354,7 @@ export const alignOutline = function* <H extends Happening>(
         ? { through: straight }
         : reached.within === undefined
           ? fromStep(reached, search)
-          : onWithin(node, reached.within, { ...around, firsts }, search)
+          : onWithin(node, reached.within, firsts === around.firsts ? around : { firsts, place: around.place }, search)
 
     if (reached.index + 1 >= upTo) return so
 
@@ -1695,17 +1731,14 @@ export const alignOutline = function* <H extends Happening>(
 
   const fresh: Alternatives<H> = [noWay]
 
-  const placedAt = (node: OutlineNode, { at }: Place, { happening, start, order: placed }: Asking<H>): Trail<H> => ({
-    before: undefined,
-    placement: {
-      happening,
-      node,
-      start,
-      rounds: at,
-      order: placed,
-      ...(happening.capture === undefined ? undefined : { capture: happening.capture })
-    }
-  })
+  const placedAt = (node: OutlineNode, { at }: Place, { happening, start, order: placed }: Asking<H>): Trail<H> => {
+    const placement: Placement<H> & { readonly order: number } =
+      happening.capture === undefined
+        ? { happening, node, start, rounds: at, order: placed }
+        : { happening, node, start, rounds: at, order: placed, capture: happening.capture }
+
+    return { before: undefined, placement }
+  }
 
   const backward = (target: Target, reached: Reached<H>, place: Place, asking: Asking<H>): Move<H> => ({
     cost: costs.backward,
@@ -2056,8 +2089,10 @@ export const alignOutline = function* <H extends Happening>(
       !asking.happening.unnamed
     ) {
       const cached = goFromNothing(asking, targetList)
-      const out: Move<H>[] = []
       const hasRounds = around.place.at.size > 0
+
+      if (!hasRounds && (beam === undefined || cached.length === 0)) return cached
+      const out: Move<H>[] = []
 
       for (const move of cached) {
         if (beam !== undefined && baseCost + move.cost > beam.limit() + costSlack) break
@@ -2107,10 +2142,11 @@ export const alignOutline = function* <H extends Happening>(
 
       const { node, sequence } = frame
 
-      const before = (won: Won | undefined) => ({
-        firsts: firstsAt(sequence, index, won, around.firsts),
-        place: around.place
-      })
+      const before = (won: Won | undefined) => {
+        const nextFirsts = firstsAt(sequence, index, won, around.firsts)
+
+        return nextFirsts === around.firsts ? around : { firsts: nextFirsts, place: around.place }
+      }
 
       if (index === reached.index) {
         for (const { move, within } of goOn(asking, group, node, reached.within, before(reached.won), baseCost, beam))
@@ -2145,37 +2181,43 @@ export const alignOutline = function* <H extends Happening>(
     return out
   }
 
+  type MutableReached = { -readonly [K in keyof Reached<H>]: Reached<H>[K] }
+
   const placeReached = (
     index: number,
     within: Within<H> | undefined,
     won: Won | undefined,
     move: Move<H>
   ): Reached<H> => {
-    if (move.reached === nothing) {
+    const mr = move.reached
+
+    if (mr === nothing || mr.index !== nothing.index) {
       if (within === undefined && won === undefined) return { index }
 
-      return {
-        index,
-        ...(within === undefined ? undefined : { within }),
-        ...(won === undefined ? undefined : { won })
-      }
+      const out: MutableReached = { index }
+
+      if (within !== undefined) out.within = within
+
+      if (won !== undefined) out.won = won
+
+      return out
     }
 
-    const { index: moveIndex, ...here } = move.reached
+    const out: MutableReached = { index }
 
-    if (moveIndex === nothing.index)
-      return {
-        index,
-        ...(within === undefined ? undefined : { within }),
-        ...(won === undefined ? undefined : { won }),
-        ...here
-      }
+    if (within !== undefined) out.within = within
 
-    return {
-      index,
-      ...(within === undefined ? undefined : { within }),
-      ...(won === undefined ? undefined : { won })
-    }
+    if (won !== undefined) out.won = won
+
+    if (mr.order !== undefined) out.order = mr.order
+
+    if (mr.until !== undefined) out.until = mr.until
+
+    if (mr.failedAt !== undefined) out.failedAt = mr.failedAt
+
+    if (mr.stuck !== undefined) out.stuck = mr.stuck
+
+    return out
   }
 
   type Inside = { readonly move: Move<H>; readonly within: Within<H> | undefined }
@@ -2189,17 +2231,25 @@ export const alignOutline = function* <H extends Happening>(
     const misnamed =
       kept !== undefined &&
       kept.name !== happening.name &&
-      isOtherRounds(happening.options.find(option => option.node === node)?.filled ?? new Map<string, string>(), place)
+      (() => {
+        const found = happening.options.find(option => option.node === node)
+
+        return found !== undefined && found.filled.size > 0 && isOtherRounds(found.filled, place)
+      })()
+
+    const nextReached: MutableReached = { index: nothing.index, order: placed }
+
+    if (until !== undefined) {
+      nextReached.until = until
+
+      if (failed === true) nextReached.failedAt = until
+    }
+
+    if (happening.stuck === true) nextReached.stuck = true
 
     return {
       cost: cost + (misnamed ? costs.otherRoundsName : 0),
-      reached: {
-        ...nothing,
-        order: placed,
-        ...(until === undefined ? undefined : { until }),
-        ...(failed === true && until !== undefined ? { failedAt: until } : undefined),
-        ...(happening.stuck === true ? { stuck: true } : undefined)
-      },
+      reached: nextReached,
       trail: placedAt(node, place, asking)
     }
   }
@@ -2235,6 +2285,8 @@ export const alignOutline = function* <H extends Happening>(
 
   const atCost = (cost: number, trail?: Trail<H>): Move<H> => ({ cost, reached: nothing, trail })
 
+  const noInside: readonly Inside[] = []
+
   const enter = (
     asking: Asking<H>,
     group: TargetGroup,
@@ -2248,7 +2300,7 @@ export const alignOutline = function* <H extends Happening>(
 
     const here: readonly Inside[] =
       group.here.length === 0
-        ? []
+        ? noInside
         : node.kind === 'first'
           ? [
               {
@@ -2264,12 +2316,12 @@ export const alignOutline = function* <H extends Happening>(
             ]
           : [{ move: arriving(node, place, asking), within: undefined }]
 
+    if (group.inner.length === 0) return here
+
     const goIn =
       (children: TargetList, inside: Around, extraCost = 0, innerBeam: Beam | undefined = beam) =>
       (reached: Reached<H>) =>
         go(asking, children, reached, inside, baseCost + extraCost, innerBeam)
-
-    if (group.inner.length === 0) return here
 
     switch (node.kind) {
       case 'branch': {
@@ -2724,15 +2776,13 @@ export const alignOutline = function* <H extends Happening>(
 
   /** `filled` with what the name of a Step of `repeat`'s own, in no repeat or list inside it, filled in. */
   const filledBy = (filled: Filled, targets: readonly Target[], repeat: OutlineNode): Filled => {
-    const own =
-      keptFor.size === 0
-        ? []
-        : targets
-            .filter(
-              ({ frames }) =>
-                frames.findLast(({ node }) => node.kind === 'repeat' || node.kind === 'many')?.node === repeat
-            )
-            .flatMap(target => [...target.filled].filter(([hole]) => isName.test(hole)))
+    if (keptFor.size === 0) return filled
+
+    const own = targets
+      .filter(
+        ({ frames }) => frames.findLast(({ node }) => node.kind === 'repeat' || node.kind === 'many')?.node === repeat
+      )
+      .flatMap(target => [...target.filled].filter(([hole]) => isName.test(hole)))
 
     if (own.every(([hole, text]) => filled.get(hole)?.has(text) === true)) return filled
     const sum = new Map(filled)
@@ -2742,16 +2792,25 @@ export const alignOutline = function* <H extends Happening>(
     return sum
   }
 
-  const keys = new WeakMap<Reached<H>, number>()
+  const keys = new Map<Reached<H>, number>()
   const keyIds = new Map<string, number>()
+  const plainIndexIds = new Map<number, number>()
+  let nextKeyId = 0
 
   const idOf = (text: string) => {
-    const id = keyIds.get(text) ?? keyIds.size
+    const existing = keyIds.get(text)
 
+    if (existing !== undefined) return existing
+    const id = nextKeyId
+
+    nextKeyId += 1
     keyIds.set(text, id)
 
     return id
   }
+
+  const oneIds = new Map<number, number>()
+  const oneIndexBase = 1024 * 1024
 
   /** The same for two ways that can go on alike. */
   const keyOf = (reached: Reached<H>): number => {
@@ -2759,10 +2818,83 @@ export const alignOutline = function* <H extends Happening>(
 
     if (known !== undefined) return known
 
-    const won =
-      reached.won === undefined || reached.won.size === 0
-        ? ''
-        : [...reached.won].map(([index, firsts]) => `${index}=${winnersKey(firsts)}`).join(',')
+    const wonEmpty = reached.won === undefined || reached.won.size === 0
+    const noScalars = reached.failedAt === undefined && reached.until === undefined && reached.stuck !== true
+
+    if (reached.within === undefined && wonEmpty && noScalars) {
+      const existing = plainIndexIds.get(reached.index)
+
+      if (existing !== undefined) {
+        keys.set(reached, existing)
+
+        return existing
+      }
+
+      const id = nextKeyId
+
+      nextKeyId += 1
+      plainIndexIds.set(reached.index, id)
+      keys.set(reached, id)
+
+      return id
+    }
+
+    if (
+      wonEmpty &&
+      noScalars &&
+      reached.within !== undefined &&
+      reached.within.kind === 'one' &&
+      reached.within.triedWon === undefined &&
+      reached.index >= 0 &&
+      reached.index < 1024 &&
+      reached.within.side >= 0 &&
+      reached.within.side < 1024
+    ) {
+      const innerKey = keyOf(reached.within.reached)
+      const packed = innerKey * oneIndexBase + reached.index * 1024 + reached.within.side
+
+      if (Number.isSafeInteger(packed)) {
+        const existing = oneIds.get(packed)
+
+        if (existing !== undefined) {
+          keys.set(reached, existing)
+
+          return existing
+        }
+
+        const id = nextKeyId
+
+        nextKeyId += 1
+        oneIds.set(packed, id)
+        keys.set(reached, id)
+
+        return id
+      }
+    }
+
+    const roundValue =
+      wonEmpty &&
+      noScalars &&
+      reached.within !== undefined &&
+      reached.within.kind === 'round' &&
+      reached.within.wonBefore.length === 0 &&
+      reached.within.filled.size === 0
+        ? reached.within
+        : undefined
+
+    if (roundValue !== undefined) {
+      const innerKey = keyOf(roundValue.reached)
+      const label = roundValue.value === undefined ? 'undefined' : JSON.stringify(roundValue.value)
+      const id = idOf(`r:${reached.index}:${innerKey}:${label}`)
+
+      keys.set(reached, id)
+
+      return id
+    }
+
+    const won = wonEmpty
+      ? ''
+      : [...(reached.won ?? [])].map(([index, firsts]) => `${index}=${winnersKey(firsts)}`).join(',')
 
     const within = reached.within === undefined ? '' : withinKey(reached.within)
 
@@ -2780,7 +2912,7 @@ export const alignOutline = function* <H extends Happening>(
 
   const waysKey = (ways: Alternatives<H>) => ways.map(way => `${way.cost.toFixed(2)}:${keyOf(way.reached)}`).join()
 
-  const shardKeys = new WeakMap<ReadonlyMap<string, Visit<H>>, number>()
+  const shardKeys = new Map<ReadonlyMap<string, Visit<H>>, number>()
 
   const shardKey = (shard: ReadonlyMap<string, Visit<H>>) => {
     const known = shardKeys.get(shard)
@@ -2793,24 +2925,39 @@ export const alignOutline = function* <H extends Happening>(
     return id
   }
 
+  const withinKeys = new Map<Within<H>, string>()
+
   const withinKey = (within: Within<H>): string => {
+    const cached = withinKeys.get(within)
+
+    if (cached !== undefined) return cached
+    let result: string
+
     switch (within.kind) {
       case 'one':
-        return `one ${within.side} ${keyOf(within.reached)} ${within.triedWon === undefined ? '' : winnersKey(within.triedWon)}`
+        result = `one ${within.side} ${keyOf(within.reached)} ${within.triedWon === undefined ? '' : winnersKey(within.triedWon)}`
+        break
       case 'round':
-        return `round ${keyOf(within.reached)} ${within.value === undefined ? 'undefined' : JSON.stringify(within.value)} ${
+        result = `round ${keyOf(within.reached)} ${within.value === undefined ? 'undefined' : JSON.stringify(within.value)} ${
           within.filled.size === 0 ? '[]' : JSON.stringify([...within.filled].map(([hole, texts]) => [hole, ...texts]))
         } ${within.wonBefore.length === 0 ? '' : winnersKey(within.wonBefore)}`
+        break
       case 'beside':
-        return `beside ${within.settled} ${JSON.stringify([...within.names].toSorted(([a], [b]) => (a < b ? -1 : 1)))} ${[
+        result = `beside ${within.settled} ${JSON.stringify([...within.names].toSorted(([a], [b]) => (a < b ? -1 : 1)))} ${[
           ...within.sides
         ]
           .map(([side, ways]) => `${side}=${waysKey(ways)}`)
           .toSorted()
           .join(' ')}`
+        break
       case 'visits':
-        return `visits ${within.visits.map(shardKey).join()} ${within.sideBySide} ${JSON.stringify(within.latest)}`
+        result = `visits ${within.visits.map(shardKey).join()} ${within.sideBySide} ${JSON.stringify(within.latest)}`
+        break
     }
+
+    withinKeys.set(within, result)
+
+    return result
   }
 
   const moveWays = (

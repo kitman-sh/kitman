@@ -25,6 +25,7 @@ import {
 } from './extends'
 import {
   RepositoryConfigFile,
+  RepositoryProfile,
   undefinedCommandAccess,
   type RepositoryCommand,
   type RepositoryDeployCommand
@@ -176,7 +177,8 @@ const evaluatedValue = (text: string) =>
 
 const issueFormatter = SchemaIssue.makeFormatterStandardSchemaV1()
 
-const refusals = (error: Schema.SchemaError) => [
+/** What a value that does not decode gets wrong, each naming its key path. */
+export const refusals = (error: Schema.SchemaError) => [
   ...new Set(
     issueFormatter(error.issue).issues.map(issue => {
       const at = repositoryKeyPath(
@@ -352,6 +354,10 @@ export const resolveRepositoryConfig = (root: string, file: string) =>
       !staysInside(path, path.relative(checkout, path.resolve(path.dirname(entry), dockerfile)))
     )
       return yield* fail(`sandbox.dockerfile: ${dockerfile} leads outside the checkout`)
+
+    yield* Schema.decodeEffect(RepositoryProfile)(resolved.profile, { errors: 'all' }).pipe(
+      Effect.mapError(error => fail(refusals(error).join('; ')))
+    )
 
     return resolved
   }).pipe(Effect.scoped)

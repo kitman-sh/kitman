@@ -1,6 +1,7 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
-import { Question, Run, RunDisplay, RunDisplayStates, RunStatus } from './loop'
+import { ProjectedRun, Question, Run, RunDisplay, RunDisplayStates, RunStatus } from './loop'
+import { RunProjectedStatus } from './projected-status'
 
 const MyTeamsTask = Schema.Struct({
   id: Id,
@@ -28,7 +29,7 @@ const TaskChangeRequest = Schema.Struct({
 
 const MyTeamsProposal = Schema.Struct({ id: Id, taskId: Id, title: Schema.String })
 
-const MyTeamsRun = Run.mapFields(fields => ({ ...fields, display: RunDisplay }))
+const MyTeamsRun = ProjectedRun.mapFields(fields => ({ ...fields, display: RunDisplay }))
 
 export const MyTeamsCard = Schema.Struct({
   /** The Task's id, or `run:<id>` for a Run with no Task. */
@@ -57,6 +58,7 @@ export const TaskRuns = Schema.Struct({
     Schema.Struct({
       run: Run,
       display: RunDisplay,
+      projectedStatus: RunProjectedStatus,
       /** The worst node status of each Run graph column, as the Runs list draws it. */
       miniGraph: Schema.Array(Schema.Literals(RunDisplayStates)),
       loop: Schema.Struct({ id: Schema.String, title: Schema.String, outcome: Schema.optionalKey(Schema.String) }),
@@ -76,7 +78,8 @@ export type TaskRuns = (typeof TaskRuns)['Type']
 export const TaskAgent = Schema.Struct({
   runId: Id,
   loop: Schema.Struct({ id: Schema.String, title: Schema.String }),
-  display: RunDisplay
+  display: RunDisplay,
+  projectedStatus: RunProjectedStatus
 })
 
 export type TaskAgent = (typeof TaskAgent)['Type']
@@ -98,6 +101,7 @@ export const LatestTaskRuns = Schema.Struct({
       runId: Id,
       status: RunStatus,
       display: RunDisplay,
+      projectedStatus: RunProjectedStatus,
       agent: Schema.optionalKey(TaskAgent)
     })
   )

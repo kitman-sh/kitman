@@ -397,12 +397,21 @@ describe('pm shaping its Vision', () => {
     expect(
       actionsOfJournal(ran.journal.activities)
         .filter(({ entry }) => entry.subject.type === 'proposal')
-        .map(({ entry }) => [entry.kind, entry.subject.id, entry.reason])
+        .map(({ entry }) => [entry.fact, entry.reason])
     ).toEqual([
-      ['withdrawn', 'p-stale', 'No longer serves a measure off target'],
-      ['revised', 'p-by-id', 'Rank 1: Serves Build finish rate (Faster builds).'],
-      ['revised', 'p-by-name', 'Rank 2: Serves Build finish rate (Fewer bugs).'],
-      ['proposed', 'proposal:Fresh start', 'Rank 3: Serves Build finish rate (Fresh start).']
+      [{ kind: 'withdrawn', proposalId: 'p-stale' }, 'No longer serves a measure off target'],
+      [
+        { kind: 'revised', proposalId: 'p-by-id', name: 'Faster builds', rank: 1 },
+        'Serves Build finish rate (Faster builds).'
+      ],
+      [
+        { kind: 'revised', proposalId: 'p-by-name', name: 'Fewer bugs', rank: 2 },
+        'Serves Build finish rate (Fewer bugs).'
+      ],
+      [
+        { kind: 'proposed', proposalId: 'proposal:Fresh start', name: 'Fresh start', rank: 3 },
+        'Serves Build finish rate (Fresh start).'
+      ]
     ])
   })
 
@@ -440,6 +449,12 @@ describe('pm shaping its Vision', () => {
     const asked = event('vision.shape_requested', { visionId, requestedBy: 'owner' })
     const refusal = scriptedFailure('Its Delivery Owner cannot see the Vision', 'not_the_pm')
 
+    const notProposed = {
+      kind: 'proposals_failed',
+      visionId,
+      cause: { kind: 'step-failed', detail: 'Its Delivery Owner cannot see the Vision' }
+    } as const
+
     const ran = await run({
       input: { visionId },
       recordedEvents: [asked, ended()],
@@ -448,9 +463,9 @@ describe('pm shaping its Vision', () => {
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(proposalRounds(ran)).toEqual([])
-    expect(actionsOfJournal(ran.journal.activities).map(({ entry }) => [entry.kind, entry.reason])).toEqual([
-      ['shape_failed', 'Its Delivery Owner cannot see the Vision'],
-      ['shape_failed', 'Its Delivery Owner cannot see the Vision']
+    expect(actionsOfJournal(ran.journal.activities).map(({ entry }) => [entry.kind, entry.fact])).toEqual([
+      ['shape_failed', notProposed],
+      ['shape_failed', notProposed]
     ])
     expect(ran.steps.filter(step => step.kind === 'record_proposal_round')).toEqual([])
   })
@@ -548,7 +563,7 @@ describe('pm shaping a Vision it cannot or need not change', () => {
 
     expect(skipped.length).toBeGreaterThan(0)
 
-    for (const entry of skipped) expect(entry.reason).toMatch(/no measures/i)
+    for (const entry of skipped) expect(entry.fact).toMatchObject({ cause: { kind: 'no-measures' } })
   })
 
   it('journals that a shape of a measured Vision proposed nothing', async () => {

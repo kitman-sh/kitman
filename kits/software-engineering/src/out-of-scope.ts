@@ -1,5 +1,6 @@
 import { MergedFinding } from '@kitman-sh/sdk/loop'
 import * as Schema from 'effect/Schema'
+import * as Tuple from 'effect/Tuple'
 import type { ReviewedScope } from './reviewed-scope'
 
 /** The number, from 1, of the case on the Task's Out of scope list it falls in. */
@@ -16,13 +17,16 @@ export const numberedCases = (cases: readonly string[]) => cases.map((item, inde
 export const inCase = (text: string, item: string) => `${text} (Out of scope: ${item})`
 
 /** A finding kept apart, with its case, so a later review judges it again once the Task no longer lists that case. */
-export const OutOfScopeFinding = Schema.Struct({
-  ...MergedFinding.fields,
-  severity: Schema.Literals(['major', 'minor']),
-  item: Schema.String,
-  /** The problem as the seat worded it, without the rule and checked cases a round adds, so a repeat is known. */
-  problem: Schema.optionalKey(Schema.String)
-})
+export const OutOfScopeFinding = MergedFinding.mapMembers(
+  Tuple.map(
+    Schema.fieldsAssign({
+      severity: Schema.Literals(['major', 'minor']),
+      item: Schema.String,
+      /** The problem as the seat worded it, without the rule and checked cases a round adds, so a repeat is known. */
+      problem: Schema.optionalKey(Schema.String)
+    })
+  )
+)
 
 export type OutOfScopeFinding = typeof OutOfScopeFinding.Type
 

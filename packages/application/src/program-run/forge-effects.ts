@@ -956,6 +956,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           verification.deployJson !== null ||
           verification.versionsJson !== null ||
           verification.compareJson !== null ||
+          verification.surfacesJson !== null ||
           verification.profileChangeJson !== null ||
           verification.releaseBuildJson !== null ||
           verification.trainJson !== null ||

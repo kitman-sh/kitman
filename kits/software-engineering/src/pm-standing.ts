@@ -1,4 +1,5 @@
 import { failureStanding, type DeployedByRelease, type FailureStanding } from '@kitman-sh/sdk/loop'
+import type { PmCause } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { deployedByWords } from './deployed-by'
 
@@ -10,26 +11,33 @@ export const standingOf = (name: string, failure: Parameters<typeof failureStand
 
 export const taskClosed = ({ why }: FailureStanding) => why === 'task_done' || why === 'task_canceled'
 
-export const settledWords = ({
+/** Why stalled work needs nothing of the PM any more. */
+export const settledCause = ({
   why,
   byRunId,
   deployedBy
 }: Pick<FailureStanding, 'why'> & {
   readonly byRunId?: string | undefined
   readonly deployedBy?: DeployedByRelease | undefined
-}) => {
+}): PmCause => {
+  if (why === undefined) return { kind: 'nothing-needed' }
+
   switch (why) {
     case 'task_done':
-      return 'its Task is Done'
+      return { kind: 'task-done' }
     case 'task_canceled':
-      return 'its Task is canceled'
-    case 'superseded':
-      return deployedBy !== undefined
-        ? deployedByWords(deployedBy)
-        : `a later Run${byRunId === undefined ? '' : ` ${byRunId}`} took its work on`
+      return { kind: 'task-canceled' }
+    case 'superseded': {
+      const supersedingRunId = deployedBy?.runId ?? byRunId
+
+      return {
+        kind: 'superseded',
+        ...(supersedingRunId === undefined ? undefined : { byRunId: supersedingRunId }),
+        ...(deployedBy === undefined ? undefined : { detail: deployedByWords(deployedBy) })
+      }
+    }
+
     case 'before_version':
-      return 'it failed before this PM moved to its Loop version, and the version before had read it'
-    case undefined:
-      return 'it needs nothing'
+      return { kind: 'before-version' }
   }
 }

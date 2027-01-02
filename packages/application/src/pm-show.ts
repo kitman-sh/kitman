@@ -1,4 +1,13 @@
-import { tokenTotal, type TokenTotal } from '@kitman/core'
+import {
+  type EntityId,
+  type EntityKind,
+  type EntityRef,
+  idsNamedIn,
+  PmFact,
+  type ReadPmFact,
+  tokenTotal,
+  type TokenTotal
+} from '@kitman/core'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
@@ -16,6 +25,7 @@ import {
   tasks,
   visions
 } from '@kitman/db'
+import { entityRefsOf } from '@kitman/db/entity-refs'
 import {
   readableMission,
   readableRunAs,
@@ -24,10 +34,11 @@ import {
   TeamReader,
   type TeamReaderValue
 } from '@kitman/db/team-reader'
-import { ActionEntry } from '@kitman-sh/sdk/loop'
+import { ActionEntry, type ActionSubjectType } from '@kitman-sh/sdk/loop'
 import { and, desc, eq, getTableName, inArray, isNotNull, isNull, like, notLike, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { missionStatusChangedEvent } from './mission-events'
@@ -43,7 +54,13 @@ const pmMissionLoop = 'pm-mission'
 
 export type PmState = 'off' | 'running' | 'paused'
 
-export type PmAction = ActionEntry & { readonly runId: string }
+/** An action of a PM: what it did as a typed fact, or `legacy` with its words when it recorded none this server knows. */
+export type PmAction = Omit<ActionEntry, 'fact'> & {
+  readonly runId: string
+  readonly fact: ReadPmFact
+  /** What each id in it names. */
+  readonly refs: readonly EntityRef[]
+}
 
 export type PmSpend = {
   /** Tokens of the subject's PM Runs and of the Child Runs driving Missions the reader can see. */
@@ -162,7 +179,41 @@ const namesHiddenWork = (ids: SQL, reader: TeamReaderValue) =>
 const namesHiddenRepository = (ids: SQL, reader: TeamReaderValue) =>
   sql`EXISTS (SELECT 1 FROM ${repoBindings} AS hidden_repository WHERE hidden_repository.id = ANY(${ids}) AND ${unreadableRepository('hidden_repository', reader)})`
 
-const isJournaledAction = Schema.is(Schema.TaggedStruct('Success', { value: ActionEntry }))
+// A fact a newer Kit wrote must not drop its action, so it decodes apart from its entry.
+const isJournaledAction = Schema.is(
+  Schema.TaggedStruct('Success', {
+    value: Schema.Struct({ ...ActionEntry.fields, fact: Schema.optionalKey(Schema.Unknown) })
+  })
+)
+
+const decodeFact = Schema.decodeUnknownOption(PmFact)
+
+type SubjectKinds = { readonly [Type in ActionSubjectType]?: EntityKind }
+
+const subjectKinds: SubjectKinds = {
+  mission: 'mission',
+  vision: 'vision',
+  task: 'task',
+  run: 'run',
+  // Its subject is the Release's Run.
+  release: 'run'
+}
+
+const actionOf = ({ fact, ...entry }: Omit<ActionEntry, 'fact'> & { readonly fact?: unknown }) =>
+  Option.match(decodeFact(fact), {
+    onNone: () => ({ ...entry, reason: '', fact: { kind: 'legacy' as const, text: entry.reason } }),
+    onSome: known => ({ ...entry, fact: known })
+  })
+
+const idsOf = ({ fact, subject, failure }: ReturnType<typeof actionOf>): readonly EntityId[] => {
+  const kind = subjectKinds[subject.type]
+
+  return [
+    ...idsNamedIn(RuntimeType.toJsonObject(fact)),
+    ...(kind === undefined ? [] : [{ kind, id: subject.id }]),
+    ...(failure?.runId === undefined ? [] : [{ kind: 'run' as const, id: failure.runId }])
+  ]
+}
 
 /** The subject as the reader may see it, with the PM Run that drives it now and where its PM Runs are recorded. */
 const subjectOf = (tx: Transaction, workspaceId: string, subject: PmSubject) =>
@@ -412,8 +463,9 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
 
     const subjectType = sql`${entry}->'subject'->>'type'`
     const subjectId = sql`${entry}->'subject'->>'id'`
-    // A reason names a Run, Task or Release by its id, as one of its words, whatever punctuation surrounds it.
-    const subjectAndNamed = sql`array_append(regexp_split_to_array(${entry}->>'reason', '[^[:alnum:]_-]+'), ${subjectId})`
+    const factText = sql`(SELECT string_agg(carried #>> '{}', ' ') FROM jsonb_path_query(${entry}->'fact', 'strict $.**') AS carried WHERE jsonb_typeof(carried) = 'string')`
+    // A reason or fact names a Run, Task or Release by its id, as one of its words, whatever punctuation surrounds it.
+    const subjectAndNamed = sql`array_append(regexp_split_to_array(concat_ws(' ', ${entry}->>'reason', ${factText}), '[^[:alnum:]_-]+'), ${subjectId})`
 
     // A Land that was not started names its repository only in its Step's name.
     const actionNamed = sql`(${subjectAndNamed} || regexp_split_to_array(${runJournalActivities.name}, '[^[:alnum:]_-]+'))`
@@ -463,7 +515,12 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
     const page = journaled.slice(0, limit)
     const last = journaled.length > limit ? page.at(-1) : undefined
 
-    const actions = page.flatMap(row => (isJournaledAction(row.exit) ? [{ ...row.exit.value, runId: row.runId }] : []))
+    const taken = page.flatMap(row =>
+      isJournaledAction(row.exit) ? [{ ...actionOf(row.exit.value), runId: row.runId }] : []
+    )
+
+    const refsOf = yield* entityRefsOf(tx, taken.flatMap(idsOf), { workspaceId, reader })
+    const actions: readonly PmAction[] = taken.map(action => ({ ...action, refs: refsOf(idsOf(action)) }))
 
     const interruptions = yield* interruptionsIn(tx, {
       workspaceId,

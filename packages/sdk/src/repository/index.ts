@@ -15,7 +15,7 @@ export type {
   RepositoryPrivateHost,
   RepositoryProfile,
   RepositorySandbox,
-  RepositoryStartCommand
+  RepositorySurface
 } from './schema'
 
 export { reservedCommandNames } from './schema'

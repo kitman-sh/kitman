@@ -15,6 +15,7 @@ import {
   type TaskLink,
   type TaskThreadEntry
 } from '@kitman/core'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { applyLiveEvents, createLiveProjectionState } from '@kitman/live'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -39,6 +40,7 @@ function main() {
       title: 'Fix real TUI wiring',
       description: 'Expose enough Task detail to supervise agent work from the terminal.',
       state: { id: 'team-1:In Progress', name: 'In Progress', category: 'started' },
+      projectedStatus: shownTaskStatus({ name: 'In Progress', category: 'started' }),
       acceptanceCriteria: ['Detail shows execution state', 'Detail shows context and memory state'],
       labels: [],
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -49,7 +51,8 @@ function main() {
       ...task,
       id: 'task-2',
       title: 'Second selectable Task',
-      state: { id: 'team-1:Todo', name: 'Todo', category: 'unstarted' }
+      state: { id: 'team-1:Todo', name: 'Todo', category: 'unstarted' },
+      projectedStatus: shownTaskStatus({ name: 'Todo', category: 'unstarted' })
     }
 
     const blockedTask: Task = {

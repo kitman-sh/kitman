@@ -26,6 +26,7 @@ import type { VerifyTier } from '@kitman/core/work-unit'
 import { type QuestionAdvice, questionAdvice } from '@kitman/core/question-recommendation'
 import type { QuestionEvidence } from '@kitman/core/loop'
 import type { AnswerSchema } from '@kitman/core/question-answer'
+import type { CaptureRequest, SurfaceRef } from '@kitman/core/surface'
 import type { ChangeToApply } from '../loop/steps'
 import {
   StepFailed,
@@ -42,6 +43,7 @@ import {
 import {
   type CommandLaunch,
   type CompareLaunch,
+  type SurfacesLaunch,
   type ProfileChangeLaunch,
   type TrainLaunch,
   type DeployLaunch,
@@ -69,6 +71,10 @@ import {
   profileChangeDeferred,
   releaseBuildDeferred,
   trainDeferred,
+  surfacesDeferred,
+  captureDeferred,
+  changedSurfacesDeferred,
+  deletedFilesDeferred,
   commandDeferred,
   claimDeferred,
   letGoDeferred,
@@ -151,6 +157,7 @@ export type ProgramCapabilities = {
     readonly rerunFailed?: boolean
     readonly reuseProof?: boolean
     readonly resourceClass?: ResourceClass
+    readonly changedSince?: string
     readonly measure?: MeasureLaunch
     readonly profile?: ProfileLaunch
     readonly resolve?: ResolveLaunch
@@ -160,6 +167,7 @@ export type ProgramCapabilities = {
     readonly profileChange?: ProfileChangeLaunch
     readonly releaseBuild?: ReleaseBuildLaunch
     readonly train?: TrainLaunch
+    readonly surfaces?: SurfacesLaunch
     readonly command?: Omit<CommandLaunch, 'revision'>
   }) => Effect.Effect<{ readonly verificationId: string }, Error>
   readonly startAgentStep: (step: {
@@ -175,12 +183,16 @@ export type ProgramCapabilities = {
     readonly mergeTarget?: string
     readonly leavesConflicts?: true
     readonly applyChange?: ChangeToApply
+    readonly surfaces?: readonly SurfaceRef[]
     readonly questions?: 'refuse'
     readonly steers?: 'leave'
     readonly domain?: WorkDomain
     readonly resourceClass?: ResourceClass
     readonly round?: number
   }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
+  readonly startCapture: (
+    capture: CaptureRequest & { readonly step: string; readonly deferredName: string }
+  ) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   readonly awaitEvent: (wait: {
     readonly step: string
     readonly deferredName: string
@@ -653,25 +665,29 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         step: launch.step,
         deferredName: (commandLaunch !== undefined
           ? commandDeferred
-          : launch.releaseBuild !== undefined
-            ? releaseBuildDeferred
-            : launch.train !== undefined
-              ? trainDeferred
-              : launch.profileChange !== undefined
-                ? profileChangeDeferred
-                : launch.compare !== undefined
-                  ? compareDeferred
-                  : launch.versions !== undefined
-                    ? versionsDeferred
-                    : launch.deploy !== undefined
-                      ? deployDeferred
-                      : launch.resolve !== undefined
-                        ? resolveDeferred
-                        : launch.profile !== undefined
-                          ? profileDeferred
-                          : launch.measure === undefined
-                            ? verifyDeferred
-                            : measureDeferred)(launch.step).name,
+          : launch.surfaces !== undefined
+            ? { describe: surfacesDeferred, changed: changedSurfacesDeferred, deleted: deletedFilesDeferred }[
+                launch.surfaces.kind
+              ]
+            : launch.releaseBuild !== undefined
+              ? releaseBuildDeferred
+              : launch.train !== undefined
+                ? trainDeferred
+                : launch.profileChange !== undefined
+                  ? profileChangeDeferred
+                  : launch.compare !== undefined
+                    ? compareDeferred
+                    : launch.versions !== undefined
+                      ? versionsDeferred
+                      : launch.deploy !== undefined
+                        ? deployDeferred
+                        : launch.resolve !== undefined
+                          ? resolveDeferred
+                          : launch.profile !== undefined
+                            ? profileDeferred
+                            : launch.measure === undefined
+                              ? verifyDeferred
+                              : measureDeferred)(launch.step).name,
         ...(revision === undefined ? undefined : { revision }),
         ...(launch.repoBindingId === undefined ? undefined : { repoBindingId: launch.repoBindingId }),
         ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
@@ -681,6 +697,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.rerunFailed === undefined ? undefined : { rerunFailed: launch.rerunFailed }),
         ...(launch.reuseProof === undefined ? undefined : { reuseProof: launch.reuseProof }),
         ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
+        ...(launch.changedSince === undefined ? undefined : { changedSince: launch.changedSince }),
         ...(launch.measure === undefined ? undefined : { measure: launch.measure }),
         ...(launch.profile === undefined ? undefined : { profile: launch.profile }),
         ...(launch.resolve === undefined ? undefined : { resolve: launch.resolve }),
@@ -690,6 +707,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.profileChange === undefined ? undefined : { profileChange: launch.profileChange }),
         ...(launch.releaseBuild === undefined ? undefined : { releaseBuild: launch.releaseBuild }),
         ...(launch.train === undefined ? undefined : { train: launch.train }),
+        ...(launch.surfaces === undefined ? undefined : { surfaces: launch.surfaces }),
         ...(commandLaunch === undefined ? undefined : { command: { run: commandLaunch.run, ...command } })
       })
     ).pipe(Effect.asVoid)
@@ -710,11 +728,24 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
         ...(launch.leavesConflicts === undefined ? undefined : { leavesConflicts: launch.leavesConflicts }),
         ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
+        ...(launch.surfaces === undefined ? undefined : { surfaces: launch.surfaces }),
         ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
         ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
         ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
         ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
         ...(launch.round === undefined ? undefined : { round: launch.round })
+      })
+    ).pipe(Effect.asVoid),
+  startCapture: launch =>
+    requested(
+      launch.step,
+      capabilities.startCapture({
+        step: launch.step,
+        deferredName: captureDeferred(launch.step).name,
+        surface: launch.surface,
+        targets: launch.targets,
+        ...(launch.variants === undefined ? undefined : { variants: launch.variants }),
+        ...(launch.baseline === undefined ? undefined : { baseline: launch.baseline })
       })
     ).pipe(Effect.asVoid),
   admitChild: launch =>
@@ -866,11 +897,18 @@ const storedForm = (path: string, contentType: string) =>
 /** Hashes the file at `path` as stored, uploads it straight to storage and completes it; its status says whether Kitman kept it. */
 export const uploadRunFile = (
   files: RunFileClient,
-  file: { readonly step: string; readonly name: string; readonly path: string; readonly caption?: string | undefined }
+  file: {
+    readonly step: string
+    readonly name: string
+    readonly path: string
+    readonly caption?: string | undefined
+    /** What its name says when left out. */
+    readonly contentType?: string | undefined
+  }
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const contentType = runFileContentType(file.name)
+    const contentType = file.contentType ?? runFileContentType(file.name)
     const stored: StoredForm = yield* storedForm(file.path, contentType)
     const hash = sha256Hasher()
 
@@ -1090,6 +1128,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...(verification.rerunFailed === undefined ? undefined : { rerunFailed: verification.rerunFailed }),
         ...(verification.reuseProof === undefined ? undefined : { reuseProof: verification.reuseProof }),
         ...(verification.resourceClass === undefined ? undefined : { resourceClass: verification.resourceClass }),
+        ...(verification.changedSince === undefined ? undefined : { changedSince: verification.changedSince }),
         ...(verification.measure === undefined ? undefined : { measure: verification.measure }),
         ...(verification.profile === undefined ? undefined : { profile: verification.profile }),
         ...(verification.resolve === undefined
@@ -1112,6 +1151,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...(verification.train === undefined
           ? undefined
           : { train: { ...verification.train, heads: [...verification.train.heads] } }),
+        ...(verification.surfaces === undefined ? undefined : { surfaces: verification.surfaces }),
         ...(verification.command === undefined
           ? undefined
           : {
@@ -1126,6 +1166,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
       }),
     startAgentStep: ({ secrets, ...step }) =>
       rpc.startAgentStep({ lease, ...step, ...(secrets === undefined ? undefined : { secrets: [...secrets] }) }),
+    startCapture: capture => rpc.startCapture({ lease, ...capture }),
     awaitEvent: wait => rpc.awaitEvent({ lease, ...wait }),
     claimResource: claim => rpc.claimResource({ lease, ...claim }),
     stopLaunches: stop => rpc.stopLaunches({ lease, step: stop.step, deferredNames: [...stop.deferredNames] }),

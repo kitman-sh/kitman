@@ -83,6 +83,10 @@ const failureWords = ({ failure }: ConversationPm['actions'][number]) => {
   return words === '' ? '' : ` (original failure: ${oneLine(words)})`
 }
 
+/** The PM's own words for an action, and its typed fact as the PM recorded it. */
+const actionWords = ({ reason, fact }: ConversationPm['actions'][number]) =>
+  [reason, fact === undefined ? '' : JSON.stringify(fact)].filter(part => part !== '').join(' ')
+
 const pmOff = (pm: ConversationPm) => pm.state === 'off' || pm.runId === undefined
 
 /** With no `turnOn`, the person cannot see the PM that drives the subject. */
@@ -99,7 +103,7 @@ const pmSection = (pm: ConversationPm, whose: string, turnOn: string | undefined
             pm.actions,
             'None yet.',
             action =>
-              `- ${action.at} ${action.kind} ${action.subject.type} ${action.subject.id}: ${action.reason}${failureWords(action)}`
+              `- ${action.at} ${action.kind} ${action.subject.type} ${action.subject.id}: ${actionWords(action)}${failureWords(action)}`
           )
         ].join('\n')
 ]

@@ -110,6 +110,8 @@ export class Task extends Schema.Class<Task>('Task')({
   typeId: TaskTypeId,
   stateId: WorkflowStateId,
   stateCategory: StateCategory,
+  /** When the Task entered `stateCategory`; absent when Kitman does not know. */
+  categorySince: Schema.optionalKey(Schema.Date),
   priority: Priority,
   assigneeId: Schema.optionalKey(UserId),
   creator: RecordedActor,
@@ -160,6 +162,8 @@ export class CreateTask extends Schema.TaggedClass<CreateTask>()('CreateTask', {
   launchedBy: Schema.optionalKey(UserId),
   /** Made in the Triage view, so it goes to Triage. */
   fromTriage: Schema.optionalKey(Schema.Boolean),
+  /** Held from pickup: it lands in `stateId` as asked, never routed to Triage or through its rules. */
+  held: Schema.optionalKey(Schema.Boolean),
   at: Schema.Date
 }) {}
 
@@ -614,14 +618,15 @@ const create = (command: CreateTask, facts: TaskFacts) => {
 
   const person = personOf(command)
 
-  const reason = settled.has(asked.category)
-    ? undefined
-    : triageReason(facts.team, {
-        origin: command.origin,
-        ...(person === undefined ? undefined : { person }),
-        members: facts.teamMembers ?? new Set(),
-        ...(command.fromTriage === undefined ? undefined : { fromTriage: command.fromTriage })
-      })
+  const reason =
+    settled.has(asked.category) || command.held === true
+      ? undefined
+      : triageReason(facts.team, {
+          origin: command.origin,
+          ...(person === undefined ? undefined : { person }),
+          members: facts.teamMembers ?? new Set(),
+          ...(command.fromTriage === undefined ? undefined : { fromTriage: command.fromTriage })
+        })
 
   const state =
     reason === undefined ? asked : (facts.team.states.find(candidate => candidate.category === 'triage') ?? asked)
@@ -658,6 +663,7 @@ const create = (command: CreateTask, facts: TaskFacts) => {
     typeId: command.typeId,
     stateId: state.id,
     stateCategory: state.category,
+    categorySince: command.at,
     priority: command.priority ?? 'none',
     ...(command.assigneeId === undefined ? undefined : { assigneeId: command.assigneeId }),
     creator: recordedActor(command.actor),
@@ -816,6 +822,7 @@ const enter = (state: Task, command: ChangeCommand, next: WorkflowState, fields:
     ...fields,
     stateId: next.id,
     stateCategory: next.category,
+    ...(next.category === state.stateCategory ? undefined : { categorySince: command.at }),
     ...(next.category === 'started' && state.startedAt === undefined ? { startedAt: command.at } : undefined),
     ...(next.category === 'completed' ? { completedAt: command.at } : undefined),
     ...(dropped ? { canceledAt: command.at } : undefined),

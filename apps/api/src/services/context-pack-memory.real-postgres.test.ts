@@ -27,6 +27,7 @@ import { Db, DbLive } from '../infra/db'
 import { silentNotifications } from '../notifications.test-support'
 import { AuditServiceLive } from './audit.service'
 import { ContextPackService, ContextPackServiceLive } from './context-pack.service'
+import { ForgeContentAccessLive } from './forge-content-access.service'
 import { LiveEventServiceLive } from './live-event.service'
 import { createLiveEventFanoutRuntime, LiveEventFanoutService } from './live-event-fanout.service'
 import { WorkspaceAccessServiceLive } from './workspace-access.service'
@@ -103,6 +104,7 @@ const dependencies = Layer.mergeAll(
   access,
   LiveEventServiceLive.pipe(Layer.provide(Layer.mergeAll(database, access, fanout))),
   AuditServiceLive.pipe(Layer.provide(database)),
+  ForgeContentAccessLive.pipe(Layer.provide(access)),
   Layer.succeed(Notifications, silentNotifications)
 )
 

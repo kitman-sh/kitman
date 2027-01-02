@@ -135,6 +135,7 @@ const controlPlane = <Input, Output, Failure>(
 
         return { stepAttemptId: 'attempt-1' }
       }),
+    startCapture: unexpected,
     putQuestion: unexpected,
     startVerification: unexpected,
     awaitEvent: unexpected,

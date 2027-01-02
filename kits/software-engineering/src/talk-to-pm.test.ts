@@ -38,6 +38,10 @@ const vision: PmConversationGrounds = {
     actions: [
       action('child_started', 'Mission Stable API is active'),
       {
+        ...action('moved', ''),
+        fact: { kind: 'moved', taskId: 'task-7', toStateId: 'ready', cause: { kind: 'nothing-blocks' } }
+      },
+      {
         ...action('child_retried', 'Its build failed once'),
         failure: { runId: 'child-run-1', summary: 'Tests\nfailed' }
       }

@@ -135,14 +135,14 @@ const refusal = (root: string, sources: Parameters<typeof evaluate>[1]) =>
 
 const npmConfig = config(`{
   checks: { test: 'npm test', lint: 'golangci-lint run', vet: 'go vet ./...' },
-  commands: { setup: { command: 'make setup', directory: 'tools' }, start: { command: 'go run .', url: 'http://localhost:8080' } },
+  commands: { setup: { command: 'make setup', directory: 'tools' }, start: { command: 'go run .' } },
   constraints: ['From npm.', 'Own.']
 }`)
 
 const gitConfig = `${sdkImport}import { race } from '../shared'
 export default defineRepository({
   checks: { lint: 'staticcheck ./...', race },
-  commands: { setup: 'go mod download', start: { command: 'air', url: 'http://localhost:3000', directory: 'web' }, seed: 'go run ./seed' },
+  commands: { setup: 'go mod download', start: { command: 'air', directory: 'web' }, seed: 'go run ./seed' },
   constraints: ['From git.'],
   network: ['proxy.golang.org']
 })
@@ -151,6 +151,52 @@ export default defineRepository({
 const presets = { 'go/kitman.config.ts': gitConfig, 'shared.ts': "export const race = 'go test -race ./...'\n" }
 
 describe('extends', () => {
+  it.live('replaces whole surfaces, removes false entries and keeps other inherited surfaces', () =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config(`{
+          extends: ['./shared'],
+          surfaces: {
+            web: { up: { command: 'dev' }, ready: { command: 'wait' }, address: 'window', paths: ['web/**'] },
+            legacy: false
+          },
+          sandbox: { services: [{ kind: 'postgres', surfaces: ['admin'] }] }
+        }`),
+        'shared/kitman.config.ts': config(`{
+          surfaces: Object.fromEntries(['web', 'admin', 'legacy'].map(name => [name, {
+            up: { module: './up' }, ports: ['PORT'], address: '$PORT', paths: ['**'], guide: 'Guide.md'
+          }]))
+        }`)
+      })
+
+      expect(yield* evaluate(root, { cache })).toEqual({
+        surfaces: {
+          web: { up: { command: 'dev' }, ready: { command: 'wait' }, address: 'window', paths: ['web/**'] },
+          admin: { up: { module: './up' }, ports: ['PORT'], address: '$PORT', paths: ['**'], guide: 'Guide.md' }
+        },
+        sandbox: { services: [{ kind: 'postgres', surfaces: ['admin'] }] }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  for (const kind of ['checks', 'surfaces'])
+    it.live(`rejects unknown service ${kind} after merging`, () =>
+      Effect.gen(function* () {
+        const { base, cache } = yield* scratch
+
+        const root = yield* tree(base, 'checkout', {
+          'kitman.config.ts': config(`{ extends: ['./shared'], ${kind}: { gone: false } }`),
+          'shared/kitman.config.ts': config(
+            `{ ${kind}: { gone: ${kind === 'checks' ? "'true'" : "{ up: { command: 'dev' }, ready: { command: 'wait' }, address: 'window', paths: ['**'] }"} }, sandbox: { services: [{ kind: 'postgres', ${kind}: ['gone'] }] } }`
+          )
+        })
+
+        expect(yield* refusal(root, { cache })).toContain(`sandbox.services[0].${kind}[0]`)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
   it.live('merges a relative config under the repository own entries', () =>
     Effect.gen(function* () {
       const { base, cache } = yield* scratch
@@ -211,7 +257,7 @@ describe('extends', () => {
         checks: { test: 'go test ./...', lint: 'golangci-lint run', race: 'go test -race ./...' },
         commands: {
           setup: { command: 'make setup', directory: 'tools' },
-          start: { command: 'go run .', url: 'http://localhost:8080' },
+          start: { command: 'go run .' },
           seed: 'go run ./seed'
         },
         constraints: ['Own.', 'From npm.', 'From git.'],
@@ -285,6 +331,7 @@ describe('extends', () => {
       })
       expect(resolved.profile.signOff).toBe(false)
       expect(resolved.sources).toEqual({
+        surfaces: {},
         checks: {
           test: 'kitman.config.ts',
           unit: 'shared/kitman.config.ts',
@@ -364,7 +411,9 @@ describe('extends', () => {
       const { base, cache } = yield* scratch
 
       const root = yield* tree(base, 'checkout', {
-        'kitman.config.ts': config(`{ extends: ['./first', './second'], sandbox: ${own} }`),
+        'kitman.config.ts': config(
+          `{ extends: ['./first', './second'], checks: { test: 'bun test' }, sandbox: ${own} }`
+        ),
         'first/kitman.config.ts': config(`{ sandbox: ${first} }`),
         'second/kitman.config.ts': config(`{ sandbox: ${second} }`)
       })
@@ -470,7 +519,7 @@ describe('extends', () => {
           checks: { unit: { command: 'bun test', directory: 'pkg' } },
           commands: {
             setup: { command: 'make setup', directory: 'tools' },
-            start: { command: 'make start', url: 'http://localhost:3000', directory: 'web' },
+            start: { command: 'make start', directory: 'web' },
             'after-merge': { command: 'make after', directory: 'hooks' },
             build: { command: 'make build', directory: 'ops' },
             deploy: { command: 'make deploy', directory: 'deploy', files: ['chart/', '../common/values.yaml'] },
@@ -486,7 +535,7 @@ describe('extends', () => {
         checks: { unit: { command: 'bun test', directory: 'shared/pkg' } },
         commands: {
           setup: { command: 'make setup', directory: 'shared/tools' },
-          start: { command: 'make start', url: 'http://localhost:3000', directory: 'shared/web' },
+          start: { command: 'make start', directory: 'shared/web' },
           'after-merge': { command: 'make after', directory: 'shared/hooks' },
           build: { command: 'make build', directory: 'shared/ops' },
           deploy: {
@@ -684,7 +733,7 @@ describe('extends', () => {
           checks: { lint: { command: 'golangci-lint run', directory: 'pkg' } },
           commands: {
             setup: { command: 'make setup', directory: 'tools' },
-            start: { command: 'air', url: 'http://localhost:3000', directory: 'web' },
+            start: { command: 'air', directory: 'web' },
             'after-merge': { command: 'make after', directory: 'hooks' },
             build: { command: 'make build', directory: 'ops' },
             deploy: { command: 'make deploy', directory: 'deploy' },
@@ -704,7 +753,7 @@ describe('extends', () => {
         checks: { lint: { command: 'golangci-lint run', directory: 'pkg' } },
         commands: {
           setup: { command: 'make setup', directory: 'tools' },
-          start: { command: 'air', url: 'http://localhost:3000', directory: 'web' },
+          start: { command: 'air', directory: 'web' },
           'after-merge': { command: 'make after', directory: 'hooks' },
           build: { command: 'make build', directory: 'ops' },
           deploy: { command: 'make deploy', directory: 'deploy' },

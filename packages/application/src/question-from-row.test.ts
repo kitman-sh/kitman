@@ -63,6 +63,7 @@ const row: typeof questions.$inferSelect = {
   pmTargetDate: null,
   resolutionOutcome: null,
   resolvedAt: null,
+  reopenedAt: null,
   createdAt: at,
   updatedAt: at
 }

@@ -1,7 +1,8 @@
 import { currentDate } from '@kitman/core/time'
 import { createId } from '@kitman/core'
-import { members, teamMembers, teams, users } from '@kitman/db'
+import { members, organizations, teamMembers, teams, users } from '@kitman/db'
 import { enqueueTeamEmbeddingSourcesIn } from '@kitman/db/embeddings'
+import { hasAttachedRunner, runnerReachChanged } from '@kitman/db/runner-reach'
 import { and, asc, eq, inArray, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -34,6 +35,23 @@ export const TeamDirectoryLive = Layer.effect(
           ),
           Effect.orDie
         )
+
+    /** Who may read the Team changed, which an attached Runner's reach follows. */
+    const readersChanged = (teamId: TeamId) =>
+      Effect.gen(function* () {
+        yield* db
+          .update(organizations)
+          .set(runnerReachChanged(yield* now))
+          .where(
+            and(
+              inArray(
+                organizations.id,
+                db.select({ id: teams.organizationId }).from(teams).where(eq(teams.id, teamId))
+              ),
+              hasAttachedRunner
+            )
+          )
+      })
 
     return TeamDirectory.of({
       members: workspaceId =>
@@ -94,6 +112,7 @@ export const TeamDirectoryLive = Layer.effect(
       addMember: (teamId, userId) =>
         Effect.gen(function* () {
           yield* db.insert(teamMembers).values({ id: createId(), teamId, userId, createdAt: yield* now })
+          yield* readersChanged(teamId)
         }).pipe(Effect.orDie),
       rename: (teamId, name) =>
         Effect.gen(function* () {
@@ -121,6 +140,7 @@ export const TeamDirectoryLive = Layer.effect(
               updatedAt: at
             })
             .where(eq(teams.id, teamId))
+          yield* readersChanged(teamId)
 
           if (visibility === 'workspace' && before?.embeddingOptedOut === true) {
             yield* enqueueTeamEmbeddingSourcesIn(db, before.organizationId, teamId, at)
@@ -141,7 +161,7 @@ export const TeamDirectoryLive = Layer.effect(
         db
           .delete(teamMembers)
           .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)))
-          .pipe(Effect.asVoid, Effect.orDie)
+          .pipe(Effect.andThen(readersChanged(teamId)), Effect.orDie)
     })
   })
 )

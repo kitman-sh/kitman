@@ -93,6 +93,7 @@ export const unusableDeploySshAgents = (
       profile: false,
       heldWork: false,
       profileOnly: false,
+      surfaces: false,
       resourceClass: 'compute',
       requestedByUserId,
       verificationPlatform: binding.projectPlatform,

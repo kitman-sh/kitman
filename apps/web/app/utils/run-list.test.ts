@@ -1,4 +1,5 @@
 import type { RunListItem } from '@kitman/core'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { describe, expect, test } from 'vitest'
 import {
   isRunListChange,
@@ -265,6 +266,7 @@ describe('runListRow', () => {
     loop: { id: 'loop-1', title: 'Build' },
     task: { id: 'task-1', key: 'KIT-131', title: 'Fix the flaky heartbeat test' },
     display: { state: 'failed', retried: true, summary: 'verify:1: test failed' },
+    projectedStatus: shownRunStatus('failed'),
     miniGraph: ['succeeded', 'failed'],
     steps: ['succeeded', 'succeeded', 'failed']
   }

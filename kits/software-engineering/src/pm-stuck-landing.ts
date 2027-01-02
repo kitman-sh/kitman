@@ -1,5 +1,4 @@
 import {
-  action,
   type CapabilityDenied,
   type DiagnosisGrounds,
   diagnosisGrounds,
@@ -14,14 +13,17 @@ import {
   startRun,
   type StepFailed
 } from '@kitman-sh/sdk/loop'
+import type { PmCause, PmRunEnding } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { pm } from './agents'
+import { action } from './pm-action'
 import { pmAsk, type PmQuestionKind } from './pm-ask'
 import {
   diagnosisNeededOf,
   groundsSections,
   journal,
+  leave,
   listOf,
   park,
   rebuildNarrowed,
@@ -34,7 +36,7 @@ import {
 } from './pm-nonconvergence'
 import { clipped, Reason } from './pm-reason'
 import { conductorLoop, pmConductorPurpose } from './pm-stalled-work'
-import { settledWords, standingOf } from './pm-standing'
+import { settledCause, standingOf } from './pm-standing'
 
 const causeChars = 200
 
@@ -116,7 +118,7 @@ export type StuckLanding = {
   readonly changeRequestId: string | undefined
   /** What the Run is, such as `Conductor`. */
   readonly what: string
-  readonly ended: 'partial' | 'failed'
+  readonly ended: PmRunEnding
   readonly why: string
   readonly at: string
 }
@@ -127,7 +129,8 @@ type Person = {
   readonly isAsked: (taskId: string) => boolean
   readonly ask: (
     landing: StuckLanding,
-    situation: string
+    situation: string,
+    refused: StepFailed
   ) => Effect.Effect<void, CapabilityDenied | DuplicateStep | StepFailed, LoopServices>
 }
 
@@ -328,18 +331,18 @@ const openLanding = (landing: StuckLanding, key: string) =>
       run => run !== undefined && run.runId !== landing.runId && !settledStatuses.has(run.status)
     )
 
-    const needless =
+    const needlessCause: PmCause | undefined =
       grounds?.task.closed === true
-        ? 'its Task is closed'
+        ? { kind: 'task-closed' }
         : grounds?.task.parked === true
-          ? 'the PM parked its Task'
+          ? { kind: 'task-parked' }
           : working === undefined
             ? undefined
-            : `Run ${working.runId} works on it`
+            : { kind: 'superseded', byRunId: working.runId }
 
-    if (needless === undefined) return { stuck, grounds, withheld }
+    if (needlessCause === undefined) return { stuck, grounds, withheld }
 
-    yield* journal(stuck, 'not_needed', `Nothing to do: ${needless}: ${stuck.why}`)
+    yield* leave(stuck, needlessCause, stuck.why)
 
     return undefined
   })
@@ -365,7 +368,7 @@ const movePrompt = (landing: StuckLanding, grounds: DiagnosisGrounds, facts: Fac
   const left = buildLeft(grounds)
 
   return [
-    `The landing of Task ${task.key} of the Mission ${mission.name} (${mission.id}) stopped: ${what} ${runId} ended ${ended}: ${why}. Read why, and pick the move that gets it on. You never edit code.`,
+    `The landing of Task ${task.key} of the Mission ${mission.name} (${mission.id}) stopped: ${what} ${runId} ended ${ended.kind}: ${why}. Read why, and pick the move that gets it on. You never edit code.`,
     ...groundsSections(grounds),
     '## Its landing',
     listOf(
@@ -448,7 +451,8 @@ export const stuckLandings = (person: Person) => {
       ? Effect.void
       : person.ask(
           { ...landing, why: stuck.why },
-          `${cause.words} The PM has no move left, and Kitman refused to park its Task: ${refused.reason}`
+          `${cause.words} The PM has no move left, and Kitman refused to park its Task: ${refused.reason}`,
+          refused
         )
 
   const parkOrAsk = (landing: StuckLanding, stuck: Stuck, cause: LandingCause, needed: string) =>
@@ -494,7 +498,7 @@ export const stuckLandings = (person: Person) => {
   /** Starts a Conductor on its ChangeRequest, unless one was for the same cause on the same head and base. */
   const tryAgain = (landing: StuckLanding, open: OpenLanding, cause: LandingCause, attempt: NextAttempt) =>
     Effect.gen(function* () {
-      const { taskId, changeRequestId, what, runId, attempt: runAttempt } = landing
+      const { taskId, changeRequestId, runId, attempt: runAttempt } = landing
       const { stuck } = open
       const { move, facts, since, merge } = attempt
       const freshMerge = move === 'FreshMerge' && facts?.behind !== false
@@ -542,7 +546,7 @@ export const stuckLandings = (person: Person) => {
 
       if ('refused' in started)
         return started.code === 'task_run_unsettled'
-          ? yield* journal(stuck, 'not_needed', `Conductor not started: ${started.refused}`)
+          ? yield* leave(stuck, { kind: 'superseded' }, started.refused)
           : yield* parkOrAsk(landing, stuck, cause, `Kitman to take a Conductor it refused: ${started.refused}.`)
 
       if (settledStatuses.has(started.status))
@@ -553,29 +557,30 @@ export const stuckLandings = (person: Person) => {
           `a change to its head, its base or its cause, as Conductor ${started.runId} tried the same.`
         )
 
-      if (earlier !== undefined)
-        return yield* journal(
-          stuck,
-          'not_needed',
-          `Nothing to do: Conductor ${started.runId} works on it: ${stuck.why}`
-        )
+      if (earlier !== undefined) return yield* leave(stuck, { kind: 'superseded', byRunId: started.runId }, stuck.why)
 
       attempts.set(taskId, [
         ...triedOn(taskId),
         { counted, cause, why: landing.why, facts, since, agreed: attempt.agreed, idempotencyKey, runId: started.runId }
       ])
 
-      yield* journal(
-        stuck,
-        'conductor_started',
-        [
-          `Started Conductor ${started.runId} on ChangeRequest ${changeRequestId}`,
-          freshMerge ? ' from a fresh merge of its base branch' : '',
-          merge === undefined ? '' : ', to merge it',
-          since === undefined ? '' : `, as ${since}`,
-          ` after the ${what} ended ${landing.ended}: ${causeWords(cause, stuck.why)}`
-        ].join('')
-      )
+      const endedFact: PmRunEnding =
+        stuck.why === withheldWhy
+          ? landing.ended.kind === 'partial'
+            ? { kind: 'partial', summary: withheldWhy }
+            : { kind: 'failed', errorClass: landing.ended.errorClass }
+          : landing.ended
+
+      yield* journal(stuck, 'conductor_started', {
+        kind: 'run_started',
+        runId,
+        taskId,
+        ended: endedFact,
+        startedRunId: started.runId,
+        loop: conductorLoop.id,
+        changeRequestId,
+        cause: { kind: 'event', eventType: `run.${landing.ended.kind}` }
+      })
     })
 
   /** What is needed instead, when what it waits for will not come; undefined while it may. */
@@ -635,7 +640,11 @@ export const stuckLandings = (person: Person) => {
           next: Date.parse(read.readAt) + checkEveryMillis
         })
 
-        return journal(stuck, 'waiting', `Waits for ${awaitedWords(awaited)}: ${causeWords(cause, stuck.why)}`)
+        return journal(stuck, 'waiting', {
+          kind: 'waiting',
+          taskId: landing.taskId,
+          detail: clipped(`Waits for ${awaitedWords(awaited)}: ${causeWords(cause, stuck.why)}`)
+        })
       }
 
       switch (move.on) {
@@ -728,7 +737,7 @@ export const stuckLandings = (person: Person) => {
 
       if (cannot !== undefined) return yield* parkOrAsk(landing, stuck, cause, cannot)
 
-      const step = `${ended}:${landing.key}`
+      const step = `${ended.kind}:${landing.key}`
       const subject = { type: 'task' as const, id: taskId }
       const kind = agreed._tag === 'DropCriteria' ? 'mission_scope' : questionKinds[because]
       const agree = agreeOptions[agreed._tag]
@@ -740,9 +749,9 @@ export const stuckLandings = (person: Person) => {
             ? `\n\nIt drops:\n${agreed.criteria.map(criterion => `- ${criterion}`).join('\n')}`
             : ''
 
-      const refused = yield* pmAsk(`ask_${step}`, {
+      const opened = yield* pmAsk(`ask_${step}`, {
         kind,
-        prompt: `${what} ${runId} for Task ${taskId} ended ${ended}: ${stuck.why}. ${cause.words}\n\n${decision}${about}`,
+        prompt: `${what} ${runId} for Task ${taskId} ended ${ended.kind}: ${stuck.why}. ${cause.words}\n\n${decision}${about}`,
         options: [agree, parkOption],
         recommendation: (recommendation === 'agree' ? agree : parkOption).value,
         reason,
@@ -751,20 +760,27 @@ export const stuckLandings = (person: Person) => {
         ...(kind === 'mission_scope' || agreed._tag === 'Merge' ? { humanOnly: true as const } : undefined)
       }).pipe(
         Effect.tap(({ questionId }) => Effect.sync(() => agreements.set(questionId, { landing, cause, move, agreed }))),
-        Effect.as<string | undefined>(undefined),
+        Effect.map(({ questionId }) => ({ questionId })),
         Effect.catchTags({
-          StepFailed: failed => Effect.succeed(failed.reason),
-          PmQuestionRefused: failed => Effect.succeed(failed.message)
+          StepFailed: failed => Effect.succeed({ refused: failed.reason }),
+          PmQuestionRefused: failed => Effect.succeed({ refused: failed.message })
         })
       )
 
-      if (refused === undefined)
+      if ('questionId' in opened)
         return yield* action(`asked_${step}`, {
           v: 1,
           at,
           kind: 'asked',
           subject,
-          reason: clipped(`Asked a person: ${cause.words} ${decision}: ${stuck.why}`)
+          fact: {
+            kind: 'diagnosis_asked',
+            taskId,
+            questionId: opened.questionId,
+            decision: kind,
+            recommendation: (recommendation === 'agree' ? agree : parkOption).value,
+            detail: clipped(`${cause.words} ${decision}: ${stuck.why}`)
+          }
         })
 
       yield* action(`asked_${step}`, {
@@ -772,7 +788,11 @@ export const stuckLandings = (person: Person) => {
         at,
         kind: 'not_asked',
         subject,
-        reason: clipped(`Not asked: Kitman refused its Question: ${refused}: ${causeWords(cause, stuck.why)}`)
+        fact: {
+          kind: 'diagnosis_not_asked',
+          taskId,
+          detail: clipped(`${opened.refused}: ${causeWords(cause, stuck.why)}`)
+        }
       })
       yield* Effect.asVoid(
         park(stuck, `Its landing stopped. Needed: a person to decide: ${decision} Cause: ${cause.words}`)
@@ -815,10 +835,10 @@ export const stuckLandings = (person: Person) => {
         // The later Run stands for the Task's landing now, as it took over the one that waited.
         waits.set(taskId, { ...waiting, landing, stuck })
 
-        return yield* journal(
+        return yield* leave(
           stuck,
-          'not_needed',
-          `Nothing to do: its Task waits for ${awaitedWords(waiting.awaited)}: ${landing.why}`
+          { kind: 'nothing-needed' },
+          clipped(`its Task waits for ${awaitedWords(waiting.awaited)}: ${landing.why}`)
         )
       }
 
@@ -854,11 +874,7 @@ export const stuckLandings = (person: Person) => {
 
       if (standing.needed || standing.why === 'before_version') return true
 
-      yield* journal(
-        stuckAt(landing, key, landing.why),
-        'not_needed',
-        `Nothing to do: ${settledWords(standing)}: ${landing.why}`
-      )
+      yield* leave(stuckAt(landing, key, landing.why), settledCause(standing), landing.why)
 
       return false
     })
@@ -870,10 +886,9 @@ export const stuckLandings = (person: Person) => {
   const follow = (landing: StuckLanding, later: string | undefined) =>
     Effect.gen(function* () {
       const { taskId, runId, attempt, at, missionId, ended } = landing
-      const key = `landing:${ended}:${landing.key}`
+      const key = `landing:${ended.kind}:${landing.key}`
 
-      const notNeeded = (reason: string) =>
-        journal(stuckAt(landing, key, landing.why), 'not_needed', `Nothing to do: ${reason}: ${landing.why}`)
+      const notNeeded = (cause: PmCause) => leave(stuckAt(landing, key, landing.why), cause, landing.why)
 
       const standing = yield* standingOf(`landing_standing:${key}`, { runId, attempt, failedAt: at, missionId })
 
@@ -881,7 +896,7 @@ export const stuckLandings = (person: Person) => {
         if (standing.why === 'before_version') return false
 
         if (standing.why === 'superseded') {
-          const step = `${ended}:${landing.key}`
+          const step = `${ended.kind}:${landing.key}`
 
           const dealtWith = yield* standingOf(`landing_dealt_with:${key}`, {
             runId,
@@ -895,13 +910,13 @@ export const stuckLandings = (person: Person) => {
           if (dealtWith.needed) return false
         }
 
-        yield* notNeeded(settledWords(standing) ?? 'it needs nothing')
+        yield* notNeeded(settledCause(standing))
 
         return true
       }
 
       if (later !== undefined) {
-        yield* notNeeded(`Run ${later} stopped on its Task after it, and is followed for both`)
+        yield* notNeeded({ kind: 'superseded', byRunId: later })
 
         return true
       }
@@ -909,11 +924,11 @@ export const stuckLandings = (person: Person) => {
       if (isAsked(taskId)) {
         held.set(taskId, landing)
 
-        yield* journal(
-          stuckAt(landing, key, landing.why),
-          'waiting',
-          `Waits for the answer to the open Question about its Task: ${landing.why}`
-        )
+        yield* journal(stuckAt(landing, key, landing.why), 'waiting', {
+          kind: 'waiting',
+          taskId,
+          detail: clipped(`Waits for the answer to the open Question about its Task: ${landing.why}`)
+        })
 
         return true
       }
@@ -931,7 +946,7 @@ export const stuckLandings = (person: Person) => {
 
         held.delete(taskId)
 
-        const key = `landing:${landing.ended}:${landing.key}:resumed`
+        const key = `landing:${landing.ended.kind}:${landing.key}:resumed`
 
         if (yield* stillNeeded(landing, key)) yield* decide(landing, key)
       }

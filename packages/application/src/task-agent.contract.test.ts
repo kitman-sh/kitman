@@ -204,7 +204,8 @@ contract('Assigning a Task to a Loop on Postgres', () => {
       expect(yield* agentOf(taskId)).toEqual({
         runId: started.run.id,
         loop: { id: 'research', title: 'Research' },
-        display: expect.objectContaining({ state: 'blocked', summary: 'No eligible Runner is online' })
+        display: expect.objectContaining({ state: 'blocked', summary: 'No eligible Runner is online' }),
+        projectedStatus: expect.objectContaining({ kind: 'blocked', reason: 'No eligible Runner is online' })
       })
 
       yield* run(

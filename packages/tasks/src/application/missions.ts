@@ -26,6 +26,7 @@ import {
   MissionName,
   MissionNotFound,
   missionProgress,
+  MissionProjectedStatus,
   MissionStatus,
   MemberNotInWorkspace,
   Milestone,
@@ -78,8 +79,8 @@ import {
   MissionCompletion,
   MissionEvents,
   MissionRepository,
+  MissionStatuses,
   LabelRepository,
-  TaskDeliveryRepository,
   TaskTypeRepository,
   TaskEventSink,
   TaskRepository,
@@ -89,7 +90,7 @@ import {
   WorkTransaction,
   type DecisionThroughAgent
 } from './ports'
-import { TaskView, taskView } from './task-queries'
+import { TaskView, taskView, taskViewFacts } from './task-queries'
 
 export const MilestoneView = Schema.Struct({
   id: MilestoneId,
@@ -128,6 +129,7 @@ export const MissionView = Schema.Struct({
   progress: Progress,
   /** Left out while the Project has no Update. */
   health: Schema.optionalKey(MissionHealth),
+  projectedStatus: MissionProjectedStatus,
   /** The Teams whose Tasks it holds. */
   teams: Schema.Array(Schema.Struct({ id: TeamId, key: Schema.String, name: Schema.String })),
   /** The one Vision it serves; left out when it serves none, or one the reader cannot see. */
@@ -323,6 +325,7 @@ const none: Progress = { completed: 0, total: 0 }
 type Standing = {
   readonly progress: Progress
   readonly health?: MissionHealth | undefined
+  readonly projectedStatus: MissionProjectedStatus
   readonly teams: MissionView['teams']
   readonly visionId?: VisionId | undefined
   /** Left out when the reader cannot see the gate Task's Team. */
@@ -339,7 +342,7 @@ const milestoneView = (milestone: Milestone) => ({
 
 export const missionView = (
   project: Mission,
-  { progress, health, teams, visionId, gateTaskId, removedVisionLinks }: Standing
+  { progress, health, projectedStatus, teams, visionId, gateTaskId, removedVisionLinks }: Standing
 ): MissionView => ({
   id: project.id,
   name: project.name,
@@ -354,6 +357,7 @@ export const missionView = (
   milestones: project.milestones.map(milestoneView),
   progress,
   ...(health === undefined ? undefined : { health }),
+  projectedStatus,
   teams,
   ...(visionId === undefined ? undefined : { visionId }),
   removedVisionLinks,
@@ -597,6 +601,7 @@ const viewsIn = (
   teams: typeof TeamRepository.Service,
   visions: typeof VisionRepository.Service,
   tasks: typeof TaskRepository.Service,
+  statuses: typeof MissionStatuses.Service,
   workspaceId: string,
   projects: readonly Mission[]
 ) =>
@@ -608,11 +613,12 @@ const viewsIn = (
         teams.inWorkspace(workspaceId),
         visions.links(workspaceId),
         removedVisionLinksOf(visions, workspaceId),
-        tasks.findAll(projects.flatMap(project => (project.gateTaskId === undefined ? [] : [project.gateTaskId])))
+        tasks.findAll(projects.flatMap(project => (project.gateTaskId === undefined ? [] : [project.gateTaskId]))),
+        statuses.of(projects)
       ],
       { concurrency: 'unbounded' }
     ),
-    ([progress, health, found, links, removed, gates]) => {
+    ([progress, health, found, links, removed, gates, statusOf]) => {
       const byId = new Map(found.map(team => [team.id, team]))
       const visionOf = new Map(links.map(link => [link.projectId, link.visionId]))
       const readableGates = new Set(gates.map(gate => gate.id))
@@ -623,6 +629,7 @@ const viewsIn = (
         return missionView(project, {
           progress: tally.overall,
           health: health(project.id),
+          projectedStatus: statusOf(project),
           visionId: visionOf.get(project.id),
           gateTaskId:
             project.gateTaskId !== undefined && readableGates.has(project.gateTaskId) ? project.gateTaskId : undefined,
@@ -644,21 +651,22 @@ export const MissionQueriesLive = Layer.effect(
     const tasks = yield* TaskRepository
     const teams = yield* TeamRepository
     const visions = yield* VisionRepository
+    const statuses = yield* MissionStatuses
     const labels = yield* LabelRepository
     const taskTypes = yield* TaskTypeRepository
-    const deliveryRepository = yield* TaskDeliveryRepository
+    const viewFactsOf = yield* taskViewFacts
 
     return MissionQueries.of({
       list: Effect.fn('ProjectQueries.list')(function* (input) {
         const found = yield* missions.inWorkspace(input.workspaceId)
-        const view = yield* viewsIn(missions, teams, visions, tasks, input.workspaceId, found)
+        const view = yield* viewsIn(missions, teams, visions, tasks, statuses, input.workspaceId, found)
 
         return { items: found.map(view) }
       }),
       get: Effect.fn('ProjectQueries.get')(function* (input) {
         const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
-        return (yield* viewsIn(missions, teams, visions, tasks, input.workspaceId, [project]))(project)
+        return (yield* viewsIn(missions, teams, visions, tasks, statuses, input.workspaceId, [project]))(project)
       }),
       progress: Effect.fn('ProjectQueries.progress')(function* (input) {
         const project = yield* projectIn(missions, input.workspaceId, input.projectId)
@@ -685,7 +693,7 @@ export const MissionQueriesLive = Layer.effect(
         }
 
         const found = yield* tasks.ofProject(project.id)
-        const deliveries = yield* deliveryRepository.of(found.map(task => task.id))
+        const facts = yield* viewFactsOf(found.map(task => task.id))
 
         return {
           items: yield* Effect.forEach(found, task => {
@@ -693,7 +701,7 @@ export const MissionQueriesLive = Layer.effect(
 
             return team === undefined
               ? Effect.die(`Task ${task.id} has no Team`)
-              : Effect.succeed(taskView(team, task, names, undefined, deliveries))
+              : Effect.succeed(taskView(team, task, names, facts))
           })
         }
       }),
@@ -741,6 +749,7 @@ export const MissionCommandsLive = Layer.effect(
     const tasks = yield* TaskRepository
     const teams = yield* TeamRepository
     const visions = yield* VisionRepository
+    const statuses = yield* MissionStatuses
     const directory = yield* TeamDirectory
     const sink = yield* TaskEventSink
     const catalog = yield* CatalogMeasures
@@ -1074,7 +1083,9 @@ export const MissionCommandsLive = Layer.effect(
       })
 
     const viewOf = (project: Mission) =>
-      Effect.map(viewsIn(missions, teams, visions, tasks, project.workspaceId, [project]), view => view(project))
+      Effect.map(viewsIn(missions, teams, visions, tasks, statuses, project.workspaceId, [project]), view =>
+        view(project)
+      )
 
     /** Saves what `change` makes of the Project, one revision on, and gives its view. */
     const revise = <E, E2 = never>(
@@ -1233,7 +1244,12 @@ export const MissionCommandsLive = Layer.effect(
             yield* missions.insert(project)
             yield* recorded(input, 'created', project.id)
 
-            return missionView(project, { progress: none, teams: [], removedVisionLinks: [] })
+            return missionView(project, {
+              progress: none,
+              projectedStatus: (yield* statuses.of([project]))(project),
+              teams: [],
+              removedVisionLinks: []
+            })
           })
         )
       }),

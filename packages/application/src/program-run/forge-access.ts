@@ -23,7 +23,8 @@ export interface ForgeAccessStore {
   /**
    * The RepoBinding of the Work Unit `lease` holds, or with `repository` that one of the further repositories
    * `commandRepositories` recorded for it. Fails with `stale_lease` when it holds none, and with `capability_denied`
-   * when the Work Unit's checkout, or its command's access to `repository`, does not allow `purpose`.
+   * when the Work Unit's checkout, or its command's access to `repository`, does not allow `purpose`; a Step that
+   * captures or was given a Surface may always `fetch`.
    */
   readonly leasedRepository: (
     lease: ProgramLease,
@@ -127,6 +128,8 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
           .select({
             kind: workUnits.kind,
             stepCheckout: stepAttempts.checkout,
+            usesSurface: sql<boolean>`${stepAttempts.captureJson} IS NOT NULL
+              OR coalesce(jsonb_array_length(${stepAttempts.launchJson} -> 'surfaces'), 0) > 0`,
             stepDeferredName: stepAttempts.deferredName,
             commandBranch: sql<string | null>`${runVerifications.commandJson} ->> 'branch'`,
             train: runVerifications.trainJson,
@@ -164,7 +167,9 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
 
         // A verification only reads, unless its command's change goes to the Run's branch or it pushes a train.
         const verificationCheckout = held.commandBranch === null && held.train === null ? 'read' : 'write'
-        const checkout = held.kind === 'verification' ? verificationCheckout : held.stepCheckout
+        // A Surface comes up from a checkout of its own, which a Step without one still has to fetch.
+        const stepCheckout = held.stepCheckout === 'none' && held.usesSurface ? 'read' : held.stepCheckout
+        const checkout = held.kind === 'verification' ? verificationCheckout : stepCheckout
 
         if (held.repoBinding === null || (checkout !== 'read' && checkout !== 'write'))
           return yield* refused('This Work Unit has no repository checkout')

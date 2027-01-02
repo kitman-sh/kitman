@@ -265,12 +265,9 @@ contract('signals migration backfill', () => {
       expect(oldStamp?.getTime() ?? 0).toBeGreaterThanOrEqual(before - 5000)
       expect(oldStamp?.getTime() ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(after + 5000)
 
-      yield* db.insert(organizations).values({
-        id: 'ws-new',
-        name: 'New WS',
-        slug: 'ws-new',
-        createdAt: toDate(wallClockMillis())
-      })
+      yield* db.execute(
+        sql`INSERT INTO organizations (id, name, slug, created_at) VALUES ('ws-new', 'New WS', 'ws-new', ${toDate(wallClockMillis())})`
+      )
 
       const newStamp = yield* signalsStartedAt(db, 'ws-new')
 

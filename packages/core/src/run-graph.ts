@@ -2,6 +2,8 @@ import type { Question, Run, RunDisplayState, RunGraph, RunGraphNode, StepAttemp
 import type { RunnerExecutionBackend } from './execution-backend'
 import type { LoopOutline } from './loop-outline'
 import { runOutlineInTurns, type ReturnedRun, type SettledFirst } from './run-outline'
+import type { RunPhase } from './run-phases'
+import { runSteps } from './run-steps'
 import { runGraphLayout, runTickets, type RunVisit } from './run-tickets'
 import { inOneGo, type Turns } from './turns'
 
@@ -39,6 +41,10 @@ export type RunGraphStep =
         readonly failureSummary?: string
       }[]
       readonly agent?: RunGraphNode['agent']
+      /** The role its Loop runs it as. */
+      readonly role?: string
+      /** How many files the Run's change touches since its latest attempt that changed any. */
+      readonly filesChanged?: number
       readonly fallback?: StepFallback | undefined
     })
   | (Reached & {
@@ -46,11 +52,15 @@ export type RunGraphStep =
       readonly verification?: ReachedVerification
       /** Every check passed or already failed on the baseline. */
       readonly passed?: boolean
+      /** How many of its checks passed, once they ran. */
+      readonly checks?: { readonly passed: number; readonly total: number }
     })
   | (Reached & { readonly kind: 'question'; readonly question?: Question['status'] })
   | (Reached & {
       readonly kind: 'child'
       readonly child?: RunGraphNode['child']
+      /** The id of the Loop it runs. */
+      readonly loop?: string
       /** The Child Run waits for nothing but a Runner slot. */
       readonly waitsOnlyForSlot?: boolean
     })
@@ -299,9 +309,11 @@ export const runGraphInTurns = function* (
   /** The defined Steps' visits that ended, oldest first. */
   visits: readonly RunVisit[] = [],
   outline?: LoopOutline,
-  firsts: readonly SettledFirst[] = []
+  firsts: readonly SettledFirst[] = [],
+  { phases = [], maxRounds }: { readonly phases?: readonly RunPhase[]; readonly maxRounds?: number | undefined } = {}
 ): Turns<RunGraph> {
-  const columns = runGraphColumns(steps.map(step => nodeOf(run, step)))
+  const reached = steps.map(step => ({ step, node: nodeOf(run, step) }))
+  const columns = runGraphColumns(reached.map(({ node }) => node))
   const waves = runTickets(run, columns.flat(), visits)
   const blocking = new Set(blocks.map(block => `${block.blocking}\n${block.blocked}`))
 
@@ -311,6 +323,18 @@ export const runGraphInTurns = function* (
     return task === undefined ? [] : [{ id: node.id, task: task.id }]
   })
 
+  const drawn =
+    outline === undefined
+      ? undefined
+      : yield* runOutlineInTurns(
+          outline,
+          columns.flat(),
+          run,
+          firsts,
+          new Set(steps.flatMap(step => (failed(step) ? [step.id] : []))),
+          phases
+        )
+
   return {
     columns,
     needs: tasked.flatMap(node =>
@@ -318,17 +342,16 @@ export const runGraphInTurns = function* (
         .filter(needed => blocking.has(`${needed.task}\n${node.task}`))
         .map(needed => ({ from: node.id, to: needed.id }))
     ),
-    ...(outline === undefined
-      ? undefined
-      : {
-          outline: yield* runOutlineInTurns(
-            outline,
-            columns.flat(),
-            run,
-            firsts,
-            new Set(steps.flatMap(step => (failed(step) ? [step.id] : [])))
-          )
-        }),
+    ...runSteps({
+      status: run.status,
+      reached: reached.toSorted((a, b) => Date.parse(a.node.startedAt) - Date.parse(b.node.startedAt)),
+      phases,
+      visits,
+      maxRounds,
+      outline,
+      runOutline: drawn
+    }),
+    ...(drawn === undefined ? undefined : { outline: drawn }),
     ...(waves === undefined ? undefined : { waves })
   }
 }

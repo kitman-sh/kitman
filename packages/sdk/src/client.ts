@@ -47,6 +47,7 @@ import {
   type ProposalListOptions,
   type WorkspaceContextOptions,
   type RunListOptions,
+  type RunListGraph,
   type LatestLoopRunsOptions,
   type RunWaitOptions,
   type TranscriptReadOptions,
@@ -56,6 +57,8 @@ import {
   type MarketplaceListOptions,
   type InboxListOptions,
   type LoopScopeOptions,
+  type SetLoopScheduleInput,
+  type SetScheduleVersionEnabledInput,
   type ProgramAgentListOptions,
   type ResolvedAgentOptions,
   type AgentReportOptions,
@@ -123,6 +126,7 @@ import {
   type PmRunStarted,
   type ProposalsRequested,
   type PmShow,
+  type PageOptions,
   type PmShowOptions,
   type Measure,
   type MeasureList,
@@ -181,7 +185,10 @@ import type {
   RunnerFlightDeckInput,
   RunnerHeartbeatInput,
   RunnerList,
+  ProjectedRun,
+  ProjectedRunner,
   RunnerActivityList,
+  RunnerSummary,
   RunnerModelsList,
   RunnerModelsQuery,
   ModelProfile,
@@ -269,6 +276,7 @@ import type {
   ReleaseComparison,
   ReleaseDetail,
   ReleaseList,
+  RepositoryReleaseStatusList,
   UnreleasedBranches,
   DeployList,
   DeployTargets,
@@ -344,6 +352,7 @@ import type {
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
+  TaskEvidence,
   RunFileText,
   RunFileTextRequest,
   RunFileUrls,
@@ -368,6 +377,7 @@ import type {
   RunResumeInput,
   RunSteerInput,
   RunSteerSent,
+  GraphlessRunList,
   RunList,
   MyTeams,
   ReviewQueue,
@@ -386,6 +396,8 @@ import type {
   RunStartPreview,
   ProgramLoopList,
   LoopDetail,
+  ScheduleVersion,
+  UnboundScheduleList,
   LoopInputDefaults,
   LoopInputDefaultUpdate,
   AutomaticStartList,
@@ -518,7 +530,8 @@ import type {
   SentFeedback,
   SentFeedbackList,
   SentFeedbackListQuery,
-  MissionProposalDiff
+  MissionProposalDiff,
+  MissionActivity
 } from '@kitman/core'
 
 export type {
@@ -553,6 +566,7 @@ export type {
   ProposalListOptions,
   WorkspaceContextOptions,
   RunListOptions,
+  RunListGraph,
   LatestLoopRunsOptions,
   RunWaitOptions,
   TranscriptReadOptions,
@@ -560,6 +574,8 @@ export type {
   MarketplaceListOptions,
   InboxListOptions,
   LoopScopeOptions,
+  SetLoopScheduleInput,
+  SetScheduleVersionEnabledInput,
   ProgramAgentListOptions,
   ResolvedAgentOptions,
   AgentReportOptions,
@@ -627,6 +643,7 @@ export type {
   PmRunStarted,
   ProposalsRequested,
   PmShow,
+  PageOptions,
   PmShowOptions,
   PmAction,
   PmTokens,
@@ -688,6 +705,7 @@ export class KitmanClient {
   readonly kits!: KitmanSdkNamespaces['kits']
   readonly repoBindings!: KitmanSdkNamespaces['repoBindings']
   readonly loops!: KitmanSdkNamespaces['loops']
+  readonly schedules!: KitmanSdkNamespaces['schedules']
   readonly proposals!: KitmanSdkNamespaces['proposals']
   readonly decisions!: KitmanSdkNamespaces['decisions']
   readonly runs!: KitmanSdkNamespaces['runs']
@@ -1248,6 +1266,10 @@ export class KitmanClient {
     return this.run(this.effectClient.showMissionPm(workspaceId, missionId, options))
   }
 
+  listMissionActivity(workspaceId: string, missionId: string, options: PageOptions = {}): Promise<MissionActivity> {
+    return this.run(this.effectClient.listMissionActivity(workspaceId, missionId, options))
+  }
+
   startVisionPm(workspaceId: string, visionId: string, input: PmStart = {}): Promise<PmRunStarted> {
     return this.run(this.effectClient.startVisionPm(workspaceId, visionId, input))
   }
@@ -1753,6 +1775,10 @@ export class KitmanClient {
     return this.run(this.effectClient.listReleases(workspaceId, options))
   }
 
+  listReleaseStatuses(workspaceId: string): Promise<RepositoryReleaseStatusList> {
+    return this.run(this.effectClient.listReleaseStatuses(workspaceId))
+  }
+
   getRelease(workspaceId: string, releaseId: string): Promise<ReleaseDetail> {
     return this.run(this.effectClient.getRelease(workspaceId, releaseId))
   }
@@ -1897,7 +1923,7 @@ export class KitmanClient {
     return this.run(this.effectClient.getDecision(decisionId))
   }
 
-  getRun(runId: string): Promise<Run> {
+  getRun(runId: string): Promise<ProjectedRun> {
     return this.run(this.effectClient.getRun(runId))
   }
 
@@ -2004,6 +2030,10 @@ export class KitmanClient {
 
   listRunners(workspaceId: string): Promise<RunnerList> {
     return this.run(this.effectClient.listRunners(workspaceId))
+  }
+
+  getRunnerSummary(workspaceId: string): Promise<RunnerSummary> {
+    return this.run(this.effectClient.getRunnerSummary(workspaceId))
   }
 
   listRunnerActivity(workspaceId: string): Promise<RunnerActivityList> {
@@ -2170,15 +2200,15 @@ export class KitmanClient {
     return this.run(this.effectClient.registerRunner(workspaceId, input))
   }
 
-  rescopeRunner(runnerId: string, input: RunnerRescope): Promise<Runner> {
+  rescopeRunner(runnerId: string, input: RunnerRescope): Promise<ProjectedRunner> {
     return this.run(this.effectClient.rescopeRunner(runnerId, input))
   }
 
-  updateRunner(runnerId: string, input: RunnerUpdate): Promise<Runner> {
+  updateRunner(runnerId: string, input: RunnerUpdate): Promise<ProjectedRunner> {
     return this.run(this.effectClient.updateRunner(runnerId, input))
   }
 
-  getRunner(runnerId: string): Promise<Runner> {
+  getRunner(runnerId: string): Promise<ProjectedRunner> {
     return this.run(this.effectClient.getRunner(runnerId))
   }
 
@@ -2194,7 +2224,7 @@ export class KitmanClient {
     return this.run(this.effectClient.removeRunner(runnerId))
   }
 
-  updateRunnerSettings(runnerId: string, input: RunnerSettingsUpdate): Promise<Runner> {
+  updateRunnerSettings(runnerId: string, input: RunnerSettingsUpdate): Promise<ProjectedRunner> {
     return this.run(this.effectClient.updateRunnerSettings(runnerId, input))
   }
 
@@ -2334,8 +2364,16 @@ export class KitmanClient {
     return this.run(this.effectClient.showProgramLoop(workspaceId, loop, options))
   }
 
-  setLoopSchedule(workspaceId: string, loop: string, input: { readonly on: boolean }): Promise<LoopDetail> {
+  setLoopSchedule(workspaceId: string, loop: string, input: SetLoopScheduleInput): Promise<LoopDetail> {
     return this.run(this.effectClient.setLoopSchedule(workspaceId, loop, input))
+  }
+
+  setScheduleVersionEnabled(input: SetScheduleVersionEnabledInput): Promise<ScheduleVersion> {
+    return this.run(this.effectClient.setScheduleVersionEnabled(input))
+  }
+
+  listUnboundSchedules(workspaceId: string): Promise<UnboundScheduleList> {
+    return this.run(this.effectClient.listUnboundSchedules(workspaceId))
   }
 
   setLoopWhenClause(
@@ -2438,7 +2476,10 @@ export class KitmanClient {
     return this.run(this.effectClient.unsubscribeFromTasks(workspaceId, input))
   }
 
-  listRuns(workspaceId: string, options: RunListOptions = {}): Promise<RunList> {
+  listRuns(workspaceId: string, options: RunListOptions & { readonly graph: false }): Promise<GraphlessRunList>
+  listRuns(workspaceId: string, options?: RunListOptions & { readonly graph?: true }): Promise<RunList>
+  listRuns(workspaceId: string, options: RunListOptions & RunListGraph): Promise<RunList | GraphlessRunList>
+  listRuns(workspaceId: string, options: RunListOptions & RunListGraph = {}): Promise<RunList | GraphlessRunList> {
     return this.run(this.effectClient.listRuns(workspaceId, options))
   }
 
@@ -2621,6 +2662,10 @@ export class KitmanClient {
 
   getTask(taskId: string): Promise<Task> {
     return this.run(this.effectClient.getTask(taskId))
+  }
+
+  getTaskEvidence(taskId: string): Promise<TaskEvidence> {
+    return this.run(this.effectClient.getTaskEvidence(taskId))
   }
 
   listTaskMembers(taskId: string): Promise<TaskMemberList> {

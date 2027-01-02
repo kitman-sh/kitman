@@ -4,9 +4,14 @@ import { vibeSources } from '#shared/compare'
 const config = `import { defineRepository } from '@kitman-sh/sdk/repository'
 
 export default defineRepository({
-  commands: {
-    setup: 'npm install',
-    start: { command: 'npm run dev', url: 'http://localhost:3000' }
+  commands: { setup: 'npm install' },
+  surfaces: {
+    web: {
+      up: { command: 'npm run dev -- --port $PORT' },
+      ports: ['PORT'],
+      address: 'http://localhost:$PORT',
+      paths: ['src/**']
+    }
   }
 })`
 </script>

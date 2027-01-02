@@ -4,6 +4,7 @@ import { useAtomValue } from '@effect/atom-vue'
 import { readValue } from '~/utils/kitman-atoms'
 import {
   pmActionsPageAtom,
+  pmActionWords,
   pmInterruptionsWords,
   pmShowAtom,
   pmShowKey,
@@ -32,7 +33,9 @@ watch(pm, () => {
 
 const more = useAtomAction(pmActionsPageAtom)
 
-const actions = computed(() => [...(pm.value?.actions.items ?? []), ...older.value])
+const actions = computed(() =>
+  [...(pm.value?.actions.items ?? []), ...older.value].map(action => ({ ...action, words: pmActionWords(action) }))
+)
 
 const cursor = computed(() => (older.value.length === 0 ? pm.value?.actions.nextCursor : olderCursor.value))
 
@@ -81,9 +84,16 @@ async function showOlder() {
       <ol v-else class="space-y-1 text-sm" aria-label="PM actions, newest first">
         <li v-for="action in actions" :key="`${action.runId}:${action.at}:${action.kind}:${action.subject.id}`">
           <time :datetime="action.at" class="text-muted tabular-nums">{{ action.at }}</time>
-          <span class="font-medium"> {{ action.kind }}</span>
-          <span class="text-muted"> {{ action.subject.type }} {{ action.subject.id }}</span>:
-          {{ action.reason }}
+          {{ ' '
+          }}<template v-for="(part, index) in action.words.line" :key="index"
+            ><NuxtLink v-if="part.to" class="text-link hover:underline" :to="part.to">{{ part.text }}</NuxtLink
+            ><template v-else>{{ part.text }}</template></template
+          >
+          <p v-if="action.words.said" class="ps-4 text-muted">{{ action.words.said }}</p>
+          <details v-if="action.words.details.length > 0" class="ps-4 text-muted">
+            <summary>Details</summary>
+            <p v-for="detail in action.words.details" :key="detail">{{ detail }}</p>
+          </details>
           <p v-if="action.failure?.runId || action.failure?.summary" class="ps-4 text-muted">
             Original failure:
             <NuxtLink

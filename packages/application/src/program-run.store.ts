@@ -37,9 +37,12 @@ import { missionStandingStore, type MissionStandingStore } from './program-run/m
 import { pmNonconvergenceStore, type PmNonconvergenceStore } from './program-run/pm-nonconvergence'
 import { kitmanFaultsStore, type KitmanFaultsStore } from './program-run/kitman-faults'
 import { releaseBacklogStore, type ReleaseBacklogStore } from './program-run/release-backlog'
+import { missionActivityStore, type MissionActivityStore } from './mission-event-feed'
 import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
 import { conversationsStore, type ConversationsStore } from './program-run/conversations'
+import { capturesStore, type CapturesStore } from './program-run/captures'
+import { surfacesStore, type SurfacesStore } from './program-run/surfaces'
 import { embeddingWorkUnitsStore, type EmbeddingWorkUnitsStoreValue } from './embedding-work-units'
 import { similarStore, type SimilarStore } from './program-run/similar'
 import { findingFatesStore, type FindingFatesStore } from './program-run/finding-fates'
@@ -115,6 +118,8 @@ export {
   type VerificationClaim
 } from './program-run/verifications'
 
+export type { CaptureClaim } from './program-run/captures'
+
 export type { RunArtifact } from './program-run/artifacts'
 
 export {
@@ -183,8 +188,11 @@ export type ProgramRunStoreValue = AdmissionStore &
   KitmanFaultsStore &
   ReleaseBacklogStore &
   PmStore &
+  MissionActivityStore &
   StartedRunsStore &
   ConversationsStore &
+  SurfacesStore &
+  CapturesStore &
   EmbeddingWorkUnitsStoreValue &
   SimilarStore &
   FindingFatesStore &
@@ -233,8 +241,11 @@ export const ProgramRunStoreLive = Layer.effect(
       ...kitmanFaultsStore(context),
       ...releaseBacklogStore(context),
       ...pmStore(context),
+      ...missionActivityStore(context),
       ...startedRunsStore(context),
       ...conversationsStore(context),
+      ...surfacesStore(context),
+      ...capturesStore(context),
       ...embeddingWorkUnitsStore(context.db, context.embeddingSourceRegistry, context.queryEmbeddingWaiters),
       ...similarStore(context),
       ...findingFatesStore(context),

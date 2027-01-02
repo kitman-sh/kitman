@@ -133,7 +133,11 @@ contract('Kits against Postgres', () => {
 
       const listed = yield* run(KitmanDb.use(db => programLoops(db, { workspaceId })))
 
-      expect(listed.find(entry => entry.id === 'weekly-retro')?.schedule).toEqual(schedule)
+      expect(listed.find(entry => entry.id === 'weekly-retro')?.schedule).toEqual({
+        ...schedule,
+        on: false,
+        optIns: []
+      })
       expect(listed.find(entry => entry.id === 'unscheduled')).not.toHaveProperty('schedule')
     })
   )

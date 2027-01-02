@@ -224,6 +224,149 @@ describe('kitman pm', () => {
     ])
   })
 
+  it("prints a typed fact as a sentence, with the PM agent's own words after it", () => {
+    const lines = pmShowLines(
+      { kind: 'Mission', name: 'Launch' },
+      {
+        state: 'running',
+        runId: 'run-pm-1',
+        actions: {
+          items: [
+            {
+              v: 1,
+              at: '2026-12-10T10:04:00.000Z',
+              kind: 'answered',
+              subject: { type: 'question', id: 'question-1' },
+              reason: 'Its Task needs saved carts',
+              fact: { kind: 'answered', questionId: 'question-1', runId: 'build-2' },
+              refs: [{ id: 'build-2', kind: 'run', name: 'Build', taskKey: 'KIT-2' }],
+              runId: 'run-child-1'
+            }
+          ]
+        },
+        spend: {
+          tokens: { input: '0', output: '0', cached: '0' },
+          unreportedAttempts: 0,
+          releasedTasks: 0,
+          perTask: 'none yet'
+        }
+      }
+    )
+
+    expect(lines).toContain(
+      '  2026-12-10T10:04:00.000Z  answered  question question-1: PM answered a question of the Build Run on KIT-2: Its Task needs saved carts'
+    )
+  })
+
+  it('prints the commands that open what a sentence names, and an action from before facts as its sentence', () => {
+    const lines = pmShowLines(
+      { kind: 'Mission', name: 'Search' },
+      {
+        state: 'running',
+        runId: 'run-pm-1',
+        actions: {
+          items: [
+            {
+              v: 1,
+              at: '2026-12-10T10:04:00.000Z',
+              kind: 'not_retried',
+              subject: { type: 'run', id: 'build-1' },
+              reason: '',
+              fact: {
+                kind: 'not_retried',
+                runId: 'build-1',
+                taskId: 'task-1',
+                cause: { kind: 'host-failed', hostCause: 'disk_full', runnerId: 'runner-1' }
+              },
+              refs: [
+                { id: 'build-1', kind: 'run', name: 'Build', taskKey: 'KIT-1' },
+                { id: 'task-1', kind: 'task', key: 'KIT-1', name: 'Fix login' },
+                { id: 'runner-1', kind: 'runner', name: 'build-box' }
+              ],
+              runId: 'run-child-1'
+            },
+            {
+              v: 1,
+              at: '2026-12-10T10:03:00.000Z',
+              kind: 'mission_activated',
+              subject: { type: 'mission', id: 'mission-1' },
+              reason: '',
+              fact: { kind: 'mission_activated', missionId: 'mission-1', runId: 'plan-1' },
+              refs: [
+                { id: 'mission-1', kind: 'mission', name: 'Search' },
+                { id: 'plan-1', kind: 'run', name: null, hidden: true }
+              ],
+              runId: 'run-pm-1'
+            },
+            {
+              v: 1,
+              at: '2026-12-10T10:02:00.000Z',
+              kind: 'mission_activated',
+              subject: { type: 'mission', id: 'mission-1' },
+              reason: '',
+              fact: { kind: 'legacy', text: 'Its Plan Run plan-0 filed its Tasks' },
+              refs: [{ id: 'mission-1', kind: 'mission', name: 'Search' }],
+              runId: 'run-pm-1'
+            }
+          ]
+        },
+        spend: {
+          tokens: { input: '0', output: '0', cached: '0' },
+          unreportedAttempts: 0,
+          releasedTasks: 0,
+          perTask: 'none yet'
+        }
+      }
+    )
+
+    expect(lines.slice(lines.indexOf('Actions:') + 1)).toEqual([
+      "  2026-12-10T10:04:00.000Z  not_retried  run build-1: PM did not retry the Build Run on KIT-1: build-box's disk is full",
+      '    Open: kitman run show build-1, kitman runner show runner-1',
+      '  2026-12-10T10:03:00.000Z  mission_activated  mission mission-1: PM set the Mission Search active: a Run filed its Tasks and gate Task',
+      '    Open: kitman mission show mission-1',
+      '  2026-12-10T10:02:00.000Z  mission_activated  mission mission-1: Its Plan Run plan-0 filed its Tasks'
+    ])
+  })
+
+  it('prints why Kitman refused beneath the sentence', () => {
+    const lines = pmShowLines(
+      { kind: 'Mission', name: 'Search' },
+      {
+        state: 'running',
+        runId: 'run-pm-1',
+        actions: {
+          items: [
+            {
+              v: 1,
+              at: '2026-12-10T10:04:00.000Z',
+              kind: 'not_released',
+              subject: { type: 'mission', id: 'mission-1' },
+              reason: '',
+              fact: {
+                kind: 'not_released',
+                missionId: 'mission-1',
+                cause: { kind: 'refused', detail: 'Its Team has no Ready state' }
+              },
+              refs: [{ id: 'mission-1', kind: 'mission', name: 'Search' }],
+              runId: 'run-child-1'
+            }
+          ]
+        },
+        spend: {
+          tokens: { input: '0', output: '0', cached: '0' },
+          unreportedAttempts: 0,
+          releasedTasks: 0,
+          perTask: 'none yet'
+        }
+      }
+    )
+
+    const at = lines.findIndex(line => line.includes('PM could not release the Backlog of the Mission Search'))
+
+    expect(lines[at + 1]).toBe('    Open: kitman mission show mission-1')
+    expect(lines[at + 2]).toBe('    Details: Its Team has no Ready state')
+  })
+
   it('shows the Loop version each PM Run and Child Run is on, and flags one behind the latest', () => {
     const lines = pmShowLines(
       { kind: 'Vision', name: 'Checkout' },

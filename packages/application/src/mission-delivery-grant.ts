@@ -1148,7 +1148,12 @@ export const releaseCarriesOtherMissionsIn = (
     const inRange = new Set(commits)
 
     const arriving = merged.flatMap(({ taskId, changeRequest }) => {
-      const deliveredBy = deliveries.flatMap(onto => onto(changeRequest.targetBranch, changeRequest.mergedAt) ?? [])
+      const deliveredBy = deliveries.flatMap(onto =>
+        (onto(changeRequest.targetBranch, changeRequest.mergedAt) ?? []).flatMap(
+          ({ mergeRevision }) => mergeRevision ?? []
+        )
+      )
+
       const revisions = mergeRevisionsOf({ changeRequest, deliveredBy })
 
       return revisions.some(revision => inRange.has(revision)) ? [{ taskId, revisions }] : []

@@ -12,6 +12,7 @@ import type {
   TaskThreadEntry,
   Run
 } from '@kitman/core'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import * as Effect from 'effect/Effect'
 import { describe, expect, it } from '@effect/vitest'
 import { createTuiClient } from './tui-client'
@@ -28,6 +29,7 @@ const task: Task = {
   revision: 1,
   title: 'Wire collaboration UI',
   state: { id: 'team-1:In Progress', name: 'In Progress', category: 'started' },
+  projectedStatus: shownTaskStatus({ name: 'In Progress', category: 'started' }),
   acceptanceCriteria: [],
   labels: [],
   createdAt: '2026-01-01T00:00:00.000Z',

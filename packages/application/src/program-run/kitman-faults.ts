@@ -651,7 +651,7 @@ export const kitmanFaultsStore = ({
 
           // Held until the moves commit, so a repeat reads them moved.
           const parked = yield* tx
-            .select({ id: tasks.id, teamId: tasks.teamId })
+            .select({ id: tasks.id, teamId: tasks.teamId, stateId: tasks.stateId })
             .from(tasks)
             .where(
               and(
@@ -669,7 +669,7 @@ export const kitmanFaultsStore = ({
           const unparked: TaskParked[] = []
           const withoutPickup: string[] = []
 
-          for (const { id, teamId } of parked) {
+          for (const { id, teamId, stateId } of parked) {
             const pickup = pickupOf.get(teamId)
 
             if (pickup === undefined) {
@@ -686,7 +686,7 @@ export const kitmanFaultsStore = ({
               cause: { kind: 'run', runId: run.id }
             })
 
-            unparked.push({ taskId: id, stateId: pickup })
+            unparked.push({ taskId: id, fromStateId: stateId, stateId: pickup })
           }
 
           return { unparked, withoutPickup }

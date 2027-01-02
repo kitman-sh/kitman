@@ -1,6 +1,6 @@
 import { decodeJsonString } from '@kitman/core/json'
 import { jsonSchema } from '@kitman/core/schema'
-import { currentDate } from '@kitman/core/time'
+import { currentDate, toDate, wallClockMillis } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { webAddress, webOrigin } from '@kitman/core/web-address'
@@ -13,6 +13,7 @@ import {
   defaultPgLockTimeoutMs,
   defaultPgStatementTimeoutMs
 } from '@kitman/db/pg'
+import { hasAttachedRunner, runnerReachChanged } from '@kitman/db/runner-reach'
 import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
 import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api'
 import { symmetricDecrypt, symmetricEncrypt } from 'better-auth/crypto'
@@ -27,6 +28,12 @@ import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import { Pool } from 'pg'
 import { AppConfig, ownOrigins } from '../infra/config'
+import {
+  accountCreateAvatar,
+  accountUpdateAvatar,
+  profileAvatarSources,
+  recordProviderAvatar
+} from './profile-avatar-sources'
 import { isUniqueConstraintError } from '../infra/db'
 import { isHttpError, toApiError } from '../http-error'
 import { onlyServedRoutes } from './auth-routes'
@@ -344,7 +351,13 @@ export function createAgentAuthPluginOptions(getExecutor?: AgentToolExecutorGett
 export function socialProvidersForConfig(config: CreateAuthConfig) {
   const github =
     config.githubClientId && config.githubClientSecret
-      ? { github: { clientId: config.githubClientId, clientSecret: config.githubClientSecret } }
+      ? {
+          github: {
+            clientId: config.githubClientId,
+            clientSecret: config.githubClientSecret,
+            mapProfileToUser: recordProviderAvatar('github')
+          }
+        }
       : undefined
 
   const gitlab =
@@ -353,6 +366,7 @@ export function socialProvidersForConfig(config: CreateAuthConfig) {
           gitlab: {
             clientId: config.gitlabClientId,
             clientSecret: config.gitlabClientSecret,
+            mapProfileToUser: recordProviderAvatar('gitlab'),
             ...(config.gitlabBaseUrl ? { issuer: config.gitlabBaseUrl } : undefined)
           }
         }
@@ -454,8 +468,13 @@ export function createAuthOptions(config: CreateAuthConfig) {
     },
     databaseHooks: {
       account: {
-        create: { before: withoutIdToken },
-        update: { before: withoutIdToken }
+        create: {
+          before: (account: { readonly providerId?: string; readonly accountId?: string }) =>
+            accountCreateAvatar(account).then(withoutIdToken)
+        },
+        update: {
+          before: (account: { readonly providerId?: string }) => accountUpdateAvatar(account).then(withoutIdToken)
+        }
       },
       user: {
         create: { after: (user: SignedInUser) => config.onboarding?.current?.firstSignIn(user) ?? Promise.resolve() }
@@ -508,10 +527,12 @@ function removedMember<ReturnedType>(returned: ReturnedType): RemovedMember | un
 }
 
 /**
- * Better Auth removes a departing member's Team memberships; this removes their Project and Vision ones, and gives the
- * Visions they left.
+ * Better Auth removes a departing member's Team memberships; this removes their Project and Vision ones, records that a
+ * Runner they attached may have lost its reach, and gives the Visions they left.
  */
 function removeScopedMemberships(db: BetterAuthDb, member: RemovedMember) {
+  const { organizations } = dbSchema
+
   const workspaceProjects = db
     .select({ id: dbSchema.missions.id })
     .from(dbSchema.missions)
@@ -543,6 +564,13 @@ function removeScopedMemberships(db: BetterAuthDb, member: RemovedMember) {
             )
             .returning({ visionId: dbSchema.visionMembers.visionId })
         )
+        .then(left =>
+          tx
+            .update(organizations)
+            .set(runnerReachChanged(toDate(wallClockMillis())))
+            .where(and(eq(organizations.id, member.organizationId), hasAttachedRunner))
+            .then(() => left)
+        )
     )
     .then(left => left.map(row => row.visionId))
 }
@@ -554,7 +582,7 @@ function isMemberNotFound<ReturnedType>(returned: ReturnedType) {
 }
 
 /** Kitman never reads an ID token, so it keeps none. */
-const withoutIdToken = () => Promise.resolve({ data: { idToken: null } })
+const withoutIdToken = <Avatar extends object>(avatar: Avatar | undefined) => ({ data: { ...avatar, idToken: null } })
 
 /** Better Auth's test for a token it has encrypted: an envelope, or even-length hex. */
 const isEncrypted = (token: string) =>
@@ -689,6 +717,7 @@ export function createAuth(config: CreateAuthConfig) {
       // Nothing reads `set-auth-jwt`; signing one on every session lookup cost a JWKS read and a signature per request.
       jwt({ disableSettingJwtHeader: true }),
       oauthProvider(createCliOAuthProviderOptions(config)),
+      profileAvatarSources(),
       openAPI()
     ]
   })

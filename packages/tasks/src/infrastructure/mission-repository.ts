@@ -19,6 +19,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import { MissionRepository } from '../application'
+import { currentDate } from '../application/clock'
 import {
   Mission,
   MissionId,
@@ -310,7 +311,11 @@ export const MissionRepositoryLive = Layer.effect(
 
           const saved = yield* db
             .update(missions)
-            .set({ ...columns(project), updatedAt: sql`now()` })
+            .set({
+              ...columns(project),
+              statusSince: sql`case when ${missions.status} = ${project.status} then ${missions.statusSince} else ${(yield* currentDate).toISOString()}::timestamp end`,
+              updatedAt: sql`now()`
+            })
             .where(and(eq(missions.id, project.id), eq(missions.revision, previousRevision)))
             .returning({ id: missions.id })
 

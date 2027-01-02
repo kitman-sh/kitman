@@ -1,6 +1,7 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { NetworkHostSummary, Question, RunShow } from '@kitman/core'
 import { runDisplay } from '@kitman/core/run-display'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -66,6 +67,7 @@ const runAsking = (questions: readonly Question[]): RunShow => {
     ...facts,
     header: { loopTitle: 'Build' },
     display: runDisplay({ ...facts, claimed: true, runnerOnline: true, failedChecks: [] }),
+    projectedStatus: shownRunStatus(),
     graph: { columns: [], needs: [] },
     activities: [],
     artifacts: [],

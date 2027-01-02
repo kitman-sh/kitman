@@ -1,5 +1,6 @@
 import { readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
-import { createId } from '@kitman/core'
+import { actorEntities, createId, idsNamedIn } from '@kitman/core'
+import { toJsonObject } from '@kitman/core/runtime-type'
 import {
   appliedTaskMilestones,
   deletedTaskKeys,
@@ -15,6 +16,7 @@ import {
   workFollows
 } from '@kitman/db'
 import { cursorInstantOf, isCursorInstant } from '@kitman/db/cursor-instant'
+import { entityRefsOf } from '@kitman/db/entity-refs'
 import {
   enqueueEmbeddingSourceIn,
   enqueueParentMovedOutEmbeddingSourcesIn,
@@ -124,6 +126,7 @@ const changedColumns = (task: Task) =>
     typeId: task.typeId,
     stateId: task.stateId,
     stateCategory: task.stateCategory,
+    categorySince: task.categorySince ?? null,
     priority: priorityValue(task.priority),
     assigneeId: task.assigneeId ?? null,
     originJson: origin,
@@ -159,6 +162,7 @@ export const taskFromRow = (row: TaskRow) =>
     typeId: TaskTypeId.make(row.typeId),
     stateId: WorkflowStateId.make(row.stateId),
     stateCategory: row.stateCategory,
+    ...(row.categorySince === null ? undefined : { categorySince: row.categorySince }),
     priority: priorityFromValue(row.priority),
     ...(row.assigneeId === null ? undefined : { assigneeId: UserId.make(row.assigneeId) }),
     creator: { type: row.creatorActorType, id: row.creatorActorId },
@@ -616,12 +620,26 @@ export const TaskRepositoryLive = Layer.effect(
             entries.flatMap(({ cause }) => (cause.kind === 'release' ? [cause.releaseId] : []))
           )
 
+          const idsOf = ({ actor, cause, change }: (typeof entries)[number]) => [
+            ...actorEntities(actor),
+            ...idsNamedIn(toJsonObject(cause)),
+            ...idsNamedIn(toJsonObject(change))
+          ]
+
+          const [task] = yield* db.select({ workspaceId: tasks.workspaceId }).from(tasks).where(eq(tasks.id, taskId))
+
+          const refsOf = yield* entityRefsOf(db, entries.flatMap(idsOf), {
+            workspaceId: task?.workspaceId ?? '',
+            reader: yield* TeamReader
+          })
+
           return entries.map(entry => {
             const release = entry.cause.kind === 'release' ? named.get(entry.cause.releaseId) : undefined
+            const refs = refsOf(idsOf(entry))
 
             return release === undefined || entry.cause.kind !== 'release'
-              ? entry
-              : { ...entry, cause: { ...entry.cause, release } }
+              ? { ...entry, refs }
+              : { ...entry, cause: { ...entry.cause, release }, refs }
           })
         }).pipe(Effect.orDie),
       inTriage: input =>
@@ -913,7 +931,13 @@ export const TaskEventSinkLive = Layer.effect(
 
     // Every Mission a transaction's Tasks changed in, settled once after every Task write: a gate that left one is
     // cleared there, in the same transaction.
-    const changedMissions: Gathering<MissionId> = { run: completion.settle }
+    const changedMissions: Gathering<{ readonly missionId: MissionId; readonly at: Date }> = {
+      run: changes =>
+        completion.settle(
+          changes.map(change => change.missionId),
+          { at: changes.map(change => change.at).reduce((last, at) => (at > last ? at : last)) }
+        )
+    }
 
     const missionsOf = (event: TaskEvent): readonly (MissionId | undefined)[] =>
       event._tag === 'TaskPlanned'
@@ -924,8 +948,10 @@ export const TaskEventSinkLive = Layer.effect(
 
     const settleMissions = (events: readonly TaskEvent[]) =>
       Effect.forEach(
-        events.flatMap(event => missionsOf(event).filter(id => id !== undefined)),
-        missionId => gatherBeforeCommit(changedMissions, missionId),
+        events.flatMap(event =>
+          missionsOf(event).flatMap(missionId => (missionId === undefined ? [] : [{ missionId, at: event.at }]))
+        ),
+        change => gatherBeforeCommit(changedMissions, change),
         { discard: true }
       )
 

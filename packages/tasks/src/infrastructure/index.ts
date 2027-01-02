@@ -38,6 +38,7 @@ import { VisionRepositoryLive } from './vision-repository'
 import { MeasureRepositoryLive } from './measure-repository'
 import { MissionRepositoryLive } from './mission-repository'
 import { MissionCompletionLive } from './mission-completion'
+import { MissionStatusesLive } from './mission-statuses'
 import { CatalogMeasuresLive } from './catalog-measures'
 import { LabelRepositoryLive } from './label-repository'
 import { NotificationRepositoryLive } from './notification-repository'
@@ -45,6 +46,7 @@ import { SavedViewRepositoryLive } from './saved-view-repository'
 import { TaskDeliveryRepositoryLive } from './task-delivery-repository'
 import { TaskRelationRepositoryLive } from './task-relation-repository'
 import { TaskEventSinkLive, TaskKeyRegistryLive, TaskRepositoryLive } from './task-repository'
+import { TaskStatusesLive } from './task-statuses'
 import { TaskTemplateRepositoryLive } from './task-template-repository'
 import { TaskTypeRepositoryLive } from './task-type-repository'
 import { TeamDirectoryLive } from './team-directory'
@@ -53,9 +55,11 @@ import { TriageRuleRepositoryLive } from './triage-rule-repository'
 
 export { TasksDb, TasksDbLive } from './db'
 
-export { announceMissionDelivery, announceSettings, announceTaskDelivery } from './task-live'
+export { SettingsPublisher, announceMissionDelivery, announceSettings, announceTaskDelivery } from './task-live'
 
 export { taskFromRow } from './task-repository'
+
+export { TaskRuns, type TaskRunFacts } from './task-statuses'
 
 export { makeMissionCompletion } from './mission-completion'
 
@@ -111,7 +115,10 @@ const Adapters = Layer.mergeAll(
     Layer.provide(TasksDbLive)
   ),
   CatalogMeasuresLive.pipe(Layer.provide(TasksDbLive)),
-  MissionCompletionLive.pipe(Layer.provide(TasksDbLive))
+  MissionCompletionLive.pipe(Layer.provide(TasksDbLive)),
+  MissionStatusesLive.pipe(Layer.provide(TasksDbLive)),
+  // Not among `Records`, which are also built for the layers that provide `TaskRuns`, and so before it.
+  TaskStatusesLive
 ).pipe(Layer.provideMerge(NotificationsPgLive))
 
 const Services = Layer.mergeAll(

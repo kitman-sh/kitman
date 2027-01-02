@@ -8,7 +8,7 @@ import { type ProgramLease, type StoreContext, preferredPickup, requireRunLease 
 
 /** `Started`: the gate moved to its Team's pickup state; `Left`: it was already past Backlog and Triage. */
 export type GateStart =
-  | { readonly _tag: 'Started'; readonly taskId: string; readonly stateId: string }
+  | { readonly _tag: 'Started'; readonly taskId: string; readonly fromStateId: string; readonly stateId: string }
   | { readonly _tag: 'Left'; readonly taskId: string; readonly stateCategory: string }
 
 export interface GateStartStore {
@@ -40,7 +40,12 @@ export const gateStartStore = ({ db, taskCommands }: StoreContext): GateStartSto
 
         // Held until the move commits, so a second check reads the gate's new state and moves nothing.
         const [gate] = yield* tx
-          .select({ taskId: tasks.id, teamId: tasks.teamId, stateCategory: tasks.stateCategory })
+          .select({
+            taskId: tasks.id,
+            teamId: tasks.teamId,
+            stateId: tasks.stateId,
+            stateCategory: tasks.stateCategory
+          })
           .from(tasks)
           .where(eq(tasks.id, mission.gateTaskId))
           .for('update')
@@ -82,7 +87,7 @@ export const gateStartStore = ({ db, taskCommands }: StoreContext): GateStartSto
             })
           )
 
-        return { _tag: 'Started' as const, taskId: gate.taskId, stateId: pickup.id }
+        return { _tag: 'Started' as const, taskId: gate.taskId, fromStateId: gate.stateId, stateId: pickup.id }
       })
     )
 })

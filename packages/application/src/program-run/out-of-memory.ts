@@ -69,6 +69,8 @@ const needOf = (row: NeedRow): WorkNeed => {
 
     case 'verification':
       return verificationNeed({ ...row, outOfMemory: null })
+    case 'capture':
+      return { kind: 'capture' }
   }
 }
 

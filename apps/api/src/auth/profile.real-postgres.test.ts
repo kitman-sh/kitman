@@ -1,5 +1,17 @@
 import { createId } from '@kitman/core'
-import { visionMembers, visions, organizations, missionMembers, missions, users } from '@kitman/db'
+import {
+  agentHosts,
+  agents,
+  missionMembers,
+  missions,
+  organizations,
+  runners,
+  runnerWorkspaceAttachments,
+  users,
+  visionMembers,
+  visions
+} from '@kitman/db'
+import { toDate, wallClockMillis } from '@kitman/core/time'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import { eq, inArray } from 'drizzle-orm'
@@ -190,6 +202,41 @@ contract('Leaving a Workspace', () => {
       )
       yield* Effect.promise(() => db.insert(visionMembers).values({ visionId: leftVision, userId: leaver.userId }))
 
+      const at = toDate(wallClockMillis())
+      const [hostId, agentId, runnerId] = [createId(), createId(), createId()]
+      yield* Effect.promise(() => db.insert(agentHosts).values({ id: hostId, createdAt: at, updatedAt: at }))
+      yield* Effect.promise(() =>
+        db.insert(agents).values({
+          id: agentId,
+          name: 'runner',
+          hostId,
+          mode: 'autonomous',
+          publicKey: '{}',
+          createdAt: at,
+          updatedAt: at
+        })
+      )
+      yield* Effect.promise(() =>
+        db.insert(runners).values({
+          id: runnerId,
+          workspaceId: other.id,
+          agentIdentityId: agentId,
+          scopeKind: 'personal',
+          ownerUserId: leaver.userId,
+          teamAccessMode: 'all',
+          name: 'laptop',
+          capabilitiesJson: {
+            harnesses: [],
+            configWriters: [],
+            sandboxBackends: [],
+            deliveryTools: [],
+            bun: { available: true },
+            secretProviderTypes: []
+          }
+        })
+      )
+      yield* Effect.promise(() => db.insert(runnerWorkspaceAttachments).values({ runnerId, workspaceId: created.id }))
+
       yield* Effect.promise(() =>
         auth.api.leaveOrganization({
           body: { organizationId: created.id },
@@ -216,6 +263,16 @@ contract('Leaving a Workspace', () => {
       )
       expect(projectRows).toHaveLength(2)
       expect(visionRows).toEqual([])
+
+      const [left] = yield* Effect.promise(() =>
+        db
+          .select({ runnerReachChangedAt: organizations.runnerReachChangedAt })
+          .from(organizations)
+          .where(eq(organizations.id, created.id))
+      )
+
+      expect(left?.runnerReachChangedAt).toBeInstanceOf(Date)
+      yield* Effect.promise(() => db.delete(agents).where(eq(agents.id, agentId)))
 
       // As if the cleanup had failed after the member was removed: the retry finishes it.
       yield* Effect.promise(() => db.insert(missionMembers).values({ missionId: leftProject, userId: leaver.userId }))

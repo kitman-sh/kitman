@@ -8,9 +8,11 @@ import {
   followUp,
   LoopOutcome,
   note,
+  phase,
   runContext,
   splitOff,
   step,
+  surfaces,
   syncBase,
   taskCriteria,
   taskSplit,
@@ -48,7 +50,7 @@ import { landed } from './landed'
 import { opened } from './opened'
 import { caseOf, inCase, listedCases, outOfScopeLines } from './out-of-scope'
 import { rallied, type Unchanged } from './rallied'
-import { reproduced } from './reproduced'
+import { needsProofFromBefore, reproduced } from './reproduced'
 import review from './review'
 import type { ReviewedScope } from './reviewed-scope'
 import conductor from './conductor'
@@ -483,6 +485,7 @@ const gated = ({
     later: minors.map(laterLine),
     ...(laterNote === undefined ? undefined : { laterNote }),
     outOfScope: outOfScopeLines(last.outOfScope, scope),
+    look: last.look,
     rounds,
     stopped
   })
@@ -514,6 +517,7 @@ const gated = ({
       ...(last.outOfScope.length === 0 ? undefined : { outOfScopeFindings: last.outOfScope }),
       ...(scope === undefined ? undefined : { scope }),
       blockingCounts: last.blockingCounts,
+      ...(last.look === undefined ? undefined : { look: last.look }),
       ...(last.criteria === undefined ? undefined : { judgedCriteria: last.criteria })
     }
   }
@@ -612,14 +616,14 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.11.0',
+  version: '4.12.0',
   title: 'Build',
   intent: 'task',
   reviewsScope: true,
   description: 'Implements a Task or words, reviews and fixes the change, and opens a ChangeRequest with its evidence.',
   input: BuildInput,
   output: BuildOutput,
-  agents: { implementer: 'implementer', 'planned-implementer': 'planned-implementer' },
+  agents: { implementer: 'implementer', 'planned-implementer': 'planned-implementer', looker: 'looker' },
   checkout: 'write',
   offers: [
     { id: 'conductor', title: 'Conductor it to merge', loop: 'conductor', from: 'next' },
@@ -635,6 +639,7 @@ const build = defineLoop({
     'post_comment',
     'approve_change_request',
     'create_tasks',
+    'surfaces',
     'call',
     'ask'
   ],
@@ -652,7 +657,7 @@ const build = defineLoop({
 
       // An open ChangeRequest already shows that the Task asks for a change.
       if (input.outcome === 'investigation' && (yield* runContext).continuing === undefined) {
-        const asked = yield* deliverable({ words: input.words, domain: input.domain })
+        const asked = yield* phase('Prepare', deliverable({ words: input.words, domain: input.domain }))
 
         if (asked.deliverable === 'answer')
           return yield* new BuildOutcomeRefused({
@@ -662,16 +667,25 @@ const build = defineLoop({
 
       const { words, taskId, outcome, domain } = input
 
-      yield* taskBased(input)
+      const { answeredOn, described, continuing, target, splitTold } = yield* phase(
+        'Prepare',
+        Effect.gen(function* () {
+          yield* taskBased(input)
 
-      const [, criteriaStart, { continuing, target }, splitTold] = yield* Effect.all(
-        [
-          writeBack('write-back:started', { milestone: 'started' }),
-          taskCriteria('criteria:start'),
-          startingFrom(input),
-          taskId !== undefined && input.taskSplit?.length === 0 ? toldOfSplits(taskId) : Effect.succeed(false)
-        ],
-        { concurrency: 'unbounded' }
+          const [, { acceptanceCriteria }, starting, told] = yield* Effect.all(
+            [
+              writeBack('write-back:started', { milestone: 'started' }),
+              taskCriteria('criteria:start'),
+              startingFrom(input),
+              taskId !== undefined && input.taskSplit?.length === 0 ? toldOfSplits(taskId) : Effect.succeed(false)
+            ],
+            { concurrency: 'unbounded' }
+          )
+
+          const described = yield* surfaces('surfaces')
+
+          return { answeredOn: acceptanceCriteria, ...starting, splitTold: told, described }
+        })
       )
 
       const targetLabel = target ?? 'the default branch'
@@ -695,8 +709,6 @@ const build = defineLoop({
       }
 
       const targetMerged = targetSync?.status === 'merged' ? targetLabel : undefined
-
-      const answeredOn = criteriaStart.acceptanceCriteria
       const cases = listedCases(input.taskOutOfScope)
 
       // Kitman files a split when a person approves it, whichever Step asked; splitOff here finds what it filed.
@@ -706,35 +718,50 @@ const build = defineLoop({
 
       const earlierSplits = input.taskSplit ?? []
 
-      const runReproduced = reproduced({
-        words,
-        outcome,
-        continuing,
-        ...(targetMerged === undefined ? undefined : { targetMerged }),
-        ...(domain === undefined ? undefined : { domain })
-      })
-
-      const runImplemented = (reproducing?: typeof SuggestedCheck.Type) =>
-        implemented({
-          ...(offersSplit ? { offersSplit } : undefined),
-          ...(earlierSplits.length === 0 ? undefined : { taskSplit: earlierSplits }),
+      // A function, as `runImplemented` is, so the outline shows its Step in the phase that runs it.
+      const runReproduced = () =>
+        reproduced({
           words,
-          taskId,
           outcome,
-          ...(domain === undefined ? undefined : { domain }),
           continuing,
-          ...(cases.length === 0 ? undefined : { cases }),
-          ...(reproducing === undefined ? undefined : { reproducing }),
-          ...(input.planReviewed === true ? { planReviewed: true } : undefined),
-          verifyReproducing: false
+          ...(targetMerged === undefined ? undefined : { targetMerged }),
+          ...(domain === undefined ? undefined : { domain })
         })
 
+      const runImplemented = (reproducing?: typeof SuggestedCheck.Type) =>
+        phase(
+          'Implement',
+          Effect.gen(function* () {
+            const made = yield* implemented({
+              ...(offersSplit ? { offersSplit } : undefined),
+              ...(earlierSplits.length === 0 ? undefined : { taskSplit: earlierSplits }),
+              words,
+              taskId,
+              outcome,
+              ...(domain === undefined ? undefined : { domain }),
+              continuing,
+              ...(cases.length === 0 ? undefined : { cases }),
+              ...(reproducing === undefined ? undefined : { reproducing }),
+              ...(input.planReviewed === true ? { planReviewed: true } : undefined),
+              verifyReproducing: false
+            })
+
+            return {
+              change: made,
+              splits: [...earlierSplits, ...(readsSplit ? yield* filedSplits(made.split ?? [], outcome) : [])]
+            }
+          })
+        )
+
       // A refactor's baseline verification does not block `implemented`, so both run concurrently.
-      const [before, change] =
+      const [before, { change, splits: implementedSplits }] =
         outcome === 'refactor'
-          ? yield* Effect.all([runReproduced, runImplemented()], { concurrency: 'unbounded' })
+          ? yield* Effect.all([phase('Reproduce', runReproduced()), runImplemented()], { concurrency: 'unbounded' })
           : yield* Effect.gen(function* () {
-              const repro = yield* runReproduced
+              // Called for every Outcome, as a fork's Layer may prove one of the others.
+              const repro = needsProofFromBefore(outcome)
+                ? yield* phase('Reproduce', runReproduced())
+                : yield* runReproduced()
 
               if (repro._tag === 'Reproduced' && repro.passedOnTarget !== undefined)
                 yield* note('reproduced:passed-on-target', {
@@ -746,7 +773,7 @@ const build = defineLoop({
               return [repro, impl] as const
             })
 
-      let splits = [...earlierSplits, ...(readsSplit ? yield* filedSplits(change.split ?? [], outcome) : [])]
+      let splits = implementedSplits
       const unsplit = new Set<string>()
 
       let split: Split = {
@@ -782,7 +809,8 @@ const build = defineLoop({
         extra: proven.length === 0 ? undefined : proven,
         ...(reproducing === undefined ? undefined : { reproducing }),
         ...(change.conclusion === undefined ? undefined : { conclusion: change.conclusion }),
-        deliveredBy: input.changeRequestId
+        deliveredBy: input.changeRequestId,
+        ...(described.surfaces.length === 0 ? undefined : { look: { described, looker: 'looker' } })
       }
 
       // A later rally runs the reproducing check, and has the conclusion reviewed, as the last one left them.
@@ -860,7 +888,7 @@ const build = defineLoop({
         if (!answeredNow) {
           const stated = answerClaims(answers, cases)
 
-          answers = splitAs((yield* reanswered({ criteria: now, cases })).criteria)
+          answers = splitAs((yield* phase('Implement', reanswered({ criteria: now, cases }))).criteria)
           answersOn = now
           claims = [...claims.filter(claim => !stated.includes(claim)), ...answerClaims(answers, cases)]
         }
@@ -944,60 +972,66 @@ const build = defineLoop({
       // Each end's `status` names it in the outline; the Output has none.
       if (input.land === false) return { status: 'left_open', output: outputOf(input, changeRequest, built) }
 
-      for (let rebuilds = 0; built.unsettled.length > 0;) {
-        const decided = yield* standing({
-          changeRequest,
-          unsettled: built.unsettled,
-          revision: built.revision,
-          findings: built.findings,
-          outOfScopeFindings: built.outOfScopeFindings,
-          scope: built.scope,
-          blockingCounts: built.blockingCounts,
-          again: rebuilds < (input.maxRebuilds ?? 1),
-          criteria: built.judgedCriteria,
-          ...(built.followUp === undefined
-            ? undefined
-            : { minorsTask: { taskId: built.followUp.taskId, taskKey: built.followUp.taskKey } }),
-          build: input
+      return yield* phase(
+        'Land',
+        Effect.gen(function* () {
+          for (let rebuilds = 0; built.unsettled.length > 0;) {
+            const decided = yield* standing({
+              changeRequest,
+              unsettled: built.unsettled,
+              revision: built.revision,
+              findings: built.findings,
+              outOfScopeFindings: built.outOfScopeFindings,
+              scope: built.scope,
+              blockingCounts: built.blockingCounts,
+              again: rebuilds < (input.maxRebuilds ?? 1),
+              criteria: built.judgedCriteria,
+              ...(built.followUp === undefined
+                ? undefined
+                : { minorsTask: { taskId: built.followUp.taskId, taskKey: built.followUp.taskKey } }),
+              build: input
+            })
+
+            if (decided._tag === 'TakenOver')
+              return { status: 'taken_over', output: outputOf(input, changeRequest, built) }
+
+            if (decided._tag === 'RebuildUnchanged') return { status: 'nothing_to_do', output: decided.built }
+
+            if (decided.rejudged !== true) rebuilds++
+            const { followUp: rebuiltFollowUp, ...rebuilt } = decided.built
+            const carried = followUpAfter(built.followUp, rebuiltFollowUp)
+
+            built = {
+              ...rebuilt,
+              ...(rebuilt.split === undefined && built.split !== undefined ? { split: built.split } : undefined),
+              ...(carried === undefined ? undefined : { followUp: carried })
+            }
+          }
+
+          const conducted = yield* landed({
+            changeRequestId: changeRequest.id,
+            notRun: built.notRun,
+            taskId,
+            branch: input.branch,
+            ...ownDeliveryTarget(input)
+          })
+
+          const showTasks =
+            conducted.status === 'merged' && taskId !== undefined
+              ? yield* shown(changeRequest.url, built, conducted.revision)
+              : []
+
+          return {
+            status: 'landed',
+            output: {
+              ...outputOf(input, changeRequest, built),
+              unsettled: [...built.unsettled, ...unlanded(conducted)],
+              landed: conducted,
+              ...(showTasks.length === 0 ? undefined : { showTasks })
+            }
+          }
         })
-
-        if (decided._tag === 'TakenOver') return { status: 'taken_over', output: outputOf(input, changeRequest, built) }
-
-        if (decided._tag === 'RebuildUnchanged') return { status: 'nothing_to_do', output: decided.built }
-
-        if (decided.rejudged !== true) rebuilds++
-        const { followUp: rebuiltFollowUp, ...rebuilt } = decided.built
-        const carried = followUpAfter(built.followUp, rebuiltFollowUp)
-
-        built = {
-          ...rebuilt,
-          ...(rebuilt.split === undefined && built.split !== undefined ? { split: built.split } : undefined),
-          ...(carried === undefined ? undefined : { followUp: carried })
-        }
-      }
-
-      const conducted = yield* landed({
-        changeRequestId: changeRequest.id,
-        notRun: built.notRun,
-        taskId,
-        branch: input.branch,
-        ...ownDeliveryTarget(input)
-      })
-
-      const showTasks =
-        conducted.status === 'merged' && taskId !== undefined
-          ? yield* shown(changeRequest.url, built, conducted.revision)
-          : []
-
-      return {
-        status: 'landed',
-        output: {
-          ...outputOf(input, changeRequest, built),
-          unsettled: [...built.unsettled, ...unlanded(conducted)],
-          landed: conducted,
-          ...(showTasks.length === 0 ? undefined : { showTasks })
-        }
-      }
+      )
     }).pipe(
       Effect.map(end => end.output),
       Effect.tapErrorTag('BuildBlocked', () =>

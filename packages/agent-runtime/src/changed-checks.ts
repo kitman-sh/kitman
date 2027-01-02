@@ -1,21 +1,7 @@
 import { tierOf, type RepositoryCheck } from '@kitman/core'
+import { checkRunsForChange } from '@kitman/core/check-paths'
 import * as Effect from 'effect/Effect'
-import { gitAt } from './checkout-git'
-
-const normalizePath = (file: string) => file.replaceAll('\\', '/').replace(/^\.\//u, '')
-
-/** Whether any changed file matches any of the check's `paths` globs. */
-export function matchesAnyPath(changedFiles: readonly string[], patterns: readonly string[]): boolean {
-  if (patterns.length === 0) return true
-
-  const globs = patterns.map(pattern => new Bun.Glob(normalizePath(pattern)))
-
-  return changedFiles.some(file => {
-    const normalized = normalizePath(file)
-
-    return globs.some(glob => glob.match(normalized))
-  })
-}
+import { gitAt, type Git } from './checkout-git'
 
 export type ChangedCheckSelection<C extends RepositoryCheck> = {
   /** Checks to run, with `changedCommand`, else `affected`, substituted for `command` when defined. */
@@ -52,7 +38,7 @@ export function selectChangedChecks<C extends RepositoryCheck>(
       continue
     }
 
-    if (check.paths !== undefined && check.paths.length > 0 && !matchesAnyPath(changedFiles, check.paths)) {
+    if (!checkRunsForChange(check, changedFiles)) {
       skipped.push(check)
       continue
     }
@@ -106,6 +92,19 @@ export const changedFilesWithGit = <E, R>(git: ChangeReader<E, R>): Effect.Effec
 
     return [...new Set([...splitLines(tracked), ...splitLines(untracked)])].toSorted((a, b) => a.localeCompare(b))
   })
+
+/** The files changed between two commits of the repository `git` reads, a rename as both its paths. */
+export const changedFilesBetween = (git: Git, from: string, to: string) =>
+  Effect.map(git('diff', '--name-only', '--no-renames', '-z', '--end-of-options', from, to, '--'), output =>
+    output.split('\0').filter(file => file !== '')
+  )
+
+/** The files of the commit `from` that `to` lacks, a renamed one at its old path. */
+export const deletedFilesBetween = (git: Git, from: string, to: string) =>
+  Effect.map(
+    git('diff', '--name-only', '--diff-filter=D', '--no-renames', '-z', '--end-of-options', from, to, '--'),
+    output => output.split('\0').filter(file => file !== '')
+  )
 
 /** The files changed in a checkout the Runner made; `undefined` for any other, whose git the Runner does not run. */
 export const changedFilesInCheckout = (checkout: string) => {

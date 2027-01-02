@@ -1,4 +1,5 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
+import { shownTaskStatus } from '@kitman/core/task-status.test-support'
 import { SimilarMaxTextLength } from '@kitman/core/browser'
 import type { RelationSuggestionList, SimilarResult } from '@kitman/core'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
@@ -36,6 +37,7 @@ const baseTask = {
   description: 'Fix retries on 502',
   acceptanceCriteria: [],
   state: { id: 's1', name: 'Backlog', category: 'backlog' as const, position: 0, color: '#94a3b8', agentPickup: false },
+  projectedStatus: shownTaskStatus({ name: 'Backlog', category: 'backlog' }),
   priority: 'none' as const,
   creator: { type: 'human' as const, id: 'user-1' },
   origin: { kind: 'manual' as const },

@@ -72,7 +72,9 @@ const acceptedMemory = (tx: Transaction, workspaceId: string, scopeType: 'vision
 const pmOf = (shown: PmShow): ConversationPm => ({
   state: shown.state,
   ...(shown.runId === null ? undefined : { runId: shown.runId }),
-  actions: shown.actions.items.map(({ runId: _runId, ...action }) => action)
+  actions: shown.actions.items.map(({ runId: _runId, refs: _refs, fact, ...action }) =>
+    fact.kind === 'legacy' ? { ...action, reason: fact.text } : { ...action, fact }
+  )
 })
 
 export const pmConversationStore = ({ db }: StoreContext): PmConversationStore => ({

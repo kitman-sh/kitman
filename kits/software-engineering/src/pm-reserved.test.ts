@@ -115,7 +115,11 @@ const pmAskedOn = (
         handedOn: stepsOf('hand_on'),
         journaled: workActionsOf(ran.journal.activities)
           .filter(({ entry }) => entry.subject.type === 'question')
-          .map(({ entry }) => ({ kind: entry.kind, reason: entry.reason }))
+          // The why of a hand-on is in its fact.
+          .map(({ entry: { kind, fact, reason } }) => ({
+            kind,
+            reason: fact?.kind === 'handed_on' && fact.to === 'person' ? fact.detail : reason
+          }))
       }
     }
   )

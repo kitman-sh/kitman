@@ -67,6 +67,7 @@ export const outlineSteps = (outline: LoopOutline): Extract<OutlineNode, { kind:
         return node.paths.flatMap(path => outlineSteps(path.nodes))
       case 'repeat':
       case 'many':
+      case 'phase':
         return outlineSteps(node.nodes)
       default:
         return []

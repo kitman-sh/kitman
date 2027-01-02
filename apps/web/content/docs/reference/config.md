@@ -15,9 +15,14 @@ export default defineRepository({
     types: 'bun run typecheck',
     test: 'bun run test'
   },
-  commands: {
-    setup: 'bun install',
-    start: { command: 'bun run dev', url: 'http://localhost:3000' }
+  commands: { setup: 'bun install' },
+  surfaces: {
+    web: {
+      up: { command: 'bun run dev --port $PORT' },
+      ports: ['PORT'],
+      address: 'http://localhost:$PORT',
+      paths: ['src/**']
+    }
   },
   constraints: ['rule:protected_paths:db/released/**', 'Add no runtime dependency.'],
   network: ['github.com']
@@ -32,16 +37,17 @@ kitman validate
 
 ## What goes in it
 
-| Field          | What it does                                                                     |
-| -------------- | -------------------------------------------------------------------------------- |
-| `checks`       | What must pass before a change is reviewed                                       |
-| `commands`     | Named commands: `setup`, `start`, `build`, `after-merge`, `deploy`, and your own |
-| `constraints`  | Rules every change here keeps                                                    |
-| `network`      | Hosts its agents and checks may reach                                            |
-| `sandbox`      | Its image, its services, and whether agents may search the web                   |
-| `repositories` | Other repositories one command may read or push to                               |
-| `signOff`      | Adds `Signed-off-by` to the commits Kitman makes                                 |
-| `extends`      | Other configs it builds on                                                       |
+| Field          | What it does                                                            |
+| -------------- | ----------------------------------------------------------------------- |
+| `checks`       | What must pass before a change is reviewed                              |
+| `commands`     | Named commands: `setup`, `build`, `after-merge`, `deploy`, and your own |
+| `surfaces`     | What people see, such as a web app, and how to start it                 |
+| `constraints`  | Rules every change here keeps                                           |
+| `network`      | Hosts its agents and checks may reach                                   |
+| `sandbox`      | Its image, its services, and whether agents may search the web          |
+| `repositories` | Other repositories one command may read or push to                      |
+| `signOff`      | Adds `Signed-off-by` to the commits Kitman makes                        |
+| `extends`      | Other configs it builds on                                              |
 
 ## A check
 
@@ -57,6 +63,28 @@ A string is enough. An object can say more:
 | `secrets`   | The Secrets it gets as environment variables                                                                                        |
 
 A `docker build` in a check that uses a Secret needs [one more line in its Dockerfile](/docs/runner-operations#docker-builds-that-need-a-secret).
+
+## A Surface
+
+Say how to start what people see, and Kitman can start it too:
+
+| Field     | What it does                                                   |
+| --------- | -------------------------------------------------------------- |
+| `up`      | What starts it, and keeps running                              |
+| `ports`   | Names for its ports; Kitman fills each with a free one         |
+| `address` | Where it is once it runs                                       |
+| `ready`   | Says when it's up; without one, that's when every port answers |
+| `prepare` | Signs in or fills it with data, with the Secrets it names      |
+| `capture` | Takes its picture                                              |
+| `paths`   | The files that change it                                       |
+
+Try it:
+
+```sh
+kitman surface up web
+```
+
+[The CLI guide](/docs/cli) has the rest.
 
 ## A database for tests
 

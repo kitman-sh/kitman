@@ -49,6 +49,8 @@ export {
 
 export { first, type FirstEntries, type FirstSettled } from './first'
 
+export { phase, type PhaseRounds } from './phase'
+
 export { retriedChildStep } from '@kitman/core/run-journal'
 
 export { action, ActionEntry, type ActionRequest, actionsOfJournal, ActionSubjectType } from './action'
@@ -312,6 +314,9 @@ export {
   taskCriteria,
   TaskCriteria,
   TaskCriteriaStep,
+  runFileRoom,
+  RunFileRoom,
+  RunFileRoomStep,
   taskSplit,
   TaskSplit,
   TaskSplitStep,
@@ -509,6 +514,9 @@ export {
   testLoop,
   type HostActivities,
   type HostStepImplementations,
+  type ScriptedBaseline,
+  type ScriptedCaptureHook,
+  type ScriptedNotUp,
   type LoopCheck,
   type LoopRuntime,
   type TestLoopResult,
@@ -570,6 +578,26 @@ export { defaultDeployTarget, DeployOutcome, deployStatusOf, DeployTargetName, r
 export { TagVersions, versions } from './versions'
 
 export { compare, ComparedChange, ComparedSide, Comparison, isLevel } from './compare'
+
+export {
+  AddressRef,
+  changedSurfaces,
+  deletedFiles,
+  DescribedSurface,
+  DescribedSurfaces,
+  InvalidSurfaceAddress,
+  surface,
+  surfaceAddress,
+  SurfaceRef,
+  surfaces,
+  SurfaceWithoutCapture,
+  UnknownSurface,
+  UnpinnedSurface
+} from './surfaces'
+
+export { capture, captureBaseline, captureLimits, CaptureResult } from './capture'
+
+export { linkToRunFile } from '@kitman/core/run-file-link'
 
 export { ProfileChange, profileChange } from './profile-change'
 

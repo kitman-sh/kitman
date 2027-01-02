@@ -4,9 +4,12 @@ import {
   runActorId,
   type Memory,
   type ReviewQueue,
-  type ReviewQueueSnapshot
+  type ReviewQueueSnapshot,
+  type RunProjectedStatus,
+  type TaskProjectedStatus
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { currentDate } from '@kitman/core/time'
 import {
   agents,
   changeRequestReviews,
@@ -18,7 +21,7 @@ import {
   stepAttempts,
   tasks
 } from '@kitman/db'
-import { readableRun, readableTeam } from '@kitman/db/team-reader'
+import { readableRun, readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, eq, exists, inArray, isNotNull, isNull, not, or, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
@@ -27,7 +30,8 @@ import type { KitmanDb } from './db'
 import { awaitsPersonApproval, waitedChangeRequest } from './event-waits'
 import { runManifests } from './loop-catalog'
 import { deliveryOwnerOf } from './notifications'
-import { questionFromRow } from './run.service'
+import { runDisplays, type RunWaits } from './run-displays'
+import { questionFromRow, runFromRow } from './run.service'
 
 /** A Run that still waits: a settled one's open waits ask no one. */
 const unsettled = ['pending', 'running', 'blocked'] as const
@@ -45,6 +49,7 @@ const forgePersonReview = and(
 /** Reads what waits on a person across these Teams, with the proposed Memory they may review, and builds the queue. */
 export const readReviewQueue = (
   db: KitmanDb['Service'],
+  store: RunWaits,
   input: {
     readonly workspaceId: string
     readonly userId: string
@@ -55,6 +60,7 @@ export const readReviewQueue = (
     readonly workspaceAdmin: boolean
     readonly memories: readonly Memory[]
     readonly peopleAmong: (userIds: readonly string[]) => Effect.Effect<readonly { id: string; name: string }[]>
+    readonly taskStatuses: (taskIds: readonly string[]) => Effect.Effect<ReadonlyMap<string, TaskProjectedStatus>>
   }
 ): Effect.Effect<ReviewQueue, Error> =>
   Effect.gen(function* () {
@@ -275,11 +281,17 @@ export const readReviewQueue = (
       }
     })
 
-    const taskIds = [
+    const waitingTaskIds = [
       ...new Set([
         ...open.flatMap(row => row.question.taskId ?? row.runTaskId ?? []),
         ...queueRuns.flatMap(run => run.taskId ?? []),
-        ...awaiting.flatMap(changeRequest => changeRequest.taskId ?? []),
+        ...awaiting.flatMap(changeRequest => changeRequest.taskId ?? [])
+      ])
+    ]
+
+    const taskIds = [
+      ...new Set([
+        ...waitingTaskIds,
         ...input.memories.flatMap(memory => (memory.scopeType === 'task' ? [memory.scopeId] : []))
       ])
     ]
@@ -292,7 +304,11 @@ export const readReviewQueue = (
       ])
     ]
 
-    const { taskRows, people } = yield* Effect.all(
+    // A Memory's own Run gives it no status.
+    const waitingRunIds = new Set([...askingRunIds, ...awaiting.flatMap(changeRequest => changeRequest.runId ?? [])])
+    const waitingRuns = runRows.flatMap(row => (waitingRunIds.has(row.id) ? [runFromRow(row)] : []))
+
+    const { taskRows, people, runStatuses, taskStatuses } = yield* Effect.all(
       {
         taskRows:
           taskIds.length === 0
@@ -307,14 +323,23 @@ export const readReviewQueue = (
                     readableTeam(tasks.teamId, reader)
                   )
                 ),
-        people: personIds.length === 0 ? Effect.succeed([]) : input.peopleAmong(personIds)
+        people: personIds.length === 0 ? Effect.succeed([]) : input.peopleAmong(personIds),
+        runStatuses:
+          waitingRuns.length === 0
+            ? Effect.succeed(new Map<string, RunProjectedStatus>())
+            : Effect.map(
+                runDisplays(db, store, waitingRuns, yield* currentDate),
+                shownOf => new Map(waitingRuns.map(run => [run.id, shownOf(run).projectedStatus]))
+              ),
+        taskStatuses: input.taskStatuses(waitingTaskIds)
       },
       { concurrency: 'unbounded' }
-    )
+    ).pipe(Effect.provideService(TeamReader, reader))
 
     return buildReviewQueue({
       tasks: taskRows,
       runs: queueRuns,
+      statuses: { tasks: taskStatuses, runs: runStatuses },
       people,
       questions: open.map(({ question, runTaskId }) =>
         questionFromRow({ ...question, taskId: question.taskId ?? runTaskId })

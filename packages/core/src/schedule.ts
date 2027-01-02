@@ -142,6 +142,65 @@ function timesOn(rule: ScheduleRule, date: string): readonly string[] {
   )
 }
 
+const weekdayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const
+
+const mostTimesInWords = 4
+
+const inWords = new Intl.ListFormat('en-GB', { type: 'conjunction' })
+
+const ordinals = new Intl.PluralRules('en', { type: 'ordinal' })
+
+const ordinalSuffixes = { zero: 'th', one: 'st', two: 'nd', few: 'rd', many: 'th', other: 'th' }
+
+const ordinal = (value: number) => `${value}${ordinalSuffixes[ordinals.select(value)]}`
+
+/** "Every Monday", from days of the week where 0 is Sunday. */
+const weekdaysText = (days: Iterable<number>) => {
+  const mondayFirst = [...new Set(days)].sort((left, right) => ((left + 6) % 7) - ((right + 6) % 7))
+
+  if (mondayFirst.length === 7) return 'Every day'
+
+  if (mondayFirst.join() === '1,2,3,4,5') return 'Every weekday'
+
+  return `Every ${inWords.format(mondayFirst.map(day => weekdayNames[day] ?? ''))}`
+}
+
+const cronText = (rule: { readonly cron: string }) => {
+  const asWritten = `On cron ${rule.cron}`
+  const cron = parseCron(rule.cron)
+
+  if (cron === undefined || cron.months.size < 12) return asWritten
+  const minutes = [...cron.minutes].sort((left, right) => left - right)
+  const everyDate = !cron.dayRestricted && cron.days.size === 31
+  const everyWeekday = !cron.weekdayRestricted && cron.weekdays.size === 7
+
+  if (everyDate && everyWeekday && cron.hours.size === 24 && minutes.length === 1)
+    return `Every hour at :${String(minutes[0]).padStart(2, '0')}`
+
+  if ((!everyDate && !everyWeekday) || cron.hours.size * minutes.length > mostTimesInWords) return asWritten
+
+  const days = everyDate
+    ? weekdaysText(cron.weekdays)
+    : `On the ${inWords.format([...cron.days].sort((left, right) => left - right).map(ordinal))} of every month`
+
+  const times = [...cron.hours]
+    .sort((left, right) => left - right)
+    .flatMap(hour => minutes.map(minute => localTime({ hour, minute }).slice(0, 5)))
+
+  return `${days} at ${inWords.format(times)}`
+}
+
+/** A rule in words, at its own timezone's times: "Every Monday at 09:00". A cron rule too involved for that stays as written. */
+export function scheduleRuleText(rule: ScheduleRule): string {
+  if ('cron' in rule) return cronText(rule)
+  const named = rule.daysOfWeek ?? []
+
+  if (rule.frequency === 'weekly' && named.length === 0) return 'Never: it names no day'
+  const days = rule.frequency === 'daily' ? 'Every day' : weekdaysText(named)
+
+  return `${days} at ${rule.second ? localTime(rule) : localTime(rule).slice(0, 5)}`
+}
+
 export const ScheduleVersion = Schema.Struct({
   contractVersion: Schema.Literal('schedule.v1'),
   id: Schema.String.check(Schema.isMinLength(1)),
@@ -150,6 +209,8 @@ export const ScheduleVersion = Schema.Struct({
   teamId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** New versions bind one stable Loop; historical rows may not have a binding. */
   loopId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  /** The repository its Runs work in; none lets admission choose, as for any Run of its Team. */
+  repoBindingId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   status: Schema.Literals(ScheduleVersionStatuses),
@@ -339,7 +400,7 @@ function dayOfWeek(date: string): number {
   return DateTime.getPartUtc(utcDate(date), 'weekDay')
 }
 
-function localTime(rule: ScheduleCalendarRule): string {
+function localTime(rule: Pick<ScheduleCalendarRule, 'hour' | 'minute' | 'second'>): string {
   return `${rule.hour.toString().padStart(2, '0')}:${rule.minute.toString().padStart(2, '0')}:${(rule.second ?? 0).toString().padStart(2, '0')}`
 }
 

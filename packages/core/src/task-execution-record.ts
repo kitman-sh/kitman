@@ -11,6 +11,7 @@ import {
   LoopStepOutput
 } from './loop'
 import { ActorType } from './common'
+import { RunProjectedStatus } from './projected-status'
 import { SessionStatus } from './session'
 import { TaskAsset, TaskThreadEntryKind } from './task'
 
@@ -60,6 +61,8 @@ const TaskExecutionRecordRun = Schema.Struct({
   loopId: Run.fields.loopId,
   resourceVersion: Run.fields.resourceVersion,
   status: Run.fields.status,
+  /** As the Run shows now, not when the entry was recorded; left out for a reader who may not read the Run. */
+  projectedStatus: Schema.optionalKey(RunProjectedStatus),
   startedAt: Schema.optionalKey(Timestamp),
   completedAt: Schema.optionalKey(Timestamp),
   createdAt: Timestamp,

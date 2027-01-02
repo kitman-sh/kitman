@@ -1,4 +1,5 @@
 import {
+  changedFilesLimit,
   checkTests,
   failedTestOfLine,
   failedTestsOf,
@@ -69,6 +70,7 @@ import {
   type VerificationWorkUnit,
   type VersionsSpec,
   type CompareSpec,
+  type SurfacesSpec,
   type ProfileChangeSpec,
   type Train,
   type TrainSpec,
@@ -79,6 +81,7 @@ import {
   noFailuresSeen,
   seeFailures
 } from '@kitman/core'
+import { matchesAnyPath } from '@kitman/core/check-paths'
 import { hostCauseOfError, verifiedOnHost } from './runner-host-cause'
 import type { DiskSpace } from './step-containers'
 import * as Arr from 'effect/Array'
@@ -186,6 +189,7 @@ import {
 } from './image-push'
 import { readTagVersions } from './tag-versions'
 import { readCommitHistory } from './commit-history'
+import { changedFilesBetween, deletedFilesBetween } from './changed-checks'
 import {
   checkDockerAlias,
   checkDockerClientConfig,
@@ -262,6 +266,7 @@ import {
   noRepositoryNetwork,
   postgresChecks,
   profileAtHead,
+  surfacesAtBase,
   profileAtHeadOf,
   profileAtBaseWhere,
   profileChecks,
@@ -530,7 +535,7 @@ const dockerRoute = (backend: 'srt' | 'docker', docker: CheckDaemon | undefined,
 }
 
 /** What a check on the Runner's host keeps of its environment; a pipeline check's daemon is its only Docker. */
-const hostCheckEnvironment = (docker: CheckDaemon | undefined) => {
+export const hostCheckEnvironment = (docker?: CheckDaemon) => {
   // A Runner's own POSTGRES_URL may be a database the suite drops tables in; a check reaches only its own.
   const { POSTGRES_URL: _runnerDatabase, ...runner } = commandEnvironment()
 
@@ -712,7 +717,8 @@ const snapshotParts = (read: SnapshotSource['read']) =>
     return {
       setup: yield* setupCommand(read),
       directories: directoriesOf(checks),
-      services,
+      /** Those its checks have: one that only Surfaces have changes no check's Environment. */
+      services: services.flatMap(({ kind, checks }) => (checks === undefined ? [] : [{ kind, checks }])),
       /** The names its checks have Secrets by. */
       secrets: [...new Set(checks.flatMap((check: RepositoryCheck) => check.secrets ?? []))],
       /** Whether it names an image of its own, which only its checks run in. */
@@ -2142,6 +2148,38 @@ export const runLocalChecks = (input: {
     )
   }).pipe(Effect.scoped)
 
+/**
+ * Prepares a person's own `checkout` on the host as `runLocalChecks` does before its checks. What its setup leaves
+ * running stops when the scope closes.
+ */
+export const setUpLocalCheckout = (input: {
+  readonly checkout: string
+  readonly setup: SetupStep | undefined
+  readonly onOutput?: OutputSink
+  /** The Work Unit its processes are marked as; one of its own by default. */
+  readonly workUnitId?: string
+  /** Stops what its setup left running; found by their environment alone by default. */
+  readonly processes?: WorkProcesses | undefined
+}) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const id = input.workUnitId ?? `setup-${SecureRandom.uuidV4Unsafe()}`
+    const processes = input.processes ?? (yield* workProcessesByEnvironment)
+    const { onOutput } = input
+
+    yield* Effect.addFinalizer(() => processes.reap(id))
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const cache = yield* tempDirectoryScoped(fs, { prefix: 'kitman-setup-cache-' })
+        const work = { id, repoBinding: { id: 'local', host: undefined } }
+        const run = checkRunner(work, processes, undefined, cache, {}, undefined, undefined)(input.checkout)
+
+        yield* installIn(input.checkout, onOutput === undefined ? run : call => run({ ...call, onOutput }), input.setup)
+      })
+    )
+  })
+
 /** A check that could not start, failed with why. */
 const unstartedEvidence = (check: RepositoryCheck, reason: string): CheckEvidence & { readonly tests: CheckTests } => ({
   name: check.name,
@@ -3037,6 +3075,47 @@ const compareRevisions = (work: VerificationWorkUnit, spec: CompareSpec, checkou
 
     return yield* completed({ history: read.history })
   })
+
+/**
+ * The Surfaces the repository declares at the Run's base branch head, which of those named a change touches, or which
+ * of the files named it deletes.
+ */
+const readSurfacesOf = (work: VerificationWorkUnit, spec: SurfacesSpec, checkouts: ReturnType<typeof runCheckouts>) =>
+  Effect.gen(function* () {
+    if (spec.kind === 'describe') {
+      const { surfaces, tree } = yield* surfacesAtBase(work, checkouts)
+
+      const described: WorkUnitOutcome = {
+        status: 'completed',
+        evidence: { head: { revision: surfaces.baseCommit, tree, checks: [] }, surfaces }
+      }
+
+      return described
+    }
+
+    const { checkout, completed } = yield* checkoutWithTags(work, checkouts)
+
+    for (const commit of [spec.from, spec.to]) yield* checkouts.hold(work.repoBinding, commit)
+
+    if (spec.kind === 'deleted') {
+      const deleted = new Set(yield* deletedFilesBetween(gitAt(checkout), spec.from, spec.to))
+
+      return yield* completed({ surfaces: { kind: 'deleted', files: spec.files.filter(file => deleted.has(file)) } })
+    }
+
+    const changed = yield* changedFilesBetween(gitAt(checkout), spec.from, spec.to)
+
+    return yield* completed({
+      surfaces: {
+        kind: 'changed',
+        surfaces: spec.surfaces.filter(({ paths }) => matchesAnyPath(changed, paths)).map(({ name }) => name)
+      }
+    })
+  }).pipe(
+    Effect.catchTag('RepositoryConfigInvalid', error =>
+      Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message })
+    )
+  )
 
 /** What `spec.head` changed of the Repository Profile since it left `spec.base`. */
 const profileChanged = (
@@ -4412,6 +4491,25 @@ const runnable = (command: CommandWork, line: RepositoryCommandLine): RunnableCo
 type RunnableCommand = CommandWork & { readonly command: string; readonly workingDirectory?: string }
 
 /**
+ * The files changed between the verification's `changedSince` and its revision, which Kitman selects its checks by; none,
+ * so every check runs, when it is not change-scoped, git cannot list them or there are too many to send. Read in the
+ * clone, as the checks selected decide where the head is checked out.
+ */
+const changedFilesOf = ({ changedSince, revision, repoBinding }: VerificationWorkUnit, checkouts: RunCheckouts) =>
+  changedSince === undefined
+    ? Effect.undefined
+    : Effect.gen(function* () {
+        for (const commit of [changedSince, revision]) yield* checkouts.hold(repoBinding, commit)
+
+        return yield* changedFilesBetween(gitIn(yield* checkouts.clone(repoBinding)), changedSince, revision)
+      }).pipe(
+        Effect.map(files => (files.length > changedFilesLimit ? undefined : files)),
+        Effect.catch(error =>
+          Effect.as(Effect.logWarning('verification_changed_files_unread', error.message), undefined)
+        )
+      )
+
+/**
  * Without Kitman to select from a Profile, a verification runs the checks it was given, and none from a
  * `kitman.config.ts`.
  */
@@ -4438,7 +4536,8 @@ export const verificationExecutor =
     /** Kitman's selection of the checks to run from the base's Repository Profile. */
     readonly resolveChecks?: (
       work: VerificationWorkUnit,
-      profile: ProfileChecks | undefined
+      profile: ProfileChecks | undefined,
+      changedFiles: readonly string[] | undefined
     ) => Effect.Effect<ResolvedChecks, Error>
     readonly rootDir: string
     readonly known: (
@@ -4601,6 +4700,8 @@ export const verificationExecutor =
       if (work.versions !== undefined) return yield* readVersions(work, work.versions, checkouts)
 
       if (work.compare !== undefined) return yield* compareRevisions(work, work.compare, checkouts)
+
+      if (work.surfaces !== undefined) return yield* readSurfacesOf(work, work.surfaces, checkouts)
 
       if (work.profileChange !== undefined) return yield* profileChanged(work, work.profileChange, checkouts)
 
@@ -4971,7 +5072,11 @@ export const verificationExecutor =
             if ('failed' in holding)
               return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
-            const resolved = yield* (input.resolveChecks ?? unresolvedChecks)(work, atBase.profile)
+            const resolved = yield* (input.resolveChecks ?? unresolvedChecks)(
+              work,
+              atBase.profile,
+              yield* changedFilesOf(work, checkouts)
+            )
 
             if ('refused' in resolved)
               return {
@@ -5069,8 +5174,10 @@ export const verificationExecutor =
                 { removeOnClose: true, seed }
               )
 
+            const pathsSkipped = resolved.skipped !== undefined && resolved.skipped.length > 0
+
             // A pipeline reports its head alone; the agent that fixes a failure compares it with the target itself.
-            const pipelineOnly = given.length > 0 && given.every(check => check.pipeline === true)
+            const pipelineOnly = !pathsSkipped && given.length > 0 && given.every(check => check.pipeline === true)
 
             const baseBranch = work.baseline ?? `origin/${work.repoBinding.defaultTargetBranch}`
 
@@ -5956,7 +6063,8 @@ export const verificationExecutor =
                         setup,
                         checks: baselineChecks
                       }
-                    })
+                    }),
+                ...(pathsSkipped ? { skipped: resolved.skipped } : undefined)
               }
             } satisfies WorkUnitOutcome
           })
@@ -6011,10 +6119,18 @@ export const verificationExecutor =
 const redactCommandError = (command: CommandWork, message: string) =>
   redactedWith(Object.values(command.secretValues ?? {}))(`${command.run} failed on its Runner: ${message}`)
 
-/** Asks Kitman to select a verification's checks, under its lease, from the Profile its Runner read. */
+/**
+ * Asks Kitman to select a verification's checks, under its lease, from the Profile its Runner read and the files its
+ * change touched.
+ */
 export const rpcResolveChecks =
-  (rpc: RunnerRpcClient) => (work: VerificationWorkUnit, profile: ProfileChecks | undefined) =>
-    rpc.resolveChecks({ lease: programLease(work), ...(profile === undefined ? undefined : { profile }) })
+  (rpc: RunnerRpcClient) =>
+  (work: VerificationWorkUnit, profile: ProfileChecks | undefined, changedFiles: readonly string[] | undefined) =>
+    rpc.resolveChecks({
+      lease: programLease(work),
+      ...(profile === undefined ? undefined : { profile }),
+      ...(changedFiles === undefined ? undefined : { changedFiles: [...changedFiles] })
+    })
 
 /** Asks Kitman over the Runner RPC channel, under the verification's lease. */
 export const rpcKnownEvidence =

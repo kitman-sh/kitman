@@ -1,15 +1,18 @@
 import {
   agent,
   call,
+  changedSurfaces,
   type Disputed,
   isBlocking,
   LoopOutcome,
   type LoopServices,
   Measurement,
   MergedFinding,
+  phase,
   rallyStop,
   Rebuttal,
   RebuttalVerdict,
+  runFileRoom,
   settleRound,
   type SettledRound,
   step,
@@ -36,6 +39,7 @@ import {
 import { Conclusion, conclusionClaims, revisedConclusionGuidance } from './conclusion'
 import { blockingCount } from './convergence'
 import { isCriterionOf, sameCriteria } from './current-criteria'
+import { Look, shownIn, SurfaceLook, surfaceLooked, surfaceRebuttalsJudged, surfacesChanged } from './look'
 import { OutOfScopeFinding } from './out-of-scope'
 import review, { basisNote } from './review'
 import { ReviewedScope } from './reviewed-scope'
@@ -63,12 +67,12 @@ const FixOrRebuttal = Schema.Struct({
 
 const FixOnly = Schema.Struct({ summary: OneSentence })
 
-const findingLine = (finding: MergedFinding) =>
-  `- **${finding.severity}** \`${finding.id}\` ${finding.detail}${basisNote(finding)}`
+const fixPrompt = (settled: SettledRound, guidance: string | undefined, look: readonly SurfaceLook[] = []) => {
+  const findingLine = (finding: MergedFinding) =>
+    `- **${finding.severity}** \`${finding.id}\` ${finding.detail}${basisNote(finding)}${shownIn(look, finding)}`
 
-const disputeLine = ({ finding, rebuttal }: Disputed) => `${findingLine(finding)}\n  You rebutted: ${rebuttal.reason}`
+  const disputeLine = ({ finding, rebuttal }: Disputed) => `${findingLine(finding)}\n  You rebutted: ${rebuttal.reason}`
 
-const fixPrompt = (settled: SettledRound, guidance: string | undefined) => {
   const checks = settled.open.filter(finding => isCheckFinding(finding.id))
 
   const findings = settled.open.filter(finding => !isCheckFinding(finding.id) && isBlocking(finding))
@@ -136,7 +140,9 @@ const rally = {
   /** The reproducing check as last bound, when the rally was given one. */
   reproducing: Schema.optionalKey(SuggestedCheck),
   /** The conclusion as last revised, when the rally was given one. */
-  conclusion: Schema.optionalKey(Conclusion)
+  conclusion: Schema.optionalKey(Conclusion),
+  /** What the last round's Look came to at each Surface the change touches, when it touches one. */
+  look: Schema.optionalKey(Schema.Array(SurfaceLook))
 }
 
 /** Nothing blocks. */
@@ -245,6 +251,10 @@ const given = {
   judgedCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
       "The Task's acceptance criteria the earlier review that gave `earlier` and `scope` judged; when the Task has others now, the first round judges them afresh."
+  }),
+  look: Schema.optional(Look).annotate({
+    description:
+      'Looks at each Surface the change touches, beside each Review, at the commits the round pinned; no Look when left out. The calling Loop needs the `surfaces` capability.'
   })
 }
 
@@ -267,7 +277,16 @@ export class Reviewed extends Schema.TaggedClass<Reviewed>()('Reviewed', {
   /** The Task's acceptance criteria as Kitman read them just before the Review. */
   criteria: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The Review's Step. */
-  review: Schema.String
+  review: Schema.String,
+  looked: Schema.optionalKey(
+    Schema.Struct({
+      /** The Surfaces whose earlier findings this Look ends or raises again. */
+      settles: Schema.Array(Schema.String),
+      look: Schema.Array(SurfaceLook),
+      /** Verdicts from the looker on rebuttals of findings on reused Surfaces. */
+      verdicts: Schema.optionalKey(Schema.Array(RebuttalVerdict))
+    })
+  )
 }) {}
 
 /** The head is the base, so there is no change to review; `reverted` when a fix in a later round returned it there. */
@@ -349,20 +368,65 @@ const reboundHead = (
     }
   })
 
+/** A Look that captured nothing of a Surface ends no finding on it. */
+const endsFindings = ({ outcome }: SurfaceLook) =>
+  outcome !== 'no-targets' && outcome !== 'no-capture' && outcome !== 'unsupported'
+
+/**
+ * Looks at each of `changed`, the Surfaces the change touches between the two commits the round pinned. The room left
+ * for Run Files is shared between them and the rounds to come, with a round's worth kept for a review after the rally.
+ */
+const lookedAt = (
+  { described, looker }: typeof Look.Type,
+  changed: readonly string[],
+  {
+    from,
+    to,
+    earlier,
+    roundsLeft
+  }: {
+    readonly from: string
+    readonly to: string
+    readonly earlier: readonly MergedFinding[]
+    readonly roundsLeft: number
+  }
+) =>
+  Effect.gen(function* () {
+    const room = yield* runFileRoom('look-room')
+    const files = Math.floor(room.files / (roundsLeft + 1) / changed.length)
+
+    return yield* Effect.forEach(changed, name =>
+      surfaceLooked({
+        surface: name,
+        described: { ...described, surfaces: described.surfaces.filter(candidate => candidate.name === name) },
+        looker,
+        from,
+        to,
+        files,
+        open: earlier.filter(({ subject }) => subject?.surface === name)
+      })
+    )
+  })
+
 /**
  * One round of a rally before its fix: merges the target in, then verifies the head and has it reviewed side by side.
  * The Review waits for the checks only on a head the Runner did not name, or that the last round read, whose evidence
  * decides whether there is anything to review. It runs the repository's `inner` checks alone: its pipeline and other
- * `gate` checks run once, before the change lands.
+ * `gate` checks run once, before the change lands. With `look` it looks at the Surfaces the change touches, beside the
+ * Review, once the head is verified.
  */
 export const reviewed = step('reviewed', {
   payload: {
     ...given,
     round: Schema.Int,
+    maxRounds: Schema.optional(Schema.Int).annotate({ description: 'The rounds the rally has before it stops.' }),
     loopRound: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))).annotate({
       description: 'The Loop round number for the Review; `round` when left out.'
     }),
     rebuttals: Schema.Array(Rebuttal).annotate({ description: 'For the reviewers to judge.' }),
+    previousLook: Schema.optional(Schema.Array(SurfaceLook)).annotate({
+      description: 'The last round’s Look results, reused for Surfaces untouched since the commit each looked at.'
+    }),
     known: Schema.optional(Known).annotate({
       description:
         'A head already reviewed, and what the fixer was told of its failing checks; a head with its tree and evidence, and no failure the fixer was not told of, is not reviewed again.'
@@ -461,12 +525,14 @@ export const reviewed = step('reviewed', {
           }
         })
 
-      const verifying = verifyPastOverload('verify', {
-        tier: 'inner',
-        ...(synced?.head === undefined ? undefined : { revision: synced.head }),
-        suggested,
-        ...(extra === undefined ? undefined : { extra })
-      })
+      const verifying = () =>
+        verifyPastOverload('verify', {
+          tier: 'inner',
+          ...(synced?.head === undefined ? undefined : { revision: synced.head }),
+          suggested,
+          ...(extra === undefined ? undefined : { extra }),
+          changedSince: reviewBase
+        })
 
       const provenOn = (verifiedHead: VerifyResult) =>
         verified === undefined && reproducing !== undefined
@@ -482,48 +548,204 @@ export const reviewed = step('reviewed', {
         ...(synced?.status === 'conflict' ? { conflict: { files: synced.files, reason: synced.reason } } : undefined)
       })
 
+      // Pinned before anything is selected, so a push or a target that moves changes nothing in this round.
+      const looking = (to: string) =>
+        Effect.gen(function* () {
+          const { look } = payload
+
+          if (look === undefined) return {}
+
+          const previousBySurface = new Map(
+            (payload.previousLook ?? []).flatMap(entry =>
+              entry.commit === undefined ? [] : [[entry.surface, entry] as const]
+            )
+          )
+
+          const unseen: (typeof look.described.surfaces)[number][] = []
+          const byCommit = new Map<string, (typeof look.described.surfaces)[number][]>()
+
+          for (const declared of look.described.surfaces) {
+            const prev = previousBySurface.get(declared.name)
+
+            if (prev?.commit === undefined) {
+              unseen.push(declared)
+            } else {
+              const group = byCommit.get(prev.commit) ?? []
+
+              group.push(declared)
+              byCommit.set(prev.commit, group)
+            }
+          }
+
+          const unseenChanged =
+            unseen.length === 0
+              ? []
+              : yield* changedSurfaces(
+                  'changed-surfaces',
+                  { ...look.described, surfaces: unseen },
+                  { from: reviewBase, to }
+                )
+
+          const reusedChangedGroups = yield* Effect.forEach([...byCommit.entries()], ([from, surfaces]) =>
+            surfacesChanged({ described: { ...look.described, surfaces }, from, to })
+          )
+
+          const changedSet = new Set([...unseenChanged, ...reusedChangedGroups.flat()])
+          const changed = look.described.surfaces.map(({ name }) => name).filter(name => changedSet.has(name))
+
+          const reused = look.described.surfaces.flatMap(({ name }) => {
+            if (changedSet.has(name)) return []
+            const prev = previousBySurface.get(name)
+
+            return prev === undefined ? [] : [prev]
+          })
+
+          const disputedReused = reused.flatMap(previous => {
+            const open = earlier.filter(({ subject }) => subject?.surface === previous.surface)
+            const disputed = rebuttals.filter(rebuttal => open.some(finding => finding.id === rebuttal.findingId))
+
+            return disputed.length === 0 ? [] : [{ previous, open, disputed }]
+          })
+
+          const noFresh: readonly SurfaceLook[] = []
+          const noVerdicts: readonly RebuttalVerdict[] = []
+
+          const { fresh, verdicts } =
+            changed.length === 0 && disputedReused.length === 0
+              ? { fresh: noFresh, verdicts: noVerdicts }
+              : yield* phase(
+                  'Look',
+                  Effect.gen(function* () {
+                    const fresh =
+                      changed.length === 0
+                        ? []
+                        : yield* lookedAt(look, changed, {
+                            from: reviewBase,
+                            to,
+                            earlier,
+                            roundsLeft: Math.max(1, (payload.maxRounds ?? payload.round) - payload.round + 1)
+                          })
+
+                    const verdicts = (yield* Effect.forEach(disputedReused, ({ previous, open, disputed }) =>
+                      surfaceRebuttalsJudged({
+                        surface: previous.surface,
+                        described: {
+                          ...look.described,
+                          surfaces: look.described.surfaces.filter(candidate => candidate.name === previous.surface)
+                        },
+                        looker: look.looker,
+                        previous,
+                        to,
+                        open,
+                        rebuttals: disputed
+                      })
+                    )).flat()
+
+                    return { fresh, verdicts }
+                  })
+                )
+
+          const freshBySurface = new Map(fresh.map(entry => [entry.surface, entry]))
+          const reusedBySurface = new Map(reused.map(entry => [entry.surface, entry]))
+
+          const looks = look.described.surfaces.flatMap(({ name }) => {
+            const entry = freshBySurface.get(name) ?? reusedBySurface.get(name)
+
+            return entry === undefined ? [] : [entry]
+          })
+
+          const lookedNames = new Set(looks.map(({ surface }) => surface))
+
+          const untouched = earlier.flatMap(({ subject }) =>
+            subject === undefined || lookedNames.has(subject.surface) ? [] : [subject.surface]
+          )
+
+          const settles = [...new Set([...looks.filter(endsFindings).map(({ surface }) => surface), ...untouched])]
+
+          return { looked: { settles, look: looks, ...(verdicts.length === 0 ? undefined : { verdicts }) } }
+        })
+
       const seenBefore = (head: VerifyResult) => payload.known !== undefined && isSameEvidence(payload.known, head)
 
       const reviewsBeside =
         synced?.head !== undefined && synced.head !== reviewBase && synced.head !== payload.known?.head.revision
 
+      const rounds =
+        payload.maxRounds === undefined ? undefined : { round: payload.round, maxRounds: payload.maxRounds }
+
       // The checks and the Review read one commit, so neither waits for the other, and one fix round gets what both find.
       if (reviewsBeside) {
         const [proven, judged] = yield* Effect.all(
           [
-            Effect.result(Effect.flatMap(verifying, provenOn)),
-            Effect.result(reviewing(synced.head, { verifying: true }))
+            Effect.result(
+              Effect.gen(function* () {
+                const found = foundOn(yield* phase('Verify', Effect.flatMap(verifying(), provenOn)))
+
+                return { found, look: seenBefore(found.head) ? {} : yield* looking(found.head.revision) }
+              })
+            ),
+            Effect.result(phase('Review', reviewing(synced.head, { verifying: true }), rounds))
           ],
           { concurrency: 'unbounded' }
         )
 
-        const found = foundOn(yield* Effect.fromResult(proven))
+        const { found, look } = yield* Effect.fromResult(proven)
 
         // A new commit with the tree the last round reviewed.
         if (seenBefore(found.head)) return new SameEvidence(found)
 
-        return new Reviewed({ ...found, ...(yield* Effect.fromResult(judged)), review: yield* stepName('review') })
+        return new Reviewed({
+          ...found,
+          ...(yield* Effect.fromResult(judged)),
+          ...look,
+          review: yield* stepName('review')
+        })
       }
 
-      const verifiedHead = verified ?? (yield* verifying)
+      const checked = yield* phase(
+        'Verify',
+        Effect.gen(function* () {
+          const verifiedHead = verified ?? (yield* verifying())
 
-      // A head back on the base has no reproducing test to re-bind, as when a fix reverted the branch.
-      if (verifiedHead.revision === reviewBase)
-        return new Unchanged({ head: verifiedHead, reverted: payload.round > 1 })
+          // A head back on the base has no reproducing test to re-bind, as when a fix reverted the branch.
+          if (verifiedHead.revision === reviewBase) return { isUnchanged: true as const, head: verifiedHead }
 
-      const found = foundOn(yield* provenOn(verifiedHead))
+          return { isUnchanged: false as const, found: foundOn(yield* provenOn(verifiedHead)) }
+        })
+      )
+
+      if (checked.isUnchanged) return new Unchanged({ head: checked.head, reverted: payload.round > 1 })
+
+      const { found } = checked
 
       if (seenBefore(found.head)) return new SameEvidence(found)
 
       const failing = brokenChecks(found.head).map(check => check.name)
       const notRun = testsNotRunReasons(found.head)
 
-      const judged = yield* reviewing(found.head.revision, {
-        ...(failing.length === 0 ? undefined : { failing }),
-        ...(notRun.length === 0 ? undefined : { notRun })
-      })
+      const [judged, look] = yield* Effect.all(
+        [
+          Effect.result(
+            phase(
+              'Review',
+              reviewing(found.head.revision, {
+                ...(failing.length === 0 ? undefined : { failing }),
+                ...(notRun.length === 0 ? undefined : { notRun })
+              }),
+              rounds
+            )
+          ),
+          Effect.result(looking(found.head.revision))
+        ],
+        { concurrency: 'unbounded' }
+      )
 
-      return new Reviewed({ ...found, ...judged, review: yield* stepName('review') })
+      return new Reviewed({
+        ...found,
+        ...(yield* Effect.fromResult(judged)),
+        ...(yield* Effect.fromResult(look)),
+        review: yield* stepName('review')
+      })
     })
 })
 
@@ -682,8 +904,9 @@ export const rallied = step('rallied', {
       let earlier = payload.earlier ?? []
       let { verified } = payload
       let previous: readonly string[] | undefined
-      let last: Pick<Settled, 'head' | 'settled' | 'scope' | 'criteria' | 'review'> | undefined
+      let last: Pick<Settled, 'head' | 'settled' | 'scope' | 'criteria' | 'review' | 'look'> | undefined
       const shown: ShownFailure[] = []
+      const withdrawn: MergedFinding[] = []
       let { reproducing, extra, conclusion } = payload
 
       // A re-bound reproducing check runs on every head after, in place of the one it re-binds.
@@ -701,6 +924,7 @@ export const rallied = step('rallied', {
           reproducing,
           conclusion,
           round,
+          maxRounds,
           loopRound: reviewRound,
           claims: [...claims],
           rebuttals,
@@ -710,6 +934,7 @@ export const rallied = step('rallied', {
           outOfScopeFindings: outOfScope.length === 0 ? undefined : outOfScope,
           scope: last === undefined ? payload.scope : last.scope,
           judgedCriteria: last === undefined ? payload.judgedCriteria : last.criteria,
+          ...(last?.look === undefined || last.look.length === 0 ? undefined : { previousLook: last.look }),
           known:
             fixesOpen && last !== undefined && rebuttals.length === 0 && onlyChecksBlock(last.settled)
               ? { head: last.head, shown: [...shown] }
@@ -750,14 +975,33 @@ export const rallied = step('rallied', {
         outOfScope = found.outOfScopeFindings ?? []
         const checks = checkFindings(head)
 
+        const settledBefore = [...withdrawn]
+
+        const lookVerdicts = found.looked?.verdicts ?? []
+        const lookVerdictIds = new Set(lookVerdicts.map(({ findingId }) => findingId))
+
+        const verdicts = [...found.verdicts.filter(({ findingId }) => !lookVerdictIds.has(findingId)), ...lookVerdicts]
+
         const settledWith = (checked: readonly MergedFinding[]) =>
           settleRound({
             findings: [...found.findings, ...(fixesOpen ? scopeFindings(found.scope) : []), ...checked],
             rebuttals,
-            verdicts: found.verdicts
+            verdicts,
+            settledBefore,
+            ...(found.looked === undefined
+              ? undefined
+              : {
+                  looked: {
+                    surfaces: found.looked.settles,
+                    findings: found.looked.look.flatMap(({ findings }) => findings)
+                  }
+                })
           })
 
         const settled = settledWith(checks)
+
+        // Review leaves a finding it withdrew out of `findings`, so only its verdict on the earlier one tells.
+        const upheld = settleRound({ findings: earlier, rebuttals, verdicts }).withdrawn
 
         // Rounds that judged other criteria do not say whether this one is converging.
         if (
@@ -789,8 +1033,11 @@ export const rallied = step('rallied', {
           settled: settledWith(checkFindings(quiet)),
           ...(found.scope === undefined ? undefined : { scope: found.scope }),
           ...(found.criteria === undefined ? undefined : { criteria: found.criteria }),
-          review: found.review
+          review: found.review,
+          ...(found.looked === undefined || found.looked.look.length === 0 ? undefined : { look: found.looked.look })
         }
+
+        withdrawn.push(...[...upheld, ...settled.withdrawn].map(entry => entry.finding))
 
         if (decision.stop && (!unseen || round >= maxRounds)) {
           const ended = {
@@ -818,14 +1065,17 @@ export const rallied = step('rallied', {
 
         for (const { id, detail } of checks) shown.push({ id, detail })
 
-        const fix = yield* fixed({
-          fixer: payload.fixer,
-          prompt: fixesOpen ? fixPrompt(settled, guidance) : blockingPrompt(settled, guidance),
-          rebuts: fixesOpen,
-          reproducing,
-          conclusion,
-          round: reviewRound + 1
-        })
+        const fix = yield* phase(
+          'Implement',
+          fixed({
+            fixer: payload.fixer,
+            prompt: fixesOpen ? fixPrompt(settled, guidance, found.looked?.look) : blockingPrompt(settled, guidance),
+            rebuts: fixesOpen,
+            reproducing,
+            conclusion,
+            round: reviewRound + 1
+          })
+        )
 
         if (fix.reproducing !== undefined) rebind(fix.reproducing)
 

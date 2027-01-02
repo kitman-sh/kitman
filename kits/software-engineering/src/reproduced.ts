@@ -89,6 +89,9 @@ export class BaseVerified extends Schema.TaggedClass<BaseVerified>()('BaseVerifi
 /** The Outcome needs no proof from before the change. */
 export class NotNeeded extends Schema.TaggedClass<NotNeeded>()('NotNeeded', {}) {}
 
+/** Whether `reproduced` collects proof from before the change for `outcome`. */
+export const needsProofFromBefore = (outcome: LoopOutcome | undefined) => outcome === 'bug' || outcome === 'refactor'
+
 const reproducedBy = (check: typeof SuggestedCheck.Type, base: VerifyResult) => {
   const test = boundTest(check)
 
@@ -127,10 +130,10 @@ export const reproduced = step('reproduced', {
   success: Schema.Union([Reproduced, BaseVerified, NotNeeded]),
   run: ({ words, outcome, domain, continuing, targetMerged }) =>
     Effect.gen(function* () {
+      if (!needsProofFromBefore(outcome)) return new NotNeeded()
+
       if (outcome === 'refactor')
         return new BaseVerified({ base: withoutOutput(yield* verify('verify', { tier: 'inner' })) })
-
-      if (outcome !== 'bug') return new NotNeeded()
 
       const task = taskOf(words)
 

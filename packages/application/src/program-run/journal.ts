@@ -32,6 +32,7 @@ import { expireEventWaits, expiredWaitWhere } from '../event-waits'
 import { closeCompletedMissionGrantIfDoneIn, settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { notifySettled } from '../notifications'
 import { insertOrchestration, offerResume, resolveDeferred, settleChild, type Transaction } from '../program-journal'
+import { recordRunDisplays } from '../run-display-record'
 import { occupationEnded } from '../run-idle'
 import { runFinishedIn, runSettledIn } from '../oversight'
 import { buildEndedIn } from '../catalog-measures'
@@ -208,6 +209,7 @@ export const endRunIn = (tx: Transaction, runId: string, { status, ...ended }: E
       .returning()
 
     if (settled === undefined) return
+    yield* recordRunDisplays(tx, [settled.id], now)
     yield* settleChild(tx, settled, now)
     yield* cancelOpenQuestionsIn(tx, settled, now)
     yield* discardUploads(tx, { runId: settled.id })
@@ -362,7 +364,7 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
                 insertOrchestration(tx, run, now)
               )
             : Effect.void,
-          occupationEnded(tx, run.id, now)
+          Effect.andThen(recordRunDisplays(tx, [run.id], now), occupationEnded(tx, run.id, now))
         )
       ),
     finish: (lease, outcome) =>
