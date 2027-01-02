@@ -89,6 +89,7 @@ const programLoops: ProgramLoopList = {
       layer: 'workspace',
       digest: 'digest-build',
       offers: [],
+      schedules: [],
       publishedAt: '2026-11-01T00:00:00.000Z',
       kit: 'software',
       agents: { reviewer: 'reviewer' }
