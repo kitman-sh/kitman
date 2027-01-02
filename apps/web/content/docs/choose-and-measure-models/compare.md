@@ -26,13 +26,13 @@ A **Signal** is a typed measurement attached to an `attempt`, `step`, `run`, `ta
 
 Signals form linear chains using `supersedes`. Queries always read only the active, unsuperseded head for each `(subject, name, key)`.
 
-| Subject kind | Signal names                                                                                                                           |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Subject kind | Signal names                                                                                                                            |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `attempt`    | `tokens.input`, `tokens.output`, `tokens.cache`, `latency.ms`, `served`, `failed.reason`, `holds.hit`, `finding.fate`, `finding.raised` |
-| `step`       | `attempts.to_serve`, `served`                                                                                                          |
-| `run`        | `rounds.to_green`, `ci.result`, `alignment.verdict`, `cr.merged`, `cr.reverted`                                                        |
-| `task`       | `cr.merged`, `cr.reverted`, `rework`, `classifier.agreement`, `similar.suggestion_decision`                                            |
-| `impression` | `similar.click`                                                                                                                        |
+| `step`       | `attempts.to_serve`, `served`                                                                                                           |
+| `run`        | `rounds.to_green`, `ci.result`, `alignment.verdict`, `cr.merged`, `cr.reverted`                                                         |
+| `task`       | `cr.merged`, `cr.reverted`, `rework`, `classifier.agreement`, `similar.suggestion_decision`                                             |
+| `impression` | `similar.click`                                                                                                                         |
 
 `failed.reason` classifies a failure summary into `out_of_quota`, `rate_limited`, `login_refused`, `failed_to_start`, `harness_error`, `timed_out`, `other`, or `unknown`.
 
@@ -65,11 +65,11 @@ An **Experiment** compares two or more arms on the Steps its `match` selects. On
 
 ### Designs
 
-| Design   | How it runs                                                                                                                    | Live Step effect                                               |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
-| `replay` | Draws a historical sample (`sample: { since, until?, limit }`) of completed Steps and runs every arm on each stored input.     | None. Runs only isolated side attempts.                        |
-| `paired` | Matches live Steps as they claim and queues every arm (including `baseline`) as an isolated side attempt on the same commit.   | None. The live attempt is recorded with `role: "live_not_arm"`. |
-| `shadow` | Matches live Steps as they claim, treats the live attempt as `baseline`, and queues only challenger arms as side attempts.     | None. The live attempt is recorded with `role: "baseline_live"`. |
+| Design   | How it runs                                                                                                                  | Live Step effect                                                 |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `replay` | Draws a historical sample (`sample: { since, until?, limit }`) of completed Steps and runs every arm on each stored input.   | None. Runs only isolated side attempts.                          |
+| `paired` | Matches live Steps as they claim and queues every arm (including `baseline`) as an isolated side attempt on the same commit. | None. The live attempt is recorded with `role: "live_not_arm"`.  |
+| `shadow` | Matches live Steps as they claim, treats the live attempt as `baseline`, and queues only challenger arms as side attempts.   | None. The live attempt is recorded with `role: "baseline_live"`. |
 
 When `match` evaluates in selection order, an Experiment sits at layer 4 (after the Kit baseline, Workspace Agent Rules, and Team Agent Rules, and before any explicit Run override). In `paired` and `shadow`, the live attempt's chosen model is never changed.
 
@@ -160,13 +160,13 @@ Observations are grouped by **root-Run cluster** (following `parentRunId`, or el
 
 ### Measure statistics and fallback handling
 
-| Measure                                                                      | Kind         | Direction          | Null point | Intention-to-treat (ITT) | Per-cluster statistic                                                                   |
-| ---------------------------------------------------------------------------- | ------------ | ------------------ | ---------- | ------------------------ | --------------------------------------------------------------------------------------- |
-| `finding_fates`                                                              | `quality`    | `higher_is_better` | `0`        | No                       | McNemar contrast `q = (found_B - found_A) / union` in `[-1, 1]`                         |
-| `served`                                                                     | `difference` | `higher_is_better` | `0`        | Yes                      | `mean_B - mean_A` in `[-1, 1]`                                                          |
-| `classifier.agreement`                                                       | `difference` | `higher_is_better` | `0`        | Yes                      | Per-Task net score `correct_B - correct_A - (wrong_B - wrong_A)` in `[-1, 1]`           |
-| `tokens.input`, `tokens.output`, `tokens.cache`, `latency.ms`, `holds.hit`   | `sign`       | `lower_is_better`  | `0.5`      | No                       | `1` if challenger mean `<` baseline mean, `0.5` on a tie, `0` if higher                 |
-| `attempts.to_serve`                                                          | `sign`       | `lower_is_better`  | `0.5`      | Yes                      | `1` if challenger mean `<` baseline mean, `0.5` on a tie, `0` if higher                 |
+| Measure                                                                    | Kind         | Direction          | Null point | Intention-to-treat (ITT) | Per-cluster statistic                                                         |
+| -------------------------------------------------------------------------- | ------------ | ------------------ | ---------- | ------------------------ | ----------------------------------------------------------------------------- |
+| `finding_fates`                                                            | `quality`    | `higher_is_better` | `0`        | No                       | McNemar contrast `q = (found_B - found_A) / union` in `[-1, 1]`               |
+| `served`                                                                   | `difference` | `higher_is_better` | `0`        | Yes                      | `mean_B - mean_A` in `[-1, 1]`                                                |
+| `classifier.agreement`                                                     | `difference` | `higher_is_better` | `0`        | Yes                      | Per-Task net score `correct_B - correct_A - (wrong_B - wrong_A)` in `[-1, 1]` |
+| `tokens.input`, `tokens.output`, `tokens.cache`, `latency.ms`, `holds.hit` | `sign`       | `lower_is_better`  | `0.5`      | No                       | `1` if challenger mean `<` baseline mean, `0.5` on a tie, `0` if higher       |
+| `attempts.to_serve`                                                        | `sign`       | `lower_is_better`  | `0.5`      | Yes                      | `1` if challenger mean `<` baseline mean, `0.5` on a tie, `0` if higher       |
 
 For **non-ITT** measures, pairs where either arm fell back or didn't complete on its assigned choice are excluded and counted under `excluded` (`incomplete`, `armUnavailable`, `skipped`, `missingData`, and `total`). For **ITT** measures (`served`, `attempts.to_serve`, and `classifier.agreement`), fallbacks count against the assigned arm.
 
@@ -218,11 +218,11 @@ At small volume, treat `finding_fates` as a guardrail that catches regressions w
 
 Each `(challenger, measure)` pair carries one of four verdicts:
 
-| Verdict                   | Condition                                                                                        |
-| ------------------------- | ------------------------------------------------------------------------------------------------ |
-| `better`                  | `interval.low > nullPoint` (`0.5` for `sign`, `0` for `difference` and `quality`).               |
-| `worse`                   | `interval.high < nullPoint`.                                                                     |
-| `not_worse`               | `quality` only: neither `better` nor `worse`, and `interval.low >= -aaFloor`.                    |
+| Verdict                   | Condition                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------------- |
+| `better`                  | `interval.low > nullPoint` (`0.5` for `sign`, `0` for `difference` and `quality`).                |
+| `worse`                   | `interval.high < nullPoint`.                                                                      |
+| `not_worse`               | `quality` only: neither `better` nor `worse`, and `interval.low >= -aaFloor`.                     |
 | `no_difference_shown_yet` | Zero clusters, or the interval still crosses `nullPoint` (and falls below `-aaFloor` if quality). |
 
 ### When a challenger qualifies
@@ -252,7 +252,7 @@ Kitman chooses the Proposal target automatically:
 
 You can also open a Proposal by hand for any challenger arm via `kitman experiment propose <e> --arm <arm>`, `POST /v1/workspaces/:workspaceId/experiments/:id/propose`, `experiments.propose`, or the **Propose \<arm\>** button on the Experiment detail page. If the arm doesn't qualify, the Proposal still opens with title prefix `[Does not qualify]` and lists every disqualifying measure and reason in the body.
 
-Every Experiment Proposal uses approval policy `require_workspace_owner_or_admin` with `autonomousAgentApprovalAllowed: false` and `deniedViolationCodes: ["autonomous_self_approval"]`. Only a person who is a Workspace owner or admin can approve it, and applying checks `baseRevision`—refusing with `409 proposal_target_stale` if the target changed or was deleted. Nothing promotes itself.
+`model_profile`, `agent_rule`, and `classifier` Proposals go through `personDeciding`. It accepts a Workspace owner or admin directly (`actorType: 'human'`) or that person's own signed-in agent (`delegated_agent` with `credentialType: 'agent_auth'` and `inStep !== true`) passing `personsWords`. It refuses autonomous agents and Steps, and converse sessions can't decide Proposals because Proposal decisions aren't in their grant list. Every Experiment Proposal uses approval policy `require_workspace_owner_or_admin` with `autonomousAgentApprovalAllowed: false` and `deniedViolationCodes: ["autonomous_self_approval"]`. Applying checks `baseRevision`—refusing with `409 proposal_target_stale` if the target changed or was deleted. Nothing promotes itself.
 
 ## Shadow-first Classifier stages
 
@@ -261,9 +261,9 @@ When you add a model stage to a Classifier or change its declared `inputs`, Kitm
 - The **baseline** arm pins the latest non-deleted Classifier revision without a model stage (or `0` if the Classifier was created directly with a shadow model stage).
 - The **challenger** arm pins the new revision.
 - Each Task with a human correction contributes the net score `correct_challenger - correct_baseline - (wrong_challenger - wrong_baseline)` in `[-1, 1]`.
-- The default `agreementErrorRate` is `0.05`. Set a different value in the Classifier JSON (`stages[].agreementErrorRate`) or in the Classifier editor modal's **Agreement error rate** field.
+- The default `agreementErrorRate` is `0.05`. Set a different value in the Classifier JSON (`stages[].agreementErrorRate`) or in the Classifier editor modal's **Agreement error rate** field. Changing `agreementErrorRate` on a `shadow` stage stops its running agreement Experiment and starts a new one.
 
-Explicitly setting `mode: "live"` on add or input change skips the shadow period and records `shadowSkipped: true` with the notice:
+Explicitly setting `mode: "live"` when adding a model stage, changing its `inputs`, or transitioning an existing `shadow` stage directly to `live` (even with unchanged inputs) skips the shadow period. The **save response** returns `shadowSkipped: true` and `shadowSkippedNotice` (neither field is persisted on `classifiers` or `classifier_revisions`):
 
 > Setting mode to live skips the shadow period and its agreement Experiment.
 
@@ -317,7 +317,7 @@ kitman experiment start <aa-id>
 kitman experiment show <aa-id>
 ```
 
-Wait until the A/A Experiment reaches `concluded`. Its output shows `aaFloor`, `aaErrorRate=0.05`, and `perInterval=0.0125` (`0.05 / (4 * 1)`). No Proposal opens because `proposalOutcome` is `aa_experiment`.
+Wait until the A/A Experiment reaches `concluded`. The text output shows `aaFloor`, `aaErrorRate=0.05`, and `perInterval=0.0125` (`0.05 / (4 * 1)`), with no `proposal:` line. Run `kitman experiment show <aa-id> --json` (or open `/loops/-/agents/experiments/<aa-id>`) to confirm `proposalOutcome` is `aa_experiment`.
 
 ### Step 3: Why you can't skip the A/A
 
@@ -363,8 +363,10 @@ In `kitman experiment show <ab-id>`, check:
 
 - `perInterval=0.0125` (Bonferroni split across 4 measures and 1 challenger).
 - `aaFloor` and `aaErrorRate=0.05` copied from `<aa-id>`.
-- Replay progress per arm and any skip counts (`no_record`, `no_output`, `no_launch`, `no_pinned_head`, `kit_version_gone`, `not_readable`, `repo_gone`, `commit_gone`).
-- Each measure's verdict, interval, cluster count `n`, and `excluded` counts (`incomplete`, `arm_unavailable`, `skipped`, `missing`). Remember: `tokens.input` reports token usage, not dollar price.
+- Each measure's verdict, interval, cluster count `n`, and `excluded` counts (`incomplete`, `arm_unavailable`, `skipped`, `missing`, where `skipped` is the total). Remember: `tokens.input` reports token usage, not dollar price.
+- The `proposal:` line, which text output prints only for `several_arms_qualify` (with the qualifying arms) or when a `proposalId` exists.
+
+The text output doesn't include per-arm replay progress, per-reason skip counts, or `proposalOutcome`. Run `kitman experiment show <ab-id> --json` (or open `/loops/-/agents/experiments/<ab-id>`) to inspect `replay.arms`, per-reason `replay.skips` (`no_record`, `no_output`, `no_launch`, `no_pinned_head`, `kit_version_gone`, `not_readable`, `repo_gone`, `commit_gone`), and `proposalOutcome`.
 
 ### Step 5: Inspect Signals beside verdicts
 
@@ -397,18 +399,18 @@ Open **Knowledge → Proposals** (`/knowledge?tab=proposals`) in the web app, in
 
 ### Operations across surfaces
 
-| Action                 | CLI                                                               | HTTP endpoint                                              | Code Mode operation   |
-| ---------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------- | --------------------- |
-| Query Signals          | `kitman signals <signal>... --since <time> [--by <dims>]`         | `GET /v1/workspaces/:workspaceId/signals`                  | `signals.query`       |
-| List Experiments       | `kitman experiment list [--team <team>]`                          | `GET /v1/workspaces/:workspaceId/experiments`              | `experiments.list`    |
-| Show Experiment        | `kitman experiment show <e> [--team <team>]`                      | `GET /v1/workspaces/:workspaceId/experiments/:id`          | `experiments.show`    |
-| Create draft           | `kitman experiment create --file <json> [--error-rate <r>]`       | `POST /v1/workspaces/:workspaceId/experiments`             | `experiments.create`  |
-| Update draft           | `kitman experiment update <e> [--file <json>] [--error-rate <r>]` | `PATCH /v1/workspaces/:workspaceId/experiments/:id`        | `experiments.update`  |
-| Delete draft           | `kitman experiment delete <e> [--team <team>]`                    | `DELETE /v1/workspaces/:workspaceId/experiments/:id`       | `experiments.delete`  |
-| Revision history       | `kitman experiment history <e> [--team <team>]`                   | `GET /v1/workspaces/:workspaceId/experiments/:id/history`  | `experiments.history` |
-| Start Experiment       | `kitman experiment start <e> [--team <team>]`                     | `POST /v1/workspaces/:workspaceId/experiments/:id/start`   | `experiments.start`   |
-| Stop Experiment        | `kitman experiment stop <e> [--team <team>]`                      | `POST /v1/workspaces/:workspaceId/experiments/:id/stop`    | `experiments.stop`    |
-| Propose arm            | `kitman experiment propose <e> --arm <arm> [--team <team>]`       | `POST /v1/workspaces/:workspaceId/experiments/:id/propose` | `experiments.propose` |
+| Action           | CLI                                                               | HTTP endpoint                                                        | Code Mode operation   |
+| ---------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------- |
+| Query Signals    | `kitman signals <signal>... --since <time> [--by <dims>]`         | `GET /v1/workspaces/:workspaceId/signals?signal=<names>&since=<iso>` | `signals.query`       |
+| List Experiments | `kitman experiment list [--team <team>]`                          | `GET /v1/workspaces/:workspaceId/experiments`                        | `experiments.list`    |
+| Show Experiment  | `kitman experiment show <e> [--team <team>]`                      | `GET /v1/workspaces/:workspaceId/experiments/:id`                    | `experiments.show`    |
+| Create draft     | `kitman experiment create --file <json> [--error-rate <r>]`       | `POST /v1/workspaces/:workspaceId/experiments`                       | `experiments.create`  |
+| Update draft     | `kitman experiment update <e> [--file <json>] [--error-rate <r>]` | `PATCH /v1/workspaces/:workspaceId/experiments/:id`                  | `experiments.update`  |
+| Delete draft     | `kitman experiment delete <e> [--team <team>]`                    | `DELETE /v1/workspaces/:workspaceId/experiments/:id`                 | `experiments.delete`  |
+| Revision history | `kitman experiment history <e> [--team <team>]`                   | `GET /v1/workspaces/:workspaceId/experiments/:id/history`            | `experiments.history` |
+| Start Experiment | `kitman experiment start <e> [--team <team>]`                     | `POST /v1/workspaces/:workspaceId/experiments/:id/start`             | `experiments.start`   |
+| Stop Experiment  | `kitman experiment stop <e> [--team <team>]`                      | `POST /v1/workspaces/:workspaceId/experiments/:id/stop`              | `experiments.stop`    |
+| Propose arm      | `kitman experiment propose <e> --arm <arm> [--team <team>]`       | `POST /v1/workspaces/:workspaceId/experiments/:id/propose`           | `experiments.propose` |
 
 Team-scoped calls pass `teamId` in the query string (for `GET`/`DELETE`) or JSON body (for `POST`/`PATCH`).
 
