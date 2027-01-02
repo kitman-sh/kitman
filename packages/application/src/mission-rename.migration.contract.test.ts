@@ -188,6 +188,8 @@ const stepAttemptWaitingForMigration = await Effect.runPromise(migrationNamed('s
 
 const signalsMigration = await Effect.runPromise(migrationNamed('signals'))
 
+const repoBindingSurfaceOfferMigration = await Effect.runPromise(migrationNamed('repo_binding_surface_offer'))
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -435,7 +437,8 @@ contract('the Mission rename runbook', () => {
     runClassificationsMigration,
     taskClassifierCorrectionsMigration,
     stepAttemptWaitingForMigration,
-    signalsMigration
+    signalsMigration,
+    repoBindingSurfaceOfferMigration
   ]
 
   const check = run(missionCutoverCheck([]))

@@ -2,7 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Effect from 'effect/Effect'
-import { remoteChecks } from './repository-readiness'
+import { detectFrontendsFromPaths, remoteChecks } from './repository-readiness'
 
 /** A repository's files at one revision, read one path at a time as a forge serves them. */
 const files = (tree: Readonly<Record<string, string>>) => {
@@ -19,7 +19,11 @@ describe('remoteChecks', () => {
     Effect.gen(function* () {
       const repository = files({ 'go.mod': 'module example.com/api\n', 'main.go': 'package main\n' })
 
-      expect(yield* remoteChecks(repository.readText, '')).toEqual({ checks: [] })
+      expect(yield* remoteChecks(repository.readText, '')).toEqual({
+        checks: [],
+        frontends: [],
+        hasSurface: false
+      })
     })
   )
 
@@ -38,7 +42,9 @@ describe('remoteChecks', () => {
           { name: 'lint', source: 'mise.toml' },
           { name: 'test', source: 'justfile' },
           { name: 'check', source: 'package.json' }
-        ]
+        ],
+        frontends: [],
+        hasSurface: false
       })
     })
   )
@@ -54,7 +60,9 @@ describe('remoteChecks', () => {
 
       expect(yield* remoteChecks(repository.readText, 'kits/review')).toEqual({
         config: 'kitman.config.ts',
-        checks: []
+        checks: [],
+        frontends: [],
+        hasSurface: false
       })
     })
   )
@@ -67,7 +75,9 @@ describe('remoteChecks', () => {
       })
 
       expect(yield* remoteChecks(repository.readText, 'services/api')).toEqual({
-        checks: [{ name: 'test', source: 'services/api/package.json' }]
+        checks: [{ name: 'test', source: 'services/api/package.json' }],
+        frontends: [],
+        hasSurface: false
       })
     })
   )
@@ -90,4 +100,153 @@ describe('remoteChecks', () => {
       expect((yield* Effect.flip(remoteChecks(failing, ''))).message).toBe('forge down')
     })
   )
+
+  it.live('detects a nested apps/web Nuxt app alongside a checks-only kitman.config.ts', () =>
+    Effect.gen(function* () {
+      const repository = files({
+        'kitman.config.ts':
+          "import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository({ checks: { test: 'bun test' } })\n",
+        'apps/web/nuxt.config.ts': 'export default {}\n'
+      })
+
+      const result = yield* remoteChecks(repository.readText, '', {
+        listFiles: Effect.succeed(['kitman.config.ts', 'apps/web/nuxt.config.ts'])
+      })
+
+      expect(result).toEqual({
+        config: 'kitman.config.ts',
+        checks: [],
+        frontends: [{ directory: 'apps/web', kind: 'nuxt' }],
+        hasSurface: false
+      })
+    })
+  )
+
+  it.live('sees a Surface inherited through extends, and respects false removing it', () =>
+    Effect.gen(function* () {
+      const inherited = files({
+        'base.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+export default defineRepository({
+  surfaces: {
+    web: {
+      up: { command: 'bun run dev --port $PORT' },
+      ports: ['PORT'],
+      address: 'http://localhost:$PORT',
+      paths: ['apps/web/**']
+    }
+  }
+})
+`,
+        'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+export default defineRepository({
+  extends: ['./base.config.ts'],
+  checks: { test: 'bun test' }
+})
+`,
+        'apps/web/nuxt.config.ts': 'export default {}\n'
+      })
+
+      expect(
+        yield* remoteChecks(inherited.readText, '', {
+          listFiles: Effect.succeed(['base.config.ts', 'kitman.config.ts', 'apps/web/nuxt.config.ts'])
+        })
+      ).toEqual({
+        config: 'kitman.config.ts',
+        checks: [],
+        frontends: [{ directory: 'apps/web', kind: 'nuxt' }],
+        hasSurface: true
+      })
+
+      const removed = files({
+        'base.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+export default defineRepository({
+  surfaces: {
+    web: {
+      up: { command: 'bun run dev --port $PORT' },
+      ports: ['PORT'],
+      address: 'http://localhost:$PORT',
+      paths: ['apps/web/**']
+    }
+  }
+})
+`,
+        'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+export default defineRepository({
+  extends: ['./base.config.ts'],
+  surfaces: { web: false },
+  checks: { test: 'bun test' }
+})
+`,
+        'apps/web/nuxt.config.ts': 'export default {}\n'
+      })
+
+      expect(
+        yield* remoteChecks(removed.readText, '', {
+          listFiles: Effect.succeed(['base.config.ts', 'kitman.config.ts', 'apps/web/nuxt.config.ts'])
+        })
+      ).toEqual({
+        config: 'kitman.config.ts',
+        checks: [],
+        frontends: [{ directory: 'apps/web', kind: 'nuxt' }],
+        hasSurface: false
+      })
+    })
+  )
+
+  it.live('gives a config and what it extends one second together to evaluate', () =>
+    Effect.gen(function* () {
+      const busy = (body: string) => `import { defineRepository } from '@kitman-sh/sdk/repository'
+const end = Date.now() + 700
+while (Date.now() < end) {}
+export default defineRepository(${body})
+`
+
+      const surfaces = `surfaces: {
+    web: {
+      up: { command: 'bun run dev --port $PORT' },
+      ports: ['PORT'],
+      address: 'http://localhost:$PORT',
+      paths: ['apps/web/**']
+    }
+  }`
+
+      const alone = files({ 'kitman.config.ts': busy(`{ ${surfaces} }`) })
+
+      const extending = files({
+        'base.config.ts': busy('{}'),
+        'kitman.config.ts': busy(`{ extends: ['./base.config.ts'], ${surfaces} }`)
+      })
+
+      expect((yield* remoteChecks(alone.readText, '')).hasSurface).toBe(true)
+      expect((yield* remoteChecks(extending.readText, '')).hasSurface).toBe(false)
+    })
+  )
+
+  it('detects supported frontends at any depth and ignores node_modules, vendor and build output', () => {
+    const found = detectFrontendsFromPaths([
+      'apps/next/next.config.mjs',
+      'apps/vite-ok/vite.config.ts',
+      'apps/vite-ok/index.html',
+      'apps/vite-no-html/vite.config.ts',
+      'apps/svelte/svelte.config.js',
+      'apps/astro/astro.config.mjs',
+      'apps/desktop/src-tauri/tauri.conf.json',
+      'apps/electron/electron-builder.yml',
+      'node_modules/pkg/nuxt.config.ts',
+      'vendor/lib/next.config.js',
+      'dist/app/vite.config.ts',
+      'dist/app/index.html',
+      '.output/nuxt.config.ts',
+      'build/astro.config.ts'
+    ])
+
+    expect(found).toEqual([
+      { directory: 'apps/astro', kind: 'astro' },
+      { directory: 'apps/desktop', kind: 'tauri' },
+      { directory: 'apps/electron', kind: 'electron' },
+      { directory: 'apps/next', kind: 'next' },
+      { directory: 'apps/svelte', kind: 'sveltekit' },
+      { directory: 'apps/vite-ok', kind: 'vite' }
+    ])
+  })
 })

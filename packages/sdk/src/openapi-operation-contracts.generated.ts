@@ -11750,6 +11750,34 @@ true
 }
 ]
 },
+"surfaceOffer": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"declined": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"by": {
+"type": "string",
+"minLength": 1
+},
+"at": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"declined",
+"by",
+"at"
+],
+"additionalProperties": false
+},
 "createdAt": {
 "type": "string",
 "format": "date-time"
@@ -12017,6 +12045,34 @@ true
 "additionalProperties": false
 }
 ]
+},
+"surfaceOffer": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"declined": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"by": {
+"type": "string",
+"minLength": 1
+},
+"at": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"declined",
+"by",
+"at"
+],
+"additionalProperties": false
 },
 "createdAt": {
 "type": "string",
@@ -28787,6 +28843,34 @@ false
 }
 ]
 },
+"surfaceOffer": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"declined": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"by": {
+"type": "string",
+"minLength": 1
+},
+"at": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"declined",
+"by",
+"at"
+],
+"additionalProperties": false
+},
 "createdAt": {
 "type": "string",
 "format": "date-time"
@@ -36305,6 +36389,329 @@ true
 "name",
 "slug",
 "plan",
+"createdAt",
+"updatedAt"
+],
+"additionalProperties": false
+},
+"declineSurfaceOffer.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"repoBindingId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"repoBindingId": {
+"type": "string"
+},
+"input": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"personsWords": {
+"type": "string",
+"maxLength": 1000,
+"description": "Required from an agent acting for the person who signed it in: what that person said in this conversation that decided this, in their own words, such as \\"accept it for me\\". Never write it for them: ask when they have not said it. A person signed in as themselves leaves it out."
+}
+},
+"additionalProperties": false
+}
+}
+},
+"declineSurfaceOffer.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"provider": {
+"type": "string",
+"enum": [
+"github",
+"gitlab",
+"forgejo",
+"gitea",
+"gitee",
+"bitbucket",
+"azure-devops",
+"generic_git"
+]
+},
+"host": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string",
+"minLength": 1
+},
+"repositoryUrl": {
+"type": "string",
+"minLength": 1
+},
+"pathPrefix": {
+"type": "string",
+"minLength": 1,
+"pattern": "^(?!\\\\/)(?!.*\\\\\\\\)(?!.*(?:^|\\\\/)\\\\.\\\\.?(?:\\\\/|$))(?!.*\\\\/\\\\/)\\\\S+$"
+},
+"defaultTargetBranch": {
+"type": "string",
+"minLength": 1
+},
+"expectedBranch": {
+"type": "string",
+"minLength": 1
+},
+"expectedCommitSha": {
+"type": "string",
+"minLength": 1
+},
+"credentialRefs": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"none"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"local_env"
+]
+},
+"envName": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"envName"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"runner_secret"
+]
+},
+"runnerSecretName": {
+"type": "string",
+"minLength": 1
+},
+"providerType": {
+"type": "string",
+"enum": [
+"env",
+"file",
+"exec"
+]
+}
+},
+"required": [
+"kind",
+"runnerSecretName",
+"providerType"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"ssh_agent"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+}
+]
+}
+},
+"status": {
+"type": "string",
+"enum": [
+"active",
+"disabled"
+]
+},
+"webhook": {
+"type": "object",
+"properties": {
+"status": {
+"type": "string",
+"enum": [
+"active",
+"missing",
+"unavailable"
+]
+},
+"message": {
+"type": "string",
+"maxLength": 240
+}
+},
+"required": [
+"status"
+],
+"additionalProperties": false
+},
+"runnerAccess": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"state": {
+"type": "string",
+"enum": [
+"made",
+"entered"
+]
+}
+},
+"required": [
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"state": {
+"type": "string",
+"enum": [
+"missing"
+]
+},
+"purposes": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"fetch",
+"push"
+]
+}
+}
+},
+"required": [
+"state",
+"purposes"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"state": {
+"type": "string",
+"enum": [
+"connection"
+]
+},
+"endsAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"state",
+"endsAt"
+],
+"additionalProperties": false
+}
+]
+},
+"surfaceOffer": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"declined": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"by": {
+"type": "string",
+"minLength": 1
+},
+"at": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"declined",
+"by",
+"at"
+],
+"additionalProperties": false
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"updatedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"workspaceId",
+"provider",
+"host",
+"owner",
+"name",
+"defaultTargetBranch",
+"credentialRefs",
+"status",
 "createdAt",
 "updatedAt"
 ],
@@ -55678,6 +56085,44 @@ null
 "items": {
 "type": "string"
 }
+},
+"frontends": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"directory": {
+"type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"nuxt",
+"next",
+"vite",
+"sveltekit",
+"astro",
+"tauri",
+"electron"
+]
+}
+},
+"required": [
+"directory",
+"kind"
+],
+"additionalProperties": false
+}
+},
+"hasSurface": {
+"type": "boolean"
+},
+"offerSurface": {
+"type": "boolean"
+},
+"readAt": {
+"type": "string",
+"format": "date-time"
 }
 },
 "required": [
@@ -95301,6 +95746,34 @@ false
 "additionalProperties": false
 }
 ]
+},
+"surfaceOffer": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"declined": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"by": {
+"type": "string",
+"minLength": 1
+},
+"at": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"declined",
+"by",
+"at"
+],
+"additionalProperties": false
 },
 "createdAt": {
 "type": "string",
@@ -136825,6 +137298,34 @@ true
 }
 ]
 },
+"surfaceOffer": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"declined": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"by": {
+"type": "string",
+"minLength": 1
+},
+"at": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"declined",
+"by",
+"at"
+],
+"additionalProperties": false
+},
 "createdAt": {
 "type": "string",
 "format": "date-time"
@@ -139122,6 +139623,329 @@ true
 "lease",
 "epoch",
 "expiresAt"
+],
+"additionalProperties": false
+},
+"reofferSurface.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"repoBindingId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"repoBindingId": {
+"type": "string"
+},
+"input": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"personsWords": {
+"type": "string",
+"maxLength": 1000,
+"description": "Required from an agent acting for the person who signed it in: what that person said in this conversation that decided this, in their own words, such as \\"accept it for me\\". Never write it for them: ask when they have not said it. A person signed in as themselves leaves it out."
+}
+},
+"additionalProperties": false
+}
+}
+},
+"reofferSurface.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"provider": {
+"type": "string",
+"enum": [
+"github",
+"gitlab",
+"forgejo",
+"gitea",
+"gitee",
+"bitbucket",
+"azure-devops",
+"generic_git"
+]
+},
+"host": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string",
+"minLength": 1
+},
+"repositoryUrl": {
+"type": "string",
+"minLength": 1
+},
+"pathPrefix": {
+"type": "string",
+"minLength": 1,
+"pattern": "^(?!\\\\/)(?!.*\\\\\\\\)(?!.*(?:^|\\\\/)\\\\.\\\\.?(?:\\\\/|$))(?!.*\\\\/\\\\/)\\\\S+$"
+},
+"defaultTargetBranch": {
+"type": "string",
+"minLength": 1
+},
+"expectedBranch": {
+"type": "string",
+"minLength": 1
+},
+"expectedCommitSha": {
+"type": "string",
+"minLength": 1
+},
+"credentialRefs": {
+"type": "array",
+"items": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"none"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"local_env"
+]
+},
+"envName": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"envName"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"runner_secret"
+]
+},
+"runnerSecretName": {
+"type": "string",
+"minLength": 1
+},
+"providerType": {
+"type": "string",
+"enum": [
+"env",
+"file",
+"exec"
+]
+}
+},
+"required": [
+"kind",
+"runnerSecretName",
+"providerType"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"ssh_agent"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+}
+]
+}
+},
+"status": {
+"type": "string",
+"enum": [
+"active",
+"disabled"
+]
+},
+"webhook": {
+"type": "object",
+"properties": {
+"status": {
+"type": "string",
+"enum": [
+"active",
+"missing",
+"unavailable"
+]
+},
+"message": {
+"type": "string",
+"maxLength": 240
+}
+},
+"required": [
+"status"
+],
+"additionalProperties": false
+},
+"runnerAccess": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"state": {
+"type": "string",
+"enum": [
+"made",
+"entered"
+]
+}
+},
+"required": [
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"state": {
+"type": "string",
+"enum": [
+"missing"
+]
+},
+"purposes": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"fetch",
+"push"
+]
+}
+}
+},
+"required": [
+"state",
+"purposes"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"state": {
+"type": "string",
+"enum": [
+"connection"
+]
+},
+"endsAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"state",
+"endsAt"
+],
+"additionalProperties": false
+}
+]
+},
+"surfaceOffer": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"declined": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"by": {
+"type": "string",
+"minLength": 1
+},
+"at": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"declined",
+"by",
+"at"
+],
+"additionalProperties": false
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"updatedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"workspaceId",
+"provider",
+"host",
+"owner",
+"name",
+"defaultTargetBranch",
+"credentialRefs",
+"status",
+"createdAt",
+"updatedAt"
 ],
 "additionalProperties": false
 },

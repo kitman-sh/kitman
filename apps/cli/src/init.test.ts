@@ -521,6 +521,24 @@ describe('kitman init', () => {
     )
   )
 
+  it.live('reports a kitman.config.ts that cannot be read, and finishes the setup', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { kitman, repository } = yield* setup(root)
+          yield* writeText(`${repository}/kitman.config.ts`, "export { default } from './missing'\n")
+
+          yield* kitman(['init', '--yes'])
+
+          const output = yield* logged
+
+          expect(output).toMatch(/Verifications: skipped \(.*kitman\.config\.ts.*fix it, then run kitman validate\)/u)
+          expect(output).toMatch(/Nothing to change|Start work with kitman run start/u)
+        }),
+      env
+    )
+  )
+
   it.live('writes no kitman.config.ts in a repository its conventional tasks cover', () =>
     cliTest(
       root =>
@@ -610,6 +628,38 @@ describe('kitman init', () => {
 
           expect(prompts).not.toContainEqual(expect.stringContaining('ready for agents'))
           expect(yield* logged).not.toContain('Onboarding:')
+        }),
+      env
+    )
+  )
+
+  it.live('prints the Surface offer in a checks-only repository with a nested apps/web Nuxt app', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { api, kitman, repository } = yield* setup(root)
+          yield* writeText(
+            `${repository}/kitman.config.ts`,
+            "import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository({ checks: { test: 'bun test' } })\n"
+          )
+          yield* makeDir(`${repository}/apps`)
+          yield* makeDir(`${repository}/apps/web`)
+          yield* writeText(`${repository}/apps/web/nuxt.config.ts`, 'export default {}\n')
+          api.state.teams.push({ id: 'team-1', key: 'KIT', name: 'Kitman' })
+
+          const prompts = yield* kitman(['init'], ['Acme', 'y'])
+
+          expect(yield* logged).toContain('Surface: frontend detected at apps/web (nuxt) with no Surface declared')
+          expect(prompts).toContainEqual(expect.stringContaining('File a Task to add a Surface to acme/platform'))
+          expect(api.state.tasks).toEqual([
+            expect.objectContaining({
+              teamId: 'team-1',
+              repoBindingId: 'binding-1',
+              title: 'Make acme/platform ready for agents',
+              description: expect.stringContaining('apps/web (nuxt)')
+            })
+          ])
+          expect(api.state.tasks[0]?.description).toEqual(expect.not.stringContaining('resolves no checks'))
         }),
       env
     )

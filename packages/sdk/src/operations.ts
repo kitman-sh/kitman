@@ -2084,6 +2084,22 @@ const operationSpecs: readonly OperationSpec[] = [
       'Whether a repository resolves checks at its default target branch: none when it has neither a kitman.config.ts nor a conventional task, so Kitman offers to file a Task that makes it ready for agents.'
   },
   {
+    name: 'declineSurfaceOffer',
+    parameters: ['workspaceId', 'repoBindingId', ['input', false]],
+    namespacePath: ['repoBindings', 'declineSurfaceOffer'],
+    tags: ['repo-bindings'],
+    summary:
+      'Records that the Surface onboarding offer for a repository was declined (idempotent). Only a Workspace owner or admin may call it, in person or through their own agent, which sends personsWords.'
+  },
+  {
+    name: 'reofferSurface',
+    parameters: ['workspaceId', 'repoBindingId', ['input', false]],
+    namespacePath: ['repoBindings', 'reofferSurface'],
+    tags: ['repo-bindings'],
+    summary:
+      'Clears a previous refusal of the Surface onboarding offer for a repository so readiness offers it again (idempotent). Only a Workspace owner or admin may call it, in person or through their own agent, which sends personsWords.'
+  },
+  {
     name: 'removeRepoBinding',
     parameters: ['workspaceId', 'repoBindingId'],
     namespacePath: ['repoBindings', 'remove'],

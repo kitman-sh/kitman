@@ -8,6 +8,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { createApp } from '../app'
 import type { ActorContext } from '../auth/actor-context'
 import { AgentBindings } from '../auth/agent-actor'
+import type { PersonDeciding } from '../auth/person-deciding'
 import type { AppConfigValue } from '../infra/config'
 import { TeamService } from '../services/team-context.service'
 import { RepoBindingService } from '../services/repo-binding.service'
@@ -117,6 +118,8 @@ describe('RepoBinding routes', () => {
               updateTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
               resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
               remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
               webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
               listActive: () => Effect.fail(new TestFailure({ message: 'not used' }))
             })
@@ -249,6 +252,8 @@ describe('RepoBinding routes', () => {
               }),
             resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
             remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
             webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))
@@ -368,6 +373,8 @@ describe('RepoBinding routes', () => {
               }),
             resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
             remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
             webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))
@@ -441,6 +448,8 @@ describe('RepoBinding routes', () => {
             updateTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
             resolve: () => Effect.succeed(binding),
             remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
             webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))
@@ -458,7 +467,13 @@ describe('RepoBinding routes', () => {
         Context.add(
           RepositoryReadinessService,
           RepositoryReadinessService.of({
-            of: repository => Effect.sync(() => (asked.push(repository.id), { checks: 'none', sources: [] }))
+            of: repository =>
+              Effect.sync(
+                () => (
+                  asked.push(repository.id),
+                  { checks: 'none', sources: [], frontends: [], hasSurface: false, offerSurface: false }
+                )
+              )
           })
         )
       )
@@ -473,7 +488,15 @@ describe('RepoBinding routes', () => {
       const response = yield* read()
 
       expect(response.status).toBe(200)
-      yield* Effect.promise(() => expect(response.json()).resolves.toEqual({ checks: 'none', sources: [] }))
+      yield* Effect.promise(() =>
+        expect(response.json()).resolves.toEqual({
+          checks: 'none',
+          sources: [],
+          frontends: [],
+          hasSurface: false,
+          offerSurface: false
+        })
+      )
 
       member = false
       expect((yield* read()).status).toBe(403)
@@ -493,6 +516,8 @@ describe('RepoBinding routes', () => {
           updateTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
           resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
           remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
           webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
           listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
           listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))
@@ -523,6 +548,86 @@ describe('RepoBinding routes', () => {
       expect(response.status).toBe(403)
     })
   })
+})
+
+describe('deciding the Surface offer', () => {
+  it.effect('takes a person, or their own agent with their words', () =>
+    Effect.gen(function* () {
+      const decided: { readonly action: string; readonly decision: PersonDeciding }[] = []
+      const unused = () => Effect.fail(new TestFailure({ message: 'not used' }))
+
+      const record = (action: string) => (_workspaceId: string, _id: string, decision: PersonDeciding) =>
+        Effect.sync(() => (decided.push({ action, decision }), binding))
+
+      const context = Context.empty().pipe(
+        Context.add(
+          RepoBindingService,
+          RepoBindingService.of({
+            subscribeWebhooks: Effect.succeed({ subscribed: 0, failed: 0 }),
+            list: unused,
+            create: unused,
+            getTeamSettings: unused,
+            updateTeamSettings: unused,
+            resolve: unused,
+            remove: unused,
+            declineSurfaceOffer: record('decline'),
+            reofferSurface: record('reoffer'),
+            webhook: unused,
+            listActive: unused,
+            listServed: unused
+          })
+        ),
+        Context.add(
+          WorkspaceAccessService,
+          WorkspaceAccessService.of({ requireWorkspaceMember: () => Effect.succeed({ workspaceRole: 'admin' }) })
+        ),
+        Context.add(
+          AgentBindings,
+          AgentBindings.of({ holdsRunner: () => Effect.succeed(false), find: () => Effect.undefined })
+        )
+      )
+
+      const app = yield* createTestApp(context)
+
+      const call = (action: string, agentMode?: 'delegated' | 'autonomous', personsWords?: string) =>
+        Effect.promise(() =>
+          app.handle(
+            new Request(`http://localhost/v1/workspaces/ws_1/repo-bindings/repo-1/surface-offer/${action}`, {
+              method: 'POST',
+              headers: {
+                ...(personsWords === undefined ? undefined : { 'content-type': 'application/json' }),
+                ...(agentMode === undefined
+                  ? undefined
+                  : { authorization: `Bearer ${agentMode}-token`, 'x-agent-mode': agentMode })
+              },
+              ...(personsWords === undefined ? undefined : { body: encodeJsonStringSync({ personsWords }) })
+            })
+          )
+        )
+
+      for (const action of ['decline', 'reoffer']) {
+        const wordless = yield* call(action, 'delegated')
+
+        expect(wordless.status).toBe(403)
+        expect(yield* Effect.promise(() => wordless.text())).toContain('persons_words_missing')
+        expect((yield* call(action, 'autonomous', 'no Surface, thanks')).status).toBe(403)
+        expect(decided.splice(0)).toEqual([])
+
+        expect((yield* call(action)).status).toBe(200)
+        expect((yield* call(action, 'delegated', 'no Surface, thanks')).status).toBe(200)
+        expect(decided.splice(0)).toEqual([
+          { action, decision: { personId: 'user_1' } },
+          {
+            action,
+            decision: {
+              personId: 'user_1',
+              through: expect.objectContaining({ agentId: 'agent-1', words: 'no Surface, thanks' })
+            }
+          }
+        ])
+      }
+    })
+  )
 })
 
 describe('removing a repository', () => {

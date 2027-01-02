@@ -107,7 +107,7 @@ import {
   ReleaseHistoriesLive
 } from './services/forge-writes.service'
 import { MarketplaceCatalogLive, MarketplaceServiceLive } from './services/marketplace.service'
-import { RepositoryReadinessServiceLive } from './services/repository-readiness.service'
+import { RepositoryReadinessServiceLive, RepositoryReadinessStoreLive } from './services/repository-readiness.service'
 import { CredentialEncryptionServiceLive } from './services/credential-encryption.service'
 import { ForgeConnectionServiceLive } from './services/forge-connection.service'
 import { ForgeTokensLive } from './services/forge-tokens.service'
@@ -775,7 +775,7 @@ const AppServices = Layer.mergeAll(
   ForgeContentAccessAppLive,
   CitedProposalAccessLive.pipe(Layer.provide(ApplicationDbLive)),
   MarketplaceServiceAppLive,
-  RepositoryReadinessServiceLive,
+  RepositoryReadinessServiceLive.pipe(Layer.provide(RepositoryReadinessStoreLive.pipe(Layer.provide(InfraLive)))),
   ReleaseCommandReaderLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
 ).pipe(Layer.provide(AppConfigLive))
 

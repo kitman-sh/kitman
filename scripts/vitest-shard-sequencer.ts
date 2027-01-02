@@ -56,6 +56,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/agent-runtime/src/project-image.test.ts': 29.6,
   'packages/application/src/program-run.store.missions.contract.test.ts': 28.9,
   'apps/cli/src/runner-start.updates.test.ts': 28.7,
+  'apps/api/src/surface-offer.real-postgres.test.ts': 28.4,
   'packages/application/src/mission-delivery-grant-deploy.contract.test.ts': 26.9,
   'apps/mcp/src/code-mode.test.ts': 26.8,
   'apps/api/src/row-subject.real-postgres.test.ts': 26.6,
