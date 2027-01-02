@@ -282,12 +282,14 @@ const onSaved = async (result: { readonly classifier: Classifier; readonly mode:
     return
   }
 
-  savedNotice.value =
+  const baseNotice =
     mode === 'edit'
       ? `Updated ${classifier.name} (r${classifier.revision}).`
       : mode === 'override'
         ? `Created Team shadow ${classifier.name} (r${classifier.revision}).`
         : `Created ${classifier.name} (r${classifier.revision}).`
+
+  savedNotice.value = classifier.shadowSkippedNotice ? `${baseNotice} ${classifier.shadowSkippedNotice}` : baseNotice
 
   await invalidateClassifiers(targetWorkspaceId)
 }

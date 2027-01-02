@@ -1,0 +1,784 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "bad5da9e-0716-462c-9e03-8d849d71da16",
+  "prevIds": [
+    "d57b9659-f487-4634-9e0d-1a559b9550a4"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_replay_skips"
+      ],
+      "writes": [
+        "s|tbl|public.experiment_replay_skips",
+        "n|tbl|public.experiment_replay_skips",
+        "e|tbl|public.experiment_replay_skips",
+        "n|rel|public.experiment_replay_skips",
+        "n|type|public.experiment_replay_skips",
+        "n|rel|public.experiment_replay_skips_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiment_revisions",
+        "sample_json"
+      ],
+      "writes": [
+        "s|col|public.experiment_revisions.sample_json",
+        "n|col|public.experiment_revisions.sample_json",
+        "e|col|public.experiment_revisions.sample_json"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_revisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "experiments",
+        "sample_json"
+      ],
+      "writes": [
+        "s|col|public.experiments.sample_json",
+        "n|col|public.experiments.sample_json",
+        "e|col|public.experiments.sample_json"
+      ],
+      "reads": [
+        "n|tbl|public.experiments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "experiment_replay_skips",
+        "experiment_replay_skips_experiment_reason_idx"
+      ],
+      "writes": [
+        "s|idx|public.experiment_replay_skips_experiment_reason_idx",
+        "n|idx|public.experiment_replay_skips_experiment_reason_idx",
+        "e|idx|public.experiment_replay_skips_experiment_reason_idx",
+        "n|rel|public.experiment_replay_skips_experiment_reason_idx"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_replay_skips",
+        "n|sch|public",
+        "n|col|public.experiment_replay_skips.experiment_id",
+        "n|col|public.experiment_replay_skips.reason"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "experiment_replay_skips",
+        "experiment_replay_skips_workspace_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.experiment_replay_skips_workspace_run_idx",
+        "n|idx|public.experiment_replay_skips_workspace_run_idx",
+        "e|idx|public.experiment_replay_skips_workspace_run_idx",
+        "n|rel|public.experiment_replay_skips_workspace_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_replay_skips",
+        "n|sch|public",
+        "n|col|public.experiment_replay_skips.workspace_id",
+        "n|col|public.experiment_replay_skips.run_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "experiment_replay_skips",
+        "experiment_replay_skips_sample_uidx"
+      ],
+      "writes": [
+        "s|idx|public.experiment_replay_skips_sample_uidx",
+        "n|idx|public.experiment_replay_skips_sample_uidx",
+        "e|idx|public.experiment_replay_skips_sample_uidx",
+        "n|rel|public.experiment_replay_skips_sample_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_replay_skips",
+        "n|sch|public",
+        "n|col|public.experiment_replay_skips.experiment_id",
+        "n|col|public.experiment_replay_skips.source_step_attempt_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "experiment_replay_skips",
+        "experiment_replay_skips_arm_uidx"
+      ],
+      "writes": [
+        "s|idx|public.experiment_replay_skips_arm_uidx",
+        "n|idx|public.experiment_replay_skips_arm_uidx",
+        "e|idx|public.experiment_replay_skips_arm_uidx",
+        "n|rel|public.experiment_replay_skips_arm_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_replay_skips",
+        "n|sch|public",
+        "n|col|public.experiment_replay_skips.experiment_id",
+        "n|col|public.experiment_replay_skips.source_step_attempt_id",
+        "n|col|public.experiment_replay_skips.arm"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_replay_skips"
+      ],
+      "writes": [
+        "s|fk|public.experiment_replay_skips.experiment_replay_skips_workspace_id_organizations_id_fkey",
+        "n|fk|public.experiment_replay_skips.experiment_replay_skips_workspace_id_organizations_id_fkey",
+        "e|fk|public.experiment_replay_skips.experiment_replay_skips_workspace_id_organizations_id_fkey",
+        "n|con|public.experiment_replay_skips.experiment_replay_skips_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_replay_skips",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.experiment_replay_skips.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_replay_skips"
+      ],
+      "writes": [
+        "s|fk|public.experiment_replay_skips.experiment_replay_skips_team_id_teams_id_fkey",
+        "n|fk|public.experiment_replay_skips.experiment_replay_skips_team_id_teams_id_fkey",
+        "e|fk|public.experiment_replay_skips.experiment_replay_skips_team_id_teams_id_fkey",
+        "n|con|public.experiment_replay_skips.experiment_replay_skips_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_replay_skips",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.experiment_replay_skips.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_replay_skips"
+      ],
+      "writes": [
+        "s|fk|public.experiment_replay_skips.experiment_replay_skips_run_id_runs_id_fkey",
+        "n|fk|public.experiment_replay_skips.experiment_replay_skips_run_id_runs_id_fkey",
+        "e|fk|public.experiment_replay_skips.experiment_replay_skips_run_id_runs_id_fkey",
+        "n|con|public.experiment_replay_skips.experiment_replay_skips_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_replay_skips",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.experiment_replay_skips.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_replay_skips"
+      ],
+      "writes": [
+        "s|fk|public.experiment_replay_skips.experiment_replay_skips_EIpXE3emaaJn_fkey",
+        "n|fk|public.experiment_replay_skips.experiment_replay_skips_EIpXE3emaaJn_fkey",
+        "e|fk|public.experiment_replay_skips.experiment_replay_skips_EIpXE3emaaJn_fkey",
+        "n|con|public.experiment_replay_skips.experiment_replay_skips_EIpXE3emaaJn_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_replay_skips",
+        "n|sch|public",
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.experiment_replay_skips.source_step_attempt_id",
+        "n|col|public.step_attempts.id",
+        "e|uniqueness|public.step_attempts.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_replay_skips"
+      ],
+      "writes": [
+        "s|fk|public.experiment_replay_skips.experiment_replay_skips_experiment_workspace_fkey",
+        "n|fk|public.experiment_replay_skips.experiment_replay_skips_experiment_workspace_fkey",
+        "e|fk|public.experiment_replay_skips.experiment_replay_skips_experiment_workspace_fkey",
+        "n|con|public.experiment_replay_skips.experiment_replay_skips_experiment_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_replay_skips",
+        "n|sch|public",
+        "n|tbl|public.experiments",
+        "n|sch|public",
+        "n|col|public.experiment_replay_skips.experiment_id",
+        "n|col|public.experiment_replay_skips.workspace_id",
+        "n|col|public.experiments.id",
+        "n|col|public.experiments.workspace_id",
+        "e|uniqueness|public.experiments.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "experiment_replay_skips"
+      ],
+      "writes": [
+        "s|fk|public.experiment_replay_skips.experiment_replay_skips_team_workspace_fkey",
+        "n|fk|public.experiment_replay_skips.experiment_replay_skips_team_workspace_fkey",
+        "e|fk|public.experiment_replay_skips.experiment_replay_skips_team_workspace_fkey",
+        "n|con|public.experiment_replay_skips.experiment_replay_skips_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.experiment_replay_skips",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.experiment_replay_skips.team_id",
+        "n|col|public.experiment_replay_skips.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "experiment_replay_skips",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "source_step_attempt_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "arm",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "stage",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_revisions",
+        "name": "sample_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiments",
+        "name": "sample_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_experiment_reason_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "experiment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "reason",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_workspace_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_sample_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "experiment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "source_step_attempt_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"arm\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_arm_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "experiment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "source_step_attempt_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "arm",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"arm\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_EIpXE3emaaJn_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "source_step_attempt_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "step_attempts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_experiment_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "experiment_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "experiments",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_stage_check",
+        "value": "\"stage\" IN ('sample', 'enqueue')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "experiment_replay_skips",
+        "name": "experiment_replay_skips_reason_check",
+        "value": "\"reason\" IN ('no_record', 'no_output', 'no_launch', 'no_pinned_head', 'kit_version_gone', 'not_readable', 'repo_gone', 'commit_gone')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -6,11 +6,14 @@ import {
   ExperimentCreate,
   ExperimentErrorRate,
   ExperimentErrorRateHelp,
+  ExperimentUpdate,
   experimentMatches,
   experimentPerIntervalErrorRate,
   experimentsOverlap,
+  isSimilarArmSet,
   resolveWithArm,
   validateExperimentArms,
+  validateSimilarExperimentUnit,
   type ExperimentArm
 } from './experiment'
 import type { ModelProfile } from './model-profile'
@@ -34,7 +37,7 @@ describe('experiment core', () => {
     expect(ExperimentErrorRateHelp).toMatch(/noise/i)
   })
 
-  it('decodes ExperimentCreate with classifierRevision or Agent Rule set arms', () => {
+  it('decodes ExperimentCreate with classifierRevision, neighbourExamples, or Agent Rule set arms', () => {
     const decode = Schema.decodeUnknownSync(ExperimentCreate)
 
     const parsed = decode({
@@ -53,6 +56,124 @@ describe('experiment core', () => {
     expect(parsed.arms).toHaveLength(2)
     expect(parsed.arms[0]?.set).toEqual({ classifierRevision: 1 })
     expect(parsed.errorRate).toBeUndefined()
+
+    const examplesExp = decode({
+      name: 'Classifier neighbour examples on vs off',
+      match: { agent: 'classifier', exact: true },
+      arms: [
+        { name: 'examples-on', set: { neighbourExamples: 'on' } },
+        { name: 'examples-off', set: { neighbourExamples: 'off' } }
+      ],
+      baseline: 'examples-on',
+      design: 'split',
+      unit: 'task',
+      measure: { signals: ['classifier.agreement'] }
+    })
+
+    expect(examplesExp.arms[0]?.set).toEqual({ neighbourExamples: 'on' })
+    expect(examplesExp.arms[1]?.set).toEqual({ neighbourExamples: 'off' })
+
+    const resolvedOff = resolveWithArm(
+      { agent: { id: 'classifier', extendsChain: ['classifier'] }, role: 'judge' },
+      { id: 'exp-examples' },
+      { name: 'examples-off', set: { neighbourExamples: 'off' } }
+    )
+
+    expect(resolvedOff.neighbourExamples).toBe('off')
+
+    const resolvedBoth = resolveWithArm(
+      { agent: { id: 'classifier', extendsChain: ['classifier'] }, role: 'judge' },
+      { id: 'exp-examples' },
+      { name: 'rev2-on', set: { classifierRevision: 2, neighbourExamples: 'on' } }
+    )
+
+    expect(resolvedBoth.classifierRevision).toBe(2)
+    expect(resolvedBoth.neighbourExamples).toBe('on')
+
+    expect(() =>
+      decode(
+        {
+          name: 'Bad neighbour examples',
+          match: { agent: 'classifier' },
+          arms: [
+            { name: 'a', set: { neighbourExamples: 'maybe' } },
+            { name: 'b', set: { neighbourExamples: 'on' } }
+          ],
+          baseline: 'a',
+          design: 'split',
+          unit: 'task',
+          measure: { signals: ['classifier.agreement'] }
+        },
+        { onExcessProperty: 'error' }
+      )
+    ).toThrow(/Expected "on" \| "off"/)
+
+    const similarExp = decode(
+      {
+        name: 'Hybrid vs lexical similar()',
+        match: { agent: 'similar' },
+        arms: [
+          { name: 'hybrid', set: { mode: 'hybrid' } },
+          { name: 'lexical', set: { mode: 'lexical_only' } }
+        ],
+        baseline: 'hybrid',
+        design: 'split',
+        unit: 'person',
+        measure: { signals: ['similar.click'] }
+      },
+      { onExcessProperty: 'error' }
+    )
+
+    expect(similarExp.unit).toBe('person')
+    const firstArm = similarExp.arms[0]
+
+    expect(firstArm !== undefined && isSimilarArmSet(firstArm.set)).toBe(true)
+    expect(similarExp.arms[0]?.set).toEqual({ mode: 'hybrid' })
+    expect(similarExp.arms[1]?.set).toEqual({ mode: 'lexical_only' })
+
+    const resolvedSimilar = resolveWithArm(
+      { agent: { id: 'similar', extendsChain: ['similar'] }, role: 'search' },
+      { id: 'exp-similar' },
+      { name: 'lexical', set: { mode: 'lexical_only' } }
+    )
+
+    expect(resolvedSimilar.similarMode).toBe('lexical_only')
+
+    expect(() =>
+      decode(
+        {
+          name: 'Bad similar mode',
+          match: { agent: 'similar' },
+          arms: [
+            { name: 'a', set: { mode: 'vector_only' } },
+            { name: 'b', set: { mode: 'hybrid' } }
+          ],
+          baseline: 'a',
+          design: 'split',
+          unit: 'person',
+          measure: { signals: ['similar.click'] }
+        },
+        { onExcessProperty: 'error' }
+      )
+    ).toThrow(/Expected "hybrid" \| "lexical_only"/)
+
+    expect(() =>
+      decode(
+        {
+          name: 'Mixed similar + rule arm patch',
+          match: { agent: 'similar' },
+          arms: [
+            { name: 'a', set: { mode: 'hybrid', effort: 'high' } },
+            { name: 'b', set: { mode: 'lexical_only' } }
+          ],
+          baseline: 'a',
+          design: 'split',
+          unit: 'person',
+          measure: { signals: ['similar.click'] }
+        },
+        { onExcessProperty: 'error' }
+      )
+    ).toThrow(/Unexpected key|Expected/)
   })
 
   it('computes Bonferroni perInterval = errorRate / (m * k) and returns null when m * k === 0', () => {
@@ -110,6 +231,117 @@ describe('experiment core', () => {
         'missing'
       )
     ).toMatch(/Baseline/)
+
+    // Mixed arm patch kinds must be rejected by validateExperimentArms and schema decode
+    expect(
+      validateExperimentArms(
+        [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { effort: 'high' } }
+        ],
+        'a'
+      )
+    ).toMatch(/same patch kind/)
+    expect(
+      validateExperimentArms(
+        [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { neighbourExamples: 'off' } }
+        ],
+        'a'
+      )
+    ).toMatch(/same patch kind/)
+    expect(
+      validateExperimentArms(
+        [
+          { name: 'a', set: { neighbourExamples: 'on' } },
+          { name: 'b', set: { effort: 'high' } }
+        ],
+        'a'
+      )
+    ).toMatch(/same patch kind/)
+
+    const decodeCreate = Schema.decodeUnknownSync(ExperimentCreate)
+    const decodeUpdate = Schema.decodeUnknownSync(ExperimentUpdate)
+
+    expect(() =>
+      decodeCreate({
+        name: 'Mixed similar + rule arms',
+        match: { agent: 'similar' },
+        arms: [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { effort: 'high' } }
+        ],
+        baseline: 'a',
+        design: 'split',
+        unit: 'person',
+        measure: { signals: ['similar.click'] }
+      })
+    ).toThrow(/same patch kind/)
+
+    expect(() =>
+      decodeCreate({
+        name: 'Mixed similar + classifier arms',
+        match: { agent: 'similar' },
+        arms: [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { neighbourExamples: 'off' } }
+        ],
+        baseline: 'a',
+        design: 'split',
+        unit: 'person',
+        measure: { signals: ['similar.click'] }
+      })
+    ).toThrow(/same patch kind/)
+
+    expect(() =>
+      decodeUpdate({
+        arms: [
+          { name: 'a', set: { mode: 'hybrid' } },
+          { name: 'b', set: { neighbourExamples: 'off' } }
+        ]
+      })
+    ).toThrow(/same patch kind/)
+
+    // Similar mode Experiments reject unit: 'step' | 'run' and accept 'person' | 'task'
+    for (const invalidUnit of ['step', 'run'] as const) {
+      expect(
+        validateSimilarExperimentUnit(
+          [
+            { name: 'hybrid', set: { mode: 'hybrid' } },
+            { name: 'lexical', set: { mode: 'lexical_only' } }
+          ],
+          invalidUnit
+        )
+      ).toMatch(/person.*task/)
+
+      expect(() =>
+        decodeCreate({
+          name: `Bad unit ${invalidUnit}`,
+          match: { agent: 'similar' },
+          arms: [
+            { name: 'hybrid', set: { mode: 'hybrid' } },
+            { name: 'lexical', set: { mode: 'lexical_only' } }
+          ],
+          baseline: 'hybrid',
+          design: 'split',
+          unit: invalidUnit,
+          measure: { signals: ['similar.click'] }
+        })
+      ).toThrow(/person.*task/)
+    }
+
+    for (const validUnit of ['person', 'task'] as const) {
+      expect(
+        validateSimilarExperimentUnit(
+          [
+            { name: 'hybrid', set: { mode: 'hybrid' } },
+            { name: 'lexical', set: { mode: 'lexical_only' } }
+          ],
+          validUnit
+        )
+      ).toBeUndefined()
+    }
   })
 
   it('checks overlap by disjoint agent, role, and loop keys and treats fact predicates as overlapping', () => {
@@ -244,6 +476,94 @@ describe('experiment core', () => {
       { label: 'Design', detail: 'shadow' },
       { label: 'Role', detail: 'baseline_live' },
       { label: 'Pinned Profile opus', detail: 'prof-1, rev 3 (Workspace)' }
+    ])
+  })
+
+  it('explains ChoiceRecord classifier arm provenance', () => {
+    const explanation = explainChoiceRecord({
+      record: {
+        version: 1,
+        agent: { id: 'builder', kit: 'se', kitVersion: '1.0.0', extendsChain: ['builder'] },
+        candidates: [{ harness: 'claude', model: 'claude-sonnet-4-5', source: { kind: 'run_override' } }],
+        classifiers: [
+          {
+            classifierId: 'clf-area',
+            revision: 1,
+            stage: 'model',
+            tags: ['backend'],
+            reasons: [],
+            inputHash: 'abc123',
+            waitOutcome: 'cached',
+            arm: {
+              experimentId: 'exp-clf-1',
+              arm: 'examples-off',
+              design: 'split',
+              role: 'live_arm'
+            }
+          }
+        ]
+      }
+    })
+
+    const classifierSection = explanation.sections.find(section => section.kind === 'classifiers')
+
+    expect(classifierSection?.items[0]?.detail).toContain('arm: examples-off')
+  })
+})
+
+describe('ReplayExperiment sample validation', () => {
+  it('accepts a valid replay sample with explicit limit and optional until', async () => {
+    const { validateReplayExperimentSample } = await import('./experiment')
+
+    expect(
+      validateReplayExperimentSample('replay', {
+        since: '2027-01-01T00:00:00.000Z',
+        until: '2027-01-02T00:00:00.000Z',
+        limit: 5
+      })
+    ).toBeUndefined()
+  })
+
+  it('rejects sample on non-replay designs and invalid limits or inverted ranges', async () => {
+    const { validateReplayExperimentSample } = await import('./experiment')
+
+    expect(validateReplayExperimentSample('paired', { since: '2027-01-01T00:00:00.000Z', limit: 5 })).toContain(
+      'only allowed when design is "replay"'
+    )
+    expect(validateReplayExperimentSample('replay', { since: '2027-01-01T00:00:00.000Z', limit: 0 })).toContain(
+      'sample.limit'
+    )
+    expect(
+      validateReplayExperimentSample('replay', {
+        since: '2027-01-02T00:00:00.000Z',
+        until: '2027-01-01T00:00:00.000Z',
+        limit: 5
+      })
+    ).toContain('sample.until')
+  })
+
+  it('explains arm_unavailable when a live paired or shadow attempt fell back', () => {
+    const explanation = explainChoiceRecord({
+      record: {
+        version: 1,
+        agent: { id: 'reviewer', kit: 'test', kitVersion: '1.0.0', extendsChain: ['reviewer'] },
+        candidates: [],
+        arm: {
+          experimentId: 'exp-1',
+          arm: null,
+          design: 'shadow',
+          role: 'baseline_live',
+          unavailableReason: 'arm_unavailable'
+        }
+      }
+    })
+
+    expect(explanation.sections.find(section => section.kind === 'experiment')?.items).toEqual([
+      { label: 'Experiment', detail: 'exp-1' },
+      { label: 'Arm', detail: 'none (live attempt)' },
+      { label: 'Design', detail: 'shadow' },
+      { label: 'Role', detail: 'baseline_live' },
+      { label: 'Unavailable', detail: 'arm_unavailable' }
     ])
   })
 })

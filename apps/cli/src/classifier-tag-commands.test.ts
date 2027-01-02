@@ -4,7 +4,7 @@ import {
   type ClassifierCorrectionResult,
   type TaskClassifierTagsResponse as TaskClassifierTagsView
 } from '@kitman/core'
-import { decodeJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -197,5 +197,96 @@ describe('kitman classifier tags / correct (KIT-830)', () => {
         expect(extraTagsArg.message).toContain('Usage: kitman classifier tags')
       })
     )
+  )
+
+  it.live(
+    'sends agreementErrorRate and omitted mode from classifier set JSON, and refuses out-of-range rates (KIT-843)',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          yield* loggedIn
+
+          const { mkdtempSync, rmSync, writeFileSync } = yield* Effect.promise(() => import('node:fs'))
+          const { tmpdir } = yield* Effect.promise(() => import('node:os'))
+          const { join } = yield* Effect.promise(() => import('node:path'))
+
+          const dir = mkdtempSync(join(tmpdir(), 'kitman-clf-cli-'))
+
+          try {
+            const validPath = join(dir, 'area.json')
+            const invalidPath = join(dir, 'area-bad.json')
+
+            writeFileSync(
+              validPath,
+              encodeJsonStringSync({
+                description: 'Area classifier',
+                cardinality: 'one',
+                tags: [{ name: 'frontend', description: 'Web UI' }],
+                stages: [{ kind: 'human' }, { kind: 'model', inputs: ['task.title'], agreementErrorRate: 0.1 }]
+              })
+            )
+
+            writeFileSync(
+              invalidPath,
+              encodeJsonStringSync({
+                description: 'Area classifier',
+                cardinality: 'one',
+                tags: [{ name: 'frontend', description: 'Web UI' }],
+                stages: [{ kind: 'human' }, { kind: 'model', inputs: ['task.title'], agreementErrorRate: 1.5 }]
+              })
+            )
+
+            let sentBody: unknown
+
+            const fetch = fakeFetch((url, init) => {
+              const parsed = new URL(url)
+
+              if (parsed.pathname === '/v1/workspaces/workspace-1/classifiers' && (init?.method ?? 'GET') === 'POST') {
+                sentBody = RuntimeType.isString(init?.body) ? decodeJsonStringSync(init.body) : undefined
+
+                return Response.json({
+                  id: 'clf-1',
+                  owner: { workspaceId: 'workspace-1' },
+                  name: 'area',
+                  description: 'Area classifier',
+                  cardinality: 'one',
+                  tags: [{ name: 'frontend', description: 'Web UI' }],
+                  stages: [
+                    { kind: 'human' },
+                    { kind: 'model', mode: 'shadow', inputs: ['task.title'], agreementErrorRate: 0.1 }
+                  ],
+                  revision: 1,
+                  createdBy: 'user-1',
+                  createdAt: '2027-01-01T00:00:00.000Z',
+                  agreementExperimentId: 'exp-agree-1'
+                })
+              }
+
+              return Response.json({ error: { code: 'not_found', message: 'Not found' } }, { status: 404 })
+            })
+
+            const badErr = yield* kitman(['classifier', 'set', 'area', '--file', invalidPath], fetch).pipe(Effect.flip)
+
+            expect(badErr.message).toContain('Invalid Classifier definition')
+
+            yield* kitman(['classifier', 'set', 'area', '--file', validPath], fetch)
+
+            expect(sentBody).toEqual({
+              name: 'area',
+              description: 'Area classifier',
+              cardinality: 'one',
+              tags: [{ name: 'frontend', description: 'Web UI' }],
+              stages: [{ kind: 'human' }, { kind: 'model', inputs: ['task.title'], agreementErrorRate: 0.1 }]
+            })
+
+            const output = yield* logged
+
+            expect(output).toContain('model(shadow, agreementErrorRate=0.1)')
+            expect(output).toContain('agreementExperiment: exp-agree-1')
+          } finally {
+            rmSync(dir, { recursive: true, force: true })
+          }
+        })
+      )
   )
 })

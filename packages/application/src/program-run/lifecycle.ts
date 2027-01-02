@@ -99,7 +99,8 @@ import { endRunIn, readJournal } from './journal'
 import { endedPmTurnIfOpen } from './pm-turn'
 import { cancelOpenQuestionsIn } from './questions'
 import { waitingOf } from './waiting'
-import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
+import { evaluateAutoStopForExperimentIds, evaluateAutoStopForRunCluster } from '../experiment-verdicts'
+import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned, sideAutoStopTargetOf } from './agent-steps'
 import { expireEmbeddingLease, lapsedEmbeddingLease, lockExpiredEmbeddings } from '../embedding-work-units'
 import { expireVerificationLease, giveBackUnfetched, lockExpiredVerifications } from './verifications'
 
@@ -387,16 +388,22 @@ export const lifecycleStore = ({
             .where(and(eq(workUnits.id, stuck.id), sql`${workUnits.status} = 'active'`, lastLeaseRanOut(now)))
             .returning({ id: workUnits.id })
 
-          if (settled.length === 0 || run === undefined) return false
+          if (settled.length === 0 || run === undefined) return undefined
 
-          if (unsettledStatuses.includes(run.status))
+          if (unsettledStatuses.includes(run.status)) {
             yield* endRunIn(tx, run.id, { status: 'failed', failureSummary, died: true }, now)
 
-          return true
+            return { workspaceId: run.workspaceId, runId: run.id }
+          }
+
+          return undefined
         })
       )
 
-      if (failed) yield* Effect.logWarning('run_stuck', { runId: stuck.runId, workUnitId: stuck.id })
+      if (failed !== undefined) {
+        yield* evaluateAutoStopForRunCluster(db, failed.workspaceId, failed.runId)
+        yield* Effect.logWarning('run_stuck', { runId: stuck.runId, workUnitId: stuck.id })
+      }
     }).pipe(Effect.catch(error => Effect.logWarning('run_stuck_not_failed', { runId: stuck.runId }, error.message)))
 
   /** Reports a Run whose program is claimed again and again without progress; a failure to never costs the claim. */
@@ -626,17 +633,31 @@ export const lifecycleStore = ({
               const verifications = yield* lockExpiredVerifications(tx, now, workspaceIds)
               const embeddings = yield* lockExpiredEmbeddings(tx, now, workspaceIds)
 
-              yield* Effect.forEach(attempts, attempt => retryIfAbandoned(tx, attempt, now), { discard: true })
+              const sideTargets: { readonly workspaceId: string; readonly experimentId: string }[] = []
+
+              for (const attempt of attempts) {
+                const retried = yield* retryIfAbandoned(tx, attempt, now)
+
+                if (retried === undefined) {
+                  const target = sideAutoStopTargetOf(attempt.attempt)
+
+                  if (target !== undefined) sideTargets.push(target)
+                }
+              }
+
               yield* Effect.forEach(verifications, verification => expireVerificationLease(tx, verification, now), {
                 discard: true
               })
               yield* Effect.forEach(embeddings, unit => expireEmbeddingLease(tx, unit, now), { discard: true })
 
-              return attempts.length + verifications.length + embeddings.length
+              return {
+                settled: attempts.length + verifications.length + embeddings.length,
+                sideTargets
+              }
             })
           )
           .pipe(
-            Effect.flatMap(settled =>
+            Effect.flatMap(({ settled, sideTargets }) =>
               Effect.gen(function* () {
                 const lapsed = yield* db
                   .select({
@@ -662,19 +683,61 @@ export const lifecycleStore = ({
                   { discard: true }
                 )
 
-                return settled + requeued.filter(Boolean).length
+                return { count: settled + requeued.filter(Boolean).length, sideTargets }
               })
             ),
+            Effect.tap(({ sideTargets }) => {
+              const byWorkspace = new Map<string, string[]>()
+
+              for (const target of sideTargets) {
+                const list = byWorkspace.get(target.workspaceId) ?? []
+                list.push(target.experimentId)
+                byWorkspace.set(target.workspaceId, list)
+              }
+
+              return Effect.forEach(
+                [...byWorkspace.entries()],
+                ([workspaceId, ids]) => evaluateAutoStopForExperimentIds(db, workspaceId, ids),
+                { discard: true }
+              )
+            }),
+            Effect.map(({ count }) => count),
             noticed
           )
       }),
     stop: (runId, reason = 'Stopped', byUserId) =>
-      db.transaction(tx => stopIn(tx, runId, reason, byUserId)).pipe(noticed),
+      Effect.gen(function* () {
+        const stoppedWorkspaceId = yield* db
+          .transaction(tx =>
+            Effect.gen(function* () {
+              yield* stopIn(tx, runId, reason, byUserId)
+
+              const [row] = yield* tx
+                .select({ workspaceId: runs.workspaceId })
+                .from(runs)
+                .where(eq(runs.id, runId))
+                .limit(1)
+
+              return row?.workspaceId
+            })
+          )
+          .pipe(noticed)
+
+        if (stoppedWorkspaceId !== undefined) {
+          yield* evaluateAutoStopForRunCluster(db, stoppedWorkspaceId, runId)
+        }
+      }),
     stopLaunches: (lease, stop) =>
       stop.deferredNames.length === 0
         ? Effect.void
         : db.transaction(tx => stopLaunchesIn(tx, lease, stop)).pipe(noticed),
-    close: input => db.transaction(tx => closeIn(tx, input)).pipe(noticed),
+    close: input =>
+      db
+        .transaction(tx => closeIn(tx, input))
+        .pipe(
+          Effect.tap(closed => evaluateAutoStopForRunCluster(db, closed.workspaceId, closed.id)),
+          noticed
+        ),
     settledRuns: runIds =>
       runIds.length === 0
         ? Effect.succeed([])

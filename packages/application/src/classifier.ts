@@ -1,15 +1,20 @@
 import {
+  ClassifierShadowSkippedNotice,
   createId,
+  DefaultExperimentErrorRate,
   effectiveClassifiers,
+  resolveClassifierModelStageTransition,
   validateClassifierDefinition,
   type Classifier,
   type ClassifierCardinality,
   type ClassifierDeleted,
   type ClassifierHistory,
   type ClassifierList,
+  type ClassifierModelStage,
   type ClassifierOwner,
   type ClassifierRevision,
   type ClassifierStage,
+  type ClassifierStageInput,
   type ClassifierTag
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
@@ -17,6 +22,11 @@ import { classifierRevisions, classifiers } from '@kitman/db'
 import { and, asc, eq, isNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { checkClassifierDeleteAgainstRules, lockModelChoiceConfig } from './agent-rule'
+import {
+  findRunningClassifierAgreementExperimentIdIn,
+  startClassifierAgreementExperimentIn,
+  stopRunningClassifierAgreementExperimentsIn
+} from './classifier-agreement-experiment'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
@@ -34,7 +44,13 @@ const ownerWhere = (owner: ClassifierOwner) =>
     owner.teamId === undefined ? isNull(classifiers.teamId) : eq(classifiers.teamId, owner.teamId)
   )
 
-const toClassifier = (row: typeof classifiers.$inferSelect): Classifier => ({
+const toClassifier = (
+  row: typeof classifiers.$inferSelect,
+  extras?: {
+    readonly agreementExperimentId?: string | undefined
+    readonly shadowSkipped?: boolean | undefined
+  }
+): Classifier => ({
   id: row.id,
   owner: ownerOfRow(row),
   name: row.name,
@@ -44,7 +60,13 @@ const toClassifier = (row: typeof classifiers.$inferSelect): Classifier => ({
   stages: [...row.stagesJson],
   revision: row.revision,
   createdBy: row.createdBy,
-  createdAt: row.createdAt.toISOString()
+  createdAt: row.createdAt.toISOString(),
+  ...(extras?.agreementExperimentId === undefined
+    ? undefined
+    : { agreementExperimentId: extras.agreementExperimentId }),
+  ...(extras?.shadowSkipped === true
+    ? { shadowSkipped: true, shadowSkippedNotice: ClassifierShadowSkippedNotice }
+    : undefined)
 })
 
 const toClassifierRevision = (row: typeof classifierRevisions.$inferSelect): ClassifierRevision => ({
@@ -67,7 +89,7 @@ const assertValidDefinition = (definition: {
   readonly name: string
   readonly cardinality: ClassifierCardinality
   readonly tags: readonly ClassifierTag[]
-  readonly stages: readonly ClassifierStage[]
+  readonly stages: readonly (ClassifierStage | ClassifierStageInput)[]
 }): Effect.Effect<void, ApplicationError> => {
   const error = validateClassifierDefinition(definition)
 
@@ -100,8 +122,8 @@ export const listClassifiers = (db: Reader, owner: ClassifierOwner): Effect.Effe
             )
             .orderBy(asc(classifiers.name))
 
-    const workspace = workspaceRows.map(toClassifier)
-    const team = teamRows.map(toClassifier)
+    const workspace = workspaceRows.map(row => toClassifier(row))
+    const team = teamRows.map(row => toClassifier(row))
 
     return {
       workspaceId: owner.workspaceId,
@@ -127,7 +149,11 @@ export const showClassifier = (db: Reader, owner: ClassifierOwner, name: string)
         )
         .limit(1)
 
-      if (teamRow !== undefined) return toClassifier(teamRow)
+      if (teamRow !== undefined) {
+        const agreementExperimentId = yield* findRunningClassifierAgreementExperimentIdIn(db, owner, teamRow.id)
+
+        return toClassifier(teamRow, { agreementExperimentId })
+      }
     }
 
     const [workspaceRow] = yield* db
@@ -145,7 +171,13 @@ export const showClassifier = (db: Reader, owner: ClassifierOwner, name: string)
 
     if (workspaceRow === undefined) return yield* new ApplicationNotFoundError(`Classifier "${name}" not found`)
 
-    return toClassifier(workspaceRow)
+    const agreementExperimentId = yield* findRunningClassifierAgreementExperimentIdIn(
+      db,
+      { workspaceId: owner.workspaceId },
+      workspaceRow.id
+    )
+
+    return toClassifier(workspaceRow, { agreementExperimentId })
   })
 
 /** Creates a Classifier (or recreates a previously deleted one with a new revision). */
@@ -157,7 +189,7 @@ export const createClassifier = (
     readonly description: string
     readonly cardinality: ClassifierCardinality
     readonly tags: readonly ClassifierTag[]
-    readonly stages: readonly ClassifierStage[]
+    readonly stages: readonly (ClassifierStage | ClassifierStageInput)[]
     readonly userId: string
     readonly now?: Date
   }
@@ -168,6 +200,16 @@ export const createClassifier = (
       cardinality: input.cardinality,
       tags: input.tags,
       stages: input.stages
+    })
+
+    const transition = resolveClassifierModelStageTransition({ nextStages: input.stages })
+    const stages = transition.stages
+
+    yield* assertValidDefinition({
+      name: input.name,
+      cardinality: input.cardinality,
+      tags: input.tags,
+      stages
     })
 
     const now = input.now ?? (yield* currentDate)
@@ -196,7 +238,7 @@ export const createClassifier = (
               description: input.description,
               cardinality: input.cardinality,
               tagsJson: [...input.tags],
-              stagesJson: [...input.stages],
+              stagesJson: [...stages],
               revision: 1,
               createdBy: input.userId,
               createdAt: now,
@@ -235,7 +277,7 @@ export const createClassifier = (
               description: input.description,
               cardinality: input.cardinality,
               tagsJson: [...input.tags],
-              stagesJson: [...input.stages],
+              stagesJson: [...stages],
               revision: existing.revision + 1,
               createdBy: input.userId,
               createdAt: now,
@@ -260,13 +302,29 @@ export const createClassifier = (
           description: input.description,
           cardinality: input.cardinality,
           tagsJson: [...input.tags],
-          stagesJson: [...input.stages],
+          stagesJson: [...stages],
           restoredFromRevision: null,
           createdBy: input.userId,
           createdAt: now
         })
 
-        return toClassifier(row)
+        let agreementExperimentId: string | undefined
+
+        if (transition.startAgreementExperiment) {
+          agreementExperimentId = yield* startClassifierAgreementExperimentIn(tx, owner, {
+            classifierId: row.id,
+            classifierName: row.name,
+            revision: row.revision,
+            errorRate: transition.agreementErrorRate,
+            userId: input.userId,
+            now
+          })
+        }
+
+        return toClassifier(row, {
+          agreementExperimentId,
+          shadowSkipped: transition.shadowSkipped
+        })
       })
     )
   })
@@ -280,7 +338,7 @@ export const updateClassifier = (
     readonly description?: string | undefined
     readonly cardinality?: ClassifierCardinality | undefined
     readonly tags?: readonly ClassifierTag[] | undefined
-    readonly stages?: readonly ClassifierStage[] | undefined
+    readonly stages?: readonly (ClassifierStage | ClassifierStageInput)[] | undefined
     readonly userId: string
     readonly now?: Date
   }
@@ -304,9 +362,40 @@ export const updateClassifier = (
         const description = input.description ?? current.description
         const cardinality = input.cardinality ?? current.cardinality
         const tags = input.tags ?? current.tagsJson
-        const stages = input.stages ?? current.stagesJson
+
+        let stages: readonly ClassifierStage[] = current.stagesJson
+        let startAgreementExperiment = false
+        let stopAgreementExperiment = false
+        let agreementErrorRate = DefaultExperimentErrorRate
+        let shadowSkipped = false
+
+        if (input.stages !== undefined) {
+          yield* assertValidDefinition({ name, cardinality, tags, stages: input.stages })
+
+          const transition = resolveClassifierModelStageTransition({
+            previousStages: current.stagesJson,
+            nextStages: input.stages
+          })
+
+          stages = transition.stages
+          startAgreementExperiment = transition.startAgreementExperiment
+          stopAgreementExperiment = transition.stopAgreementExperiment
+          agreementErrorRate = transition.agreementErrorRate
+          shadowSkipped = transition.shadowSkipped
+        }
 
         yield* assertValidDefinition({ name, cardinality, tags, stages })
+
+        // Any edit that bumps classifiers.revision while a model stage remains in shadow must
+        // stop the prior agreement Experiment and start one pinned to the new revision so
+        // subsequent model predictions are counted and any auto-opened Proposal targets it.
+        const nextModel = stages.find((stage): stage is ClassifierModelStage => stage.kind === 'model')
+
+        if (nextModel !== undefined && nextModel.mode === 'shadow' && !startAgreementExperiment) {
+          stopAgreementExperiment = true
+          startAgreementExperiment = true
+          agreementErrorRate = nextModel.agreementErrorRate ?? DefaultExperimentErrorRate
+        }
 
         const revision = current.revision + 1
 
@@ -343,7 +432,29 @@ export const updateClassifier = (
           createdAt: now
         })
 
-        return toClassifier(row)
+        if (stopAgreementExperiment) {
+          yield* stopRunningClassifierAgreementExperimentsIn(tx, owner, current.id, {
+            userId: input.userId,
+            now
+          })
+        }
+
+        let agreementExperimentId: string | undefined
+
+        if (startAgreementExperiment) {
+          agreementExperimentId = yield* startClassifierAgreementExperimentIn(tx, owner, {
+            classifierId: current.id,
+            classifierName: name,
+            revision,
+            errorRate: agreementErrorRate,
+            userId: input.userId,
+            now
+          })
+        } else {
+          agreementExperimentId = yield* findRunningClassifierAgreementExperimentIdIn(tx, owner, current.id)
+        }
+
+        return toClassifier(row, { agreementExperimentId, shadowSkipped })
       })
     )
   })
@@ -400,6 +511,11 @@ export const deleteClassifier = (
           restoredFromRevision: null,
           createdBy: input.userId,
           createdAt: now
+        })
+
+        yield* stopRunningClassifierAgreementExperimentsIn(tx, owner, current.id, {
+          userId: input.userId,
+          now
         })
 
         return {
@@ -529,7 +645,29 @@ export const restoreClassifier = (
           createdAt: now
         })
 
-        return toClassifier(row)
+        yield* stopRunningClassifierAgreementExperimentsIn(tx, owner, current.id, {
+          userId: input.userId,
+          now
+        })
+
+        const restoredModelStage = target.stagesJson.find(
+          (stage): stage is ClassifierModelStage => stage.kind === 'model'
+        )
+
+        let agreementExperimentId: string | undefined
+
+        if (restoredModelStage !== undefined && restoredModelStage.mode === 'shadow') {
+          agreementExperimentId = yield* startClassifierAgreementExperimentIn(tx, owner, {
+            classifierId: current.id,
+            classifierName: name,
+            revision,
+            errorRate: restoredModelStage.agreementErrorRate ?? DefaultExperimentErrorRate,
+            userId: input.userId,
+            now
+          })
+        }
+
+        return toClassifier(row, { agreementExperimentId })
       })
     )
   })

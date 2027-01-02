@@ -14,6 +14,7 @@ import { questions, runJournalDeferreds, runs, stepAttempts, workUnits } from '@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from './errors'
+import { markLivePairElementOutputIn } from './experiment-pair-elements'
 import { isExperimentSideAttempt, settleExperimentSideAttemptIn } from './experiment-side-attempts'
 import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
 import { recordRunDisplays } from './run-display-record'
@@ -246,6 +247,15 @@ export const settleAgentStep = (
       .returning()
 
     yield* emitAttemptEndedSignalsIn(tx, endedAttempt ?? { ...attempt, status: result.status, completedAt: now }, now)
+
+    const liveArm = attempt.launchJson?.arm
+
+    if (
+      result.status === 'completed' &&
+      liveArm !== undefined &&
+      (liveArm.design === 'paired' || liveArm.design === 'shadow')
+    )
+      yield* markLivePairElementOutputIn(tx, liveArm.experimentId, attempt.id, now)
     yield* emitStepSettledSignalsIn(
       tx,
       {

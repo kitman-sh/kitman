@@ -9,13 +9,17 @@ import {
   experimentPerIntervalErrorRate,
   experimentProfileNames,
   experimentsOverlap,
+  isAAExperiment,
   isClassifierArmSet,
   isKnownHarness,
+  isSimilarArmSet,
   isValidExperimentErrorRate,
   normalizeExperimentMatch,
   PinnedHarnessIds,
   validateAgentRuleFactsAgainstClassifiers,
   validateExperimentArms,
+  validateReplayExperimentSample,
+  validateSimilarExperimentUnit,
   type AgentRuleCandidate,
   type AgentRuleInlineChoiceInput,
   type AgentRuleInstructionPatch,
@@ -25,6 +29,7 @@ import {
   type Experiment,
   type ExperimentArm,
   type ExperimentArmInput,
+  type ExperimentArmRole,
   type ExperimentArmSet,
   type ExperimentArmSetInput,
   type ExperimentAssignment,
@@ -34,25 +39,53 @@ import {
   type ExperimentList,
   type ExperimentMatch,
   type ExperimentMeasure,
+  type ExperimentNeighbourExamples,
   type ExperimentOwner,
+  type ExperimentPairProgress,
   type ExperimentPinnedProfile,
   type ExperimentRevision,
+  type ExperimentServedModeCount,
   type ExperimentShow,
   type ExperimentUnit,
+  type ExperimentVerdictSummary,
   type FactSnapshot,
   type ModelProfile,
-  type ModelProfileHarness
+  type ModelProfileHarness,
+  type ReplayProgress,
+  type ReplaySample
 } from '@kitman/core'
-import { digestSha256 } from '@kitman/core/crypto'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
-import { classifiers, experimentAssignments, experimentRevisions, experiments, modelProfiles } from '@kitman/db'
+import { classifiers, experimentRevisions, experiments, modelProfiles, similarImpressions } from '@kitman/db'
+import { TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import {
+  assignExperimentArmIn,
+  experimentHasNeighbourExamplesArm,
+  experimentHasSimilarModeArm,
+  experimentUnitKey,
+  resolveSimilarModeArmIn,
+  similarExperimentCallSiteUnit,
+  type SimilarExperimentArmResolution
+} from './experiment-assignment'
+import { experimentPairProgressIn, markIncompletePairElementsOnStopIn } from './experiment-pair-elements'
+import { drawReplaySample, replayProgressIn, type ReplayCommitChecker } from './experiment-replay'
 import { cancelExperimentSideAttemptsIn } from './experiment-side-attempts'
+import { computeExperimentVerdictsIn, findConcludedAAExperimentIn, toExperimentRow } from './experiment-verdicts'
 import type { Transaction } from './program-journal'
+
+export {
+  assignExperimentArmIn,
+  experimentHasNeighbourExamplesArm,
+  experimentHasSimilarModeArm,
+  experimentUnitKey,
+  resolveSimilarModeArmIn,
+  similarExperimentCallSiteUnit,
+  type SimilarExperimentArmResolution
+}
 
 type Reader = KitmanDbValue | Transaction
 
@@ -128,13 +161,29 @@ const normalizeInstructionPatches = (
 const validateArmSet = (set: ExperimentArmSetInput | ExperimentArmSet): Effect.Effect<ExperimentArmSet, Error> =>
   Effect.gen(function* () {
     if (isClassifierArmSet(set)) {
-      if (!Number.isInteger(set.classifierRevision) || set.classifierRevision < 1)
+      if (
+        set.classifierRevision !== undefined &&
+        (!Number.isInteger(set.classifierRevision) || set.classifierRevision < 0)
+      )
         return yield* new ApplicationError(
           'experiment_invalid',
-          'classifierRevision must be an integer greater than or equal to 1.'
+          'classifierRevision must be an integer greater than or equal to 0.'
         )
 
-      return { classifierRevision: set.classifierRevision }
+      if (set.neighbourExamples !== undefined && set.neighbourExamples !== 'on' && set.neighbourExamples !== 'off')
+        return yield* new ApplicationError('experiment_invalid', 'neighbourExamples must be either "on" or "off".')
+
+      return {
+        ...(set.classifierRevision === undefined ? undefined : { classifierRevision: set.classifierRevision }),
+        ...(set.neighbourExamples === undefined ? undefined : { neighbourExamples: set.neighbourExamples })
+      }
+    }
+
+    if (isSimilarArmSet(set)) {
+      if (set.mode !== 'hybrid' && set.mode !== 'lexical_only')
+        return yield* new ApplicationError('experiment_invalid', 'mode must be either "hybrid" or "lexical_only".')
+
+      return { mode: set.mode }
     }
 
     const candidates =
@@ -263,30 +312,23 @@ const toPinnedProfile = (profile: ModelProfile): ExperimentPinnedProfile => ({
   ...(profile.contextWindow === undefined ? undefined : { contextWindow: profile.contextWindow })
 })
 
-const toExperiment = (row: typeof experiments.$inferSelect): Experiment => ({
-  id: row.id,
-  owner: ownerOfRow(row),
-  name: row.name,
-  match: row.matchJson,
-  arms: row.armsJson,
-  baseline: row.baseline,
-  design: row.design,
-  unit: row.unit,
-  measure: row.measureJson,
-  errorRate: row.errorRate,
-  stop: row.stop,
-  status: row.status,
-  revision: row.revision,
-  ...(row.startedAt === null ? undefined : { startedAt: row.startedAt.toISOString() }),
-  ...(row.stoppedAt === null ? undefined : { stoppedAt: row.stoppedAt.toISOString() }),
-  createdBy: row.createdBy,
-  createdAt: row.createdAt.toISOString(),
-  updatedAt: row.updatedAt.toISOString()
-})
+const toExperiment = toExperimentRow
 
-const toExperimentShow = (experiment: Experiment): ExperimentShow => ({
+const toExperimentShow = (
+  experiment: Experiment,
+  extras?: {
+    readonly servedModes?: readonly ExperimentServedModeCount[] | undefined
+    readonly replay?: ReplayProgress | undefined
+    readonly pairs?: ExperimentPairProgress | undefined
+    readonly verdicts?: ExperimentVerdictSummary | undefined
+  }
+): ExperimentShow => ({
   ...experiment,
-  perInterval: experimentPerIntervalErrorRate(experiment)
+  perInterval: experimentPerIntervalErrorRate(experiment),
+  ...(extras?.servedModes === undefined ? undefined : { servedModes: extras.servedModes }),
+  ...(extras?.replay === undefined ? undefined : { replay: extras.replay }),
+  ...(extras?.pairs === undefined ? undefined : { pairs: extras.pairs }),
+  ...(extras?.verdicts === undefined ? undefined : { verdicts: extras.verdicts })
 })
 
 const toExperimentRevision = (row: typeof experimentRevisions.$inferSelect): ExperimentRevision => ({
@@ -300,6 +342,7 @@ const toExperimentRevision = (row: typeof experimentRevisions.$inferSelect): Exp
   arms: row.armsJson,
   baseline: row.baseline,
   design: row.design,
+  ...(row.sampleJson === null ? undefined : { sample: row.sampleJson }),
   unit: row.unit,
   measure: row.measureJson,
   errorRate: row.errorRate,
@@ -307,17 +350,6 @@ const toExperimentRevision = (row: typeof experimentRevisions.$inferSelect): Exp
   status: row.status,
   createdBy: row.createdBy,
   createdAt: row.createdAt.toISOString()
-})
-
-const toExperimentAssignment = (row: typeof experimentAssignments.$inferSelect): ExperimentAssignment => ({
-  id: row.id,
-  experimentId: row.experimentId,
-  owner: ownerOfRow(row),
-  unit: row.unit,
-  unitKey: row.unitKey,
-  arm: row.arm,
-  pinnedProfiles: row.pinnedProfilesJson,
-  assignedAt: row.assignedAt.toISOString()
 })
 
 const writeRevision = (
@@ -339,6 +371,7 @@ const writeRevision = (
     armsJson: row.armsJson,
     baseline: row.baseline,
     design: row.design,
+    sampleJson: row.sampleJson,
     unit: row.unit,
     measureJson: row.measureJson,
     errorRate: row.errorRate,
@@ -364,7 +397,7 @@ export const listExperiments = (db: Reader, owner: ExperimentOwner): Effect.Effe
     }
   })
 
-/** Shows an active Experiment by id for an Owner, including its Bonferroni `perInterval` error rate. */
+/** Shows an active Experiment by id for an Owner, including its Bonferroni `perInterval` error rate and served-mode breakdown for `similar()` Experiments. */
 export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): Effect.Effect<ExperimentShow, Error> =>
   Effect.gen(function* () {
     const [row] = yield* db
@@ -375,7 +408,77 @@ export const showExperiment = (db: Reader, owner: ExperimentOwner, id: string): 
 
     if (row === undefined) return yield* new ApplicationNotFoundError(`Experiment "${id}" not found`)
 
-    return toExperimentShow(toExperiment(row))
+    const experiment = toExperiment(row)
+    const computedVerdicts = yield* computeExperimentVerdictsIn(db, owner, row)
+
+    const replay =
+      experiment.design === 'replay' ? yield* replayProgressIn(db, owner, row.id, experiment.arms) : undefined
+
+    const pairs =
+      experiment.design === 'paired' || experiment.design === 'shadow'
+        ? yield* experimentPairProgressIn(db, owner, row.id)
+        : undefined
+
+    if (!experimentHasSimilarModeArm(experiment.arms))
+      return toExperimentShow(experiment, {
+        verdicts: computedVerdicts.verdicts,
+        ...(replay === undefined ? undefined : { replay }),
+        ...(pairs === undefined ? undefined : { pairs })
+      })
+
+    const modeRows = yield* db
+      .select({
+        arm: similarImpressions.arm,
+        assignedMode: similarImpressions.assignedMode,
+        servedMode: similarImpressions.mode,
+        lexicalReason: similarImpressions.lexicalReason,
+        total: sql<number>`count(*)::int`
+      })
+      .from(similarImpressions)
+      .where(and(eq(similarImpressions.workspaceId, owner.workspaceId), eq(similarImpressions.experimentId, row.id)))
+      .groupBy(
+        similarImpressions.arm,
+        similarImpressions.assignedMode,
+        similarImpressions.mode,
+        similarImpressions.lexicalReason
+      )
+
+    const servedModes: ExperimentServedModeCount[] = modeRows
+      .flatMap(entry =>
+        entry.arm === null || entry.assignedMode === null
+          ? []
+          : [
+              {
+                arm: entry.arm,
+                assignedMode: entry.assignedMode,
+                servedMode: entry.servedMode,
+                ...(entry.lexicalReason === null ? undefined : { lexicalReason: entry.lexicalReason }),
+                count: Number(entry.total)
+              }
+            ]
+      )
+      .sort((left, right) => {
+        const armCmp = left.arm.localeCompare(right.arm)
+
+        if (armCmp !== 0) return armCmp
+
+        const assignedCmp = left.assignedMode.localeCompare(right.assignedMode)
+
+        if (assignedCmp !== 0) return assignedCmp
+
+        const servedCmp = left.servedMode.localeCompare(right.servedMode)
+
+        if (servedCmp !== 0) return servedCmp
+
+        return (left.lexicalReason ?? '').localeCompare(right.lexicalReason ?? '')
+      })
+
+    return toExperimentShow(experiment, {
+      servedModes,
+      verdicts: computedVerdicts.verdicts,
+      ...(replay === undefined ? undefined : { replay }),
+      ...(pairs === undefined ? undefined : { pairs })
+    })
   })
 
 /** Creates a draft Experiment, storing `errorRate` explicitly (0.05 when omitted), and writes revision 1. */
@@ -388,6 +491,7 @@ export const createExperiment = (
     readonly arms: readonly ExperimentArmInput[]
     readonly baseline: string
     readonly design: ExperimentDesign
+    readonly sample?: ReplaySample | undefined
     readonly unit: ExperimentUnit
     readonly measure: ExperimentMeasure
     readonly errorRate?: number | undefined
@@ -406,6 +510,13 @@ export const createExperiment = (
         yield* lockExperimentOwner(tx, owner)
         yield* validateExperimentMatch(tx, owner, match)
         const arms = yield* validateArms(input.arms, input.baseline)
+        const unitError = validateSimilarExperimentUnit(arms, input.unit)
+
+        if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
+
+        const sampleError = validateReplayExperimentSample(input.design, input.sample)
+
+        if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
 
         const id = createId()
 
@@ -420,6 +531,7 @@ export const createExperiment = (
             armsJson: arms,
             baseline: input.baseline,
             design: input.design,
+            sampleJson: input.sample ?? null,
             unit: input.unit,
             measureJson: input.measure,
             errorRate,
@@ -455,6 +567,7 @@ export const updateExperiment = (
     readonly arms?: readonly ExperimentArmInput[] | undefined
     readonly baseline?: string | undefined
     readonly design?: ExperimentDesign | undefined
+    readonly sample?: ReplaySample | null | undefined
     readonly unit?: ExperimentUnit | undefined
     readonly measure?: ExperimentMeasure | undefined
     readonly errorRate?: number | undefined
@@ -492,6 +605,17 @@ export const updateExperiment = (
 
         const baseline = input.baseline ?? current.baseline
         const arms = yield* validateArms(input.arms ?? current.armsJson, baseline)
+        const unit = input.unit ?? current.unit
+        const unitError = validateSimilarExperimentUnit(arms, unit)
+
+        if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
+
+        const design = input.design ?? current.design
+        const sample = input.sample === undefined ? (current.sampleJson ?? undefined) : (input.sample ?? undefined)
+        const sampleError = validateReplayExperimentSample(design, sample)
+
+        if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
+
         const revision = current.revision + 1
 
         const [row] = yield* tx
@@ -501,7 +625,8 @@ export const updateExperiment = (
             matchJson: match,
             armsJson: arms,
             baseline,
-            design: input.design ?? current.design,
+            design,
+            sampleJson: sample ?? null,
             unit: input.unit ?? current.unit,
             measureJson: input.measure ?? current.measureJson,
             errorRate,
@@ -616,12 +741,18 @@ export const startExperiment = (
   db: KitmanDbValue,
   owner: ExperimentOwner,
   id: string,
-  input: { readonly userId: string; readonly now?: Date }
+  input: {
+    readonly userId: string
+    readonly now?: Date
+    readonly isCommitReachable?: ReplayCommitChecker | undefined
+    readonly reader?: TeamReaderValue | undefined
+    readonly deferReplayDraw?: boolean | undefined
+  }
 ): Effect.Effect<Experiment, Error> =>
   Effect.gen(function* () {
     const now = input.now ?? (yield* currentDate)
 
-    return yield* db.transaction(tx =>
+    const started = yield* db.transaction(tx =>
       Effect.gen(function* () {
         yield* lockExperimentOwner(tx, owner)
 
@@ -644,6 +775,40 @@ export const startExperiment = (
         const armError = validateExperimentArms(current.armsJson, current.baseline)
 
         if (armError !== undefined) return yield* new ApplicationError('experiment_invalid', armError)
+
+        const unitError = validateSimilarExperimentUnit(current.armsJson, current.unit)
+
+        if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
+
+        if (current.design === 'replay' && current.sampleJson === null)
+          return yield* new ApplicationError(
+            'experiment_invalid',
+            `Replay Experiment "${current.name}" requires an explicit sample { since, until?, limit } before starting.`
+          )
+
+        const sampleError = validateReplayExperimentSample(current.design, current.sampleJson ?? undefined)
+
+        if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
+
+        let matchedAA: { readonly id: string; readonly aaFloor: number; readonly aaErrorRate: number } | undefined
+
+        if (current.measureJson.quality !== undefined && !isAAExperiment(current.armsJson)) {
+          const baselineArm = current.armsJson.find(arm => arm.name === current.baseline)
+
+          if (baselineArm === undefined)
+            return yield* new ApplicationError(
+              'experiment_invalid',
+              `Baseline "${current.baseline}" does not match any arm name.`
+            )
+
+          matchedAA = yield* findConcludedAAExperimentIn(tx, owner, current.matchJson, baselineArm.set)
+
+          if (matchedAA === undefined)
+            return yield* new ApplicationError(
+              'experiment_aa_required',
+              `Cannot start quality A/B Experiment "${current.name}" until an A/A Experiment on the same match and baseline arm has concluded.`
+            )
+        }
 
         const running = yield* tx
           .select({ id: experiments.id, name: experiments.name, matchJson: experiments.matchJson })
@@ -704,7 +869,7 @@ export const startExperiment = (
         }
 
         const pinnedArms: ExperimentArm[] = current.armsJson.map(arm => {
-          if (isClassifierArmSet(arm.set)) return arm
+          if (isClassifierArmSet(arm.set) || isSimilarArmSet(arm.set)) return arm
           const names = new Set<string>()
 
           for (const candidate of arm.set.candidates ?? []) {
@@ -735,7 +900,14 @@ export const startExperiment = (
             status: 'running',
             revision,
             startedAt: now,
-            updatedAt: now
+            updatedAt: now,
+            ...(matchedAA === undefined
+              ? undefined
+              : {
+                  aaExperimentId: matchedAA.id,
+                  aaFloor: matchedAA.aaFloor,
+                  aaErrorRate: matchedAA.aaErrorRate
+                })
           })
           .where(eq(experiments.id, current.id))
           .returning()
@@ -747,6 +919,25 @@ export const startExperiment = (
         return toExperiment(row)
       })
     )
+
+    if (started.design === 'replay' && input.deferReplayDraw !== true) {
+      const drawEffect = drawReplaySample(db, owner, started.id, {
+        ...(input.isCommitReachable === undefined ? undefined : { isCommitReachable: input.isCommitReachable }),
+        ...(input.now === undefined ? undefined : { now: input.now })
+      })
+
+      yield* input.reader === undefined ? drawEffect : drawEffect.pipe(Effect.provideService(TeamReader, input.reader))
+
+      const [refreshed] = yield* db
+        .select()
+        .from(experiments)
+        .where(and(ownerWhere(owner), eq(experiments.id, started.id), isNull(experiments.deletedAt)))
+        .limit(1)
+
+      if (refreshed !== undefined) return toExperiment(refreshed)
+    }
+
+    return started
   })
 
 /** Stops a running Experiment and writes a `stopped` revision. */
@@ -795,49 +986,12 @@ export const stopExperiment = (
 
         yield* writeRevision(tx, row, 'stopped', input.userId, now)
         yield* cancelExperimentSideAttemptsIn(tx, owner, row.id, `Experiment "${current.name}" stopped`, now)
+        yield* markIncompletePairElementsOnStopIn(tx, owner, row.id, now)
 
         return toExperiment(row)
       })
     )
   })
-
-/** Computes the sticky unit key for an Experiment unit (`step`, `run`, or `task`). */
-export const experimentUnitKey = (
-  unit: ExperimentUnit,
-  context: {
-    readonly stepKey?: string | undefined
-    readonly runId?: string | undefined
-    readonly taskId?: string | null
-  }
-): string => {
-  switch (unit) {
-    case 'task':
-      if (context.taskId !== undefined && context.taskId !== null && context.taskId.length > 0)
-        return `task:${context.taskId}`
-
-      if (context.runId !== undefined && context.runId.length > 0) return `run:${context.runId}`
-      throw new Error('Cannot compute task unit key without taskId or runId')
-    case 'run':
-      if (context.runId !== undefined && context.runId.length > 0) return `run:${context.runId}`
-      throw new Error('Cannot compute run unit key without runId')
-    case 'step':
-      if (context.runId !== undefined && context.stepKey !== undefined)
-        return `step:${context.runId}:${context.stepKey}`
-
-      if (context.stepKey !== undefined && context.stepKey.length > 0) return `step:${context.stepKey}`
-      throw new Error('Cannot compute step unit key without stepKey')
-  }
-}
-
-const pickArmForUnit = (experimentId: string, unitKey: string, arms: readonly ExperimentArm[]): ExperimentArm => {
-  const hex = digestSha256(`${experimentId}:${unitKey}`, 'hex')
-  const index = Number.parseInt(hex.slice(0, 8), 16) % arms.length
-  const picked = arms[index] ?? arms[0]
-
-  if (picked === undefined) throw new Error('Experiment has no arms')
-
-  return picked
-}
 
 /**
  * Returns the sticky arm assignment for `(experimentId, unitKey)`, creating and storing it
@@ -855,79 +1009,126 @@ export const assignExperimentArm = (
   Effect.gen(function* () {
     const now = input.now ?? (yield* currentDate)
 
-    return yield* db.transaction(tx =>
-      Effect.gen(function* () {
-        const [existing] = yield* tx
-          .select()
-          .from(experimentAssignments)
-          .where(
-            and(
-              eq(experimentAssignments.experimentId, input.experimentId),
-              eq(experimentAssignments.unitKey, input.unitKey)
-            )
-          )
-          .limit(1)
+    return yield* db.transaction(tx => assignExperimentArmIn(tx, { ...input, now }))
+  })
 
-        if (existing !== undefined) return toExperimentAssignment(existing)
+const neighbourExamplesOfArm = (arm: ExperimentArm): ExperimentNeighbourExamples =>
+  isClassifierArmSet(arm.set) && arm.set.neighbourExamples !== undefined ? arm.set.neighbourExamples : 'on'
 
-        const [exp] = yield* tx
-          .select()
-          .from(experiments)
-          .where(and(eq(experiments.id, input.experimentId), isNull(experiments.deletedAt)))
-          .limit(1)
+export interface ClassifierExperimentArmResolution {
+  readonly experimentId: string
+  readonly design: ExperimentDesign
+  readonly role: ExperimentArmRole
+  readonly arm: string
+  readonly neighbourExamples: ExperimentNeighbourExamples
+  readonly unit: ExperimentUnit
+  readonly unitKey: string
+  readonly pinnedProfiles: readonly ExperimentPinnedProfile[]
+}
 
-        if (exp === undefined)
-          return yield* new ApplicationNotFoundError(`Experiment "${input.experimentId}" not found`)
+/** Converts a resolved Classifier Experiment arm into Choice Record provenance. */
+export const toClassifierChoiceRecordArm = (resolution: ClassifierExperimentArmResolution): ChoiceRecordArm => {
+  const pinnedProfiles = resolution.pinnedProfiles.map(profile => ({
+    name: profile.name,
+    profileId: profile.profileId,
+    revision: profile.revision,
+    owner: profile.owner
+  }))
 
-        const chosen =
-          input.preferredArm === undefined
-            ? pickArmForUnit(exp.id, input.unitKey, exp.armsJson)
-            : exp.armsJson.find(arm => arm.name === input.preferredArm)
+  return {
+    experimentId: resolution.experimentId,
+    arm: resolution.arm,
+    design: resolution.design,
+    role: resolution.role,
+    ...(pinnedProfiles.length === 0 ? undefined : { pinnedProfiles })
+  }
+}
 
-        if (chosen === undefined)
-          return yield* new ApplicationError(
-            'experiment_invalid',
-            `Arm "${input.preferredArm}" does not exist on Experiment "${exp.name}".`
-          )
+/**
+ * Matches a Classifier model stage against running live-arm (`split`/`canary`/`bandit`) Experiments
+ * patching `neighbourExamples` (Team takes precedence over Workspace) and returns the sticky arm
+ * assignment for the Experiment's unit (creating it on first sight).
+ */
+export const resolveClassifierNeighbourExamplesArmIn = (
+  tx: Transaction,
+  input: {
+    readonly workspaceId: string
+    readonly teamId: string | null
+    readonly runId: string
+    readonly taskId: string | null
+    readonly stepKey?: string | undefined
+    readonly target: {
+      readonly agent: { readonly id: string; readonly extendsChain: readonly string[] }
+      readonly role?: string | undefined
+      readonly loop?: string | undefined
+    }
+    readonly facts?: FactSnapshot | undefined
+    readonly now?: Date | undefined
+  }
+): Effect.Effect<ClassifierExperimentArmResolution | undefined, Error> =>
+  Effect.gen(function* () {
+    const ownerCondition =
+      input.teamId === null
+        ? isNull(experiments.teamId)
+        : or(isNull(experiments.teamId), eq(experiments.teamId, input.teamId))
 
-        const pinnedProfiles = chosen.pinnedProfiles ?? []
+    const rows = yield* tx
+      .select()
+      .from(experiments)
+      .where(
+        and(
+          eq(experiments.workspaceId, input.workspaceId),
+          ownerCondition,
+          eq(experiments.status, 'running'),
+          isNull(experiments.deletedAt)
+        )
+      )
+      .orderBy(asc(experiments.createdAt), asc(experiments.id))
 
-        const [inserted] = yield* tx
-          .insert(experimentAssignments)
-          .values({
-            id: createId(),
-            experimentId: exp.id,
-            workspaceId: exp.workspaceId,
-            teamId: exp.teamId,
-            unit: exp.unit,
-            unitKey: input.unitKey,
-            arm: chosen.name,
-            pinnedProfilesJson: pinnedProfiles,
-            assignedAt: now
-          })
-          .onConflictDoNothing({
-            target: [experimentAssignments.experimentId, experimentAssignments.unitKey]
-          })
-          .returning()
+    if (rows.length === 0) return undefined
 
-        if (inserted !== undefined) return toExperimentAssignment(inserted)
+    const ordered = [...rows.filter(row => row.teamId !== null), ...rows.filter(row => row.teamId === null)]
 
-        const [winner] = yield* tx
-          .select()
-          .from(experimentAssignments)
-          .where(
-            and(
-              eq(experimentAssignments.experimentId, input.experimentId),
-              eq(experimentAssignments.unitKey, input.unitKey)
-            )
-          )
-          .limit(1)
+    for (const row of ordered) {
+      if (row.design !== 'split' && row.design !== 'canary' && row.design !== 'bandit') continue
 
-        if (winner === undefined) return yield* new ApplicationError('internal', 'Failed to persist arm assignment')
+      if (!experimentHasNeighbourExamplesArm(row.armsJson)) continue
 
-        return toExperimentAssignment(winner)
+      if (!experimentMatches(row.matchJson, input.target)) continue
+
+      if (row.matchJson.facts !== undefined) {
+        if (input.facts === undefined || !evaluate(row.matchJson.facts, input.facts).result) continue
+      }
+
+      const unitKey = experimentUnitKey(row.unit, {
+        runId: input.runId,
+        taskId: input.taskId,
+        stepKey: input.stepKey
       })
-    )
+
+      const assignment = yield* assignExperimentArmIn(tx, {
+        experimentId: row.id,
+        unitKey,
+        ...(input.now === undefined ? undefined : { now: input.now })
+      })
+
+      const chosenArm = row.armsJson.find(arm => arm.name === assignment.arm)
+
+      if (chosenArm === undefined) continue
+
+      return {
+        experimentId: row.id,
+        design: row.design,
+        role: 'live_arm',
+        arm: assignment.arm,
+        neighbourExamples: neighbourExamplesOfArm(chosenArm),
+        unit: row.unit,
+        unitKey,
+        pinnedProfiles: assignment.pinnedProfiles
+      }
+    }
+
+    return undefined
   })
 
 /**

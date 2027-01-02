@@ -81,6 +81,12 @@ export interface ClassificationInputOptions {
   readonly teamReader?: TeamReaderValue | undefined
   /** Optional page size override for `similar()` cursor paging. */
   readonly examplePageSize?: number | undefined
+  /**
+   * Whether to include human-tagged neighbour Tasks as few-shot examples (default `true`).
+   * When `false` (e.g. an Experiment arm with `neighbourExamples: 'off'`), `similar()` is not
+   * called, `examples`/`exampleIds` are empty, and the shaped-input hash differs from an `on` input.
+   */
+  readonly neighbourExamples?: boolean | undefined
   /** Optional known secret-value redactor (e.g. `secretStore.redactor(run.id)`). Built-in redaction always runs too. */
   readonly redact?: ((text: string) => string) | undefined
   /** Optional clock override for Runner heartbeat liveness checks. */
@@ -399,6 +405,7 @@ export const classificationInput = (
     const headSha = normalizeDiffStatSha(run.headRevision)
 
     const needsExamples =
+      options.neighbourExamples !== false &&
       options.similar !== undefined &&
       run.taskId !== null &&
       classifier.id !== undefined &&

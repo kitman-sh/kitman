@@ -14,6 +14,7 @@ import { and, desc, eq, isNull, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { evaluateAgreementExperimentsForClassifier } from './experiment-verdicts'
 import type { Transaction } from './program-journal'
 import { emitClassifierAgreementSignalsIn } from './signal-producers'
 
@@ -280,7 +281,7 @@ export const correctTaskClassifierTags = (
   Effect.gen(function* () {
     const now = input.now ?? (yield* currentDate)
 
-    return yield* db.transaction(tx =>
+    const saved = yield* db.transaction(tx =>
       Effect.gen(function* () {
         const [lockedTask] = yield* tx
           .select({ id: tasks.id, workspaceId: tasks.workspaceId, teamId: tasks.teamId })
@@ -352,15 +353,26 @@ export const correctTaskClassifierTags = (
         })
 
         return {
-          taskId: inserted.taskId,
-          classifierId: inserted.classifierId,
-          classifierName: classifier.name,
-          classifierRevision: inserted.classifierRevision,
-          revision: inserted.revision,
-          tags: inserted.tagsJson === null ? null : [...inserted.tagsJson],
-          by: inserted.by,
-          at: inserted.at.toISOString()
+          workspaceId: lockedTask.workspaceId,
+          teamId: lockedTask.teamId,
+          result: {
+            taskId: inserted.taskId,
+            classifierId: inserted.classifierId,
+            classifierName: classifier.name,
+            classifierRevision: inserted.classifierRevision,
+            revision: inserted.revision,
+            tags: inserted.tagsJson === null ? null : [...inserted.tagsJson],
+            by: inserted.by,
+            at: inserted.at.toISOString()
+          }
         }
       })
     )
+
+    // Best-effort post-commit evaluation of running shadow agreement Experiments for this Classifier.
+    yield* evaluateAgreementExperimentsForClassifier(db, saved.workspaceId, saved.teamId, saved.result.classifierId, {
+      now
+    })
+
+    return saved.result
   })

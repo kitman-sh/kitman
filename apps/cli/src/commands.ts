@@ -183,6 +183,7 @@ import {
   ExperimentCreate,
   ExperimentErrorRateHelp,
   ExperimentUpdate,
+  formatExperimentVerdictLines,
   formatAgentRuleFlags,
   formatAgentRuleMatch,
   isBranchName,
@@ -606,6 +607,7 @@ export type CommandFlags = {
   revision?: number
   file?: string
   errorRate?: number
+  arm?: string
   foreground?: boolean
   teamAccess?: 'all' | 'selected'
   /** `runner register`: what the Runner is for, when not any work. */
@@ -1281,6 +1283,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
           `Invalid --error-rate "${value}": must be a finite number strictly between 0 and 1. ${ExperimentErrorRateHelp}`
         )
       flags.errorRate = parsed
+    } else if (arg === '--arm' && group === 'experiment') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--arm requires a value')
+      flags.arm = value
     } else if (arg === '--api-url') {
       const apiUrl = args[++index]
 
@@ -2638,9 +2645,30 @@ function classifierHistoryRows(history: ClassifierHistory) {
 function formatClassifier(classifier: Classifier) {
   const owner = classifier.owner.teamId === undefined ? 'workspace' : `team:${classifier.owner.teamId}`
   const tags = classifier.tags.map(tag => tag.name).join(', ')
-  const stages = classifier.stages.map(stage => stage.kind).join(' -> ')
 
-  return `${classifier.name} (rev ${classifier.revision}, ${owner}, ${classifier.cardinality}): tags=[${tags}] stages=[${stages}] by ${classifier.createdBy} at ${classifier.createdAt}`
+  const stages = classifier.stages
+    .map(stage => {
+      if (stage.kind !== 'model') return stage.kind
+
+      const rate = stage.agreementErrorRate === undefined ? '' : `, agreementErrorRate=${stage.agreementErrorRate}`
+
+      return `model(${stage.mode}${rate})`
+    })
+    .join(' -> ')
+
+  const lines = [
+    `${classifier.name} (rev ${classifier.revision}, ${owner}, ${classifier.cardinality}): tags=[${tags}] stages=[${stages}] by ${classifier.createdBy} at ${classifier.createdAt}`
+  ]
+
+  if (classifier.agreementExperimentId !== undefined) {
+    lines.push(`  agreementExperiment: ${classifier.agreementExperimentId}`)
+  }
+
+  if (classifier.shadowSkippedNotice !== undefined) {
+    lines.push(`  note: ${classifier.shadowSkippedNotice}`)
+  }
+
+  return lines.join('\n')
 }
 
 function formatClassifierDeleted(deleted: ClassifierDeleted) {
@@ -3029,7 +3057,15 @@ function formatExperiment(experiment: Experiment | ExperimentShow): string {
       ? ` perInterval=${experiment.perInterval === null ? 'n/a' : String(experiment.perInterval)}`
       : ''
 
-  return `${experiment.id} "${experiment.name}" (${experiment.status}, rev ${experiment.revision}, ${owner}): design=${experiment.design} unit=${experiment.unit} baseline=${experiment.baseline} arms=${experiment.arms.map(arm => arm.name).join(',')} errorRate=${experiment.errorRate}${perIntervalText} match=${JSON.stringify(experiment.match)}`
+  const header = `${experiment.id} "${experiment.name}" (${experiment.status}, rev ${experiment.revision}, ${owner}): design=${experiment.design} unit=${experiment.unit} baseline=${experiment.baseline} arms=${experiment.arms.map(arm => arm.name).join(',')} errorRate=${experiment.errorRate}${perIntervalText} match=${JSON.stringify(experiment.match)}`
+
+  if ('verdicts' in experiment && experiment.verdicts !== undefined) {
+    const verdictLines = formatExperimentVerdictLines(experiment.verdicts)
+
+    if (verdictLines.length > 0) return [header, ...verdictLines].join('\n')
+  }
+
+  return header
 }
 
 function formatExperimentDeleted(deleted: ExperimentDeleted): string {
@@ -3041,7 +3077,7 @@ function formatExperimentDeleted(deleted: ExperimentDeleted): string {
 function experimentCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
-    const { apiUrl: apiUrlFlag, team, json, file, errorRate } = command.flags
+    const { apiUrl: apiUrlFlag, team, json, file, errorRate, arm } = command.flags
 
     if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
       return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
@@ -3099,7 +3135,7 @@ function experimentCommand(args: readonly string[]) {
 
     if (id === undefined)
       return yield* new CliError({
-        message: `Usage: kitman experiment <list|show <e>|create --file <json> [--error-rate <r>]|update <e> [--file <json>] [--error-rate <r>]|delete <e>|history <e>|start <e>|stop <e>> [--team <team>] [--json]\n  --error-rate <r>: ${ExperimentErrorRateHelp}`
+        message: `Usage: kitman experiment <list|show <e>|create --file <json> [--error-rate <r>]|update <e> [--file <json>] [--error-rate <r>]|delete <e>|history <e>|start <e>|stop <e>|propose <e> --arm <arm>> [--team <team>] [--json]\n  --error-rate <r>: ${ExperimentErrorRateHelp}`
       })
 
     if (command.action === 'show') {
@@ -3176,8 +3212,27 @@ function experimentCommand(args: readonly string[]) {
       return yield* Console.log(formatExperiment(stopped))
     }
 
+    if (command.action === 'propose') {
+      if (arm === undefined)
+        return yield* new CliError({
+          message: 'Usage: kitman experiment propose <e> --arm <arm> [--team <team>] [--json]'
+        })
+
+      const proposal = yield* client.proposeExperiment(workspaceId, id, {
+        arm,
+        ...(teamId === undefined ? undefined : { teamId })
+      })
+
+      if (json) return yield* printJson(proposal)
+
+      const targetRef =
+        proposal.target.id === undefined ? proposal.target.type : `${proposal.target.type}:${proposal.target.id}`
+
+      return yield* Console.log([`${proposal.id} (${targetRef}): ${proposal.title}`, proposal.summary].join('\n'))
+    }
+
     return yield* new CliError({
-      message: `Unknown experiment action "${command.action}". Expected list, show, create, update, delete, history, start, or stop.`
+      message: `Unknown experiment action "${command.action}". Expected list, show, create, update, delete, history, start, stop, or propose.`
     })
   })
 }

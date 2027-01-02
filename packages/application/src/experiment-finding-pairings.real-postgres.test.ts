@@ -9,6 +9,7 @@ import {
   agents,
   changeRequests,
   experimentFindingPairings,
+  experiments,
   experimentSideAttempts,
   kits,
   kitVersions,
@@ -404,6 +405,38 @@ describe('experiment finding pairings (KIT-838)', () => {
         userId
       })
 
+      const aaNow = toDate(Date.parse('2026-12-31T00:00:00.000Z'))
+
+      yield* db.insert(experiments).values({
+        id: createId(),
+        workspaceId: owner.workspaceId,
+        teamId: owner.teamId,
+        name: `aa-${createId().slice(0, 6)}`,
+        matchJson: { agent: 'reviewer' },
+        armsJson: [
+          { name: 'control', set: { candidates: [profileName] } },
+          { name: 'copy', set: { candidates: [profileName] } }
+        ],
+        baseline: 'control',
+        design: 'replay',
+        sampleJson: { since: '2026-01-01T00:00:00.000Z', limit: 1 },
+        unit: 'step',
+        measureJson: { signals: ['tokens.input'], quality: 'finding_fates' },
+        errorRate: 0.05,
+        stop: 'auto',
+        status: 'concluded',
+        revision: 3,
+        startedAt: aaNow,
+        stoppedAt: aaNow,
+        aaFloor: 0.1,
+        aaErrorRate: 0.05,
+        concludedReason: 'sample_exhausted',
+        createdBy: userId,
+        createdAt: aaNow,
+        updatedAt: aaNow,
+        deletedAt: null
+      })
+
       const exp = yield* createExperiment(db, owner, {
         name: `exp-${createId()}`,
         match: { agent: 'reviewer' },
@@ -413,12 +446,13 @@ describe('experiment finding pairings (KIT-838)', () => {
         ],
         baseline: 'control',
         design: 'replay',
+        sample: { since: '2026-01-01T00:00:00.000Z', limit: 1 },
         unit: 'step',
         measure: { signals: ['tokens.input'], quality: 'finding_fates' },
         userId
       })
 
-      return yield* startExperiment(db, owner, exp.id, { userId })
+      return yield* startExperiment(db, owner, exp.id, { userId, deferReplayDraw: true })
     })
 
   const seedIndexedReferenceReview = (

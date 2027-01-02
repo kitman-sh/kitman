@@ -12,6 +12,13 @@ import {
   type ResolvedRuleCandidate
 } from './agent-rule'
 import { Id, Timestamp } from './common'
+import {
+  DefaultExperimentErrorRate,
+  ExperimentErrorRate,
+  ExperimentErrorRateHelp,
+  isValidExperimentErrorRate
+} from './error-rate'
+import { ExperimentConcludedReason, ExperimentVerdictSummary } from './experiment-verdict'
 import { AgentEfforts, matchesAgentFamily, type AgentEffort } from './loop-layers'
 import {
   antigravityRejectsEffort,
@@ -20,6 +27,7 @@ import {
   ModelProfileOwner,
   type ModelProfile
 } from './model-profile'
+import { SimilarLexicalReason, SimilarMode } from './similar'
 
 /** The Owner of an Experiment: the Workspace, or one of its Teams. */
 export const ExperimentOwner = ModelProfileOwner
@@ -32,7 +40,7 @@ export const ExperimentDesign = Schema.Literals(ExperimentDesigns)
 
 export type ExperimentDesign = (typeof ExperimentDesign)['Type']
 
-export const ExperimentUnits = ['step', 'run', 'task'] as const
+export const ExperimentUnits = ['step', 'run', 'task', 'person'] as const
 
 export const ExperimentUnit = Schema.Literals(ExperimentUnits)
 
@@ -68,26 +76,11 @@ export const ExperimentArmRole = Schema.Literals(ExperimentArmRoles)
 
 export type ExperimentArmRole = (typeof ExperimentArmRole)['Type']
 
-/** Default Experiment verdict error rate stored explicitly when create omits `errorRate`. */
-export const DefaultExperimentErrorRate = 0.05
+export const ExperimentArmUnavailableReason = Schema.Literal('arm_unavailable')
 
-/** Trade-off explanation shown wherever `errorRate` / `--error-rate` is chosen. */
-export const ExperimentErrorRateHelp =
-  'Verdict error rate strictly between 0 and 1 (default 0.05). A lower rate needs more clusters before any verdict, and a higher rate makes it more likely that a verdict, and the Proposal it opens, is noise.'
+export type ExperimentArmUnavailableReason = (typeof ExperimentArmUnavailableReason)['Type']
 
-/** Returns true when `value` is a finite number strictly between 0 and 1. */
-export const isValidExperimentErrorRate = (value: number): boolean => Number.isFinite(value) && value > 0 && value < 1
-
-/** Experiment verdict error rate strictly between 0 and 1. */
-export const ExperimentErrorRate = Schema.Finite.check(
-  Schema.makeFilter(value => value > 0 && value < 1, {
-    expected: 'a number strictly between 0 and 1'
-  })
-).annotate({
-  description: ExperimentErrorRateHelp
-})
-
-export type ExperimentErrorRate = (typeof ExperimentErrorRate)['Type']
+export { DefaultExperimentErrorRate, ExperimentErrorRate, ExperimentErrorRateHelp, isValidExperimentErrorRate }
 
 /** Non-empty name for an Experiment. */
 export const ExperimentName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160))
@@ -118,26 +111,119 @@ export const ExperimentMatch = Schema.Struct({
 
 export type ExperimentMatch = (typeof ExperimentMatch)['Type']
 
-/** Arm patch selecting a Classifier revision instead of Agent Rule fields. */
+/** Whether a Classifier's model stage receives few-shot tagged neighbour examples. */
+export const ExperimentNeighbourExamples = Schema.Literals(['on', 'off'])
+
+export type ExperimentNeighbourExamples = (typeof ExperimentNeighbourExamples)['Type']
+
+/** Prefix used in `Experiment.match.agent` for Classifier shadow agreement Experiments. */
+export const ClassifierAgreementAgentPrefix = 'classifier-agreement:'
+
+/** Builds the synthetic `match.agent` key scoping a shadow agreement Experiment to one Classifier. */
+export const classifierAgreementExperimentAgent = (classifierId: string): string =>
+  `${ClassifierAgreementAgentPrefix}${classifierId}`
+
+/** Extracts the Classifier id from a shadow agreement Experiment's `match`, or `undefined`. */
+export const parseClassifierAgreementExperimentId = (match: ExperimentMatch): string | undefined => {
+  if (!RuntimeType.isString(match.agent) || !match.agent.startsWith(ClassifierAgreementAgentPrefix)) return undefined
+
+  const id = match.agent.slice(ClassifierAgreementAgentPrefix.length)
+
+  return id.length > 0 ? id : undefined
+}
+
+/** Returns true when an Experiment measures a Classifier shadow model stage's `classifier.agreement` net score. */
+export const isClassifierAgreementExperiment = (experiment: {
+  readonly match: ExperimentMatch
+  readonly measure: ExperimentMeasure
+}): boolean =>
+  parseClassifierAgreementExperimentId(experiment.match) !== undefined &&
+  experiment.measure.signals.includes('classifier.agreement')
+
+/** Arm patch selecting a Classifier revision and/or neighbour examples mode instead of Agent Rule fields. */
 export const ExperimentClassifierArmSet = Schema.Struct({
-  classifierRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
-})
+  classifierRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  neighbourExamples: Schema.optionalKey(ExperimentNeighbourExamples)
+}).check(
+  Schema.makeFilter(set => set.classifierRevision !== undefined || set.neighbourExamples !== undefined, {
+    expected: 'a classifierRevision or neighbourExamples patch'
+  })
+)
 
 export type ExperimentClassifierArmSet = (typeof ExperimentClassifierArmSet)['Type']
 
-/** Input `set` for an Experiment arm: either `{ classifierRevision }` or an Agent Rule `set`. */
-export const ExperimentArmSetInput = Schema.Union([ExperimentClassifierArmSet, AgentRuleSetInput])
+/** Arm patch selecting the retrieval mode (`hybrid` or `lexical_only`) for `similar()`. */
+export const ExperimentSimilarArmSet = Schema.Struct({
+  mode: SimilarMode
+})
+
+export type ExperimentSimilarArmSet = (typeof ExperimentSimilarArmSet)['Type']
+
+/** Input `set` for an Experiment arm: a Classifier arm patch, a `similar()` mode patch, or an Agent Rule `set`. */
+export const ExperimentArmSetInput = Schema.Union([
+  ExperimentClassifierArmSet,
+  ExperimentSimilarArmSet,
+  AgentRuleSetInput
+])
 
 export type ExperimentArmSetInput = (typeof ExperimentArmSetInput)['Type']
 
-/** Stored `set` for an Experiment arm: either `{ classifierRevision }` or a validated Agent Rule `set`. */
-export const ExperimentArmSet = Schema.Union([ExperimentClassifierArmSet, AgentRuleSet])
+/** Stored `set` for an Experiment arm: a Classifier arm patch, a `similar()` mode patch, or a validated Agent Rule `set`. */
+export const ExperimentArmSet = Schema.Union([ExperimentClassifierArmSet, ExperimentSimilarArmSet, AgentRuleSet])
 
 export type ExperimentArmSet = (typeof ExperimentArmSet)['Type']
 
-/** Returns true when an arm's `set` selects a Classifier revision. */
+/** Returns true when an arm's `set` patches a Classifier (`classifierRevision` or `neighbourExamples`). */
 export const isClassifierArmSet = (set: ExperimentArmSet | ExperimentArmSetInput): set is ExperimentClassifierArmSet =>
-  'classifierRevision' in set
+  ('classifierRevision' in set && set.classifierRevision !== undefined) ||
+  ('neighbourExamples' in set && set.neighbourExamples !== undefined)
+
+/** Returns true when an arm's `set` patches `similar()` retrieval mode (`hybrid` or `lexical_only`). */
+export const isSimilarArmSet = (set: ExperimentArmSet | ExperimentArmSetInput): set is ExperimentSimilarArmSet =>
+  'mode' in set && set.mode !== undefined
+
+type ExperimentArmPatchKind = 'classifier' | 'similar' | 'agent_rule'
+
+const experimentArmPatchKind = (set: ExperimentArmSet | ExperimentArmSetInput): ExperimentArmPatchKind => {
+  if (isClassifierArmSet(set)) return 'classifier'
+
+  if (isSimilarArmSet(set)) return 'similar'
+
+  return 'agent_rule'
+}
+
+/** Returns an error message when arms mix different patch kinds (`classifier`, `similar`, `agent_rule`). */
+export const validateExperimentArmKinds = (
+  arms: readonly (ExperimentArm | ExperimentArmInput)[]
+): string | undefined => {
+  const firstArm = arms[0]
+
+  if (firstArm === undefined) return undefined
+
+  const expectedKind = experimentArmPatchKind(firstArm.set)
+
+  for (const arm of arms.slice(1)) {
+    const armKind = experimentArmPatchKind(arm.set)
+
+    if (armKind !== expectedKind) {
+      return `All arms in an Experiment must use the same patch kind (got "${expectedKind}" on "${firstArm.name}" and "${armKind}" on "${arm.name}").`
+    }
+  }
+
+  return undefined
+}
+
+/** Returns an error message when a `similar()` mode Experiment uses a unit other than `person` or `task`. */
+export const validateSimilarExperimentUnit = (
+  arms: readonly (ExperimentArm | ExperimentArmInput)[],
+  unit: ExperimentUnit
+): string | undefined => {
+  if (arms.length > 0 && arms.every(arm => isSimilarArmSet(arm.set)) && unit !== 'person' && unit !== 'task') {
+    return `Similar mode Experiments only support unit "person" or "task" (got "${unit}").`
+  }
+
+  return undefined
+}
 
 /** Snapshot of a Model Profile revision pinned onto an Experiment arm when the Experiment starts. */
 export const ExperimentPinnedProfile = Schema.Struct({
@@ -191,6 +277,144 @@ export const experimentPerIntervalErrorRate = (experiment: {
   return denom === 0 ? null : experiment.errorRate / denom
 }
 
+/** Window and sample cap for a Replay Experiment (`design: 'replay'`). There is no default `limit`. */
+export const ReplaySample = Schema.Struct({
+  since: Timestamp,
+  until: Schema.optionalKey(Timestamp),
+  limit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+
+export type ReplaySample = (typeof ReplaySample)['Type']
+
+export const ReplaySkipReasons = [
+  'no_record',
+  'no_output',
+  'no_launch',
+  'no_pinned_head',
+  'kit_version_gone',
+  'not_readable',
+  'repo_gone',
+  'commit_gone'
+] as const
+
+export const ReplaySkipReason = Schema.Literals(ReplaySkipReasons)
+
+export type ReplaySkipReason = (typeof ReplaySkipReason)['Type']
+
+/** Per-arm completion progress shown for a Replay Experiment. */
+export const ReplayArmProgress = Schema.Struct({
+  arm: ExperimentArmName,
+  done: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  total: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type ReplayArmProgress = (typeof ReplayArmProgress)['Type']
+
+/** Count of Replay attempts skipped for a given reason. */
+export const ReplaySkipCount = Schema.Struct({
+  reason: ReplaySkipReason,
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type ReplaySkipCount = (typeof ReplaySkipCount)['Type']
+
+/** Progress summary returned on `experiments.show` for Replay Experiments. */
+export const ReplayProgress = Schema.Struct({
+  arms: Schema.Array(ReplayArmProgress),
+  skips: Schema.Array(ReplaySkipCount)
+})
+
+export type ReplayProgress = (typeof ReplayProgress)['Type']
+
+export const ExperimentPairElementStatuses = ['open', 'complete', 'incomplete', 'arm_unavailable', 'skipped'] as const
+
+export const ExperimentPairElementStatus = Schema.Literals(ExperimentPairElementStatuses)
+
+export type ExperimentPairElementStatus = (typeof ExperimentPairElementStatus)['Type']
+
+export const ExperimentPairSkipReasons = [
+  'arm_unavailable',
+  'no_launch',
+  'no_pinned_head',
+  'kit_version_gone',
+  'not_readable',
+  'repo_gone',
+  'commit_gone'
+] as const
+
+export const ExperimentPairSkipReason = Schema.Literals(ExperimentPairSkipReasons)
+
+export type ExperimentPairSkipReason = (typeof ExperimentPairSkipReason)['Type']
+
+/** Count of paired/shadow pair elements excluded or skipped for a given reason. */
+export const ExperimentPairSkipCount = Schema.Struct({
+  reason: ExperimentPairSkipReason,
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type ExperimentPairSkipCount = (typeof ExperimentPairSkipCount)['Type']
+
+/** Pair-element progress and exclusion counts returned on `experiments.show` for paired/shadow Experiments. */
+export const ExperimentPairProgress = Schema.Struct({
+  open: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  complete: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  incomplete: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  armUnavailable: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  skipped: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  skips: Schema.Array(ExperimentPairSkipCount)
+})
+
+export type ExperimentPairProgress = (typeof ExperimentPairProgress)['Type']
+
+/** Tracked pair element for a live StepAttempt matched by a paired or shadow Experiment (KIT-840). */
+export const ExperimentPairElement = Schema.Struct({
+  id: Id,
+  experimentId: Id,
+  owner: ExperimentOwner,
+  runId: Id,
+  liveStepAttemptId: Id,
+  pairElementId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  design: Schema.Literals(['paired', 'shadow']),
+  pinnedCommitSha: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+  status: ExperimentPairElementStatus,
+  skipReason: Schema.optionalKey(ExperimentPairSkipReason),
+  liveArmUnavailable: Schema.Boolean,
+  liveHasOutput: Schema.Boolean,
+  expectedArms: Schema.Array(ExperimentArmName),
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+  completedAt: Schema.optionalKey(Timestamp)
+})
+
+export type ExperimentPairElement = (typeof ExperimentPairElement)['Type']
+
+/** Validates a Replay Experiment sample window and explicit `limit`. */
+export const validateReplayExperimentSample = (
+  design: ExperimentDesign,
+  sample: ReplaySample | undefined
+): string | undefined => {
+  if (sample === undefined) return undefined
+
+  if (design !== 'replay') return `sample is only allowed when design is "replay" (got "${design}").`
+
+  if (!Number.isInteger(sample.limit) || sample.limit < 1)
+    return 'sample.limit must be an integer greater than or equal to 1.'
+
+  const sinceMs = Date.parse(sample.since)
+
+  if (!Number.isFinite(sinceMs)) return 'sample.since must be a valid ISO timestamp.'
+
+  if (sample.until !== undefined) {
+    const untilMs = Date.parse(sample.until)
+
+    if (!Number.isFinite(untilMs)) return 'sample.until must be a valid ISO timestamp.'
+
+    if (untilMs < sinceMs) return 'sample.until must be greater than or equal to sample.since.'
+  }
+
+  return undefined
+}
+
 /** An Experiment owned by a Workspace or Team, with immutable revisions (ADR-0145). */
 export const Experiment = Schema.Struct({
   id: Id,
@@ -200,6 +424,7 @@ export const Experiment = Schema.Struct({
   arms: Schema.Array(ExperimentArm).check(Schema.isMinLength(2)),
   baseline: ExperimentArmName,
   design: ExperimentDesign,
+  sample: Schema.optionalKey(ReplaySample),
   unit: ExperimentUnit,
   measure: ExperimentMeasure,
   errorRate: ExperimentErrorRate,
@@ -208,6 +433,11 @@ export const Experiment = Schema.Struct({
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   startedAt: Schema.optionalKey(Timestamp),
   stoppedAt: Schema.optionalKey(Timestamp),
+  aaFloor: Schema.optionalKey(Schema.Finite),
+  aaExperimentId: Schema.optionalKey(Id),
+  aaErrorRate: Schema.optionalKey(ExperimentErrorRate),
+  concludedReason: Schema.optionalKey(ExperimentConcludedReason),
+  sampleDrawnAt: Schema.optionalKey(Timestamp),
   createdBy: Id,
   createdAt: Timestamp,
   updatedAt: Timestamp
@@ -215,10 +445,25 @@ export const Experiment = Schema.Struct({
 
 export type Experiment = (typeof Experiment)['Type']
 
-/** Returned by `experiments.show`: the Experiment together with its Bonferroni `perInterval` error rate. */
+/** Served-mode breakdown entry reported alongside a `similar()` Experiment so fallback rates sit beside the verdict. */
+export const ExperimentServedModeCount = Schema.Struct({
+  arm: ExperimentArmName,
+  assignedMode: SimilarMode,
+  servedMode: SimilarMode,
+  lexicalReason: Schema.optionalKey(SimilarLexicalReason),
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type ExperimentServedModeCount = (typeof ExperimentServedModeCount)['Type']
+
+/** Returned by `experiments.show`: the Experiment together with its Bonferroni `perInterval` error rate, optional served-mode counts, optional replay progress, and optional paired/shadow pair counts. */
 export const ExperimentShow = Schema.Struct({
   ...Experiment.fields,
-  perInterval: Schema.NullOr(Schema.Finite)
+  perInterval: Schema.NullOr(Schema.Finite),
+  servedModes: Schema.optionalKey(Schema.Array(ExperimentServedModeCount)),
+  replay: Schema.optionalKey(ReplayProgress),
+  pairs: Schema.optionalKey(ExperimentPairProgress),
+  verdicts: Schema.optionalKey(ExperimentVerdictSummary)
 })
 
 export type ExperimentShow = (typeof ExperimentShow)['Type']
@@ -235,6 +480,7 @@ export const ExperimentRevision = Schema.Struct({
   arms: Schema.Array(ExperimentArm).check(Schema.isMinLength(2)),
   baseline: ExperimentArmName,
   design: ExperimentDesign,
+  sample: Schema.optionalKey(ReplaySample),
   unit: ExperimentUnit,
   measure: ExperimentMeasure,
   errorRate: ExperimentErrorRate,
@@ -328,7 +574,7 @@ export const experimentMatches = (
 
 /** Returns the unique Model Profile names referenced by an Experiment arm's `set.candidates`. */
 export const experimentArmProfileNames = (set: ExperimentArmSet | ExperimentArmSetInput): string[] => {
-  if (isClassifierArmSet(set)) return []
+  if (isClassifierArmSet(set) || isSimilarArmSet(set)) return []
 
   const names = new Set<string>()
 
@@ -366,7 +612,50 @@ export const validateExperimentArms = (
 
   if (!seen.has(baseline)) return `Baseline "${baseline}" does not match any arm name.`
 
-  return undefined
+  return validateExperimentArmKinds(arms)
+}
+
+const canonicalizeExperimentJson = (value: RuntimeType.JsonValue): RuntimeType.JsonValue => {
+  if (Array.isArray(value)) return value.map(item => canonicalizeExperimentJson(item))
+
+  if (RuntimeType.isJsonObject(value)) {
+    const sorted: { [key: string]: RuntimeType.JsonValue } = {}
+
+    for (const key of Object.keys(value).sort((a, b) => a.localeCompare(b))) {
+      const entry = value[key]
+
+      if (entry !== undefined) sorted[key] = canonicalizeExperimentJson(entry)
+    }
+
+    return sorted
+  }
+
+  return value
+}
+
+/** Produces a canonical equality key for an Experiment `match` after normalization. */
+export const canonicalExperimentMatchKey = (match: ExperimentMatch): string => {
+  const normalized = normalizeExperimentMatch(match)
+  const decoded = Schema.decodeSync(Schema.Json)(normalized)
+
+  return JSON.stringify(canonicalizeExperimentJson(decoded))
+}
+
+/** Produces a canonical equality key for an Experiment arm's `set` patch (ignoring arm name and pinnedProfiles). */
+export const canonicalExperimentArmSetKey = (set: ExperimentArmSet | ExperimentArmSetInput): string => {
+  const decoded = Schema.decodeSync(Schema.Json)(set)
+
+  return JSON.stringify(canonicalizeExperimentJson(decoded))
+}
+
+/** Returns true when an Experiment has at least 2 arms and all arms apply identical `set` patches. */
+export const isAAExperiment = (arms: readonly (ExperimentArm | ExperimentArmInput)[]): boolean => {
+  const first = arms[0]
+
+  if (first === undefined || arms.length < 2) return false
+  const expected = canonicalExperimentArmSetKey(first.set)
+
+  return arms.slice(1).every(arm => canonicalExperimentArmSetKey(arm.set) === expected)
 }
 
 export interface ResolveWithArmStep {
@@ -396,6 +685,8 @@ export interface ResolveWithArmResult {
   readonly missingProfiles: readonly string[]
   readonly skippedSkills: readonly string[]
   readonly classifierRevision?: number
+  readonly neighbourExamples?: ExperimentNeighbourExamples
+  readonly similarMode?: SimilarMode
 }
 
 const pinnedProfileToCandidateProfile = (pinned: ExperimentPinnedProfile) => ({
@@ -430,7 +721,24 @@ export const resolveWithArm = (
       profiles: step.profiles ?? [],
       missingProfiles: [],
       skippedSkills: [],
-      classifierRevision: arm.set.classifierRevision
+      ...(arm.set.classifierRevision === undefined ? undefined : { classifierRevision: arm.set.classifierRevision }),
+      ...(arm.set.neighbourExamples === undefined ? undefined : { neighbourExamples: arm.set.neighbourExamples })
+    }
+  }
+
+  if (isSimilarArmSet(arm.set)) {
+    return {
+      experimentId: experiment.id,
+      armName: arm.name,
+      arm,
+      ...(step.candidates === undefined ? undefined : { candidates: step.candidates }),
+      ...(step.effort === undefined ? undefined : { effort: step.effort }),
+      ...(step.skills === undefined ? undefined : { skills: step.skills }),
+      ...(step.instructions === undefined ? undefined : { instructions: step.instructions }),
+      profiles: step.profiles ?? [],
+      missingProfiles: [],
+      skippedSkills: [],
+      similarMode: arm.set.mode
     }
   }
 
@@ -637,14 +945,27 @@ export const ExperimentCreate = Schema.Struct({
   teamId: Schema.optionalKey(Id),
   name: ExperimentName,
   match: ExperimentMatch,
-  arms: Schema.Array(ExperimentArmInput).check(Schema.isMinLength(2)),
+  arms: Schema.Array(ExperimentArmInput).check(
+    Schema.isMinLength(2),
+    Schema.makeFilter(arms => validateExperimentArmKinds(arms) === undefined, {
+      expected: 'all arms to use the same patch kind'
+    })
+  ),
   baseline: ExperimentArmName,
   design: ExperimentDesign,
+  sample: Schema.optionalKey(ReplaySample),
   unit: ExperimentUnit,
   measure: ExperimentMeasure,
   errorRate: Schema.optionalKey(ExperimentErrorRate),
   stop: Schema.optionalKey(ExperimentStop)
-})
+}).check(
+  Schema.makeFilter(exp => validateSimilarExperimentUnit(exp.arms, exp.unit) === undefined, {
+    expected: 'unit "person" or "task" for similar mode Experiments'
+  }),
+  Schema.makeFilter(exp => validateReplayExperimentSample(exp.design, exp.sample) === undefined, {
+    expected: 'a valid sample for replay Experiments'
+  })
+)
 
 export type ExperimentCreate = (typeof ExperimentCreate)['Type']
 
@@ -652,14 +973,32 @@ export const ExperimentUpdate = Schema.Struct({
   teamId: Schema.optionalKey(Id),
   name: Schema.optionalKey(ExperimentName),
   match: Schema.optionalKey(ExperimentMatch),
-  arms: Schema.optionalKey(Schema.Array(ExperimentArmInput).check(Schema.isMinLength(2))),
+  arms: Schema.optionalKey(
+    Schema.Array(ExperimentArmInput).check(
+      Schema.isMinLength(2),
+      Schema.makeFilter(arms => validateExperimentArmKinds(arms) === undefined, {
+        expected: 'all arms to use the same patch kind'
+      })
+    )
+  ),
   baseline: Schema.optionalKey(ExperimentArmName),
   design: Schema.optionalKey(ExperimentDesign),
+  sample: Schema.optionalKey(Schema.NullOr(ReplaySample)),
   unit: Schema.optionalKey(ExperimentUnit),
   measure: Schema.optionalKey(ExperimentMeasure),
   errorRate: Schema.optionalKey(ExperimentErrorRate),
   stop: Schema.optionalKey(ExperimentStop)
-})
+}).check(
+  Schema.makeFilter(
+    exp =>
+      exp.arms === undefined ||
+      exp.unit === undefined ||
+      validateSimilarExperimentUnit(exp.arms, exp.unit) === undefined,
+    {
+      expected: 'unit "person" or "task" for similar mode Experiments'
+    }
+  )
+)
 
 export type ExperimentUpdate = (typeof ExperimentUpdate)['Type']
 
@@ -668,6 +1007,13 @@ export const ExperimentActionInput = Schema.Struct({
 })
 
 export type ExperimentActionInput = (typeof ExperimentActionInput)['Type']
+
+export const ExperimentProposeInput = Schema.Struct({
+  teamId: Schema.optionalKey(Id),
+  arm: ExperimentArmName
+})
+
+export type ExperimentProposeInput = (typeof ExperimentProposeInput)['Type']
 
 export const ExperimentDeleted = Schema.Struct({
   id: Id,

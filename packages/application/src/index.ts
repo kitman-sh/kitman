@@ -343,13 +343,27 @@ export * from './agent-rule'
 
 export * from './experiment'
 
+export * from './experiment-verdicts'
+
+export * from './experiment-proposal-writer'
+
+export * from './experiment-proposals'
+
 export * from './experiment-side-attempts'
+
+export * from './experiment-pair-elements'
+
+export * from './experiment-paired'
+
+export * from './experiment-replay'
 
 export * from './experiment-finding-pairings'
 
 export * from './agent-resolve'
 
 export * from './classifier'
+
+export * from './classifier-agreement-experiment'
 
 export * from './task-classifier-corrections'
 

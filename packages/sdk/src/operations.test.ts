@@ -284,6 +284,7 @@ describe('public SDK operation descriptors', () => {
       approveProposal: 'governance',
       rejectProposal: 'governance',
       applyProposal: 'governance',
+      revertProposal: 'governance',
       rescopeRunner: 'authority',
       removeRunner: 'authority',
       updateRunnerSettings: 'authority',

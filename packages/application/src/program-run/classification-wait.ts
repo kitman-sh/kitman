@@ -14,6 +14,7 @@ import {
   resolveAgentRules,
   type AgentChoice,
   type AgentEffort,
+  type ChoiceRecordArm,
   type ChoiceRecordClassifier,
   type Classifier,
   type ClassifierWaitOutcome,
@@ -244,6 +245,7 @@ const buildClassifierProvenance = (
     readonly headSha?: string | undefined
     readonly waitOutcome?: ClassifierWaitOutcome | undefined
     readonly exampleIds?: readonly string[] | undefined
+    readonly arm?: ChoiceRecordArm | undefined
   },
   stored: StoredClassificationRow | undefined
 ): ChoiceRecordClassifier => {
@@ -267,7 +269,8 @@ const buildClassifierProvenance = (
     ...(entry.waitOutcome === undefined ? undefined : { waitOutcome: entry.waitOutcome }),
     ...(entry.exampleIds === undefined || entry.exampleIds.length === 0
       ? undefined
-      : { exampleIds: [...entry.exampleIds] })
+      : { exampleIds: [...entry.exampleIds] }),
+    ...(entry.arm === undefined ? undefined : { arm: entry.arm })
   }
 }
 
@@ -729,7 +732,8 @@ export const resolveWaitingStepIn = (
             inputHash: entry?.inputHash,
             headSha: entry?.headSha,
             waitOutcome: entry?.waitOutcome,
-            exampleIds: entry?.exampleIds
+            exampleIds: entry?.exampleIds,
+            arm: entry?.arm
           },
           stored
         )

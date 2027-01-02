@@ -110,7 +110,12 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import { listAgentRules } from '../agent-rule'
-import { matchLiveExperiment } from '../experiment'
+import {
+  matchLiveExperiment,
+  resolveClassifierNeighbourExamplesArmIn,
+  toClassifierChoiceRecordArm,
+  type ClassifierExperimentArmResolution
+} from '../experiment'
 import { classificationInput } from '../classification-input'
 import { listClassifiers } from '../classifier'
 import { triggerRunClassificationsIn } from '../run-classifications'
@@ -152,6 +157,7 @@ import {
 } from '../step-checkpoints'
 import { failedRunner, lostEnvironment, recordLoss } from './lost-runners'
 import { budgetAtClaim, carriedBudget, spentTime, stopBudgetClockOnPark } from './step-budget'
+import { enqueueLiveExperimentSideAttempts } from '../experiment-paired'
 import {
   experimentStepPrefix,
   isExperimentSideAttempt,
@@ -160,6 +166,7 @@ import {
   readExperimentSideAttemptOutputIn,
   recordExperimentSideAttemptTokensIn
 } from '../experiment-side-attempts'
+import { evaluateAutoStopForExperimentIds } from '../experiment-verdicts'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
 import { lockRuns, recordRunDisplays } from '../run-display-record'
@@ -363,6 +370,8 @@ export interface AgentStepsStore {
       readonly finishedJudgement?: boolean
       /** Claims an isolated Experiment side attempt instead of live work or Judgements. */
       readonly experimentSideAttempt?: boolean
+      /** Defers queueing paired/shadow side attempts to the caller's `recordStepBrief` step (used by Runner service). */
+      readonly deferExperimentSideEnqueue?: boolean
       /** The Steps parked in an Environment the Runner has already, which are never held back for memory. */
       readonly carriesOn?: readonly string[] | undefined
       /** Takes back only a lease this claim already holds, never offered work. */
@@ -1196,6 +1205,40 @@ export const agentStepsStore = ({
                     run.taskId === null ? undefined : yield* readLatestTaskCorrections(tx, run.taskId)
 
                   let cachedRootRunCreatedAt: Date | undefined
+                  let classifierArmLoaded = false
+                  let classifierArm: ClassifierExperimentArmResolution | undefined
+
+                  const getClassifierArm = () =>
+                    Effect.gen(function* () {
+                      if (classifierArmLoaded) return classifierArm
+                      classifierArmLoaded = true
+
+                      const resolvedClassifier = yield* resolveProgramAgentWithProvenance(tx, {
+                        workspaceId: run.workspaceId,
+                        teamId: run.teamId ?? undefined,
+                        pinnedVersionId: run.kitVersionId,
+                        agent: 'classifier'
+                      })
+
+                      classifierArm = yield* resolveClassifierNeighbourExamplesArmIn(tx, {
+                        workspaceId: run.workspaceId,
+                        teamId: run.teamId,
+                        runId: run.id,
+                        taskId: run.taskId,
+                        target: {
+                          agent: {
+                            id: 'classifier',
+                            extendsChain: resolvedClassifier?.extendsChain ?? ['classifier']
+                          },
+                          role: resolvedClassifier?.agent.role ?? 'judge',
+                          loop: run.loopId
+                        },
+                        facts: baseFacts,
+                        now
+                      })
+
+                      return classifierArm
+                    })
 
                   const getRootRunCreatedAt = () =>
                     Effect.gen(function* () {
@@ -1239,15 +1282,24 @@ export const agentStepsStore = ({
                     let usesDiffExcerpt: boolean | undefined
                     let classificationStepAttemptId: string | undefined
                     let waitOutcome: ClassifierWaitOutcome | undefined
+                    let classifierChoiceArm: ReturnType<typeof toClassifierChoiceRecordArm> | undefined
 
                     if (modelStage === undefined || precheck?.value.status === 'known') {
                       waitOutcome = 'not_needed'
                     } else {
                       const redact = yield* redactorFor(run.id)
+                      const activeClassifierArm = yield* getClassifierArm()
+
+                      if (activeClassifierArm !== undefined) {
+                        classifierChoiceArm = toClassifierChoiceRecordArm(activeClassifierArm)
+                      }
 
                       const snapshot = yield* classificationInput(tx, run, classifier, {
                         redact,
-                        similar: similarService ?? taskSimilarIn(tx)
+                        similar: similarService ?? taskSimilarIn(tx),
+                        ...(activeClassifierArm === undefined
+                          ? undefined
+                          : { neighbourExamples: activeClassifierArm.neighbourExamples !== 'off' })
                       })
 
                       exampleIds = snapshot.exampleIds
@@ -1317,7 +1369,8 @@ export const agentStepsStore = ({
                       ...(usesDiffExcerpt === undefined ? undefined : { usesDiffExcerpt }),
                       ...(exampleIds.length === 0 ? undefined : { exampleIds: [...exampleIds] }),
                       ...(classificationStepAttemptId === undefined ? undefined : { classificationStepAttemptId }),
-                      ...(waitOutcome === undefined ? undefined : { waitOutcome })
+                      ...(waitOutcome === undefined ? undefined : { waitOutcome }),
+                      ...(classifierChoiceArm === undefined ? undefined : { arm: classifierChoiceArm })
                     })
 
                     const modelResult = modelResultFromRow(classifier, stored)
@@ -1328,7 +1381,7 @@ export const agentStepsStore = ({
                       buildClassifierProvenance(
                         classifier,
                         result,
-                        { inputHash, headSha, waitOutcome, exampleIds },
+                        { inputHash, headSha, waitOutcome, exampleIds, arm: classifierChoiceArm },
                         stored
                       )
                     )
@@ -1618,7 +1671,13 @@ export const agentStepsStore = ({
 
         const experimentArm =
           earlierLaunch !== undefined
-            ? earlierLaunch.arm
+            ? earlierLaunch.arm === undefined
+              ? undefined
+              : (() => {
+                  const { unavailableReason: _unavailable, ...rest } = earlierLaunch.arm
+
+                  return rest
+                })()
             : waitingFor !== null
               ? undefined
               : yield* matchLiveExperiment(tx, {
@@ -1788,7 +1847,7 @@ export const agentStepsStore = ({
       )
         return undefined
 
-      return yield* db.transaction(tx =>
+      const claimResult = yield* db.transaction(tx =>
         Effect.gen(function* () {
           const leased = () =>
             tx
@@ -1933,26 +1992,42 @@ export const agentStepsStore = ({
           const budgetMillis = budgetAtClaim(launchJson)
           const earlierLeases = offered?.takenAgain === true ? leasesBefore(offered) : undefined
 
+          const offerPassed =
+            launchJson !== null && offer !== undefined ? firstPassedOver(launchJson, placed, offer.skipped) : undefined
+
+          const markArmUnavailable =
+            offerPassed !== undefined &&
+            (offerPassed.place > 0 || offerPassed.firstPassedOver !== undefined) &&
+            launchJson?.arm !== undefined &&
+            (launchJson.arm.design === 'paired' || launchJson.arm.design === 'shadow')
+
           const claimed =
             held ??
             (yield* Effect.gen(function* () {
+              const nextLaunch =
+                launchJson === null
+                  ? undefined
+                  : (() => {
+                      const base =
+                        offer === undefined
+                          ? launchJson
+                          : launchedOn(launchJson, offer, placed, runnable.defaultHarness)
+
+                      const withArm =
+                        markArmUnavailable && base.arm !== undefined
+                          ? { ...base, arm: { ...base.arm, unavailableReason: 'arm_unavailable' as const } }
+                          : base
+
+                      return withEarlierLeases(
+                        signedInAs(withArm, runnable.signIns, subscriptionsBlockedBy),
+                        earlierLeases
+                      )
+                    })()
+
               const [attempt] = yield* tx
                 .update(stepAttempts)
                 .set({
-                  ...(launchJson === null
-                    ? undefined
-                    : {
-                        launchJson: withEarlierLeases(
-                          signedInAs(
-                            offer === undefined
-                              ? launchJson
-                              : launchedOn(launchJson, offer, placed, runnable.defaultHarness),
-                            runnable.signIns,
-                            subscriptionsBlockedBy
-                          ),
-                          earlierLeases
-                        )
-                      }),
+                  ...(nextLaunch === undefined ? undefined : { launchJson: nextLaunch }),
                   startedAt: candidate.attempt.startedAt ?? now,
                   // The budget is for running: a Step queued behind older Runs has spent none of it.
                   ...(candidate.attempt.deadlineAt !== null || budgetMillis === undefined
@@ -1971,17 +2046,19 @@ export const agentStepsStore = ({
               const choiceRecordJson =
                 launchJson !== null &&
                 offer !== undefined &&
+                offerPassed !== undefined &&
                 attempt.choiceRecordJson !== null &&
                 attempt.choiceRecordJson.claim === undefined
                   ? yield* recordChoiceClaim(tx, {
                       stepAttemptId: attempt.id,
                       claim: buildChoiceClaim({
-                        chosenIndex: firstPassedOver(launchJson, placed, offer.skipped).place,
+                        chosenIndex: offerPassed.place,
                         choice: offer.choice,
                         skipped: offer.skipped,
                         runnerId: input.runnerId,
                         claimedAt: now
-                      })
+                      }),
+                      ...(markArmUnavailable ? { markArmUnavailable: true } : undefined)
                     })
                   : attempt.choiceRecordJson
 
@@ -2102,6 +2179,35 @@ export const agentStepsStore = ({
           }
         })
       )
+
+      // Queue paired/shadow side attempts AFTER the claim transaction commits so lock order stays
+      // `experiments -> step_attempts -> work_units -> runs -> experiment_side_attempts`.
+      const claimArm = claimResult?.attempt.launchJson?.arm
+
+      if (
+        claimResult !== undefined &&
+        input.deferExperimentSideEnqueue !== true &&
+        !isExperimentSideAttempt(claimResult.attempt) &&
+        (claimArm?.design === 'paired' || claimArm?.design === 'shadow') &&
+        (claimResult.attempt.briefJson !== null ||
+          claimResult.attempt.launchJson?.contextPackId !== undefined ||
+          claimResult.run.taskId === null)
+      ) {
+        yield* enqueueLiveExperimentSideAttempts(db, {
+          stepAttemptId: claimResult.attempt.id,
+          now
+        }).pipe(
+          Effect.catch(error =>
+            Effect.logWarning('experiment_paired.enqueue_after_claim_failed', {
+              stepAttemptId: claimResult.attempt.id,
+              experimentId: claimArm.experimentId,
+              error: error instanceof Error ? error.message : String(error)
+            })
+          )
+        )
+      }
+
+      return claimResult
     }).pipe(noticed),
   heartbeatAgentStep: (lease, leaseDurationSeconds, harnessStarted, usageReading) =>
     Effect.gen(function* () {
@@ -2223,13 +2329,11 @@ export const agentStepsStore = ({
                 yield* forgetLostOutput(tx, attempt, now)
                 const failure = yield* recordOutOfMemory(tx, unit, crashed.outOfMemory, now)
 
-                if (failure !== undefined)
-                  return yield* settleAgentStep(
-                    tx,
-                    attempt,
-                    { status: 'failed', reason: failure, code: 'out_of_memory' },
-                    now
-                  )
+                if (failure !== undefined) {
+                  yield* settleAgentStep(tx, attempt, { status: 'failed', reason: failure, code: 'out_of_memory' }, now)
+
+                  return sideAutoStopTargetOf(attempt)
+                }
               } else if (crashed?.environmentLost === true) {
                 const unit = yield* requireLease(tx, lease, 'agent_step')
                 const failure = yield* environmentLost(tx, { attempt, unit }, now)
@@ -2240,7 +2344,9 @@ export const agentStepsStore = ({
                     `${failure}. The last time: ${crashed.reason}`
                   )
 
-                  return yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
+                  yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
+
+                  return sideAutoStopTargetOf(attempt)
                 }
               }
 
@@ -2248,9 +2354,19 @@ export const agentStepsStore = ({
             }
 
             yield* releaseLeaseIn(tx, lease, 'agent_step')
+
+            return undefined
           })
         )
-        .pipe(noticed)
+        .pipe(
+          Effect.tap(target =>
+            target === undefined
+              ? Effect.void
+              : evaluateAutoStopForExperimentIds(db, target.workspaceId, [target.experimentId])
+          ),
+          Effect.asVoid,
+          noticed
+        )
     }),
   leaveAgentStep: lease =>
     db.transaction(tx =>
@@ -2491,7 +2607,7 @@ export const agentStepsStore = ({
                     },
                     now
                   )
-                )
+                ).pipe(Effect.as(sideAutoStopTargetOf(attempt)))
               }
 
               const summary = !passed.untried
@@ -2519,10 +2635,13 @@ export const agentStepsStore = ({
               harnessHold === undefined &&
               attempt.deadlineAt !== null &&
               attempt.deadlineAt <= now
-            )
-              return yield* settleOverrun(tx, attempt, now)
+            ) {
+              yield* settleOverrun(tx, attempt, now)
 
-            return yield* settleAgentStep(
+              return sideAutoStopTargetOf(attempt)
+            }
+
+            yield* settleAgentStep(
               tx,
               attempt,
               {
@@ -2532,6 +2651,8 @@ export const agentStepsStore = ({
               },
               now
             )
+
+            return sideAutoStopTargetOf(attempt)
           }
 
           const baseSync = isBaseSync(attempt)
@@ -2547,13 +2668,16 @@ export const agentStepsStore = ({
             ? yield* readExperimentSideAttemptOutputIn(tx, attempt.id)
             : (attempt.submittedOutputJson ?? (ranNoAgent ? {} : null))
 
-          if (submitted === null)
-            return yield* settleAgentStep(
+          if (submitted === null) {
+            yield* settleAgentStep(
               tx,
               attempt,
               { status: 'failed', reason: 'The agent finished without submitting its Output' },
               now
             )
+
+            return sideAutoStopTargetOf(attempt)
+          }
 
           if (
             !sideAttempt &&
@@ -2601,9 +2725,19 @@ export const agentStepsStore = ({
                 similar: similarService ?? taskSimilarIn(tx)
               })
           }
+
+          return sideAutoStopTargetOf(attempt)
         })
       )
-      .pipe(noticed)
+      .pipe(
+        Effect.tap(target =>
+          target !== undefined && 'experimentId' in target
+            ? evaluateAutoStopForExperimentIds(db, target.workspaceId, [target.experimentId])
+            : Effect.void
+        ),
+        Effect.asVoid,
+        noticed
+      )
 })
 
 /**
@@ -2762,7 +2896,20 @@ const withChoice = (launch: ProgramStepLaunch, choice: AgentChoice) => {
     ...kept
   } = launch
 
-  return { ...kept, ...choiceLaunch(choice) }
+  const arm =
+    kept.arm === undefined
+      ? undefined
+      : (() => {
+          const { unavailableReason: _unavailable, ...rest } = kept.arm
+
+          return rest
+        })()
+
+  return {
+    ...kept,
+    ...(arm === undefined ? undefined : { arm }),
+    ...choiceLaunch(choice)
+  }
 }
 
 const launchedOn = (
@@ -3045,6 +3192,20 @@ const settleOverrun = (tx: Transaction, attempt: StepAttempt, now: Date) =>
     )
   )
 
+export interface SideAutoStopTarget {
+  readonly workspaceId: string
+  readonly experimentId: string
+}
+
+export const sideAutoStopTargetOf = (attempt: {
+  readonly workspaceId: string
+  readonly launchJson: { readonly experimentSide?: { readonly experimentId: string } } | null
+}): SideAutoStopTarget | undefined => {
+  const experimentId = attempt.launchJson?.experimentSide?.experimentId
+
+  return experimentId === undefined ? undefined : { workspaceId: attempt.workspaceId, experimentId }
+}
+
 /** Fails each agent Step that ran past its time budget, ending its attempt so its Runner stops the agent. */
 export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
   Effect.gen(function* () {
@@ -3056,9 +3217,16 @@ export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
       .for('update', { skipLocked: true })
       .limit(100)
 
-    yield* Effect.forEach(overdue, attempt => settleOverrun(tx, attempt, now), { discard: true })
+    const sideTargets: SideAutoStopTarget[] = []
 
-    return overdue.length
+    for (const attempt of overdue) {
+      yield* settleOverrun(tx, attempt, now)
+      const target = sideAutoStopTargetOf(attempt)
+
+      if (target !== undefined) sideTargets.push(target)
+    }
+
+    return { count: overdue.length, sideTargets }
   })
 
 /** Locks the agent Steps whose leases lapsed, each followed by its Work Unit. */

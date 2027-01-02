@@ -2,17 +2,9 @@ import { createId, journalSuccess, type RunActorRef, type RunSteer, type RunStee
 import { currentDate, parseDate, toDate } from '@kitman/core/time'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import {
-  runEventWaits,
-  runMessageObservations,
-  runMessages,
-  runs,
-  stepAttempts,
-  workUnits,
-  type EventWaitAlternative
-} from '@kitman/db'
+import { runEventWaits, runMessages, runs, stepAttempts, workUnits, type EventWaitAlternative } from '@kitman/db'
 import { encodeJsonStringSync } from '@kitman/core/json'
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, notLike, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, notLike, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, refuseClosed } from './errors'
@@ -20,8 +12,20 @@ import { lockEventWaits } from './event-waits'
 import { settleDeferred, type Transaction } from './program-journal'
 import { restartOnLatestPmLoopIn } from './program-run/pm-loop-upgrade'
 import { pausedLineage } from './runner-eligibility'
+import {
+  failPendingSteers,
+  lockedSteers,
+  observeSteers as observe,
+  steerOutcomesOf as outcomesOf,
+  steerReturned as returned,
+  steerStream as stream,
+  steerToStepAttempt as toStepAttempt,
+  waitingSteers as waiting,
+  type SteerMessageRow as MessageRow,
+  type SteerOutcome as Outcome
+} from './steering-pending'
 
-const stream = 'steer'
+export { failPendingSteers }
 
 const branchWritersRecipient = 'branch_writers'
 
@@ -67,120 +71,12 @@ const branchLineageOf = (runId: string, repoBindingId: string, branch: string) =
 
 type Db = KitmanDbValue | Transaction
 
-type MessageRow = typeof runMessages.$inferSelect
-
 /** The lease of a StepAttempt whose claim takes steers into the prompt. */
 type StepLease = { readonly stepAttemptId: string; readonly leaseId: string | null }
-
-/** A steer's outcome; RunMessages are immutable, so delivery is recorded as an observation of one. */
-type Outcome = {
-  readonly delivery: 'delivered' | 'failed'
-  readonly stepAttemptId?: string
-  /** The lease whose claim took it into the StepAttempt's prompt. */
-  readonly leaseId?: string
-}
-
-/** What undoes a delivery to a StepAttempt that never started, so the steer waits again. */
-const returned = 'returned'
 
 const textOf = (row: MessageRow) => (row.payloadJson.type === 'instruction' ? row.payloadJson.instruction : '')
 
 const addressedTo = (row: MessageRow) => (row.recipientJson.kind === 'step_attempt' ? row.recipientJson.id : undefined)
-
-const outcomesOf = (db: Db, messageIds: readonly string[]) =>
-  messageIds.length === 0
-    ? Effect.succeed(new Map<string, Outcome>())
-    : db
-        .select()
-        .from(runMessageObservations)
-        .where(
-          and(
-            inArray(runMessageObservations.messageId, [...messageIds]),
-            inArray(runMessageObservations.kind, ['delivered', 'failed', returned])
-          )
-        )
-        .orderBy(asc(runMessageObservations.createdAt), asc(runMessageObservations.id))
-        .pipe(
-          Effect.map(rows => {
-            const outcomes = new Map<string, Outcome>()
-
-            for (const row of rows) {
-              if (row.kind === returned) {
-                outcomes.delete(row.messageId)
-                continue
-              }
-
-              const recorded = RuntimeType.toJsonValue(row.actorJson)
-              const { stepAttemptId, leaseId } = RuntimeType.isJsonObject(recorded) ? recorded : {}
-
-              outcomes.set(row.messageId, {
-                delivery: row.kind === 'delivered' ? 'delivered' : 'failed',
-                ...(RuntimeType.isString(stepAttemptId) ? { stepAttemptId } : undefined),
-                ...(RuntimeType.isString(leaseId) ? { leaseId } : undefined)
-              })
-            }
-
-            return outcomes
-          })
-        )
-
-const observe = (
-  db: Db,
-  rows: readonly MessageRow[],
-  { delivery, ...to }: Omit<Outcome, 'delivery'> & { readonly delivery: Outcome['delivery'] | typeof returned },
-  by: string
-) =>
-  rows.length === 0
-    ? Effect.void
-    : db
-        .insert(runMessageObservations)
-        .values(
-          rows.map(row => ({
-            id: createId(),
-            workspaceId: row.workspaceId,
-            messageId: row.id,
-            kind: delivery,
-            actorJson: { kind: by, ...to },
-            // The latest observation holds, and a transaction that waited for a lock began before the one it follows.
-            createdAt: sql`clock_timestamp()`
-          }))
-        )
-        .pipe(Effect.asVoid)
-
-/** The steers matching `where`, locked, each with its outcome once it has one, oldest first. */
-const lockedSteers = (db: Db, where: SQL | undefined) =>
-  Effect.gen(function* () {
-    const rows = yield* db
-      .select()
-      .from(runMessages)
-      .where(and(eq(runMessages.streamKey, stream), where))
-      .orderBy(asc(runMessages.sequence))
-      .for('update')
-
-    const outcomes = yield* outcomesOf(
-      db,
-      rows.map(row => row.id)
-    )
-
-    return rows.map(row => ({ row, outcome: outcomes.get(row.id) }))
-  })
-
-/** The steers matching `where` that have no outcome yet, oldest first. */
-const waiting = (db: Db, where: SQL | undefined) =>
-  Effect.map(lockedSteers(db, where), steers =>
-    steers.flatMap(({ row, outcome }) => (outcome === undefined ? [row] : []))
-  )
-
-// A steer to a StepAttempt is on its Run's stream; naming the Run reads that stream's index, not every Run's messages.
-const toStepAttempt = (stepAttemptId: string) =>
-  and(
-    eq(
-      runMessages.rootRunId,
-      sql`(select ${stepAttempts.runId} from ${stepAttempts} where ${stepAttempts.id} = ${stepAttemptId})`
-    ),
-    sql`${runMessages.recipientJson}->>'kind' = 'step_attempt'`,
-    sql`${runMessages.recipientJson}->>'id' = ${stepAttemptId}`
-  )
 
 /**
  * The agent Step whose Session is live: claimed by a Runner and not settled. A judge's Session, an `applyChange`
@@ -634,12 +530,6 @@ export const recordSteerDelivery = (
     Effect.flatMap(waiting(tx, and(eq(runMessages.id, input.messageId), toStepAttempt(input.stepAttemptId))), rows =>
       observe(tx, rows, { delivery: input.delivered ? 'delivered' : 'failed' }, 'runner')
     )
-  )
-
-/** A Session that ended takes its undelivered steers with it. */
-export const failPendingSteers = (tx: Transaction, stepAttemptId: string) =>
-  Effect.flatMap(waiting(tx, toStepAttempt(stepAttemptId)), rows =>
-    observe(tx, rows, { delivery: 'failed' }, 'session_ended')
   )
 
 /** A stopped Run delivers none of its waiting steers. */

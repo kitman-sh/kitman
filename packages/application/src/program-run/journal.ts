@@ -41,6 +41,7 @@ import { runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
 import { indexReviewRunFindingsIn } from '../review-findings'
 import { emitReviewRunRoundsSignalIn, supersedeRefusedAttemptSignalsIn } from '../signal-producers'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
+import { evaluateAutoStopForExperimentIds, evaluateAutoStopForRunCluster } from '../experiment-verdicts'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
 import { wakeStepsWaitingOnClassificationSweepIn } from './classification-wait'
 import { claimsSettledIn } from './claims'
@@ -366,25 +367,43 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
         )
       ),
     finish: (lease, outcome) =>
-      settle(lease, outcome.status, outcome.status === 'failed' ? outcome.hostCause : undefined, (tx, run, now) =>
-        // A replay of a settled Run's journal finishes it again; the first finish already said how it ended.
-        !unsettledStatuses.includes(run.status)
-          ? Effect.void
-          : Effect.flatMap(redactorFor(run.id), redact =>
-              endRunIn(
-                tx,
-                run.id,
-                outcome.status === 'completed'
-                  ? { status: outcome.status, outputJson: redact(outcome.output) }
-                  : {
-                      status: outcome.status,
-                      failureSummary: safeFailureSummary(redact(outcome.failureSummary)),
-                      died: outcome.died === true
-                    },
-                now
-              )
-            )
-      ),
+      Effect.gen(function* () {
+        let endedRun: { readonly workspaceId: string; readonly runId: string } | undefined
+
+        yield* settle(
+          lease,
+          outcome.status,
+          outcome.status === 'failed' ? outcome.hostCause : undefined,
+          (tx, run, now) =>
+            // A replay of a settled Run's journal finishes it again; the first finish already said how it ended.
+            !unsettledStatuses.includes(run.status)
+              ? Effect.void
+              : Effect.flatMap(redactorFor(run.id), redact =>
+                  Effect.tap(
+                    endRunIn(
+                      tx,
+                      run.id,
+                      outcome.status === 'completed'
+                        ? { status: outcome.status, outputJson: redact(outcome.output) }
+                        : {
+                            status: outcome.status,
+                            failureSummary: safeFailureSummary(redact(outcome.failureSummary)),
+                            died: outcome.died === true
+                          },
+                      now
+                    ),
+                    () =>
+                      Effect.sync(() => {
+                        endedRun = { workspaceId: run.workspaceId, runId: run.id }
+                      })
+                  )
+                )
+        )
+
+        if (endedRun !== undefined) {
+          yield* evaluateAutoStopForRunCluster(db, endedRun.workspaceId, endedRun.runId)
+        }
+      }),
     fireDueClocks: candidateNow =>
       Effect.gen(function* () {
         const now = candidateNow ?? (yield* currentDate)
@@ -449,10 +468,31 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
                 { discard: true }
               )
 
-              return due.length + (yield* expireEventWaits(tx, now)) + (yield* expireOverdueAgentSteps(tx, now))
+              const expiredOverdue = yield* expireOverdueAgentSteps(tx, now)
+
+              return {
+                count: due.length + (yield* expireEventWaits(tx, now)) + expiredOverdue.count,
+                sideTargets: expiredOverdue.sideTargets
+              }
             })
           )
           .pipe(
+            Effect.tap(({ sideTargets }) => {
+              const byWorkspace = new Map<string, string[]>()
+
+              for (const target of sideTargets) {
+                const list = byWorkspace.get(target.workspaceId) ?? []
+                list.push(target.experimentId)
+                byWorkspace.set(target.workspaceId, list)
+              }
+
+              return Effect.forEach(
+                [...byWorkspace.entries()],
+                ([workspaceId, ids]) => evaluateAutoStopForExperimentIds(db, workspaceId, ids),
+                { discard: true }
+              )
+            }),
+            Effect.map(({ count }) => count),
             // Its own transaction, so a hold is never locked after a Run: see "Row lock order".
             Effect.flatMap(fired =>
               Effect.map(

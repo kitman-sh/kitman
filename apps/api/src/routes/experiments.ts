@@ -4,6 +4,7 @@ import {
   experimentHistory,
   KitmanDb,
   listExperiments,
+  proposeExperimentArm,
   showExperiment,
   startExperiment,
   stopExperiment,
@@ -17,19 +18,22 @@ import {
   ExperimentErrorRateHelp,
   ExperimentHistory,
   ExperimentList,
+  ExperimentProposeInput,
   ExperimentQuery,
   ExperimentShow,
   ExperimentUpdate,
+  Proposal,
   type ExperimentOwner
 } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
-import type { ActorContext } from '../auth/actor-context'
+import { teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
+import { ProposalService } from '../services/proposal.service'
 import { TeamService } from '../services/team-context.service'
 import {
   requireTeamContentAccessForActor,
@@ -42,7 +46,7 @@ import { createAuthenticatedRouteContextParser, routeContextCandidates } from '.
 
 type ExperimentRouteContext = {
   readonly actor: ActorContext
-  readonly run: RunEffect<KitmanDb | TeamService | WorkspaceAccessService>
+  readonly run: RunEffect<KitmanDb | ProposalService | TeamService | WorkspaceAccessService>
 }
 
 const parseContext = createAuthenticatedRouteContextParser<ExperimentRouteContext>()
@@ -139,6 +143,7 @@ export const ExperimentRoutes = new Elysia({ tags: ['Experiments'] })
               arms: body.arms,
               baseline: body.baseline,
               design: body.design,
+              ...(body.sample === undefined ? undefined : { sample: body.sample }),
               unit: body.unit,
               measure: body.measure,
               ...(body.errorRate === undefined ? undefined : { errorRate: body.errorRate }),
@@ -210,6 +215,7 @@ export const ExperimentRoutes = new Elysia({ tags: ['Experiments'] })
               ...(body.arms === undefined ? undefined : { arms: body.arms }),
               ...(body.baseline === undefined ? undefined : { baseline: body.baseline }),
               ...(body.design === undefined ? undefined : { design: body.design }),
+              ...(body.sample === undefined ? undefined : { sample: body.sample }),
               ...(body.unit === undefined ? undefined : { unit: body.unit }),
               ...(body.measure === undefined ? undefined : { measure: body.measure }),
               ...(body.errorRate === undefined ? undefined : { errorRate: body.errorRate }),
@@ -305,7 +311,9 @@ export const ExperimentRoutes = new Elysia({ tags: ['Experiments'] })
           )
 
           // SAFETY: Elysia validates this body against the route's declared response schema; nominal types match.
-          return (yield* KitmanDb.use(db => startExperiment(db, owner, params.id, { userId }))) as never
+          return (yield* KitmanDb.use(db =>
+            startExperiment(db, owner, params.id, { userId, reader: teamReaderOf(actor) })
+          )) as never
         })
       )
     },
@@ -345,6 +353,47 @@ export const ExperimentRoutes = new Elysia({ tags: ['Experiments'] })
       response: { 200: standardResponse(Experiment) },
       detail: {
         description: 'Stops a running Experiment and writes a stopped revision.'
+      }
+    }
+  )
+  .post(
+    '/workspaces/:workspaceId/experiments/:id/propose',
+    ({ params, body, ...context }) => {
+      const { actor, run } = contextOf(context)
+
+      return run(
+        Effect.gen(function* () {
+          const owner = yield* requireOwnerAccess(
+            actor,
+            { workspaceId: params.workspaceId, ...(body.teamId === undefined ? undefined : { teamId: body.teamId }) },
+            true
+          )
+
+          const opened = yield* KitmanDb.use(db =>
+            proposeExperimentArm(db, owner, params.id, {
+              arm: body.arm,
+              actor: {
+                actorType: actor.actorType,
+                actorId: actor.actorId,
+                ...(actor.actorType === 'delegated_agent' ? { delegatedByUserId: actor.delegatedByUserId } : undefined)
+              }
+            })
+          )
+
+          const detail = yield* (yield* ProposalService).get(opened.proposalId)
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; nominal types match.
+          return detail.proposal as never
+        })
+      )
+    },
+    {
+      params: idParams,
+      body: standard(ExperimentProposeInput, { onExcessProperty: 'error' }),
+      response: { 200: standardResponse(Proposal) },
+      detail: {
+        description:
+          'Opens a Proposal (model_profile, agent_rule, or classifier) by hand for the named arm of an Experiment. When the arm does not qualify, the Proposal body explicitly says so and names the disqualifying measures.'
       }
     }
   )
