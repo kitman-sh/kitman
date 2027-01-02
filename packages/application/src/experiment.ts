@@ -18,6 +18,8 @@ import {
   PinnedHarnessIds,
   validateAgentRuleFactsAgainstClassifiers,
   validateExperimentArms,
+  validateExperimentMeasureForDesign,
+  validateExperimentTrafficConfig,
   validateReplayExperimentSample,
   validateSimilarExperimentUnit,
   type AgentRuleCandidate,
@@ -35,6 +37,7 @@ import {
   type ExperimentAssignment,
   type ExperimentDeleted,
   type ExperimentDesign,
+  type ExperimentGuardrail,
   type ExperimentHistory,
   type ExperimentList,
   type ExperimentMatch,
@@ -45,6 +48,7 @@ import {
   type ExperimentPinnedProfile,
   type ExperimentRevision,
   type ExperimentServedModeCount,
+  type ExperimentShares,
   type ExperimentShow,
   type ExperimentUnit,
   type ExperimentVerdictSummary,
@@ -60,6 +64,7 @@ import { classifiers, experimentRevisions, experiments, modelProfiles, similarIm
 import { TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import {
@@ -342,6 +347,11 @@ const toExperimentRevision = (row: typeof experimentRevisions.$inferSelect): Exp
   arms: row.armsJson,
   baseline: row.baseline,
   design: row.design,
+  ...(row.sharesJson === null ? undefined : { shares: row.sharesJson }),
+  ...(row.stepsJson === null ? undefined : { steps: row.stepsJson }),
+  ...(row.currentStepIndex === null ? undefined : { currentStepIndex: row.currentStepIndex }),
+  ...(row.guardrailsJson === null ? undefined : { guardrails: row.guardrailsJson }),
+  ...(row.vetoJson === null ? undefined : { veto: row.vetoJson }),
   ...(row.sampleJson === null ? undefined : { sample: row.sampleJson }),
   unit: row.unit,
   measure: row.measureJson,
@@ -371,6 +381,11 @@ const writeRevision = (
     armsJson: row.armsJson,
     baseline: row.baseline,
     design: row.design,
+    sharesJson: row.sharesJson,
+    stepsJson: row.stepsJson,
+    currentStepIndex: row.currentStepIndex,
+    guardrailsJson: row.guardrailsJson,
+    vetoJson: row.vetoJson,
     sampleJson: row.sampleJson,
     unit: row.unit,
     measureJson: row.measureJson,
@@ -491,6 +506,9 @@ export const createExperiment = (
     readonly arms: readonly ExperimentArmInput[]
     readonly baseline: string
     readonly design: ExperimentDesign
+    readonly shares?: ExperimentShares | undefined
+    readonly steps?: readonly number[] | undefined
+    readonly guardrails?: readonly ExperimentGuardrail[] | undefined
     readonly sample?: ReplaySample | undefined
     readonly unit: ExperimentUnit
     readonly measure: ExperimentMeasure
@@ -518,6 +536,20 @@ export const createExperiment = (
 
         if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
 
+        const trafficError = validateExperimentTrafficConfig({
+          design: input.design,
+          arms,
+          shares: input.shares,
+          steps: input.steps,
+          guardrails: input.guardrails
+        })
+
+        if (trafficError !== undefined) return yield* new ApplicationError('experiment_invalid', trafficError)
+
+        const measureError = validateExperimentMeasureForDesign(input.design, input.measure)
+
+        if (measureError !== undefined) return yield* new ApplicationError('experiment_invalid', measureError)
+
         const id = createId()
 
         const [row] = yield* tx
@@ -531,6 +563,11 @@ export const createExperiment = (
             armsJson: arms,
             baseline: input.baseline,
             design: input.design,
+            sharesJson: input.shares ?? null,
+            stepsJson: input.steps === undefined ? null : [...input.steps],
+            currentStepIndex: input.design === 'canary' && input.steps !== undefined ? 0 : null,
+            guardrailsJson: input.guardrails === undefined ? null : [...input.guardrails],
+            vetoJson: null,
             sampleJson: input.sample ?? null,
             unit: input.unit,
             measureJson: input.measure,
@@ -567,6 +604,9 @@ export const updateExperiment = (
     readonly arms?: readonly ExperimentArmInput[] | undefined
     readonly baseline?: string | undefined
     readonly design?: ExperimentDesign | undefined
+    readonly shares?: ExperimentShares | null | undefined
+    readonly steps?: readonly number[] | null | undefined
+    readonly guardrails?: readonly ExperimentGuardrail[] | null | undefined
     readonly sample?: ReplaySample | null | undefined
     readonly unit?: ExperimentUnit | undefined
     readonly measure?: ExperimentMeasure | undefined
@@ -611,10 +651,31 @@ export const updateExperiment = (
         if (unitError !== undefined) return yield* new ApplicationError('experiment_invalid', unitError)
 
         const design = input.design ?? current.design
+        const shares = input.shares === undefined ? (current.sharesJson ?? undefined) : (input.shares ?? undefined)
+        const steps = input.steps === undefined ? (current.stepsJson ?? undefined) : (input.steps ?? undefined)
+
+        const guardrails =
+          input.guardrails === undefined ? (current.guardrailsJson ?? undefined) : (input.guardrails ?? undefined)
+
         const sample = input.sample === undefined ? (current.sampleJson ?? undefined) : (input.sample ?? undefined)
         const sampleError = validateReplayExperimentSample(design, sample)
 
         if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
+
+        const trafficError = validateExperimentTrafficConfig({
+          design,
+          arms,
+          shares,
+          steps,
+          guardrails
+        })
+
+        if (trafficError !== undefined) return yield* new ApplicationError('experiment_invalid', trafficError)
+
+        const measure = input.measure ?? current.measureJson
+        const measureError = validateExperimentMeasureForDesign(design, measure)
+
+        if (measureError !== undefined) return yield* new ApplicationError('experiment_invalid', measureError)
 
         const revision = current.revision + 1
 
@@ -626,6 +687,10 @@ export const updateExperiment = (
             armsJson: arms,
             baseline,
             design,
+            sharesJson: shares ?? null,
+            stepsJson: steps === undefined ? null : [...steps],
+            currentStepIndex: design === 'canary' && steps !== undefined ? 0 : null,
+            guardrailsJson: guardrails === undefined ? null : [...guardrails],
             sampleJson: sample ?? null,
             unit: input.unit ?? current.unit,
             measureJson: input.measure ?? current.measureJson,
@@ -790,6 +855,20 @@ export const startExperiment = (
 
         if (sampleError !== undefined) return yield* new ApplicationError('experiment_invalid', sampleError)
 
+        const trafficError = validateExperimentTrafficConfig({
+          design: current.design,
+          arms: current.armsJson,
+          shares: current.sharesJson ?? undefined,
+          steps: current.stepsJson ?? undefined,
+          guardrails: current.guardrailsJson ?? undefined
+        })
+
+        if (trafficError !== undefined) return yield* new ApplicationError('experiment_invalid', trafficError)
+
+        const measureError = validateExperimentMeasureForDesign(current.design, current.measureJson)
+
+        if (measureError !== undefined) return yield* new ApplicationError('experiment_invalid', measureError)
+
         let matchedAA: { readonly id: string; readonly aaFloor: number; readonly aaErrorRate: number } | undefined
 
         if (current.measureJson.quality !== undefined && !isAAExperiment(current.armsJson)) {
@@ -898,6 +977,7 @@ export const startExperiment = (
           .set({
             armsJson: pinnedArms,
             status: 'running',
+            ...(current.design === 'canary' && current.stepsJson !== null ? { currentStepIndex: 0 } : undefined),
             revision,
             startedAt: now,
             updatedAt: now,
@@ -938,6 +1018,89 @@ export const startExperiment = (
     }
 
     return started
+  })
+
+/**
+ * Advances a running canary Experiment to its next step and writes an `advanced` revision.
+ * Refuses non-canary, non-running, vetoed, or already-at-last-step Experiments.
+ * Authorization (personDeciding + editor access) is enforced at the API route boundary.
+ */
+export const advanceExperiment = (
+  db: KitmanDbValue,
+  owner: ExperimentOwner,
+  id: string,
+  input: { readonly userId: string; readonly now?: Date }
+): Effect.Effect<Experiment, Error> =>
+  Effect.gen(function* () {
+    const now = input.now ?? (yield* currentDate)
+
+    return yield* db.transaction(tx =>
+      Effect.gen(function* () {
+        yield* lockExperimentOwner(tx, owner)
+
+        const [current] = yield* tx
+          .select()
+          .from(experiments)
+          .where(and(ownerWhere(owner), eq(experiments.id, id), isNull(experiments.deletedAt)))
+          .limit(1)
+          .for('update')
+
+        if (current === undefined) return yield* new ApplicationNotFoundError(`Experiment "${id}" not found`)
+
+        if (current.design !== 'canary')
+          return yield* new ApplicationError(
+            'experiment_invalid_transition',
+            `Cannot advance Experiment "${current.name}" because its design is "${current.design}"; only canary Experiments can be advanced.`
+          )
+
+        if (current.status !== 'running')
+          return yield* new ApplicationError(
+            'experiment_invalid_transition',
+            `Cannot advance Experiment "${current.name}" because it is ${current.status}; only running canary Experiments can be advanced.`
+          )
+
+        if (current.vetoJson !== null)
+          return yield* new ApplicationError(
+            'experiment_invalid_transition',
+            `Cannot advance Experiment "${current.name}" because it has been vetoed by guardrail "${current.vetoJson.signal}".`
+          )
+
+        const steps = current.stepsJson
+
+        if (steps === null || steps.length === 0)
+          return yield* new ApplicationError(
+            'experiment_invalid',
+            `Canary Experiment "${current.name}" has no configured steps.`
+          )
+
+        const currentIndex = current.currentStepIndex ?? 0
+
+        if (currentIndex >= steps.length - 1)
+          return yield* new ApplicationError(
+            'experiment_invalid_transition',
+            `Cannot advance Experiment "${current.name}": already at the last step (${steps[currentIndex]}%, step ${currentIndex + 1} of ${steps.length}).`
+          )
+
+        const nextStepIndex = currentIndex + 1
+        const revision = current.revision + 1
+
+        const [row] = yield* tx
+          .update(experiments)
+          .set({
+            currentStepIndex: nextStepIndex,
+            revision,
+            updatedAt: now
+          })
+          .where(eq(experiments.id, current.id))
+          .returning()
+
+        if (row === undefined) return yield* new ApplicationError('internal', 'Failed to advance Experiment')
+
+        yield* writeRevision(tx, row, 'advanced', input.userId, now)
+
+        return toExperiment(row)
+      })
+    )
   })
 
 /** Stops a running Experiment and writes a `stopped` revision. */
@@ -1129,6 +1292,186 @@ export const resolveClassifierNeighbourExamplesArmIn = (
     }
 
     return undefined
+  })
+
+export interface LiveTrafficExperimentResolution {
+  readonly experimentId: string
+  readonly design: 'split' | 'canary'
+  readonly baseline: string
+  readonly effectiveArm: ExperimentArm
+  readonly assignedArmName: string
+  readonly stepIndex: number
+  readonly vetoed: boolean
+  readonly choiceRecordArm: ChoiceRecordArm
+}
+
+/**
+ * Matches a live agent Step against running `split` or `canary` agent-rule Experiments
+ * (Team takes precedence over Workspace). Assigns new units deterministically against current shares,
+ * keeps assignments sticky, and redirects both new and existing challenger units to baseline with
+ * `vetoed: true` once a guardrail veto has fired.
+ */
+export const resolveLiveTrafficExperimentIn = (
+  tx: Transaction,
+  input: {
+    readonly workspaceId: string
+    readonly teamId: string | null
+    readonly runId: string
+    readonly taskId: string | null
+    readonly stepKey: string
+    readonly personId?: string | null
+    readonly target: {
+      readonly agent: { readonly id: string; readonly extendsChain: readonly string[] }
+      readonly role?: string | undefined
+      readonly loop?: string | undefined
+    }
+    readonly facts: FactSnapshot
+    readonly now?: Date | undefined
+  }
+): Effect.Effect<LiveTrafficExperimentResolution | undefined, Error> =>
+  Effect.gen(function* () {
+    const ownerCondition =
+      input.teamId === null
+        ? isNull(experiments.teamId)
+        : or(isNull(experiments.teamId), eq(experiments.teamId, input.teamId))
+
+    const rows = yield* tx
+      .select()
+      .from(experiments)
+      .where(
+        and(
+          eq(experiments.workspaceId, input.workspaceId),
+          ownerCondition,
+          eq(experiments.status, 'running'),
+          isNull(experiments.deletedAt)
+        )
+      )
+      .orderBy(asc(experiments.createdAt), asc(experiments.id))
+
+    if (rows.length === 0) return undefined
+
+    const ordered = [...rows.filter(row => row.teamId !== null), ...rows.filter(row => row.teamId === null)]
+
+    for (const row of ordered) {
+      if (row.design !== 'split' && row.design !== 'canary') continue
+
+      if (row.sharesJson === null && row.stepsJson === null) continue
+
+      if (experimentHasSimilarModeArm(row.armsJson) || experimentHasNeighbourExamplesArm(row.armsJson)) continue
+
+      if (!experimentMatches(row.matchJson, input.target)) continue
+
+      if (row.matchJson.facts !== undefined && !evaluate(row.matchJson.facts, input.facts).result) continue
+
+      const unitKeyResult = yield* Effect.try(() =>
+        experimentUnitKey(row.unit, {
+          runId: input.runId,
+          taskId: input.taskId,
+          stepKey: input.stepKey,
+          personId: input.personId ?? null
+        })
+      ).pipe(Effect.option)
+
+      if (Option.isNone(unitKeyResult)) continue
+      const unitKey = unitKeyResult.value
+
+      const assignment = yield* assignExperimentArmIn(tx, {
+        experimentId: row.id,
+        unitKey,
+        ...(input.now === undefined ? undefined : { now: input.now })
+      })
+
+      const isVetoed = row.vetoJson !== null
+      const redirectedFromChallenger = isVetoed && assignment.arm !== row.baseline
+      const effectiveArmName = redirectedFromChallenger ? row.baseline : assignment.arm
+      const effectiveArm = row.armsJson.find(arm => arm.name === effectiveArmName)
+
+      if (effectiveArm === undefined) continue
+
+      const stepIndex = assignment.stepIndex ?? (row.design === 'canary' ? (row.currentStepIndex ?? 0) : 0)
+
+      const pinnedProfiles = (effectiveArm.pinnedProfiles ?? []).map(profile => ({
+        name: profile.name,
+        profileId: profile.profileId,
+        revision: profile.revision,
+        owner: profile.owner
+      }))
+
+      const choiceRecordArm: ChoiceRecordArm = {
+        experimentId: row.id,
+        arm: effectiveArm.name,
+        design: row.design,
+        role: 'live_arm',
+        stepIndex,
+        ...(isVetoed ? { vetoed: true as const } : undefined),
+        ...(redirectedFromChallenger ? { assignedArm: assignment.arm } : undefined),
+        ...(pinnedProfiles.length === 0 ? undefined : { pinnedProfiles })
+      }
+
+      return {
+        experimentId: row.id,
+        design: row.design,
+        baseline: row.baseline,
+        effectiveArm,
+        assignedArmName: assignment.arm,
+        stepIndex,
+        vetoed: isVetoed,
+        choiceRecordArm
+      }
+    }
+
+    return undefined
+  })
+
+/**
+ * Checks whether a previously assigned `split` or `canary` Experiment arm on a retried Step
+ * has since been vetoed and, if so, returns the baseline arm to redirect to with `vetoed: true`.
+ */
+export const resolveVetoRedirectForRetryIn = (
+  tx: Transaction,
+  workspaceId: string,
+  arm: ChoiceRecordArm
+): Effect.Effect<
+  { readonly effectiveArm: ExperimentArm; readonly choiceRecordArm: ChoiceRecordArm } | undefined,
+  Error
+> =>
+  Effect.gen(function* () {
+    if (arm.design !== 'split' && arm.design !== 'canary') return undefined
+
+    if (arm.arm === null || arm.vetoed === true) return undefined
+
+    const [row] = yield* tx
+      .select()
+      .from(experiments)
+      .where(and(eq(experiments.workspaceId, workspaceId), eq(experiments.id, arm.experimentId)))
+      .limit(1)
+
+    if (row === undefined || row.vetoJson === null || arm.arm === row.baseline) return undefined
+
+    const baselineArm = row.armsJson.find(entry => entry.name === row.baseline)
+
+    if (baselineArm === undefined) return undefined
+
+    const pinnedProfiles = (baselineArm.pinnedProfiles ?? []).map(profile => ({
+      name: profile.name,
+      profileId: profile.profileId,
+      revision: profile.revision,
+      owner: profile.owner
+    }))
+
+    return {
+      effectiveArm: baselineArm,
+      choiceRecordArm: {
+        experimentId: row.id,
+        arm: baselineArm.name,
+        design: arm.design,
+        role: 'live_arm',
+        ...(arm.stepIndex === undefined ? undefined : { stepIndex: arm.stepIndex }),
+        vetoed: true,
+        assignedArm: arm.arm,
+        ...(pinnedProfiles.length === 0 ? undefined : { pinnedProfiles })
+      }
+    }
   })
 
 /**

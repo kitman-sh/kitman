@@ -1,4 +1,5 @@
 import {
+  advanceExperiment,
   createExperiment,
   deleteExperiment,
   experimentHistory,
@@ -13,6 +14,7 @@ import {
 import {
   Experiment,
   ExperimentActionInput,
+  ExperimentAdvanceInput,
   ExperimentCreate,
   ExperimentDeleted,
   ExperimentErrorRateHelp,
@@ -30,7 +32,8 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
-import { NotFoundError } from '../http-error'
+import { personDeciding } from '../auth/person-deciding'
+import { ForbiddenError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
 import { ProposalService } from '../services/proposal.service'
@@ -143,6 +146,9 @@ export const ExperimentRoutes = new Elysia({ tags: ['Experiments'] })
               arms: body.arms,
               baseline: body.baseline,
               design: body.design,
+              ...(body.shares === undefined ? undefined : { shares: body.shares }),
+              ...(body.steps === undefined ? undefined : { steps: body.steps }),
+              ...(body.guardrails === undefined ? undefined : { guardrails: body.guardrails }),
               ...(body.sample === undefined ? undefined : { sample: body.sample }),
               unit: body.unit,
               measure: body.measure,
@@ -215,6 +221,9 @@ export const ExperimentRoutes = new Elysia({ tags: ['Experiments'] })
               ...(body.arms === undefined ? undefined : { arms: body.arms }),
               ...(body.baseline === undefined ? undefined : { baseline: body.baseline }),
               ...(body.design === undefined ? undefined : { design: body.design }),
+              ...(body.shares === undefined ? undefined : { shares: body.shares }),
+              ...(body.steps === undefined ? undefined : { steps: body.steps }),
+              ...(body.guardrails === undefined ? undefined : { guardrails: body.guardrails }),
               ...(body.sample === undefined ? undefined : { sample: body.sample }),
               ...(body.unit === undefined ? undefined : { unit: body.unit }),
               ...(body.measure === undefined ? undefined : { measure: body.measure }),
@@ -324,6 +333,42 @@ export const ExperimentRoutes = new Elysia({ tags: ['Experiments'] })
       detail: {
         description:
           'Starts a draft Experiment under a per-Owner lock: refuses overlapping running Experiments in the same Owner, validates errorRate, and pins every referenced Model Profile to its current revision.'
+      }
+    }
+  )
+  .post(
+    '/workspaces/:workspaceId/experiments/:id/advance',
+    ({ params, body, ...context }) => {
+      const { actor, run } = contextOf(context)
+
+      return run(
+        Effect.gen(function* () {
+          const refusal = new ForbiddenError('Only a person may advance a canary Experiment.')
+
+          if (actor.actorType === 'human' && actor.converse !== undefined) return yield* refusal
+
+          const decided = yield* personDeciding(actor, body?.personsWords, refusal)
+
+          const owner = yield* requireOwnerAccess(
+            actor,
+            { workspaceId: params.workspaceId, ...(body?.teamId === undefined ? undefined : { teamId: body.teamId }) },
+            true
+          )
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; nominal types match.
+          return (yield* KitmanDb.use(db =>
+            advanceExperiment(db, owner, params.id, { userId: decided.personId })
+          )) as never
+        })
+      )
+    },
+    {
+      params: idParams,
+      body: standard(Schema.optional(ExperimentAdvanceInput), { onExcessProperty: 'error' }),
+      response: { 200: standardResponse(Experiment) },
+      detail: {
+        description:
+          'Advances a running canary Experiment to its next step. Only a person (or their own agent outside any Step/Run with personsWords) may advance, and advancing past the last step is refused.'
       }
     }
   )

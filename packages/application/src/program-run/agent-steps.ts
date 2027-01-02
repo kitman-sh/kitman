@@ -113,6 +113,8 @@ import { listAgentRules } from '../agent-rule'
 import {
   matchLiveExperiment,
   resolveClassifierNeighbourExamplesArmIn,
+  resolveLiveTrafficExperimentIn,
+  resolveVetoRedirectForRetryIn,
   toClassifierChoiceRecordArm,
   type ClassifierExperimentArmResolution
 } from '../experiment'
@@ -166,6 +168,11 @@ import {
   readExperimentSideAttemptOutputIn,
   recordExperimentSideAttemptTokensIn
 } from '../experiment-side-attempts'
+import {
+  evaluateGuardrailsForRun,
+  liveTrafficGuardrailTargetOf,
+  type LiveTrafficGuardrailTarget
+} from '../experiment-traffic'
 import { evaluateAutoStopForExperimentIds } from '../experiment-verdicts'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
@@ -217,6 +224,7 @@ import { recordOutOfMemory } from './out-of-memory'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { readDefinitionIn } from './surface-readings'
 import {
+  applyLiveTrafficArmIn,
   loadWorkspaceModelRoutingPolicy,
   resolveRunStepRouting,
   routedThatCanRun,
@@ -1457,11 +1465,6 @@ export const agentStepsStore = ({
 
         const effectiveSkills = earlierLaunch !== undefined ? earlierLaunch.skills : effectiveAgent?.skills
 
-        const combinedSkills =
-          surfaceSkills.length === 0
-            ? effectiveSkills
-            : [...new Set([...(effectiveSkills ?? []), ...surfaceSkills.flat()])]
-
         const frozenInstructions =
           earlierLaunch !== undefined ? earlierLaunch.instructions : ruleResolution?.instructions
 
@@ -1656,7 +1659,7 @@ export const agentStepsStore = ({
 
         const primaryChoice = resolved.choices[0]
 
-        const choices =
+        const baseChoices =
           !hasOverride || primaryChoice === undefined
             ? resolved.choices
             : [
@@ -1667,35 +1670,136 @@ export const agentStepsStore = ({
                 }
               ]
 
-        const { domain, routing } = resolved
+        const { domain } = resolved
+
+        const targetAgent = {
+          id: launch.agentId,
+          extendsChain: resolvedAgent?.extendsChain ?? [launch.agentId]
+        }
+
+        const liveArmApplication = yield* Effect.gen(function* () {
+          if (hasOverride || waitingFor !== null) return undefined
+
+          if (earlierLaunch !== undefined) {
+            if (earlierLaunch.arm === undefined) return undefined
+
+            const vetoRedirect = yield* resolveVetoRedirectForRetryIn(tx, run.workspaceId, earlierLaunch.arm)
+
+            if (vetoRedirect === undefined) return undefined
+
+            const applied = yield* applyLiveTrafficArmIn(tx, {
+              workspaceId: run.workspaceId,
+              experimentId: vetoRedirect.choiceRecordArm.experimentId,
+              arm: vetoRedirect.effectiveArm,
+              agent: targetAgent,
+              agentId: launch.agentId,
+              role: launch.role,
+              loop: run.loopId,
+              choices: baseChoices,
+              routing: resolved.routing,
+              ruleCandidates: resolved.ruleCandidates,
+              effort: effectiveAgent?.effort,
+              skills: effectiveSkills,
+              instructions: frozenInstructions,
+              ...(isToolless ? { needs: ClassifierNeeds } : undefined)
+            })
+
+            return {
+              choiceRecordArm:
+                applied.armUnavailable === true
+                  ? { ...vetoRedirect.choiceRecordArm, unavailableReason: 'arm_unavailable' as const }
+                  : vetoRedirect.choiceRecordArm,
+              applied
+            }
+          }
+
+          const liveTraffic = yield* resolveLiveTrafficExperimentIn(tx, {
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            runId: run.id,
+            taskId: run.taskId,
+            stepKey: launch.step,
+            personId: RuntimeType.isString(metadata.requestedByUserId) ? metadata.requestedByUserId : null,
+            target: {
+              agent: targetAgent,
+              role: launch.role,
+              loop: run.loopId
+            },
+            facts,
+            now
+          })
+
+          if (liveTraffic === undefined) return undefined
+
+          const applied = yield* applyLiveTrafficArmIn(tx, {
+            workspaceId: run.workspaceId,
+            experimentId: liveTraffic.experimentId,
+            arm: liveTraffic.effectiveArm,
+            agent: targetAgent,
+            agentId: launch.agentId,
+            role: launch.role,
+            loop: run.loopId,
+            choices: baseChoices,
+            routing: resolved.routing,
+            ruleCandidates: resolved.ruleCandidates,
+            effort: effectiveAgent?.effort,
+            skills: effectiveSkills,
+            instructions: frozenInstructions,
+            ...(isToolless ? { needs: ClassifierNeeds } : undefined)
+          })
+
+          return {
+            choiceRecordArm:
+              applied.armUnavailable === true
+                ? { ...liveTraffic.choiceRecordArm, unavailableReason: 'arm_unavailable' as const }
+                : liveTraffic.choiceRecordArm,
+            applied
+          }
+        })
+
+        const choices = liveArmApplication?.applied.choices ?? baseChoices
+        const routing = liveArmApplication?.applied.routing ?? resolved.routing
+        const finalRuleCandidates = liveArmApplication?.applied.ruleCandidates ?? resolved.ruleCandidates
+        const finalArmSkills = liveArmApplication?.applied.skills ?? effectiveSkills
+
+        const finalSkills =
+          surfaceSkills.length === 0
+            ? finalArmSkills
+            : [...new Set([...(finalArmSkills ?? []), ...surfaceSkills.flat()])]
+
+        const finalFrozenInstructions = liveArmApplication?.applied.instructions ?? frozenInstructions
+
+        const finalEffectiveInstructions =
+          liveArmApplication?.applied.instructions !== undefined
+            ? liveArmApplication.applied.instructions
+            : effectiveInstructions
 
         const experimentArm =
-          earlierLaunch !== undefined
-            ? earlierLaunch.arm === undefined
-              ? undefined
-              : (() => {
-                  const { unavailableReason: _unavailable, ...rest } = earlierLaunch.arm
+          liveArmApplication !== undefined
+            ? liveArmApplication.choiceRecordArm
+            : earlierLaunch !== undefined
+              ? earlierLaunch.arm === undefined
+                ? undefined
+                : (() => {
+                    const { unavailableReason: _unavailable, ...rest } = earlierLaunch.arm
 
-                  return rest
-                })()
-            : waitingFor !== null
-              ? undefined
-              : yield* matchLiveExperiment(tx, {
-                  workspaceId: run.workspaceId,
-                  teamId: run.teamId,
-                  target: {
-                    agent: {
-                      id: launch.agentId,
-                      extendsChain: resolvedAgent?.extendsChain ?? [launch.agentId]
+                    return rest
+                  })()
+              : waitingFor !== null
+                ? undefined
+                : yield* matchLiveExperiment(tx, {
+                    workspaceId: run.workspaceId,
+                    teamId: run.teamId,
+                    target: {
+                      agent: targetAgent,
+                      role: launch.role,
+                      loop: run.loopId
                     },
-                    role: launch.role,
-                    loop: run.loopId
-                  },
-                  facts
-                })
+                    facts
+                  })
 
         const choiceRecord =
-          !hasOverride && earlier !== undefined && earlier.choiceRecordJson !== null
+          !hasOverride && liveArmApplication === undefined && earlier !== undefined && earlier.choiceRecordJson !== null
             ? freshChoiceRecord(earlier.choiceRecordJson)
             : buildChoiceRecord({
                 agentId: launch.agentId,
@@ -1706,7 +1810,7 @@ export const agentStepsStore = ({
                 choices,
                 routing,
                 hasRunOverride: hasOverride,
-                ruleCandidates: hasOverride ? undefined : resolved.ruleCandidates,
+                ruleCandidates: hasOverride ? undefined : finalRuleCandidates,
                 rules: hasOverride ? undefined : resolved.rules,
                 profiles: hasOverride ? undefined : resolved.profiles,
                 facts:
@@ -1764,13 +1868,15 @@ export const agentStepsStore = ({
               ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
               ...(isToolless ? { toolless: true } : undefined),
               ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
-              ...(combinedSkills === undefined || combinedSkills.length === 0 ? undefined : { skills: combinedSkills }),
-              ...(frozenInstructions === undefined ? undefined : { instructions: frozenInstructions }),
+              ...(finalSkills === undefined || finalSkills.length === 0 ? undefined : { skills: finalSkills }),
+              ...(finalFrozenInstructions === undefined ? undefined : { instructions: finalFrozenInstructions }),
               ...(launch.secrets === undefined || launch.secrets.length === 0
                 ? undefined
                 : { secrets: [...launch.secrets] }),
               prompt:
-                effectiveInstructions === undefined ? launch.prompt : `${effectiveInstructions}\n\n${launch.prompt}`,
+                finalEffectiveInstructions === undefined
+                  ? launch.prompt
+                  : `${finalEffectiveInstructions}\n\n${launch.prompt}`,
               ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
               outputSchema: launch.outputSchema,
               ...(launch.timeoutMillis === undefined
@@ -1999,7 +2105,10 @@ export const agentStepsStore = ({
             offerPassed !== undefined &&
             (offerPassed.place > 0 || offerPassed.firstPassedOver !== undefined) &&
             launchJson?.arm !== undefined &&
-            (launchJson.arm.design === 'paired' || launchJson.arm.design === 'shadow')
+            (launchJson.arm.design === 'paired' ||
+              launchJson.arm.design === 'shadow' ||
+              launchJson.arm.design === 'split' ||
+              launchJson.arm.design === 'canary')
 
           const claimed =
             held ??
@@ -2332,7 +2441,7 @@ export const agentStepsStore = ({
                 if (failure !== undefined) {
                   yield* settleAgentStep(tx, attempt, { status: 'failed', reason: failure, code: 'out_of_memory' }, now)
 
-                  return sideAutoStopTargetOf(attempt)
+                  return stepSettlementFollowUpOf(attempt)
                 }
               } else if (crashed?.environmentLost === true) {
                 const unit = yield* requireLease(tx, lease, 'agent_step')
@@ -2346,7 +2455,7 @@ export const agentStepsStore = ({
 
                   yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
 
-                  return sideAutoStopTargetOf(attempt)
+                  return stepSettlementFollowUpOf(attempt)
                 }
               }
 
@@ -2359,11 +2468,7 @@ export const agentStepsStore = ({
           })
         )
         .pipe(
-          Effect.tap(target =>
-            target === undefined
-              ? Effect.void
-              : evaluateAutoStopForExperimentIds(db, target.workspaceId, [target.experimentId])
-          ),
+          Effect.tap(followUp => runStepSettlementFollowUp(db, followUp)),
           Effect.asVoid,
           noticed
         )
@@ -2607,7 +2712,7 @@ export const agentStepsStore = ({
                     },
                     now
                   )
-                ).pipe(Effect.as(sideAutoStopTargetOf(attempt)))
+                ).pipe(Effect.as(stepSettlementFollowUpOf(attempt)))
               }
 
               const summary = !passed.untried
@@ -2638,7 +2743,7 @@ export const agentStepsStore = ({
             ) {
               yield* settleOverrun(tx, attempt, now)
 
-              return sideAutoStopTargetOf(attempt)
+              return stepSettlementFollowUpOf(attempt)
             }
 
             yield* settleAgentStep(
@@ -2652,7 +2757,7 @@ export const agentStepsStore = ({
               now
             )
 
-            return sideAutoStopTargetOf(attempt)
+            return stepSettlementFollowUpOf(attempt)
           }
 
           const baseSync = isBaseSync(attempt)
@@ -2676,7 +2781,7 @@ export const agentStepsStore = ({
               now
             )
 
-            return sideAutoStopTargetOf(attempt)
+            return stepSettlementFollowUpOf(attempt)
           }
 
           if (
@@ -2726,13 +2831,13 @@ export const agentStepsStore = ({
               })
           }
 
-          return sideAutoStopTargetOf(attempt)
+          return stepSettlementFollowUpOf(attempt)
         })
       )
       .pipe(
-        Effect.tap(target =>
-          target !== undefined && 'experimentId' in target
-            ? evaluateAutoStopForExperimentIds(db, target.workspaceId, [target.experimentId])
+        Effect.tap(followUp =>
+          followUp !== undefined && ('side' in followUp || 'guardrailRun' in followUp)
+            ? runStepSettlementFollowUp(db, followUp)
             : Effect.void
         ),
         Effect.asVoid,
@@ -3206,6 +3311,42 @@ export const sideAutoStopTargetOf = (attempt: {
   return experimentId === undefined ? undefined : { workspaceId: attempt.workspaceId, experimentId }
 }
 
+export interface StepSettlementFollowUp {
+  readonly side?: SideAutoStopTarget | undefined
+  readonly guardrailRun?: LiveTrafficGuardrailTarget | undefined
+}
+
+const stepSettlementFollowUpOf = (attempt: {
+  readonly workspaceId: string
+  readonly runId: string
+  readonly choiceRecordJson?: { readonly arm?: { readonly design?: string } } | null
+  readonly launchJson: {
+    readonly experimentSide?: { readonly experimentId: string }
+    readonly arm?: { readonly design?: string }
+  } | null
+}): StepSettlementFollowUp | undefined => {
+  const side = sideAutoStopTargetOf(attempt)
+  const guardrailRun = liveTrafficGuardrailTargetOf(attempt)
+
+  return side === undefined && guardrailRun === undefined ? undefined : { side, guardrailRun }
+}
+
+const runStepSettlementFollowUp = (
+  db: Parameters<typeof evaluateGuardrailsForRun>[0],
+  followUp: StepSettlementFollowUp | undefined
+) =>
+  followUp === undefined
+    ? Effect.void
+    : Effect.gen(function* () {
+        if (followUp.side !== undefined) {
+          yield* evaluateAutoStopForExperimentIds(db, followUp.side.workspaceId, [followUp.side.experimentId])
+        }
+
+        if (followUp.guardrailRun !== undefined) {
+          yield* evaluateGuardrailsForRun(db, followUp.guardrailRun.workspaceId, followUp.guardrailRun.runId)
+        }
+      })
+
 /** Fails each agent Step that ran past its time budget, ending its attempt so its Runner stops the agent. */
 export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
   Effect.gen(function* () {
@@ -3218,15 +3359,20 @@ export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
       .limit(100)
 
     const sideTargets: SideAutoStopTarget[] = []
+    const guardrailRuns: LiveTrafficGuardrailTarget[] = []
 
     for (const attempt of overdue) {
       yield* settleOverrun(tx, attempt, now)
       const target = sideAutoStopTargetOf(attempt)
 
       if (target !== undefined) sideTargets.push(target)
+
+      const guardrailTarget = liveTrafficGuardrailTargetOf(attempt)
+
+      if (guardrailTarget !== undefined) guardrailRuns.push(guardrailTarget)
     }
 
-    return { count: overdue.length, sideTargets }
+    return { count: overdue.length, sideTargets, guardrailRuns }
   })
 
 /** Locks the agent Steps whose leases lapsed, each followed by its Work Unit. */

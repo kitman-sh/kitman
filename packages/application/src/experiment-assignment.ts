@@ -1,5 +1,6 @@
 import {
   createId,
+  experimentCurrentShares,
   experimentMatches,
   isClassifierArmSet,
   isSimilarArmSet,
@@ -8,6 +9,7 @@ import {
   type ExperimentAssignment,
   type ExperimentDesign,
   type ExperimentOwner,
+  type ExperimentShares,
   type ExperimentUnit,
   type SimilarCallSite,
   type SimilarMode
@@ -32,6 +34,8 @@ const toExperimentAssignment = (row: typeof experimentAssignments.$inferSelect):
   unit: row.unit,
   unitKey: row.unitKey,
   arm: row.arm,
+  ...(row.stepIndex === null ? undefined : { stepIndex: row.stepIndex }),
+  ...(row.vetoedAt === null ? undefined : { vetoedAt: row.vetoedAt.toISOString() }),
   pinnedProfiles: row.pinnedProfilesJson,
   assignedAt: row.assignedAt.toISOString()
 })
@@ -69,7 +73,46 @@ export const experimentUnitKey = (
   }
 }
 
-const pickArmForUnit = (experimentId: string, unitKey: string, arms: readonly ExperimentArm[]): ExperimentArm => {
+/**
+ * Deterministic hash bucket in `[0, 99]` for `(experimentId, unitKey)`.
+ * Used to assign new units against a split or canary Experiment's current shares.
+ */
+export const experimentShareBucket = (experimentId: string, unitKey: string): number => {
+  const hex = digestSha256(`${experimentId}:${unitKey}`, 'hex')
+
+  return Number.parseInt(hex.slice(0, 8), 16) % 100
+}
+
+const pickArmForShares = (
+  experimentId: string,
+  unitKey: string,
+  arms: readonly ExperimentArm[],
+  shares: ExperimentShares
+): ExperimentArm => {
+  const bucket = experimentShareBucket(experimentId, unitKey)
+  let cumulative = 0
+
+  for (const arm of arms) {
+    cumulative += shares[arm.name] ?? 0
+
+    if (bucket < cumulative) return arm
+  }
+
+  const last = arms[arms.length - 1]
+
+  if (last === undefined) throw new Error('Experiment has no arms')
+
+  return last
+}
+
+const pickArmForUnit = (
+  experimentId: string,
+  unitKey: string,
+  arms: readonly ExperimentArm[],
+  shares?: ExperimentShares
+): ExperimentArm => {
+  if (shares !== undefined) return pickArmForShares(experimentId, unitKey, arms, shares)
+
   const hex = digestSha256(`${experimentId}:${unitKey}`, 'hex')
   const index = Number.parseInt(hex.slice(0, 8), 16) % arms.length
   const picked = arms[index] ?? arms[0]
@@ -117,15 +160,32 @@ export const assignExperimentArmIn = (
 
     if (exp === undefined) return yield* new ApplicationNotFoundError(`Experiment "${input.experimentId}" not found`)
 
-    const chosen =
-      input.preferredArm === undefined
-        ? pickArmForUnit(exp.id, input.unitKey, exp.armsJson)
+    const shares = experimentCurrentShares({
+      design: exp.design,
+      arms: exp.armsJson,
+      baseline: exp.baseline,
+      shares: exp.sharesJson ?? undefined,
+      steps: exp.stepsJson ?? undefined,
+      currentStepIndex: exp.currentStepIndex ?? undefined
+    })
+
+    let stepIndex: number | null = null
+
+    if (exp.design === 'canary') stepIndex = exp.currentStepIndex ?? 0
+    else if (exp.design === 'split') stepIndex = 0
+
+    const isVetoed = exp.vetoJson !== null
+
+    const chosen = isVetoed
+      ? exp.armsJson.find(arm => arm.name === exp.baseline)
+      : input.preferredArm === undefined
+        ? pickArmForUnit(exp.id, input.unitKey, exp.armsJson, shares)
         : exp.armsJson.find(arm => arm.name === input.preferredArm)
 
     if (chosen === undefined)
       return yield* new ApplicationError(
         'experiment_invalid',
-        `Arm "${input.preferredArm}" does not exist on Experiment "${exp.name}".`
+        `Arm "${isVetoed ? exp.baseline : input.preferredArm}" does not exist on Experiment "${exp.name}".`
       )
 
     const pinnedProfiles = chosen.pinnedProfiles ?? []
@@ -140,6 +200,8 @@ export const assignExperimentArmIn = (
         unit: exp.unit,
         unitKey: input.unitKey,
         arm: chosen.name,
+        stepIndex,
+        vetoedAt: isVetoed ? now : null,
         pinnedProfilesJson: pinnedProfiles,
         assignedAt: now
       })

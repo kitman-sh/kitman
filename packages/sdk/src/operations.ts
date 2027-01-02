@@ -3203,6 +3203,14 @@ const operationSpecs: readonly OperationSpec[] = [
       'Start a draft Experiment under a per-Owner lock: refuses overlapping running Experiments in the same Owner and pins referenced Model Profiles to their current revisions.'
   },
   {
+    name: 'advanceExperiment',
+    parameters: ['workspaceId', 'id', ['input', false]],
+    namespacePath: ['experiments', 'advance'],
+    tags: ['experiments'],
+    summary:
+      'Advance a running canary Experiment to its next step. Only a person may advance, and advancing past the last step is refused.'
+  },
+  {
     name: 'stopExperiment',
     parameters: ['workspaceId', 'id', ['input', false]],
     namespacePath: ['experiments', 'stop'],

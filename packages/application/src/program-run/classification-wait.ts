@@ -33,7 +33,7 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm
 import * as Effect from 'effect/Effect'
 import { listAgentRules } from '../agent-rule'
 import { listClassifiers } from '../classifier'
-import { matchLiveExperiment } from '../experiment'
+import { matchLiveExperiment, resolveLiveTrafficExperimentIn } from '../experiment'
 import { ApplicationError } from '../errors'
 import { ownerKitSkillNames, resolveProgramAgentWithProvenance } from '../loop-catalog'
 import { listModelProfiles } from '../model-profile'
@@ -45,7 +45,12 @@ import { readLatestTaskCorrections, toClassifyTaskInput } from '../task-classifi
 import { rootRunCreatedAt } from './agent-step-unit'
 import { buildChoiceRecord } from './choice-record'
 import { readRunClassificationForStep } from './classifier-step'
-import { loadWorkspaceModelRoutingPolicy, resolveRunStepRouting, routedThatCanRun } from './model-routing'
+import {
+  applyLiveTrafficArmIn,
+  loadWorkspaceModelRoutingPolicy,
+  resolveRunStepRouting,
+  routedThatCanRun
+} from './model-routing'
 import { launchNeed, liveHolds, passedOver, stepChoices, stepNeeds } from './quota-wait'
 import { runRequester } from './shared'
 
@@ -800,14 +805,61 @@ export const resolveWaitingStepIn = (
       hasRunOverride: hasOverride
     })
 
+    const liveTraffic =
+      hasOverride || launch.arm !== undefined
+        ? undefined
+        : yield* resolveLiveTrafficExperimentIn(tx, {
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            runId: run.id,
+            taskId: run.taskId,
+            stepKey: attempt.stepKey,
+            personId: RuntimeType.isString(run.triggerJson.metadata.requestedByUserId)
+              ? run.triggerJson.metadata.requestedByUserId
+              : null,
+            target,
+            facts: evalFacts,
+            now
+          })
+
+    const liveApplied =
+      liveTraffic === undefined
+        ? undefined
+        : yield* applyLiveTrafficArmIn(tx, {
+            workspaceId: run.workspaceId,
+            experimentId: liveTraffic.experimentId,
+            arm: liveTraffic.effectiveArm,
+            agent: target.agent,
+            agentId: launch.agentId,
+            role: launch.role,
+            loop: run.loopId,
+            choices: resolved.choices,
+            routing: resolved.routing,
+            ruleCandidates: resolved.ruleCandidates,
+            effort: effectiveAgent.effort,
+            skills: effectiveAgent.skills,
+            instructions: ruleResolution.instructions,
+            ...(isToolless ? { needs: ClassifierNeeds } : undefined)
+          })
+
+    const finalChoices = liveApplied?.choices ?? resolved.choices
+    const finalRouting = liveApplied?.routing ?? resolved.routing
+    const finalRuleCandidates = liveApplied?.ruleCandidates ?? resolved.ruleCandidates
+    const finalSkills = liveApplied?.skills ?? effectiveAgent.skills
+    const finalInstructions = liveApplied?.instructions ?? ruleResolution.instructions
+
     const experimentArm =
-      launch.arm ??
-      (yield* matchLiveExperiment(tx, {
-        workspaceId: run.workspaceId,
-        teamId: run.teamId,
-        target,
-        facts: evalFacts
-      }))
+      liveTraffic !== undefined
+        ? liveApplied?.armUnavailable === true
+          ? { ...liveTraffic.choiceRecordArm, unavailableReason: 'arm_unavailable' as const }
+          : liveTraffic.choiceRecordArm
+        : (launch.arm ??
+          (yield* matchLiveExperiment(tx, {
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            target,
+            facts: evalFacts
+          })))
 
     const choiceRecord = buildChoiceRecord({
       agentId: launch.agentId,
@@ -815,10 +867,10 @@ export const resolveWaitingStepIn = (
         resolved.ruleEffortApplied && resolvedAgent !== undefined
           ? { ...resolvedAgent, agent: effectiveAgent }
           : resolvedAgent,
-      choices: resolved.choices,
-      routing: resolved.routing,
+      choices: finalChoices,
+      routing: finalRouting,
       hasRunOverride: hasOverride,
-      ruleCandidates: hasOverride ? undefined : resolved.ruleCandidates,
+      ruleCandidates: hasOverride ? undefined : finalRuleCandidates,
       rules: hasOverride ? undefined : resolved.rules,
       profiles: hasOverride ? undefined : resolved.profiles,
       facts: hasOverride || !ruleResolution.hasConditionalRules ? undefined : ruleResolution.readFacts,
@@ -838,18 +890,19 @@ export const resolveWaitingStepIn = (
       ...baseLaunch
     } = launch
 
-    const effectiveInstructions = effectiveAgent.instructions
+    const effectiveInstructions =
+      liveApplied?.instructions !== undefined ? liveApplied.instructions : effectiveAgent.instructions
 
     const nextLaunch: ProgramStepLaunch = {
       ...baseLaunch,
       facts: evalFacts,
-      ...choiceLaunch(firstChoice(resolved.choices)),
-      choices: resolved.choices,
+      ...choiceLaunch(firstChoice(finalChoices)),
+      choices: finalChoices,
       domain: resolved.domain,
-      routing: resolved.routing,
+      routing: finalRouting,
       ...(experimentArm === undefined ? undefined : { arm: experimentArm }),
-      ...(effectiveAgent.skills === undefined ? undefined : { skills: effectiveAgent.skills }),
-      ...(ruleResolution.instructions === undefined ? undefined : { instructions: ruleResolution.instructions }),
+      ...(finalSkills === undefined ? undefined : { skills: finalSkills }),
+      ...(finalInstructions === undefined ? undefined : { instructions: finalInstructions }),
       prompt:
         effectiveInstructions === undefined ? waitState.rawPrompt : `${effectiveInstructions}\n\n${waitState.rawPrompt}`
     }

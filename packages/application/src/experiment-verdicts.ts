@@ -49,6 +49,12 @@ import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { cancelExperimentSideAttemptsIn, markIncompletePairElementsOnStopIn } from './experiment-pair-elements'
 import { findAutoExperimentProposalIdIn, openExperimentProposalIn } from './experiment-proposal-writer'
+import {
+  computeLiveTrafficSeries,
+  evaluateExperimentGuardrailsIn,
+  isLiveTrafficExperimentRow,
+  loadLiveTrafficDataIn
+} from './experiment-traffic'
 import type { Transaction } from './program-run/agent-step-unit'
 
 type Reader = KitmanDbValue | Transaction
@@ -76,6 +82,11 @@ export const toExperimentRow = (row: typeof experiments.$inferSelect): Experimen
   arms: row.armsJson,
   baseline: row.baseline,
   design: row.design,
+  ...(row.sharesJson === null ? undefined : { shares: row.sharesJson }),
+  ...(row.stepsJson === null ? undefined : { steps: row.stepsJson }),
+  ...(row.currentStepIndex === null ? undefined : { currentStepIndex: row.currentStepIndex }),
+  ...(row.guardrailsJson === null ? undefined : { guardrails: row.guardrailsJson }),
+  ...(row.vetoJson === null ? undefined : { veto: row.vetoJson }),
   ...(row.sampleJson === null ? undefined : { sample: row.sampleJson }),
   unit: row.unit,
   measure: row.measureJson,
@@ -1104,6 +1115,9 @@ export const computeExperimentVerdictsIn = (
       measure: experiment.measureJson
     })
 
+    const isLiveTraffic = isLiveTrafficExperimentRow(experiment)
+    const liveTrafficData = isLiveTraffic ? yield* loadLiveTrafficDataIn(db, owner, experiment) : undefined
+
     const verdicts: ExperimentMeasureVerdict[] = []
 
     for (const challenger of challengers) {
@@ -1128,9 +1142,11 @@ export const computeExperimentVerdictsIn = (
         const series =
           isAgreementExperiment && measureName === 'classifier.agreement'
             ? yield* computeClassifierAgreementSeriesIn(db, owner, experiment)
-            : spec.kind === 'quality'
-              ? computeQualitySeries(challenger.name)
-              : computeSignalSeries(measureName, challenger.name, spec.intentionToTreat)
+            : liveTrafficData !== undefined
+              ? computeLiveTrafficSeries(liveTrafficData, baseline, challenger.name, measureName)
+              : spec.kind === 'quality'
+                ? computeQualitySeries(challenger.name)
+                : computeSignalSeries(measureName, challenger.name, spec.intentionToTreat)
 
         const interval =
           perInterval === null
@@ -1253,9 +1269,9 @@ export const evaluateExperimentAutoStop = (
           return yield* new ApplicationNotFoundError(`Experiment "${experimentId}" not found`)
         }
 
-        const computed = yield* computeExperimentVerdictsIn(tx, owner, current)
-
         if (current.status !== 'running') {
+          const computed = yield* computeExperimentVerdictsIn(tx, owner, current)
+
           return {
             experiment: toExperimentRow(current),
             concluded: false,
@@ -1263,6 +1279,28 @@ export const evaluateExperimentAutoStop = (
             verdicts: computed.verdicts
           }
         }
+
+        // For split/canary Experiments, evaluate person-written guardrails BEFORE computing verdicts
+        // so vetoed Experiments skip the redundant live-traffic data load.
+        // A vetoed Experiment stays `running` with `veto_json` set so live work redirects to baseline.
+        if (isLiveTrafficExperimentRow(current)) {
+          const vetoResult = yield* evaluateExperimentGuardrailsIn(tx, owner, current, now)
+
+          if (vetoResult.vetoed) {
+            return {
+              experiment: toExperimentRow({ ...current, vetoJson: vetoResult.veto ?? current.vetoJson }),
+              concluded: false,
+              verdicts: {
+                errorRate: current.errorRate,
+                perInterval: null,
+                isAA: isAAExperiment(current.armsJson),
+                measures: []
+              }
+            }
+          }
+        }
+
+        const computed = yield* computeExperimentVerdictsIn(tx, owner, current)
 
         let concludedReason: ExperimentConcludedReason | undefined
 
@@ -1541,7 +1579,7 @@ export const evaluateAutoStopForRunCluster = (
 
     const clusterRunIds = [...new Set([runId, rootRunId, ...clusterRunsResult.rows.map(row => row.id)])]
 
-    const [sideMatches, pairMatches, findingMatches] = yield* Effect.all([
+    const [sideMatches, pairMatches, findingMatches, liveTrafficMatches] = yield* Effect.all([
       db
         .selectDistinct({ experimentId: experimentSideAttempts.experimentId })
         .from(experimentSideAttempts)
@@ -1577,6 +1615,23 @@ export const evaluateAutoStopForRunCluster = (
             eq(experiments.status, 'running'),
             isNull(experiments.deletedAt)
           )
+        ),
+      db
+        .selectDistinct({ experimentId: experiments.id })
+        .from(stepAttempts)
+        .innerJoin(
+          experiments,
+          sql`${experiments.id} = coalesce(${stepAttempts.choiceRecordJson}->'arm'->>'experimentId', ${stepAttempts.launchJson}->'arm'->>'experimentId')`
+        )
+        .where(
+          and(
+            eq(stepAttempts.workspaceId, workspaceId),
+            inArray(stepAttempts.runId, clusterRunIds),
+            eq(experiments.workspaceId, workspaceId),
+            eq(experiments.status, 'running'),
+            isNull(experiments.deletedAt),
+            inArray(experiments.design, ['split', 'canary'])
+          )
         )
     ])
 
@@ -1584,7 +1639,8 @@ export const evaluateAutoStopForRunCluster = (
       ...new Set([
         ...sideMatches.map(row => row.experimentId),
         ...pairMatches.map(row => row.experimentId),
-        ...findingMatches.map(row => row.experimentId)
+        ...findingMatches.map(row => row.experimentId),
+        ...liveTrafficMatches.map(row => row.experimentId)
       ])
     ]
 

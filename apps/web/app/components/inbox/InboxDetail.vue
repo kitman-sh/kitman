@@ -57,6 +57,8 @@ const fullPage = computed(() => {
 
   if (value.kind === 'agent_rule') return '/loops/-/agents'
 
+  if (value.kind === 'experiment') return `/loops/-/agents/experiments/${encodeURIComponent(value.experimentId)}`
+
   return undefined
 })
 

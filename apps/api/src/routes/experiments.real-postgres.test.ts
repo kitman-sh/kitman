@@ -612,6 +612,8 @@ contract('ExperimentRoutes against Postgres (KIT-836)', () => {
                   ],
                   baseline: 'control',
                   design: 'split',
+                  shares: { control: 50, challenger: 50 },
+                  guardrails: [{ signal: 'served', margin: 0.1 }],
                   unit: 'task',
                   measure: { signals: ['latency.ms'] },
                   userId: ownerUser
@@ -1021,6 +1023,188 @@ contract('ExperimentRoutes against Postgres (KIT-836)', () => {
 
         expect(staleBody.error.code).toBe('proposal_target_stale')
         expect(staleBody.error.message).toContain('stale')
+      })
+  )
+
+  it.live(
+    'KIT-847: validates split/canary/guardrails on HTTP create/update and enforces personDeciding on advance',
+    () =>
+      Effect.gen(function* () {
+        const owner = makeApp(actorOf(ownerUser))
+        const member = makeApp(actorOf(memberUser))
+
+        const delegatedNoStep = makeApp({
+          actorType: 'delegated_agent',
+          actorId: 'agent-1',
+          delegatedByUserId: ownerUser,
+          toolName: 'claude-code',
+          credentialType: 'agent_auth'
+        })
+
+        const delegatedInStep = makeApp({
+          actorType: 'delegated_agent',
+          actorId: 'agent-1',
+          delegatedByUserId: ownerUser,
+          toolName: 'claude-code',
+          credentialType: 'agent_auth',
+          inStep: true
+        })
+
+        const autonomousAgent = makeApp({
+          actorType: 'agent',
+          actorId: 'auto-agent-1',
+          agentId: 'auto-agent-1'
+        })
+
+        const humanConverse = makeApp({
+          actorType: 'human',
+          actorId: ownerUser,
+          userId: ownerUser,
+          converse: {
+            runId: 'run-conv-1',
+            step: 'talk',
+            lease: 'lease-1',
+            grants: []
+          }
+        })
+
+        const twoArms = [
+          { name: 'baseline', set: { candidates: [{ harness: 'claude', model: 'claude-sonnet-4-5' }] } },
+          { name: 'challenger', set: { candidates: [{ harness: 'codex', model: 'gpt-5' }] } }
+        ]
+
+        // Bad split shares (sum != 100) refused with 400
+        const badSplitRes = yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments`, {
+          name: 'Bad HTTP split',
+          match: { agent: 'http-split-bad' },
+          arms: twoArms,
+          baseline: 'baseline',
+          design: 'split',
+          shares: { baseline: 70, challenger: 20 },
+          guardrails: [{ signal: 'served', margin: 0.1 }],
+          unit: 'task',
+          measure: { signals: ['latency.ms'] }
+        })
+
+        expect(badSplitRes.status).toBe(400)
+
+        // Bad canary guardrail (failed.reason) refused with 400
+        const badGuardrailRes = yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments`, {
+          name: 'Bad HTTP canary guardrail',
+          match: { agent: 'http-canary-bad' },
+          arms: twoArms,
+          baseline: 'baseline',
+          design: 'canary',
+          steps: [10, 50],
+          guardrails: [{ signal: 'failed.reason', margin: 0.1 }],
+          unit: 'task',
+          measure: { signals: ['latency.ms'] }
+        })
+
+        expect(badGuardrailRes.status).toBe(400)
+
+        // Valid canary starts at step 0
+        const createRes = yield* jsonRequest(owner, 'POST', `/workspaces/${workspaceA}/experiments`, {
+          name: 'HTTP canary',
+          match: { agent: `http-canary-${createId().slice(0, 6)}` },
+          arms: twoArms,
+          baseline: 'baseline',
+          design: 'canary',
+          steps: [20, 60],
+          guardrails: [{ signal: 'served', margin: 0.1 }],
+          unit: 'task',
+          measure: { signals: ['latency.ms'] }
+        })
+
+        expect(createRes.status).toBe(200)
+        const created = yield* Schema.decodeUnknownEffect(Experiment)(yield* readJson(createRes))
+
+        expect(created.currentStepIndex).toBe(0)
+
+        const startRes = yield* jsonRequest(
+          owner,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${created.id}/start`,
+          {}
+        )
+
+        expect(startRes.status).toBe(200)
+
+        // Delegated agent without personsWords refused (403 persons_words_missing)
+        const noWordsRes = yield* jsonRequest(
+          delegatedNoStep,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${created.id}/advance`,
+          {}
+        )
+
+        expect(noWordsRes.status).toBe(403)
+        const noWordsBody = yield* Schema.decodeUnknownEffect(ErrorBodySchema)(yield* readJson(noWordsRes))
+
+        expect(noWordsBody.error.code).toBe('persons_words_missing')
+
+        // Delegated agent inside a Step refused (403)
+        const inStepRes = yield* jsonRequest(
+          delegatedInStep,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${created.id}/advance`,
+          { personsWords: 'advance it' }
+        )
+
+        expect(inStepRes.status).toBe(403)
+
+        // Autonomous agent refused (403)
+        const autoRes = yield* jsonRequest(
+          autonomousAgent,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${created.id}/advance`,
+          { personsWords: 'advance it' }
+        )
+
+        expect(autoRes.status).toBe(403)
+
+        // Converse human refused (403)
+        const converseRes = yield* jsonRequest(
+          humanConverse,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${created.id}/advance`,
+          {}
+        )
+
+        expect(converseRes.status).toBe(403)
+
+        // Non-admin member refused (403)
+        const memberRes = yield* jsonRequest(
+          member,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${created.id}/advance`,
+          {}
+        )
+
+        expect(memberRes.status).toBe(403)
+
+        // Delegated agent outside Step WITH personsWords advances step 0 -> 1
+        const delegatedOkRes = yield* jsonRequest(
+          delegatedNoStep,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${created.id}/advance`,
+          { personsWords: 'advance the canary to 60%' }
+        )
+
+        expect(delegatedOkRes.status).toBe(200)
+        const advanced = yield* Schema.decodeUnknownEffect(Experiment)(yield* readJson(delegatedOkRes))
+
+        expect(advanced.currentStepIndex).toBe(1)
+
+        // Human owner trying to advance past last step refused (409)
+        const pastLastRes = yield* jsonRequest(
+          owner,
+          'POST',
+          `/workspaces/${workspaceA}/experiments/${created.id}/advance`,
+          {}
+        )
+
+        expect(pastLastRes.status).toBe(409)
       })
   )
 })

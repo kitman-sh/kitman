@@ -41,6 +41,7 @@ import { runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
 import { indexReviewRunFindingsIn } from '../review-findings'
 import { emitReviewRunRoundsSignalIn, supersedeRefusedAttemptSignalsIn } from '../signal-producers'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
+import { evaluateGuardrailsForRun } from '../experiment-traffic'
 import { evaluateAutoStopForExperimentIds, evaluateAutoStopForRunCluster } from '../experiment-verdicts'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
 import { wakeStepsWaitingOnClassificationSweepIn } from './classification-wait'
@@ -472,26 +473,39 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
 
               return {
                 count: due.length + (yield* expireEventWaits(tx, now)) + expiredOverdue.count,
-                sideTargets: expiredOverdue.sideTargets
+                sideTargets: expiredOverdue.sideTargets,
+                guardrailRuns: expiredOverdue.guardrailRuns
               }
             })
           )
           .pipe(
-            Effect.tap(({ sideTargets }) => {
-              const byWorkspace = new Map<string, string[]>()
+            Effect.tap(({ sideTargets, guardrailRuns }) =>
+              Effect.gen(function* () {
+                const byWorkspace = new Map<string, string[]>()
 
-              for (const target of sideTargets) {
-                const list = byWorkspace.get(target.workspaceId) ?? []
-                list.push(target.experimentId)
-                byWorkspace.set(target.workspaceId, list)
-              }
+                for (const target of sideTargets) {
+                  const list = byWorkspace.get(target.workspaceId) ?? []
+                  list.push(target.experimentId)
+                  byWorkspace.set(target.workspaceId, list)
+                }
 
-              return Effect.forEach(
-                [...byWorkspace.entries()],
-                ([workspaceId, ids]) => evaluateAutoStopForExperimentIds(db, workspaceId, ids),
-                { discard: true }
-              )
-            }),
+                yield* Effect.forEach(
+                  [...byWorkspace.entries()],
+                  ([workspaceId, ids]) => evaluateAutoStopForExperimentIds(db, workspaceId, ids),
+                  { discard: true }
+                )
+
+                const seenRuns = new Set<string>()
+
+                for (const target of guardrailRuns) {
+                  const key = `${target.workspaceId}:${target.runId}`
+
+                  if (seenRuns.has(key)) continue
+                  seenRuns.add(key)
+                  yield* evaluateGuardrailsForRun(db, target.workspaceId, target.runId)
+                }
+              })
+            ),
             Effect.map(({ count }) => count),
             // Its own transaction, so a hold is never locked after a Run: see "Row lock order".
             Effect.flatMap(fired =>

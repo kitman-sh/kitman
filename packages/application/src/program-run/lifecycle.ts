@@ -99,6 +99,7 @@ import { endRunIn, readJournal } from './journal'
 import { endedPmTurnIfOpen } from './pm-turn'
 import { cancelOpenQuestionsIn } from './questions'
 import { waitingOf } from './waiting'
+import { evaluateGuardrailsForRun, liveTrafficGuardrailTargetOf } from '../experiment-traffic'
 import { evaluateAutoStopForExperimentIds, evaluateAutoStopForRunCluster } from '../experiment-verdicts'
 import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned, sideAutoStopTargetOf } from './agent-steps'
 import { expireEmbeddingLease, lapsedEmbeddingLease, lockExpiredEmbeddings } from '../embedding-work-units'
@@ -634,6 +635,7 @@ export const lifecycleStore = ({
               const embeddings = yield* lockExpiredEmbeddings(tx, now, workspaceIds)
 
               const sideTargets: { readonly workspaceId: string; readonly experimentId: string }[] = []
+              const guardrailRuns: { readonly workspaceId: string; readonly runId: string }[] = []
 
               for (const attempt of attempts) {
                 const retried = yield* retryIfAbandoned(tx, attempt, now)
@@ -642,6 +644,10 @@ export const lifecycleStore = ({
                   const target = sideAutoStopTargetOf(attempt.attempt)
 
                   if (target !== undefined) sideTargets.push(target)
+
+                  const guardrailTarget = liveTrafficGuardrailTargetOf(attempt.attempt)
+
+                  if (guardrailTarget !== undefined) guardrailRuns.push(guardrailTarget)
                 }
               }
 
@@ -652,12 +658,13 @@ export const lifecycleStore = ({
 
               return {
                 settled: attempts.length + verifications.length + embeddings.length,
-                sideTargets
+                sideTargets,
+                guardrailRuns
               }
             })
           )
           .pipe(
-            Effect.flatMap(({ settled, sideTargets }) =>
+            Effect.flatMap(({ settled, sideTargets, guardrailRuns }) =>
               Effect.gen(function* () {
                 const lapsed = yield* db
                   .select({
@@ -683,24 +690,36 @@ export const lifecycleStore = ({
                   { discard: true }
                 )
 
-                return { count: settled + requeued.filter(Boolean).length, sideTargets }
+                return { count: settled + requeued.filter(Boolean).length, sideTargets, guardrailRuns }
               })
             ),
-            Effect.tap(({ sideTargets }) => {
-              const byWorkspace = new Map<string, string[]>()
+            Effect.tap(({ sideTargets, guardrailRuns }) =>
+              Effect.gen(function* () {
+                const byWorkspace = new Map<string, string[]>()
 
-              for (const target of sideTargets) {
-                const list = byWorkspace.get(target.workspaceId) ?? []
-                list.push(target.experimentId)
-                byWorkspace.set(target.workspaceId, list)
-              }
+                for (const target of sideTargets) {
+                  const list = byWorkspace.get(target.workspaceId) ?? []
+                  list.push(target.experimentId)
+                  byWorkspace.set(target.workspaceId, list)
+                }
 
-              return Effect.forEach(
-                [...byWorkspace.entries()],
-                ([workspaceId, ids]) => evaluateAutoStopForExperimentIds(db, workspaceId, ids),
-                { discard: true }
-              )
-            }),
+                yield* Effect.forEach(
+                  [...byWorkspace.entries()],
+                  ([workspaceId, ids]) => evaluateAutoStopForExperimentIds(db, workspaceId, ids),
+                  { discard: true }
+                )
+
+                const seenRuns = new Set<string>()
+
+                for (const target of guardrailRuns) {
+                  const key = `${target.workspaceId}:${target.runId}`
+
+                  if (seenRuns.has(key)) continue
+                  seenRuns.add(key)
+                  yield* evaluateGuardrailsForRun(db, target.workspaceId, target.runId)
+                }
+              })
+            ),
             Effect.map(({ count }) => count),
             noticed
           )

@@ -2,17 +2,20 @@ import type {
   ExperimentArm,
   ExperimentConcludedReason,
   ExperimentDesign,
+  ExperimentGuardrail,
   ExperimentMatch,
   ExperimentMeasure,
   ExperimentPairElementStatus,
   ExperimentPairSkipReason,
   ExperimentPinnedProfile,
   ExperimentRevisionAction,
+  ExperimentShares,
   ExperimentSideAttemptCheckout,
   ExperimentSideAttemptStatus,
   ExperimentStatus,
   ExperimentStop,
   ExperimentUnit,
+  ExperimentVeto,
   ReplaySample,
   ReplaySkipReason,
   ReviewPairedReferenceEntry,
@@ -57,6 +60,11 @@ export const experiments = pgTable(
     armsJson: jsonb('arms_json').$type<readonly ExperimentArm[]>().notNull(),
     baseline: text('baseline').notNull(),
     design: text('design').$type<ExperimentDesign>().notNull(),
+    sharesJson: jsonb('shares_json').$type<ExperimentShares>(),
+    stepsJson: jsonb('steps_json').$type<readonly number[]>(),
+    currentStepIndex: integer('current_step_index'),
+    guardrailsJson: jsonb('guardrails_json').$type<readonly ExperimentGuardrail[]>(),
+    vetoJson: jsonb('veto_json').$type<ExperimentVeto>(),
     sampleJson: jsonb('sample_json').$type<ReplaySample>(),
     unit: text('unit').$type<ExperimentUnit>().notNull(),
     measureJson: jsonb('measure_json').$type<ExperimentMeasure>().notNull(),
@@ -104,6 +112,18 @@ export const experiments = pgTable(
       'experiments_arms_array_check',
       sql`jsonb_typeof(${table.armsJson}) = 'array' AND jsonb_array_length(${table.armsJson}) >= 2`
     ),
+    check(
+      'experiments_current_step_index_check',
+      sql`${table.currentStepIndex} IS NULL OR ${table.currentStepIndex} >= 0`
+    ),
+    check(
+      'experiments_guardrails_array_check',
+      sql`${table.guardrailsJson} IS NULL OR (jsonb_typeof(${table.guardrailsJson}) = 'array' AND jsonb_array_length(${table.guardrailsJson}) >= 1)`
+    ),
+    check(
+      'experiments_steps_array_check',
+      sql`${table.stepsJson} IS NULL OR (jsonb_typeof(${table.stepsJson}) = 'array' AND jsonb_array_length(${table.stepsJson}) >= 1)`
+    ),
     foreignKey({
       name: 'experiments_team_workspace_fkey',
       columns: [table.teamId, table.workspaceId],
@@ -134,6 +154,11 @@ export const experimentRevisions = pgTable(
     armsJson: jsonb('arms_json').$type<readonly ExperimentArm[]>().notNull(),
     baseline: text('baseline').notNull(),
     design: text('design').$type<ExperimentDesign>().notNull(),
+    sharesJson: jsonb('shares_json').$type<ExperimentShares>(),
+    stepsJson: jsonb('steps_json').$type<readonly number[]>(),
+    currentStepIndex: integer('current_step_index'),
+    guardrailsJson: jsonb('guardrails_json').$type<readonly ExperimentGuardrail[]>(),
+    vetoJson: jsonb('veto_json').$type<ExperimentVeto>(),
     sampleJson: jsonb('sample_json').$type<ReplaySample>(),
     unit: text('unit').$type<ExperimentUnit>().notNull(),
     measureJson: jsonb('measure_json').$type<ExperimentMeasure>().notNull(),
@@ -155,7 +180,11 @@ export const experimentRevisions = pgTable(
     check('experiment_revisions_error_rate_check', sql`${table.errorRate} > 0 AND ${table.errorRate} < 1`),
     check(
       'experiment_revisions_action_check',
-      sql`${table.action} IN ('created', 'updated', 'started', 'stopped', 'concluded', 'deleted')`
+      sql`${table.action} IN ('created', 'updated', 'started', 'advanced', 'vetoed', 'stopped', 'concluded', 'deleted')`
+    ),
+    check(
+      'experiment_revisions_current_step_index_check',
+      sql`${table.currentStepIndex} IS NULL OR ${table.currentStepIndex} >= 0`
     ),
     check(
       'experiment_revisions_design_check',
@@ -191,12 +220,15 @@ export const experimentAssignments = pgTable(
     unit: text('unit').$type<ExperimentUnit>().notNull(),
     unitKey: text('unit_key').notNull(),
     arm: text('arm').notNull(),
+    stepIndex: integer('step_index'),
+    vetoedAt: timestamp('vetoed_at', { withTimezone: true }),
     pinnedProfilesJson: jsonb('pinned_profiles_json').$type<readonly ExperimentPinnedProfile[]>().default([]).notNull(),
     assignedAt: timestamp('assigned_at', { withTimezone: true }).defaultNow().notNull()
   },
   table => [
     unique('experiment_assignments_experiment_unit_key_unique').on(table.experimentId, table.unitKey),
     index('experiment_assignments_workspace_idx').on(table.workspaceId),
+    index('experiment_assignments_experiment_step_idx').on(table.experimentId, table.stepIndex),
     foreignKey({
       name: 'experiment_assignments_experiment_workspace_fkey',
       columns: [table.experimentId, table.workspaceId],
@@ -208,6 +240,7 @@ export const experimentAssignments = pgTable(
       foreignColumns: [teams.id, teams.organizationId]
     }).onDelete('cascade'),
     check('experiment_assignments_unit_check', sql`${table.unit} IN ('step', 'run', 'task', 'person')`),
+    check('experiment_assignments_step_index_check', sql`${table.stepIndex} IS NULL OR ${table.stepIndex} >= 0`),
     check(
       'experiment_assignments_pinned_profiles_array_check',
       sql`jsonb_typeof(${table.pinnedProfilesJson}) = 'array'`

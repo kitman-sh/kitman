@@ -343,6 +343,8 @@ export * from './agent-rule'
 
 export * from './experiment'
 
+export * from './experiment-traffic'
+
 export * from './experiment-verdicts'
 
 export * from './experiment-proposal-writer'

@@ -1,5 +1,41 @@
 import * as Schema from 'effect/Schema'
-import { Id } from './common'
+import { Id, Timestamp } from './common'
+import { ExperimentErrorRate } from './error-rate'
+
+export const ExperimentShares = Schema.Record(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+)
+
+export type ExperimentShares = (typeof ExperimentShares)['Type']
+
+export const ExperimentGuardrail = Schema.Struct({
+  signal: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  margin: Schema.Finite
+})
+
+export type ExperimentGuardrail = (typeof ExperimentGuardrail)['Type']
+
+export const ExperimentVerdictInterval = Schema.Struct({
+  low: Schema.Finite,
+  high: Schema.Finite
+})
+
+export type ExperimentVerdictInterval = (typeof ExperimentVerdictInterval)['Type']
+
+export const ExperimentVeto = Schema.Struct({
+  signal: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  margin: Schema.Finite,
+  challenger: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  baseline: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  interval: ExperimentVerdictInterval,
+  nPairs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  errorRate: ExperimentErrorRate,
+  stepIndex: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  vetoedAt: Timestamp
+})
+
+export type ExperimentVeto = (typeof ExperimentVeto)['Type']
 
 export const ExperimentVerdictDecisions = ['better', 'worse', 'not_worse', 'no_difference_shown_yet'] as const
 
@@ -24,13 +60,6 @@ export const ExperimentMeasureDirections = ['higher_is_better', 'lower_is_better
 export const ExperimentMeasureDirection = Schema.Literals(ExperimentMeasureDirections)
 
 export type ExperimentMeasureDirection = (typeof ExperimentMeasureDirection)['Type']
-
-export const ExperimentVerdictInterval = Schema.Struct({
-  low: Schema.Finite,
-  high: Schema.Finite
-})
-
-export type ExperimentVerdictInterval = (typeof ExperimentVerdictInterval)['Type']
 
 export const ExperimentVerdictExcludedCounts = Schema.Struct({
   incomplete: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -460,6 +489,30 @@ export const computeAAFloor = (absQValues: readonly number[], errorRate: number)
     tolerance: BETTING_CS_BISECTION_TOLERANCE
   }).high
 }
+
+/** Computes the Bonferroni error rate `errorRate / guardrailCount` used by split/canary guardrail CS checks. */
+export const experimentGuardrailErrorRate = (errorRate: number, guardrailCount: number): number | null => {
+  if (!Number.isFinite(errorRate) || errorRate <= 0 || errorRate >= 1 || guardrailCount <= 0) return null
+
+  return errorRate / guardrailCount
+}
+
+/** Upper bound threshold below which a guardrail interval vetoes the challenger for a given margin. */
+export const guardrailVetoThreshold = (kind: ExperimentMeasureKind, margin: number): number =>
+  kind === 'sign' ? 0.5 - margin : -margin
+
+/**
+ * Returns true when a guardrail confidence sequence interval proves the challenger is worse
+ * than baseline by more than `margin`:
+ * - boolean (`difference`): `interval.high < -margin`
+ * - numeric (`sign`): `interval.high < 0.5 - margin`
+ */
+export const isGuardrailVetoed = (input: {
+  readonly kind: ExperimentMeasureKind
+  readonly margin: number
+  readonly interval: ExperimentVerdictInterval
+  readonly nPairs: number
+}): boolean => input.nPairs > 0 && input.interval.high < guardrailVetoThreshold(input.kind, input.margin)
 
 /**
  * Decides the verdict for a measure interval against its no-difference point:

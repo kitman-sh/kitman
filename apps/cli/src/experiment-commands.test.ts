@@ -523,4 +523,60 @@ describe('kitman experiment CLI (KIT-836)', () => {
       })
     )
   )
+
+  it.live('runs kitman experiment advance and prints canary step progress', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const calls: Array<{ readonly method: string; readonly path: string; readonly body?: unknown }> = []
+
+        const fetch = fakeFetch((rawUrl, init) => {
+          const url = new URL(rawUrl)
+          const method = init?.method ?? 'GET'
+          const parsedBody = RuntimeType.isString(init?.body) ? decodeJsonStringSync(init.body) : undefined
+
+          calls.push({ method, path: url.pathname, ...(parsedBody === undefined ? undefined : { body: parsedBody }) })
+
+          if (method === 'POST' && url.pathname === '/v1/workspaces/workspace-1/experiments/exp-canary-1/advance') {
+            return Response.json({
+              id: 'exp-canary-1',
+              owner: { workspaceId: 'workspace-1' },
+              name: 'Canary rollout',
+              match: { agent: 'builder' },
+              arms: [
+                { name: 'baseline', set: { candidates: [{ harness: 'claude', model: 'claude-sonnet-4-5' }] } },
+                { name: 'challenger', set: { candidates: [{ harness: 'codex', model: 'gpt-5' }] } }
+              ],
+              baseline: 'baseline',
+              design: 'canary',
+              steps: [10, 50, 100],
+              currentStepIndex: 1,
+              guardrails: [{ signal: 'served', margin: 0.1 }],
+              unit: 'task',
+              measure: { signals: ['latency.ms'] },
+              errorRate: 0.05,
+              stop: 'auto',
+              status: 'running',
+              revision: 3,
+              createdBy: 'user-1',
+              createdAt: '2027-01-01T00:00:00.000Z',
+              updatedAt: '2027-01-01T00:05:00.000Z'
+            })
+          }
+
+          return Response.json({ error: { code: 'not_found', message: url.pathname } }, { status: 404 })
+        })
+
+        yield* kitman(['experiment', 'advance', 'exp-canary-1'], fetch)
+        const output = yield* logged
+
+        expect(calls[0]).toEqual({
+          method: 'POST',
+          path: '/v1/workspaces/workspace-1/experiments/exp-canary-1/advance',
+          body: {}
+        })
+        expect(output).toContain('step=2/3 (50%) steps=[10,50,100]')
+      })
+    )
+  )
 })
